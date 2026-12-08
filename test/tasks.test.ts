@@ -53,7 +53,7 @@ function writeStoryWithSummary(stem: string, taskIds: string[]): void {
   );
 }
 
-/** A {@link fakeAdapter} whose capability probe passes — `lore tasks` probes Backlog up front. */
+/** A {@link fakeAdapter} whose capability probe passes — `lore rollup` probes Backlog up front. */
 function okAdapter(seed: Parameters<typeof fakeAdapter>[0]): ReturnType<typeof fakeAdapter> {
   return fakeAdapter(seed, { probe: "ok" });
 }
@@ -334,7 +334,7 @@ describe("runTasks — resolution and parse errors", () => {
     const err = await expectRejection("usage", () => runTasks({ root, output: JSON_CTX, stdout: capture(), args: [] }));
     // Matches the same "`lore <command>` needs a <thing>" template `lore link`/`lore rename`/
     // etc. already use (LORE-259) — `tasks` used to diverge with a bare "missing concept <id>".
-    expect(err.message).toBe("`lore tasks` needs a concept id");
+    expect(err.message).toBe("`lore rollup` needs a concept id");
   });
 
   test("a second positional is a usage error (exit 2)", async () => {
@@ -363,7 +363,7 @@ describe("runTasks — resolution and parse errors", () => {
 describe("runTasks — reserved-stem non-concept files stay silent (LORE-258)", () => {
   // `docs/log.md` and a child `index.md` are lore's own machine-generated hubs, always
   // frontmatter-less — loadBundle used to warn "no frontmatter mapping" for them on every
-  // `lore tasks` run, spurious noise `lore check` never raised for the same bundle. Only the
+  // `lore rollup` run, spurious noise `lore check` never raised for the same bundle. Only the
   // two reserved stems (index/log) go quiet; a genuinely unexpected non-concept file still warns.
   test("emits no advisory for docs/log.md or a child docs/adr/index.md", async () => {
     writeStory("bulk", ["LORE-1"]);
@@ -434,10 +434,10 @@ describe("cli — tasks wiring (end-to-end through the router)", () => {
     return ["bun", "lore", ...args];
   }
 
-  test("`lore tasks <id>` runs through the router and exits 0", async () => {
+  test("`lore rollup <id>` runs through the router and exits 0", async () => {
     writeStory("bulk", ["LORE-1"]);
     const stdout = capture();
-    const code = await run(argv("tasks", "stories/bulk"), {
+    const code = await run(argv("rollup", "stories/bulk"), {
       stdout,
       stderr: capture(),
       isTTY: false,
@@ -449,10 +449,10 @@ describe("cli — tasks wiring (end-to-end through the router)", () => {
     expect(stdout.text()).toContain("LORE-1");
   });
 
-  test("`lore tasks <id> --json` emits the tasks.rollup envelope through the router", async () => {
+  test("`lore rollup <id> --json` emits the tasks.rollup envelope through the router", async () => {
     writeStory("bulk", ["LORE-1"]);
     const stdout = capture();
-    const code = await run(argv("tasks", "stories/bulk", "--json"), {
+    const code = await run(argv("rollup", "stories/bulk", "--json"), {
       stdout,
       stderr: capture(),
       isTTY: false,
@@ -466,8 +466,8 @@ describe("cli — tasks wiring (end-to-end through the router)", () => {
     expect(envelope.data.tasks[0]?.id).toBe("LORE-1");
   });
 
-  test("`lore tasks <unknown>` exits 3 through the router", async () => {
-    const code = await run(argv("tasks", "stories/ghost"), {
+  test("`lore rollup <unknown>` exits 3 through the router", async () => {
+    const code = await run(argv("rollup", "stories/ghost"), {
       stdout: capture(),
       stderr: capture(),
       isTTY: false,
@@ -477,13 +477,13 @@ describe("cli — tasks wiring (end-to-end through the router)", () => {
     expect(code).toBe(3);
   });
 
-  test("`lore tasks` (no id) exits 2 through the router", async () => {
-    const code = await run(argv("tasks"), { stdout: capture(), stderr: capture(), isTTY: false, env: {}, cwd: root });
+  test("`lore rollup` (no id) exits 2 through the router", async () => {
+    const code = await run(argv("rollup"), { stdout: capture(), stderr: capture(), isTTY: false, env: {}, cwd: root });
     expect(code).toBe(2);
   });
 });
 
-describe("lore tasks — the read path folds like the rollup (LCLI-807)", () => {
+describe("lore rollup — the read path folds like the rollup (LCLI-807)", () => {
   test("a task whose id is straße rolls up when referenced as STRASSE", async () => {
     writeStory("fold", ["STRASSE"]);
     const canonical = makeTask("straße", { title: "Straße task", status: "Done" });

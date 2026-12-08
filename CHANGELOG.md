@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The `context` and `tasks` verbs are renamed `pack` and `rollup`** (OCTX-827, DEC-317 Q10). `lore pack <id>` compiles a token-budgeted context pack and `lore rollup <id>` shows a concept's live task rollup; behaviour, flags and output are unchanged. The output envelope kinds (`context.export`, `tasks.rollup`) and the managed `lore:tasks` block name are machine contract and are NOT renamed. `lore agent context` is a different command and is unchanged. The old verbs are no longer accepted by the module; the `lore` alias will keep them behind its legacy marker for the alias window (DEC-317 (a6) Q1, later PR).
+
 ## [0.15.1] - 2026-11-21
 
 0.15.1 carries everything 0.15.0 changed. `0.15.0` was a release candidate only and never reached `latest` (DEC-282 (a6)), so this is the first release to ship it. **Breaking, first of those changes:** `lore init --codex` now writes the Codex skill at `.agents/skills/lore/SKILL.md`, and `lore agents --check` exits `6` for a skill left at the old `.codex/skills/lore/SKILL.md` path; the full entry is under `[0.15.0]` below. It is described here rather than under a `### Changed (breaking)` heading because the breaking-bump gate (LCLI-632) refuses that heading in a patch release, and the move shipped as a minor step in the 0.15.0 section.

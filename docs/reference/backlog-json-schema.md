@@ -293,7 +293,7 @@ form (`--status`, `--labels`, `--parent`, and others). The adapter's
 `listTasks` exposes `status`/`labels` as optional parameters, but **no lore
 command currently passes either** — `orphans` calls `listTasks()` with zero
 options, so `tasks` above is every task on the current branch, unfiltered;
-`lore tasks --status <S>` filters **client-side**, over tasks it already
+`lore rollup --status <S>` filters **client-side**, over tasks it already
 fetched individually via `task view` (§3), and never reaches `task list`'s
 own `--status` flag. `{status, labels}` today is exercised only by
 `test/backlog-adapter.test.ts`. See the

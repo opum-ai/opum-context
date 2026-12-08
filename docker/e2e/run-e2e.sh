@@ -569,8 +569,8 @@ check "AC2: lore check on the archived-task bundle ALSO exits 3 but still emits 
   '[ "$CHECK_ARCHIVE_RC" -eq 3 ] && jq -e ".kind == \"check.report\"" /tmp/check-archive-out >/dev/null 2>&1'
 rm -f /tmp/check-archive-out /tmp/check-archive-err
 
-step "AC2: lore tasks soft-drops the archived id (exit 0)" 0 -- lore tasks "$STORY_ID" --json
-lore tasks "$STORY_ID" --json >/tmp/tasks-archive-out 2>/tmp/tasks-archive-err
+step "AC2: lore rollup soft-drops the archived id (exit 0)" 0 -- lore rollup "$STORY_ID" --json
+lore rollup "$STORY_ID" --json >/tmp/tasks-archive-out 2>/tmp/tasks-archive-err
 check "AC2: archived id dropped from the rollup, with a stderr warning naming it" \
   '! (jq -e ".data.tasks[]? | select(.id == \"$TASK2\")" /tmp/tasks-archive-out >/dev/null 2>&1) \
    && grep -qi "$TASK2" /tmp/tasks-archive-err'
@@ -679,7 +679,7 @@ check "AC4: the stale --doc path deliberately lingers (ADR-0009's accepted singl
      "(.task.documentation | index(\$p) != null)" >/dev/null 2>&1'
 
 # ── Phase 3b (here, not earlier): capability probe negative tests. These need
-# a concept that actually has linked tasks — `lore tasks` on an empty tasks:
+# a concept that actually has linked tasks — `lore rollup` on an empty tasks:
 # list returns an empty rollup without ever shelling out to backlog at all
 # (confirmed), so hiding backlog from PATH would silently no-op the test.
 #
@@ -700,7 +700,7 @@ done
 # the bare error_type/exit code.
 step_fail "capability probe: lore fails loud (exit 3, not_found) with no backlog on PATH" 3 \
   '.error_type == "not_found" and (.hint | contains("backlog-json-patch.md"))' \
-  -- env PATH=/tmp/no-backlog-path lore tasks "$STORY_ID" --json
+  -- env PATH=/tmp/no-backlog-path lore rollup "$STORY_ID" --json
 
 # ── Phase 3c: capability probe, PRESENT-but-incapable branch (LORE-62 AC3) ──────────────────
 # The negative tests above only ever exercise the MISSING-binary half of probeBacklog's split
@@ -736,14 +736,14 @@ chmod +x /tmp/stub-backlog-not-json-capable/backlog
 
 step_fail "capability probe: version below the 1.49.0 floor drives validation (exit 6), not not_found" 6 \
   '.error_type == "validation" and (.hint | contains("backlog-json-patch.md"))' \
-  -- env PATH=/tmp/stub-backlog-old-version lore tasks "$STORY_ID" --json
+  -- env PATH=/tmp/stub-backlog-old-version lore rollup "$STORY_ID" --json
 step_fail "capability probe: version-capable but not --json-capable drives validation (exit 6)" 6 \
   '.error_type == "validation" and (.hint | contains("backlog-json-patch.md"))' \
-  -- env PATH=/tmp/stub-backlog-not-json-capable lore tasks "$STORY_ID" --json
+  -- env PATH=/tmp/stub-backlog-not-json-capable lore rollup "$STORY_ID" --json
 
 # ── Phase 5: live task rollup ────────────────────────────────────────────────
-step_json "lore tasks --json (live rollup)" '.kind == "tasks.rollup" and (.data.tasks | length) >= 1' \
-  -- lore tasks "$STORY_ID" --json
+step_json "lore rollup --json (live rollup)" '.kind == "tasks.rollup" and (.data.tasks | length) >= 1' \
+  -- lore rollup "$STORY_ID" --json
 
 # ── Phase 5b: missing-task raw signatures + lore-level consequences (LORE-62 AC1/AC2) ───────
 # A bogus id must still be SYNTACTICALLY valid (same <prefix>-<number> shape as a real id, e.g.
@@ -808,11 +808,11 @@ check "lore check: a vanished linked task ALSO exits 3, but (unlike sync) still 
    && tail -n1 /tmp/check-vanish-err | jq -e ".error_type == \"not_found\" and (.message | contains(\"$TASK5_LC\"))" >/dev/null 2>&1'
 rm -f /tmp/check-vanish-out /tmp/check-vanish-err
 
-# AC2d: `lore tasks` SOFT-drops the dangling id instead of failing: exit 0, the id absent
+# AC2d: `lore rollup` SOFT-drops the dangling id instead of failing: exit 0, the id absent
 # from the rollup, a stderr warning naming it.
-step "lore tasks: soft-drops a dangling linked id (exit 0)" 0 -- lore tasks "$VANISH_STORY_ID" --json
-lore tasks "$VANISH_STORY_ID" --json >/tmp/tasks-vanish-out 2>/tmp/tasks-vanish-err
-check "lore tasks: dangling id dropped from the rollup, with a stderr warning naming it" \
+step "lore rollup: soft-drops a dangling linked id (exit 0)" 0 -- lore rollup "$VANISH_STORY_ID" --json
+lore rollup "$VANISH_STORY_ID" --json >/tmp/tasks-vanish-out 2>/tmp/tasks-vanish-err
+check "lore rollup: dangling id dropped from the rollup, with a stderr warning naming it" \
   '! (jq -e ".data.tasks[]? | select(.id == \"$TASK5\")" /tmp/tasks-vanish-out >/dev/null 2>&1) \
    && grep -qi "$TASK5" /tmp/tasks-vanish-err'
 rm -f /tmp/tasks-vanish-out /tmp/tasks-vanish-err
@@ -843,9 +843,9 @@ check "the lore-authored backlog/ commit this sync just made has the real commit
    && [ -n "$GITLOG_FILES" ] && ! printf "%s\n" "$GITLOG_FILES" | grep -qv "^backlog/"'
 # LORE-66 AC4: `tasks --status <S>` filters the rollup to one live Backlog status -- Phase 5's
 # rollup test above passes no --status at all.
-step_json "AC4: lore tasks --status filters the rollup to TASK1's live status only" \
+step_json "AC4: lore rollup --status filters the rollup to TASK1's live status only" \
   '.data.status == "In Progress" and (.data.tasks | length) == 1 and (.data.tasks[0].id | ascii_downcase) == ("'"$TASK1"'" | ascii_downcase)' \
-  -- lore tasks "$STORY_ID" --status "In Progress" --json
+  -- lore rollup "$STORY_ID" --status "In Progress" --json
 # LORE-63 AC1: value-assert the rendered managed-block rows against concrete status literals --
 # check's clean-bundle gates alone only prove sync wrote something SELF-CONSISTENT, never that the
 # reconciled rows match real data, so a wrong-but-stable status would otherwise pass silently.
@@ -1134,8 +1134,8 @@ step_json "AC4: lore query with zero hits is a normal exit 0, not an error" \
   -- lore query "zzznonexistentqqqxyzzy12345" --json
 
 # ── Phase 13: context ─────────────────────────────────────────────────────────
-step_json "lore context --max-tokens" '.kind == "context.export"' \
-  -- lore context "$STORY_ID" --max-tokens 2000 --json
+step_json "lore pack --max-tokens" '.kind == "context.export"' \
+  -- lore pack "$STORY_ID" --max-tokens 2000 --json
 
 # ── Phase 14: replace ─────────────────────────────────────────────────────────
 # LORE-66 AC1: the OLD version of this step matched NOTHING -- "archive orders" never appeared
@@ -1926,7 +1926,7 @@ step_fail "AC4: lore help with an unknown command is not_found (exit 3)" 3 \
 step_fail "exit 2: usage error (bad flag)" 2 '.error_type == "usage"' \
   -- lore new --nope --json
 step_fail "exit 3: not_found" 3 '.error_type == "not_found"' \
-  -- lore tasks stories/does-not-exist-at-all --json
+  -- lore rollup stories/does-not-exist-at-all --json
 cp "$STORY_PATH" /tmp/perm-test.md
 chmod 000 "$STORY_PATH"
 step_fail "exit 4: denied (real EACCES on a doc lore must read)" 4 '.error_type == "denied"' \
@@ -2110,8 +2110,8 @@ step_declared_kind export       -- lore export --json
 step_declared_kind query        -- lore query "orders" --json
 step_declared_kind help         -- lore help --json
 step_declared_kind agents       -- lore agents --check --json
-step_declared_kind tasks        -- lore tasks index --json
-step_declared_kind context      -- lore context index --json
+step_declared_kind tasks        -- lore rollup index --json
+step_declared_kind context      -- lore pack index --json
 step_declared_kind instructions -- lore instructions --json
 step_declared_kind schema       -- lore schema export --json
 step_declared_kind scaffold     -- lore scaffold mkdocs --json

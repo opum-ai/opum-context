@@ -42,7 +42,7 @@ Parent task `LCLI-283` owns the roadmap. Milestones and feature gates are:
 
 - Git-tracked OKF documents and Backlog records remain the source of truth. Every database and explorer artifact is derived, disposable, and rebuildable.
 - The deterministic export contract is the only ingestion boundary. Local projection code does not invent relationships, database identities, or inferred evidence.
-- Existing `lore graph`, `lore query`, and `lore context` envelopes and error semantics remain compatible. Indexed behavior is checked against the in-memory reference implementation.
+- Existing `lore graph`, `lore query`, and `lore pack` envelopes and error semantics remain compatible. Indexed behavior is checked against the in-memory reference implementation.
 - Commander changes argument parsing and dispatch only. It must preserve the
   documented global-flag positions, `--flag=value` and repeatable-option
   forms, literal `--` behavior, help/version output, injected writers,

@@ -1,5 +1,5 @@
 /**
- * commands/context.ts — `lore context <id> [--max-tokens <n>] [--depth <n>]`.
+ * commands/context.ts — `lore pack <id> [--max-tokens <n>] [--depth <n>]`.
  *
  * The thin, read-only layer that emits a **token-budgeted context pack** for one
  * concept (cli-surface §context; LORE-34). Commander supplies a verified indexed
@@ -67,7 +67,7 @@ export interface ContextOptions {
   retrieval?: RetrievalGraphLoader;
 }
 
-/** The parsed form of `lore context`'s arguments. */
+/** The parsed form of `lore pack`'s arguments. */
 interface ContextArgs {
   /** The target concept id (positional, already {@link idFromPath}-normalized). */
   id: string;
@@ -79,7 +79,7 @@ interface ContextArgs {
 }
 
 /**
- * Run `lore context`: parse the arguments, load the bundle, build the context pack,
+ * Run `lore pack`: parse the arguments, load the bundle, build the context pack,
  * emit the `context.export`, and return `0`. A bad flag/positional throws a `usage`
  * {@link LoreError} (exit `2`); an `<id>` not in the bundle a `not_found` one (exit
  * `3`).
@@ -167,7 +167,7 @@ function finishContext(
  * {@link idFromPath}-normalized so path/`.md`/`./` forms resolve.
  */
 function parseContextArgs(args: readonly string[]): ContextArgs {
-  const parsed = parseCommandArgs(args, "context");
+  const parsed = parseCommandArgs(args, "pack");
   const workspace = workspaceSelection(parsed);
   const positionals = parsed.positionals;
   const rawMaxTokens = singleOptionValue(parsed, "max-tokens");
@@ -177,13 +177,10 @@ function parseContextArgs(args: readonly string[]): ContextArgs {
   const maxTokens = rawMaxTokens === undefined ? undefined : parseCount("--max-tokens", rawMaxTokens, { min: 1 });
   const depth = rawDepth === undefined ? undefined : parseCount("--depth", rawDepth, { min: 0 });
   if (positionals.length === 0) {
-    throw usage(
-      "`lore context` needs a concept id",
-      "give the concept to build context for, e.g. `lore context stories/x`",
-    );
+    throw usage("`lore pack` needs a concept id", "give the concept to build context for, e.g. `lore pack stories/x`");
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore context <id> [--max-tokens <n>] [--depth <n>]`");
+    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore pack <id> [--max-tokens <n>] [--depth <n>]`");
   }
   return {
     id: normalizeContextId(positionals[0] as string, workspace !== undefined),

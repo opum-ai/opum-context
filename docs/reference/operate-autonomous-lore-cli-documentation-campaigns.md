@@ -65,7 +65,7 @@ pass, or subjective preference for a smaller session is not a stop.
 The `opum-workflow` plugin's `SessionEnd` and `PreCompact` hooks write the session cursor at
 `.claude/handovers/cursor.md`. That path is gitignored. The cursor is restart acceleration only and
 is never authoritative. The trust order is the live Quest record and Git repository first, then the
-campaign Story's `lore tasks` rollup, then the cursor. Do not hand-write the cursor. Durable
+campaign Story's `lore rollup` rollup, then the cursor. Do not hand-write the cursor. Durable
 reasoning belongs in a note on the Quest task, which survives a discarded working tree.
 
 A nonterminal run has exactly two exit forms. A decision stop names a real authority boundary or

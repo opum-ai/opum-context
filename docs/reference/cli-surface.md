@@ -564,7 +564,7 @@ longer knows is dropped from the rollup with a stderr advisory, not an error —
 [`orphans`](#orphans) is the dedicated dangling-link report.
 
 ```
-lore tasks stories/bulk-archive-orders
+lore rollup stories/bulk-archive-orders
 ```
 
 | | |
@@ -915,7 +915,7 @@ the same bundle graph and links as [`graph`](#graph); **no ranking heuristics**
 — purely structural expansion.
 
 ```
-lore context stories/bulk-archive-orders --max-tokens 4000 --depth 2
+lore pack stories/bulk-archive-orders --max-tokens 4000 --depth 2
 ```
 
 | | |
@@ -926,7 +926,7 @@ lore context stories/bulk-archive-orders --max-tokens 4000 --depth 2
 | **Exit** | `0` ok · `2` bad usage (missing `<id>`, unknown/repeated flag, non-integer/out-of-range `--max-tokens`/`--depth`) · `3` `<id>` not found · `6` `--max-tokens` too small to name the target |
 
 **A supplied `--max-tokens` is a ceiling, not a hint.** The emitted pack's
-`tokenEstimate` never exceeds it. To stay within it, `lore context` drops
+`tokenEstimate` never exceeds it. To stay within it, `lore pack` drops
 neighbors nearest-first, and then — only if the target still does not fit — the
 target's own `body`. Omitting the flag applies no cap at all (LCLI-203), which
 is unchanged; what changed is what happens when it *is* supplied, which used to

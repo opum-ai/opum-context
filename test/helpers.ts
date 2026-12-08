@@ -223,7 +223,7 @@ export function storyDoc(title: string, taskIds: readonly string[], status?: str
  * `link.test.ts`, `rename.test.ts`, `tasks.test.ts`, and `orphans.test.ts`, so there is one fake to
  * evolve, not a copy.
  *
- * @param opts.probe `"ok"` makes `probe` resolve to a `--json`-capable verdict (`lore tasks`/`orphans`
+ * @param opts.probe `"ok"` makes `probe` resolve to a `--json`-capable verdict (`lore rollup`/`orphans`
  *   probe up front); an `Error` makes it reject (to exercise the capability-failure path). Omitted →
  *   `probe` throws "not implemented" like the other unused methods.
  * @param opts.listTasks `"ok"` makes `listTasks` return the seeded summaries (honoring the

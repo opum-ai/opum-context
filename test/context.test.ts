@@ -273,7 +273,7 @@ describe("buildContext — token budget", () => {
 
 // ── command: runContext ────────────────────────────────────────────────────────────
 
-describe("lore context — command", () => {
+describe("lore pack — command", () => {
   test("JSON export exits 0 with the context.export envelope", () => {
     writeChainBundle();
     const { code, data } = exportContext(["stories/bulk"]);
@@ -368,7 +368,7 @@ describe("lore context — command", () => {
   });
 
   test.each([
-    [[], "`lore context` needs a concept id"],
+    [[], "`lore pack` needs a concept id"],
     [["--bogus", "x"], "unknown option"],
     [["-x", "x"], 'unknown option "-x"'],
     [["a", "b"], 'unexpected argument "b"'],
@@ -400,10 +400,10 @@ describe("lore context — command", () => {
 // ── router: cli dispatch ─────────────────────────────────────────────────────────
 
 describe("cli — context dispatch", () => {
-  test("`lore context <id> --json` routes to runContext and emits the envelope", async () => {
+  test("`lore pack <id> --json` routes to runContext and emits the envelope", async () => {
     writeChainBundle();
     const stdout = capture();
-    const code = await run(["bun", "cli", "context", "stories/bulk", "--json"], {
+    const code = await run(["bun", "cli", "pack", "stories/bulk", "--json"], {
       stdout,
       stderr: capture(),
       cwd: root,
@@ -413,9 +413,9 @@ describe("cli — context dispatch", () => {
     expect(JSON.parse(stdout.text()).kind).toBe("context.export");
   });
 
-  test("`lore context <missing>` exits 3 (not found)", async () => {
+  test("`lore pack <missing>` exits 3 (not found)", async () => {
     writeChainBundle();
-    const code = await run(["bun", "cli", "context", "nope/x"], {
+    const code = await run(["bun", "cli", "pack", "nope/x"], {
       stdout: capture(),
       stderr: capture(),
       cwd: root,
@@ -424,9 +424,9 @@ describe("cli — context dispatch", () => {
     expect(code).toBe(3);
   });
 
-  test("`lore context` with no id exits 2 (usage)", () => {
+  test("`lore pack` with no id exits 2 (usage)", () => {
     writeChainBundle();
-    const code = run(["bun", "cli", "context"], { stdout: capture(), stderr: capture(), cwd: root, isTTY: false });
+    const code = run(["bun", "cli", "pack"], { stdout: capture(), stderr: capture(), cwd: root, isTTY: false });
     expect(code).toBe(2);
   });
 });

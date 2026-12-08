@@ -844,7 +844,7 @@ export function internalTarget(target: string): string | null {
 /**
  * The project's token-count **heuristic**: chars/4 over a string (`Math.ceil`, so a
  * non-empty string is never 0). This is the single home of the chars/4 rule — the
- * whole-concept estimator below and `lore context`'s per-neighbor budget both call
+ * whole-concept estimator below and `lore pack`'s per-neighbor budget both call
  * it, so the "what is a token" definition can never drift between the figures a
  * single command sums into one budget. It is explicitly *not* a real tokenizer
  * (`length` is UTF-16 code units, so non-ASCII text is mis-measured); the surfaces
@@ -864,7 +864,7 @@ function estimateConcept(concept: Concept, state: BundleState, profile: Profile)
  * Coerce a frontmatter scalar to a display string, or `undefined` when there is
  * nothing to show — the single rule every command that surfaces a concept's `title`
  * (or a `title`-shaped field) shares, so the same concept's `title` reads identically
- * from `lore graph` and `lore context`.
+ * from `lore graph` and `lore pack`.
  *
  * A **string** is kept **verbatim** (leading/trailing and internal whitespace
  * preserved) unless it is empty/whitespace-only, which has no display form. A
@@ -892,7 +892,7 @@ export function frontmatterScalar(value: unknown): string | undefined {
 /**
  * Build the {@link BundleGraph.tokenEstimate} closure over the loaded concepts,
  * memoizing each concept's estimate (and the whole-bundle total) so a repeated
- * call — e.g. `lore context` asking for a target plus each neighbor — never
+ * call — e.g. `lore pack` asking for a target plus each neighbor — never
  * re-serializes a concept it already measured.
  */
 function makeTokenEstimate(

@@ -558,7 +558,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     examples: ["lore sync", "lore sync --dry-run", "lore sync --fail-on-drop", "lore sync --dry-run --fail-on-drop"],
   },
   {
-    name: "tasks",
+    name: "rollup",
     summary: "Show the live status rollup for a concept's linked tasks",
     args: "<id>",
     flags: [{ name: "status", takesValue: true, summary: "Filter the rollup to one Backlog status" }],
@@ -566,8 +566,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "tasks.rollup",
     exitCodes: exitCodesFor(["bundle", "backlog"]),
     examples: [
-      "lore tasks stories/bulk-archive-orders",
-      'lore tasks stories/bulk-archive-orders --status "In Progress"',
+      "lore rollup stories/bulk-archive-orders",
+      'lore rollup stories/bulk-archive-orders --status "In Progress"',
     ],
   },
   {
@@ -899,7 +899,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     ],
   },
   {
-    name: "context",
+    name: "pack",
     summary: "Assemble a concept + neighbor summaries within a token budget",
     args: "<id>",
     flags: [
@@ -911,7 +911,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "context.export",
     exitCodes: exitCodesFor(["bundle"]),
-    examples: ["lore context stories/bulk-archive-orders --max-tokens 4000 --depth 2"],
+    examples: ["lore pack stories/bulk-archive-orders --max-tokens 4000 --depth 2"],
   },
   {
     name: "read",

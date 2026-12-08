@@ -112,7 +112,7 @@ separately authorized force-push of the default branch.
    harness like this turn out to be wrong assumptions in the *script*, not lore bugs — see
    `run-e2e.sh`'s inline comments for several already-diagnosed examples (e.g. `lore check`'s
    positional arguments must be directories, not files; `lore sync` takes a concept id, not a `.md`
-   path; `lore tasks` on a concept with no linked tasks never shells out to `backlog` at all, so
+   path; `lore rollup` on a concept with no linked tasks never shells out to `backlog` at all, so
    hiding the binary from `PATH` silently no-ops that specific test). Re-read the relevant `lore`
    source before concluding a `FAIL` is genuine.
 5. For each confirmed genuine defect, file a new standalone Backlog task

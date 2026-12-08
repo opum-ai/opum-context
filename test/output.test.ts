@@ -682,7 +682,7 @@ describe("renderTaskSummaryRows — shared id/status/title alignment (LORE-51)",
     expect(renderTaskSummaryRows([])).toEqual([]);
   });
 
-  test("`lore tasks` and `lore orphans` render byte-identical rows for the same data (the whole point of sharing)", async () => {
+  test("`lore rollup` and `lore orphans` render byte-identical rows for the same data (the whole point of sharing)", async () => {
     // Not renderTaskSummaryRows(x) === renderTaskSummaryRows(x) (an f(x)===f(x) tautology that can
     // never catch a command whose OWN render path stopped routing through the shared helper). This
     // drives the two commands' actual entry points — runTasks' renderTable (tasks.ts:296) and
@@ -694,7 +694,7 @@ describe("renderTaskSummaryRows — shared id/status/title alignment (LORE-51)",
     const status = "To Do";
     const plain: OutputContext = { mode: "plain", color: false };
 
-    // `lore tasks <concept>`: the id is linked from a Story's `tasks:` frontmatter, so its row comes
+    // `lore rollup <concept>`: the id is linked from a Story's `tasks:` frontmatter, so its row comes
     // from tasks.ts's renderTable, not orphans.ts.
     const tasksRoot = mkdtempSync(join(tmpdir(), "lore-output-tasks-"));
     let tasksLine: string | undefined;

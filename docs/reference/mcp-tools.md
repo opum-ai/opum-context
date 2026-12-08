@@ -113,12 +113,12 @@ calls. The "Maps to" column gives the equivalent CLI command and the
 |---|---|---|
 | `lore_new_concept` | `lore new` / `new.result` | Scaffold a typed concept (`type`, `title`, `tags`, parent/epic/story, template + vars). Returns the new concept id and path. |
 | `lore_link_tasks` | `lore link` / `link.result` | Couple a Story/Spec to Backlog.md task IDs: write the `tasks:` frontmatter refs **and** set the queryable `doc:<conceptId>` label on each task (both sides). |
-| `lore_story_status` | `lore tasks` / `tasks.rollup` | Live task rollup for a story, read through the Backlog.md `--json` adapter. |
+| `lore_story_status` | `lore rollup` / `tasks.rollup` | Live task rollup for a story, read through the Backlog.md `--json` adapter. |
 | `lore_sync` | `lore sync` / `sync.result` | Recompute status, rewrite managed `<!-- lore:tasks -->` blocks, regenerate indexes/log; returns a diff summary of what changed (idempotent). |
 | `lore_check` | `lore check` / `check.report` | Read-only drift gate: status reconciliation, managed-block, internal link + heading-anchor validation, portability lint, token estimates. Structured findings. |
 | `lore_graph` | `lore graph` / `graph.export` | The bundle cross-link graph as JSON (nodes, edges, per-doc/bundle token estimates). |
 | `lore_query` | `lore query` / `query.results` | In-memory BM25-style full-text search plus frontmatter-field filters; ranked hits with `total`/`shown`/`truncated`. |
-| `lore_context` | `lore context` / `context.export` | Deterministic, depth-bounded graph-expansion export for a concept id within a `max_tokens` budget: target body + one-line neighbor summaries. |
+| `lore_context` | `lore pack` / `context.export` | Deterministic, depth-bounded graph-expansion export for a concept id within a `max_tokens` budget: target body + one-line neighbor summaries. |
 | `lore_publish` | `lore publish confluence` / *(deferred)* | One-way publish to Confluence; `dry_run` supported. **Doubly deferred** — gated behind the Confluence adapter ([ADR-0016](../adr/0016-confluence-one-way-publish-deferred.md)), itself deferred. Listed for completeness only. |
 
 ### 3.1 Read vs. write tools

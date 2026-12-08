@@ -4,7 +4,7 @@
  * The **exact read** half of [LCLI-478]'s bounded-read contract, and deliberately a separate
  * operation rather than a flag on {@link import("./context").runContext}.
  *
- * `lore context` ASSEMBLES, and is lossy by design: it selects a neighborhood, orders it, and since
+ * `lore pack` ASSEMBLES, and is lossy by design: it selects a neighborhood, orders it, and since
  * LCLI-478 enforces `--max-tokens` as a hard ceiling — which means it may drop neighbors and, when
  * the budget cannot hold it, the target's own body. That is the right behaviour for a caller
  * feeding a model a budget it must not exceed, and the wrong behaviour for a caller who needs to

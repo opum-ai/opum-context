@@ -6,7 +6,7 @@
  * substrate:
  *
  * - {@link subgraph} — the depth-bounded neighborhood traversal `lore graph` uses
- *   to root its export at one concept and `lore context` (LORE-34) reuses to gather
+ *   to root its export at one concept and `lore pack` (LORE-34) reuses to gather
  *   a target's neighbors before compacting them to a token budget.
  * - {@link query} — the BM25-style in-memory full-text search + frontmatter-field
  *   filters behind `lore query` (LORE-33). No vectors, RAG, or chunking (ADR-0015):
@@ -410,7 +410,7 @@ function sameType(conceptType: string, filter: string, profile: Profile = defaul
 /**
  * Collapse an already-coerced scalar ({@link frontmatterScalar}) to a single trimmed,
  * non-empty line for a hit's snippet, or `undefined` — the same one-line compaction
- * `lore context` applies to a neighbor's summary, so a concept's snippet reads
+ * `lore pack` applies to a neighbor's summary, so a concept's snippet reads
  * identically from both commands.
  */
 function oneLine(value: string | undefined): string | undefined {

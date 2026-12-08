@@ -72,7 +72,7 @@ describe("lore read — the exact, unbudgeted read (AC#3)", () => {
   });
 
   test("returns in full exactly what a budgeted context drops — the two operations, same concept", () => {
-    // The whole reason `lore read` exists rather than a flag on `lore context`. One caller needs a
+    // The whole reason `lore read` exists rather than a flag on `lore pack`. One caller needs a
     // ceiling; the other needs the text. Asserted together so a future change that quietly reunites
     // them fails here.
     const packed = JSON.parse(

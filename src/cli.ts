@@ -561,7 +561,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
         }),
     });
   },
-  tasks: (args, context, output) =>
+  rollup: (args, context, output) =>
     runTasks({
       root: context.cwd || process.cwd(),
       output,
@@ -672,7 +672,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       adapter: context.adapter,
       retrieval: context.retrieval ?? loadRetrievalGraph,
     }),
-  context: (args, context, output) =>
+  pack: (args, context, output) =>
     runContext({
       root: context.cwd || process.cwd(),
       output,

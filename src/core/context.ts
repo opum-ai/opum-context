@@ -2,7 +2,7 @@
  * context.ts — assemble a concept and its neighborhood into a token-budgeted
  * **context pack** for an agent (cli-surface §context, LORE-34).
  *
- * `lore context <id>` answers "give me this concept plus enough of what surrounds
+ * `lore pack <id>` answers "give me this concept plus enough of what surrounds
  * it to reason about it, within a token budget." This module is the pure shaping
  * layer behind it: it takes an already-loaded {@link BundleGraph}, gathers the
  * target's neighborhood via the shared {@link subgraph} traversal `lore graph`

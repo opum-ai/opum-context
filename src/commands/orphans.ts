@@ -25,7 +25,7 @@
  *
  * ## One snapshot, pure set arithmetic — plus bounded per-suspect confirmation (LCLI-375)
  *
- * Unlike `lore tasks` (which `viewTask`s each of *one* concept's linked ids), `orphans` spans the
+ * Unlike `lore rollup` (which `viewTask`s each of *one* concept's linked ids), `orphans` spans the
  * whole bundle, so it reads Backlog **once**: `adapter.listTasks()` returns the current-branch
  * on-disk truth across every status (backlog-cli-contract.md §: `task list --json` — "Never
  * `backlog board`"), and every direction falls out of set arithmetic against the loaded graph:
@@ -65,7 +65,7 @@
  * JSON adapter — archiving moves it to `backlog/archive/tasks/`, dropping it from BOTH `task list` and
  * `task view` (ADR-0002 keeps lore to that JSON-only surface, so the archive directory is deliberately
  * never consulted) — so a doc still linking an archived task surfaces here as a dangling link, exactly
- * as `lore tasks` drops that same id from its rollup. That is intentional and consistent, not a
+ * as `lore rollup` drops that same id from its rollup. That is intentional and consistent, not a
  * distinction lore could draw. Output follows the uniform CLI modes: the `{schemaVersion, kind:
  * "orphans.report", data}` envelope under `--json` — `data` an object
  * `{ orphanTasks?, pendingLinks?, danglingLinks? }` (object-wrapped so the contract can grow
@@ -197,7 +197,7 @@ export async function runOrphans(options: OrphansOptions): Promise<number> {
   const profile = loadProfile({ root: options.root });
   const graph = loadBundle(docsRoot, { warnings: advisories, frontmatterLint: false, profile });
   // Flush load advisories (e.g. a file skipped for a malformed header) before any Backlog I/O, so a
-  // "why isn't this a concept" note survives even if the snapshot read below throws (mirrors `lore tasks`).
+  // "why isn't this a concept" note survives even if the snapshot read below throws (mirrors `lore rollup`).
   advisories.flush({ color: options.output.color, stderr: options.stderr });
 
   const adapter = options.adapter ?? defaultAdapter(options.root);

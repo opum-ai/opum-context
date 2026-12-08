@@ -37,7 +37,7 @@ Do not start by reading docs/index.md or grepping docs/:
    and a \`--\`: \`lore query --limit 5 -- "-text"\`.
 2. \`lore read <id>\` -- the best hit exactly as authored, with no budget and
    no assembly. Read the next hit if the first does not answer the question.
-3. Only when you need the surrounding concepts: \`lore context <id>
+3. Only when you need the surrounding concepts: \`lore pack <id>
    --max-tokens <n>\` returns the concept plus neighbor summaries, bounded by
    \`--depth\` hops. \`--max-tokens\` is a HARD ceiling: when the concept's own
    body does not fit, the body is dropped and only its identity and neighbors
@@ -61,7 +61,7 @@ const LINKING: InstructionTopic = {
   title: "Story <-> Task coupling (`lore link` / `lore unlink`)",
   body: `A Story concept's frontmatter \`tasks:\` list is the source of coupling to
 the configured tracker -- those are the task ids the Story owns. Roll up their current live
-status with \`lore tasks <conceptId>\` (pass the Story, not a task id -- the
+status with \`lore rollup <conceptId>\` (pass the Story, not a task id -- the
 read-only rollup \`lore sync\` writes into the managed block); to inspect one
 task, use the configured tracker's view command. Never trust the Story's own
 written \`status\`, which only refreshes when \`lore sync\` runs.
@@ -314,7 +314,7 @@ Start broad only enough to locate evidence, then narrow and bound it:
 
   lore query "permission relay" --workspace .lore/workspaces/family.json --json
   lore graph root-docs::index --depth 2 --workspace .lore/workspaces/family.json --json
-  lore context service::index --depth 1 --max-tokens 4000 --workspace .lore/workspaces/family.json --json
+  lore pack service::index --depth 1 --max-tokens 4000 --workspace .lore/workspaces/family.json --json
   lore path root-docs::index service::index --from-kind concept --to-kind concept --direction outbound --max-depth 4 --limit 20 --workspace .lore/workspaces/family.json --json
 
 Inspect returned workspace scope and per-record provenance before acting. Use

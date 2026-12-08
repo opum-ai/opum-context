@@ -218,7 +218,7 @@ lore check
 
 # 7. Retrieve: full-text search and deterministic graph-context export.
 lore query "archive" --type story
-lore context stories/bulk-archive-completed-orders --max-tokens 4000
+lore pack stories/bulk-archive-completed-orders --max-tokens 4000
 ```
 <!-- quickstart:end -->
 
@@ -226,7 +226,7 @@ lore context stories/bulk-archive-completed-orders --max-tokens 4000
 
 <!-- quickstart:example -->
 ```bash
-$ lore tasks stories/bulk-archive-completed-orders --plain
+$ lore rollup stories/bulk-archive-completed-orders --plain
 tasks: stories/bulk-archive-completed-orders — 2 tasks
   task-1  To Do  Bulk archive
   task-2  To Do  Archive UI
@@ -305,7 +305,7 @@ not bespoke:
 - `lore instructions` prints task-shaped guidance on demand for any agent or
   human.
 
-An agent's typical loop: read `lore context <id> --json` to pull a concept plus
+An agent's typical loop: read `lore pack <id> --json` to pull a concept plus
 1-line neighbor summaries within a token budget, do the work, then run
 `lore sync` and `lore check --json` to keep docs coherent — all deterministic,
 all without an LLM in `lore`'s core.
