@@ -147,7 +147,7 @@ describe("the policy", () => {
   });
 
   test("the messages name the one command, and both paths with the reconcile instruction", () => {
-    expect(LEGACY_ONLY_WRITE_MESSAGE).toContain("opum-context migrate");
+    expect(LEGACY_ONLY_WRITE_MESSAGE).toContain("`opum context migrate`");
     for (const message of [BOTH_PRESENT_WRITE_MESSAGE, BOTH_PRESENT_READ_NOTICE]) {
       expect(message).toContain(".lore/");
       expect(message).toContain(".opum/context/");
@@ -173,10 +173,10 @@ describe("run() with the guard on", () => {
     expect(json.code).toBe(6);
     expect(json.stdout).toBe("");
     expect(JSON.parse(json.stderr)).toMatchObject({ error_type: "drift" });
-    expect(json.stderr).toContain("opum-context migrate");
+    expect(json.stderr).toContain("opum context migrate");
     const plain = await invoke(root, ["link", "a", "t", "--plain"], true);
     expect(plain.code).toBe(6);
-    expect(plain.stderr).toContain("opum-context migrate");
+    expect(plain.stderr).toContain("opum context migrate");
   });
 
   test("a write on a both-present repository exits 6 drift naming both paths, in every output mode", async () => {
@@ -222,7 +222,7 @@ describe("the guard is dormant", () => {
 
   test("with no override, a write on a legacy-only repository is not refused", async () => {
     const result = await invoke(repo({ legacy: true }), ["link", "a", "t", "--json"], undefined);
-    expect(result.stderr).not.toContain("opum-context migrate");
+    expect(result.stderr).not.toContain("opum context migrate");
   });
 
   test("nothing but the constant and the test override reaches the guard (no env, config or tracker path)", () => {

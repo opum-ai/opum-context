@@ -41,7 +41,7 @@ export function activeDataDirectory(kind: DataDirectoryKind): string {
 
 /** What a write prints on a legacy-only directory, naming the one command to run. Exit 6, `drift`. */
 export const LEGACY_ONLY_WRITE_MESSAGE =
-  "This repository still uses the legacy .lore/ directory, and this command writes. Run `opum-context migrate` to move it to .opum/context/.";
+  "This repository still uses the legacy .lore/ directory, and this command writes. Run `opum context migrate` to move it to .opum/context/.";
 
 /** DEC-317 (a9): an ordinary write when both directories exist. Exit 6 `drift`: no retry resolves it. */
 export const BOTH_PRESENT_WRITE_MESSAGE =
