@@ -296,6 +296,8 @@
 - 2026-10-14T03:57:05-05:00 08414ef93ed6a7d650c1268863088c9f5a3264fe feat(LCLI-669): enforce the ADR lifecycle status enum on both OKF versions; supersede writes deprecated (DEC-192) (#579)
 - 2026-10-14T17:43:44-05:00 f1b775b37260afe2cd419b41a7c7fd234aa19f33 feat(LCLI-722): the budget report attributes each omitted ranked section (AC4, Piece B) (#600)
 - 2026-12-07T22:41:49-06:00 8526580ccb3e25c05e6037274af7ca7315e91d24 chore: import lore-cli at daab2eb45febe9dec511c9161ff3cccdd8e89b21 (ODOC-664, DEC-318, DEC-322)
+- 2026-12-07T23:38:33-06:00 b09fb4b126e9703e28998fe1c21f25fc6613568b chore: move-set adaptation — archive retargets and frozen-bytes fixtures (ODOC-664, DEC-322)
+- 2026-12-07T23:38:33-06:00 d339abf138adbd7f5637e0433f6493f7c2232e3e chore: import lore-cli at daab2eb45febe9dec511c9161ff3cccdd8e89b21 (ODOC-664, DEC-318, DEC-322)
 
 ## docs/adr
 
