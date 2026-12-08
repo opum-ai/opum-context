@@ -193,9 +193,9 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
       mkdirSync(join(root, "docs"), { recursive: true });
 
       const saved = { ...process.env };
-      delete process.env.LORE_QUEST_ACTOR;
-      delete process.env.LORE_QUEST_ACTOR_KIND;
-      delete process.env.LORE_QUEST_ACCOUNTABLE_HUMAN;
+      delete process.env.OPUM_CONTEXT_QUEST_ACTOR;
+      delete process.env.OPUM_CONTEXT_QUEST_ACTOR_KIND;
+      delete process.env.OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN;
       try {
         const real = createQuestAdapter(root); // no actor anywhere
         const revisions: string[] = [];

@@ -212,7 +212,7 @@ const DEFAULT_CONFIG_TOML = `# lore configuration — committed, team-shared kno
 
 # [confluence]
 # Non-secret publish target settings (the one-way publish adapter is deferred to v2).
-# The API token is environment-only: set $LORE_CONFLUENCE_TOKEN, never store it here.
+# The API token is environment-only: set $OPUM_CONTEXT_CONFLUENCE_TOKEN, never store it here.
 # base_url       = "https://yourorg.atlassian.net/wiki"
 # space          = "ENG"
 # parent_page_id = "98765"

@@ -123,7 +123,7 @@ const ACCEPTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
   {
     name: "environment token is trimmed and overlaid after file parsing",
     toml: '[confluence]\nspace = "ENG"\n',
-    env: { LORE_CONFLUENCE_TOKEN: "  env-secret\n" },
+    env: { OPUM_CONTEXT_CONFLUENCE_TOKEN: "  env-secret\n" },
     expected: {
       reconcile: { mode: "task-rollup", overrides: {} },
       validate: { externalLinks: false, promotePortability: false },
@@ -304,7 +304,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     toml: '[confluence]\ntoken = "leaked-secret"\n',
     expected: {
       message: ".lore/config.toml: a Confluence token must not be committed",
-      hint: "remove `token` from [confluence] and set $LORE_CONFLUENCE_TOKEN instead",
+      hint: "remove `token` from [confluence] and set $OPUM_CONTEXT_CONFLUENCE_TOKEN instead",
       input: { key: "confluence.token" },
     },
     forbiddenDiagnosticText: "leaked-secret",
@@ -314,7 +314,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     toml: '[confluence]\ntoken = "leaked-secret"\nformat = "xml"\n',
     expected: {
       message: ".lore/config.toml: a Confluence token must not be committed",
-      hint: "remove `token` from [confluence] and set $LORE_CONFLUENCE_TOKEN instead",
+      hint: "remove `token` from [confluence] and set $OPUM_CONTEXT_CONFLUENCE_TOKEN instead",
       input: { key: "confluence.token" },
     },
     forbiddenDiagnosticText: "leaked-secret",
@@ -535,10 +535,10 @@ describe("loadConfig — reconcile.overrides rejects reserved object keys", () =
 });
 
 describe("loadConfig — environment overlay for the Confluence token", () => {
-  test("the token is overlaid from $LORE_CONFLUENCE_TOKEN, not the file", () => {
+  test("the token is overlaid from $OPUM_CONTEXT_CONFLUENCE_TOKEN, not the file", () => {
     const config = loadConfig({
       root: repoRoot('[confluence]\nspace = "ENG"\n'),
-      env: { LORE_CONFLUENCE_TOKEN: "secret-123" },
+      env: { OPUM_CONTEXT_CONFLUENCE_TOKEN: "secret-123" },
     });
     expect(config.confluence.token).toBe("secret-123");
     expect(config.confluence.space).toBe("ENG");
@@ -550,24 +550,24 @@ describe("loadConfig — environment overlay for the Confluence token", () => {
   });
 
   test("a blank token is treated as absent (no empty credential)", () => {
-    const config = loadConfig({ root: repoRoot(), env: { LORE_CONFLUENCE_TOKEN: "" } });
+    const config = loadConfig({ root: repoRoot(), env: { OPUM_CONTEXT_CONFLUENCE_TOKEN: "" } });
     expect(config.confluence.token).toBeUndefined();
   });
 
   test("env is an injected seam — the real process.env is never read", () => {
-    // No LORE_CONFLUENCE_TOKEN in the injected env, even if one exists in the
+    // No OPUM_CONTEXT_CONFLUENCE_TOKEN in the injected env, even if one exists in the
     // ambient process, so the result is deterministic.
     const config = loadConfig({ root: repoRoot(), env: { PATH: "/irrelevant" } });
     expect(config.confluence.token).toBeUndefined();
   });
 
   test("a whitespace-only token is treated as absent (no blank credential)", () => {
-    const config = loadConfig({ root: repoRoot(), env: { LORE_CONFLUENCE_TOKEN: "   " } });
+    const config = loadConfig({ root: repoRoot(), env: { OPUM_CONTEXT_CONFLUENCE_TOKEN: "   " } });
     expect(config.confluence.token).toBeUndefined();
   });
 
   test("surrounding whitespace is trimmed off the token", () => {
-    const config = loadConfig({ root: repoRoot(), env: { LORE_CONFLUENCE_TOKEN: "  tok-123\n" } });
+    const config = loadConfig({ root: repoRoot(), env: { OPUM_CONTEXT_CONFLUENCE_TOKEN: "  tok-123\n" } });
     expect(config.confluence.token).toBe("tok-123");
   });
 });
@@ -577,14 +577,14 @@ describe("loadConfig — a committed token is rejected (ADR-0013)", () => {
     const err = expectValidationError(() =>
       loadConfig({ root: repoRoot('[confluence]\ntoken = "leaked"\n'), env: {} }),
     );
-    expect(err.hint).toContain("LORE_CONFLUENCE_TOKEN");
+    expect(err.hint).toContain("OPUM_CONTEXT_CONFLUENCE_TOKEN");
   });
 
   test("a committed token is rejected even when the env token is also set", () => {
     expectValidationError(() =>
       loadConfig({
         root: repoRoot('[confluence]\ntoken = "leaked"\n'),
-        env: { LORE_CONFLUENCE_TOKEN: "from-env" },
+        env: { OPUM_CONTEXT_CONFLUENCE_TOKEN: "from-env" },
       }),
     );
   });
@@ -593,7 +593,7 @@ describe("loadConfig — a committed token is rejected (ADR-0013)", () => {
     const err = expectValidationError(() =>
       loadConfig({ root: repoRoot('[confluence.auth]\ntoken = "leaked"\n'), env: {} }),
     );
-    expect(err.hint).toContain("LORE_CONFLUENCE_TOKEN");
+    expect(err.hint).toContain("OPUM_CONTEXT_CONFLUENCE_TOKEN");
   });
 
   test("a token under a [[confluence]] array-of-tables typo still fails loud with the env-var pointer", () => {
@@ -601,7 +601,7 @@ describe("loadConfig — a committed token is rejected (ADR-0013)", () => {
       loadConfig({ root: repoRoot('[[confluence]]\ntoken = "leaked"\n'), env: {} }),
     );
     expect(err.message).toContain("must not be committed");
-    expect(err.hint).toContain("LORE_CONFLUENCE_TOKEN");
+    expect(err.hint).toContain("OPUM_CONTEXT_CONFLUENCE_TOKEN");
   });
 });
 
@@ -636,7 +636,7 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
     const err = expectValidationError(() =>
       loadConfig({ root: repoRoot(`${BOM}[confluence]\ntoken = "leaked"\n`), env: {} }),
     );
-    expect(err.hint).toContain("LORE_CONFLUENCE_TOKEN");
+    expect(err.hint).toContain("OPUM_CONTEXT_CONFLUENCE_TOKEN");
   });
 
   test("multiple leading BOMs are all stripped (regression pin for the double-BOM bypass)", () => {
@@ -645,7 +645,7 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
     const err = expectValidationError(() =>
       loadConfig({ root: repoRoot(`${BOM}${BOM}[confluence]\ntoken = "leaked"\n`), env: {} }),
     );
-    expect(err.hint).toContain("LORE_CONFLUENCE_TOKEN");
+    expect(err.hint).toContain("OPUM_CONTEXT_CONFLUENCE_TOKEN");
   });
 
   test("a UTF-8 BOM-prefixed config still applies its settings", () => {

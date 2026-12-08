@@ -51,6 +51,7 @@ import { runTasks } from "./commands/tasks";
 import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
+import { readModuleEnv } from "./core/env";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
@@ -137,7 +138,7 @@ export interface RunContext {
    * forwarding one would hand tests a way to make the router mutate the machine it runs on.
    */
   trackerEnvironment?: () => TrackerEnvironment;
-  /** How `lore init` and `lore agents --check` read the opum-lore marketplace plugin (LCLI-592); defaults to each runtime's own `plugin list --json`, or nothing under `LORE_AGENT_PLUGINS=off`. */
+  /** How `lore init` and `lore agents --check` read the opum-lore marketplace plugin (LCLI-592); defaults to each runtime's own `plugin list --json`, or nothing under `OPUM_CONTEXT_AGENT_PLUGINS=off`. */
   agentPlugins?: AgentPluginPort;
 }
 
@@ -755,7 +756,7 @@ function drainProcessOutput(): Promise<void> {
 
 export async function main(): Promise<void> {
   const packageQualificationRetrieval: RetrievalGraphLoader | undefined =
-    process.env.LORE_INTERNAL_PACKAGE_QUALIFICATION === "require-indexed"
+    readModuleEnv("OPUM_CONTEXT_INTERNAL_PACKAGE_QUALIFICATION") === "require-indexed"
       ? (options) => loadRetrievalGraph({ ...options, policy: "indexed" })
       : undefined;
   let code = EXIT_UNCAUGHT;

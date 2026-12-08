@@ -3,6 +3,6 @@
 //
 // This reaches in-process runs only. Measured on Bun 1.3.14: a child started with Bun.spawn,
 // Bun.spawnSync or node:child_process WITHOUT an explicit `env` does not see this assignment, so a
-// test that spawns a real `lore` process must pass `LORE_AGENT_PLUGINS: "off"` in that child's env
+// test that spawns a real `lore` process must pass `OPUM_CONTEXT_AGENT_PLUGINS: "off"` in that child's env
 // itself, as test/agent-plugins.test.ts's subprocess cases do.
-process.env.LORE_AGENT_PLUGINS = "off";
+process.env.OPUM_CONTEXT_AGENT_PLUGINS = "off";

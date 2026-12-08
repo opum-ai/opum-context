@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { readModuleEnv } from "../core/env";
 import { QUEST_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { type ErrorType, errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
@@ -21,7 +22,7 @@ import { compareSemver, parseSemver } from "./semver";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
 export const QUEST_SCHEMA_VERSION = 1;
-export const QUEST_TIMEOUT_ENV_VAR = "LORE_QUEST_TIMEOUT_MS";
+export const QUEST_TIMEOUT_ENV_VAR = "OPUM_CONTEXT_QUEST_TIMEOUT_MS";
 export const DEFAULT_QUEST_TIMEOUT_MS = 30_000;
 
 /**
@@ -111,9 +112,9 @@ const QUEST_VERSION_GATE_MESSAGE = "`quest --version` did not report a quest ver
  * behalf of (LCLI-434). Read only at the point of an actual write — `probe`/`statusFlow`/`listTasks`
  * never require them, mirroring Quest's own write-only actor requirement.
  */
-export const QUEST_ACTOR_ENV_VAR = "LORE_QUEST_ACTOR";
-export const QUEST_ACTOR_KIND_ENV_VAR = "LORE_QUEST_ACTOR_KIND";
-export const QUEST_ACCOUNTABLE_HUMAN_ENV_VAR = "LORE_QUEST_ACCOUNTABLE_HUMAN";
+export const QUEST_ACTOR_ENV_VAR = "OPUM_CONTEXT_QUEST_ACTOR";
+export const QUEST_ACTOR_KIND_ENV_VAR = "OPUM_CONTEXT_QUEST_ACTOR_KIND";
+export const QUEST_ACCOUNTABLE_HUMAN_ENV_VAR = "OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN";
 /** The stable discriminators {@link resolveActor}'s three rejections mark, for {@link isQuestActorContextFailure}. */
 const QUEST_ACTOR_CONTEXT_CODES = new Set([
   "quest.actor-context-required",
@@ -181,8 +182,8 @@ export interface QuestAdapterOptions {
   /** Injectable workspace gate; production requires Quest's durable workspace marker. */
   readonly workspaceInitialized?: QuestWorkspaceInitialized;
   /**
-   * Explicit actor context for Quest writes. Falls back to `LORE_QUEST_ACTOR` /
-   * `LORE_QUEST_ACTOR_KIND` / `LORE_QUEST_ACCOUNTABLE_HUMAN` when omitted; resolved (and
+   * Explicit actor context for Quest writes. Falls back to `OPUM_CONTEXT_QUEST_ACTOR` /
+   * `OPUM_CONTEXT_QUEST_ACTOR_KIND` / `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` when omitted; resolved (and
    * validated) only at the point of an actual write, so a caller that never writes never needs it.
    */
   readonly actor?: QuestActorContext;
@@ -261,7 +262,7 @@ export interface QuestBacklogMigration {
 }
 
 function timeout(): number {
-  const value = Number(process.env[QUEST_TIMEOUT_ENV_VAR]);
+  const value = Number(readModuleEnv(QUEST_TIMEOUT_ENV_VAR));
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_QUEST_TIMEOUT_MS;
 }
 
@@ -272,7 +273,7 @@ function isQuestActorKind(value: string): value is QuestActorContext["kind"] {
 
 /**
  * Resolve and validate the actor context for a Quest write (LCLI-434): `options.actor` when given,
- * else the `LORE_QUEST_ACTOR`/`LORE_QUEST_ACTOR_KIND`/`LORE_QUEST_ACCOUNTABLE_HUMAN` env vars.
+ * else the `OPUM_CONTEXT_QUEST_ACTOR`/`OPUM_CONTEXT_QUEST_ACTOR_KIND`/`OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` env vars.
  * Called once per write, never at adapter construction or for a read-only operation, so a caller
  * that never writes never needs an actor declared at all.
  *
@@ -282,9 +283,9 @@ function isQuestActorKind(value: string): value is QuestActorContext["kind"] {
  */
 function resolveActor(options: QuestAdapterOptions): QuestActorContext {
   const explicit = options.actor;
-  const id = explicit?.id ?? process.env[QUEST_ACTOR_ENV_VAR];
-  const rawKind = explicit?.kind ?? process.env[QUEST_ACTOR_KIND_ENV_VAR];
-  const accountableHumanId = explicit?.accountableHumanId ?? process.env[QUEST_ACCOUNTABLE_HUMAN_ENV_VAR];
+  const id = explicit?.id ?? readModuleEnv(QUEST_ACTOR_ENV_VAR);
+  const rawKind = explicit?.kind ?? readModuleEnv(QUEST_ACTOR_KIND_ENV_VAR);
+  const accountableHumanId = explicit?.accountableHumanId ?? readModuleEnv(QUEST_ACCOUNTABLE_HUMAN_ENV_VAR);
   if (!id || !rawKind)
     throw new LoreError("validation", "Quest write requires an explicit actor declaration", ACTOR_CONTEXT_HINT, {
       code: "quest.actor-context-required",

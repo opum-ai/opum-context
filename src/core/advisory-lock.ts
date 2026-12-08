@@ -31,9 +31,9 @@
  *   derived from them),
  * - the working tree's difference from `HEAD` (`git diff HEAD --binary`),
  * - every untracked non-ignored file's path and bytes (`git ls-files --others --exclude-standard`),
- * - the environment inputs that change a run but are not on disk — `LORE_QUEST_TIMEOUT_MS`,
- *   `LORE_QUEST_ACTOR`, `LORE_QUEST_ACTOR_KIND`, `LORE_QUEST_ACCOUNTABLE_HUMAN` and
- *   `LORE_BACKLOG_TIMEOUT_MS` — and lore's own version.
+ * - the environment inputs that change a run but are not on disk — `OPUM_CONTEXT_QUEST_TIMEOUT_MS`,
+ *   `OPUM_CONTEXT_QUEST_ACTOR`, `OPUM_CONTEXT_QUEST_ACTOR_KIND`, `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` and
+ *   `OPUM_CONTEXT_BACKLOG_TIMEOUT_MS` — and lore's own version.
  *
  * That is the whole set of on-disk inputs the two commands can read: unchanged tracked files are
  * pinned by `HEAD`, changed tracked files by the diff, untracked files by content; files git ignores
@@ -176,6 +176,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { errnoCode } from "../errors";
 import { VERSION } from "../meta";
+import { readModuleEnv } from "./env";
 
 /** How often a waiter re-checks the lock and the result slot. */
 export const ADVISORY_POLL_MS = 50;
@@ -218,11 +219,11 @@ export const ADVISORY_BOUNDS: AdvisoryBounds = Object.freeze({
  * `adapters/…`) so this core module does not depend on an adapter; `test/advisory-lock.test.ts`
  * asserts each one equals the adapter's own exported constant, so the two cannot drift.
  */
-export const ADVISORY_QUEST_TIMEOUT_ENV = "LORE_QUEST_TIMEOUT_MS";
-export const ADVISORY_QUEST_ACTOR_ENV = "LORE_QUEST_ACTOR";
-export const ADVISORY_QUEST_ACTOR_KIND_ENV = "LORE_QUEST_ACTOR_KIND";
-export const ADVISORY_QUEST_ACCOUNTABLE_HUMAN_ENV = "LORE_QUEST_ACCOUNTABLE_HUMAN";
-export const ADVISORY_BACKLOG_TIMEOUT_ENV = "LORE_BACKLOG_TIMEOUT_MS";
+export const ADVISORY_QUEST_TIMEOUT_ENV = "OPUM_CONTEXT_QUEST_TIMEOUT_MS";
+export const ADVISORY_QUEST_ACTOR_ENV = "OPUM_CONTEXT_QUEST_ACTOR";
+export const ADVISORY_QUEST_ACTOR_KIND_ENV = "OPUM_CONTEXT_QUEST_ACTOR_KIND";
+export const ADVISORY_QUEST_ACCOUNTABLE_HUMAN_ENV = "OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN";
+export const ADVISORY_BACKLOG_TIMEOUT_ENV = "OPUM_CONTEXT_BACKLOG_TIMEOUT_MS";
 
 /** Every environment input the reuse key hashes, in a stable order. */
 export const ADVISORY_ENV_INPUTS: readonly string[] = Object.freeze([
@@ -420,7 +421,7 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   field("date", headDate);
   field("diff", diff.stdout);
   for (const name of ADVISORY_ENV_INPUTS) {
-    field(`env:${name}`, env[name] ?? "");
+    field(`env:${name}`, readModuleEnv(name, env) ?? "");
   }
   for (const path of untrackedPaths(untracked.stdout)) {
     field("untracked-path", path);
