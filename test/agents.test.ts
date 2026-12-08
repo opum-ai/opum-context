@@ -807,7 +807,7 @@ describe("lore agents — the codex bridge is covered too, but only where one al
   });
 
   test("a --check run leaves NO untracked files behind: it must compare, never regenerate in place", () => {
-    // A check implemented by shelling out to `lore init --codex` would create .lore/profile.toml
+    // A check implemented by shelling out to `lore init --codex` would create .opum/context/profile.toml
     // and friends as a side effect (observed 2026-08-29). Assert the codex tree is exactly what
     // was laid down -- the check adds nothing.
     agents();
@@ -815,7 +815,7 @@ describe("lore agents — the codex bridge is covered too, but only where one al
     const before = readdirSync(join(root, ".agents/skills/lore")).sort();
     agents(["--check"]);
     expect(readdirSync(join(root, ".agents/skills/lore")).sort()).toEqual(before);
-    expect(existsSync(join(root, ".lore/profile.toml"))).toBe(false);
+    expect(existsSync(join(root, ".opum/context/profile.toml"))).toBe(false);
   });
 });
 
@@ -906,14 +906,14 @@ describe("lore agents — the reverse of LCLI-364: a Codex-only repository must 
 
 describe("lore agents — skill_source = plugin opts SKILL.md out of repo generation (LCLI-442)", () => {
   /**
-   * The opt-in: `.lore/config.toml`'s `[agents].skill_source = "plugin"` means the `opum-lore`
+   * The opt-in: `.opum/context/config.toml`'s `[agents].skill_source = "plugin"` means the `opum-lore`
    * marketplace plugin owns `.claude/skills/lore/SKILL.md`, not this repository. A bare `lore
    * agents` (`includeCodex: true`) reads that config; a SCOPED `lore init --claude`/`--agents`
    * (`includeCodex: false`) never does — see the "explicit beats config" test below.
    */
   function withSkillSourcePlugin(): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/config.toml"), '[agents]\nskill_source = "plugin"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), '[agents]\nskill_source = "plugin"\n');
   }
 
   test("a fresh repo opted into the plugin never creates SKILL.md; CLAUDE.md's nudge points at the plugin, not the deleted path (LCLI-444)", () => {

@@ -97,6 +97,9 @@ Amendments go through review.
 /** The Constitution's body as the pack quotes it: everything after the frontmatter fence. */
 const CONSTITUTION_BODY = CONSTITUTION.slice(CONSTITUTION.indexOf("\n---\n", 4) + 5);
 
+// DELIBERATELY legacy `.lore/`: the contract seam stats the legacy-relative `AgentProfile.path`
+// literally, so a `.opum/context/agents/` fixture is invisible to it today (reported as a product
+// change). The pack tests themselves read through the resolver either way.
 function profile(name: string, lines: readonly string[]): void {
   write(`.lore/agents/${name}.toml`, `schema_version = 1\nname = "${name}"\n${lines.join("\n")}\n`);
 }

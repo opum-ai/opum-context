@@ -109,6 +109,8 @@ describe("alias SLUG ownership (depends on the bySlug seeding and the emitter)",
     // emitter's own alias output -- that is what keeps the two sides from moving together. If the
     // emitter stops emitting the alias path, this committed file becomes orphaned and the case
     // goes red, which is exactly the mutant it has to catch.
+    // `emitSchemaFiles`'s default directory is still the legacy-relative `.lore/schemas` (the
+    // command layer rebases it per repository); these raw emitter paths are deliberately `.lore`.
     const committed = new Map(
       emitted.filter((f) => !f.path.endsWith("story.schema.json")).map((f) => [f.path, f.contents] as const),
     );

@@ -765,12 +765,12 @@ describe("Constants — at most one per bundle (R2, AC#1)", () => {
 
 describe("Constants — rules attach only to lore's BUILT-IN declaration (ruling A)", () => {
   test("a custom profile that declares its own Constants gets none of these rules", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       '[profile]\nname = "custom"\nokf_version = "0.2"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Constants"\nfields = { summary = {} }\n',
     );
-    rmSync(join(root, ".lore", "schemas"), { recursive: true, force: true });
+    rmSync(join(root, ".opum/context", "schemas"), { recursive: true, force: true });
     // No entries, no sources, and a second document: every built-in rule would fire.
     writeDoc(DOC, "---\ntype: Constants\nsummary: Ours.\n---\n\n# Ours\n");
     writeDoc("reference/two.md", "---\ntype: Constants\nsummary: Also ours.\n---\n\n# Also ours\n");

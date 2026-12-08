@@ -19,6 +19,11 @@ import { type ClearCheckoutCacheFs, clearCheckoutCache } from "../src/core/ladyb
 import { EXIT_CODES, exitCodeFor, LoreError } from "../src/errors";
 import { capture } from "./helpers";
 
+// DELIBERATELY legacy `.lore/`: these fixtures exercise DEC-208's legacy cache path and its
+// guards. The cache lives under whichever data directory the checkout has, so a checkout built as
+// `.lore/` stays a legacy-only repository and `clearCheckoutCache` resolves it there on purpose.
+// The one no-data-directory case below (an uninitialised repo) asserts the NEW directory.
+
 const scratch: string[] = [];
 
 afterEach(() => {
@@ -80,7 +85,7 @@ describe("clearCheckoutCache (LCLI-740)", () => {
   test("is idempotent: an absent cache reports absent and creates nothing", () => {
     const checkout = tempDir();
     expect(clearCheckoutCache(checkout).action).toBe("absent");
-    expect(existsSync(join(checkout, ".lore"))).toBe(false);
+    expect(existsSync(join(checkout, ".opum/context"))).toBe(false);
   });
 
   test("refuses a symlinked .lore/cache and leaves its target untouched", () => {
@@ -191,7 +196,7 @@ describe("clearCheckoutCache path classes (DEC-208 (a1))", () => {
     expectLoreError("not_found", () => clearCheckoutCache(join(root, "nope")));
     const result = clearCheckoutCache(root);
     expect(result.action).toBe("absent");
-    expect(result.path).toBe(join(realpathSync(root), ".lore", "cache"));
+    expect(result.path).toBe(join(realpathSync(root), ".opum/context", "cache"));
   });
 
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

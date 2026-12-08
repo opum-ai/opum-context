@@ -17,6 +17,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKLOG_SOURCE_ADAPTER_VERSION } from "../src/adapters/backlog";
+import { dataPath } from "../src/adapters/data-directory";
 import { buildGraph } from "../src/core/bundle";
 import { parseConcept } from "../src/core/concept";
 import type {
@@ -76,8 +77,8 @@ function tempRepository(): string {
   roots.push(root);
   mkdirSync(join(root, "docs"), { recursive: true });
   writeFileSync(join(root, "docs/source-marker.txt"), "source truth\n");
-  mkdirSync(join(root, ".lore"), { recursive: true });
-  writeFileSync(join(root, ".lore/profile.toml"), "# active profile bytes\n");
+  mkdirSync(join(root, ".opum/context"), { recursive: true });
+  writeFileSync(join(root, ".opum/context/profile.toml"), "# active profile bytes\n");
   return root;
 }
 
@@ -147,7 +148,7 @@ function fixtureSource(
         byteHash: sha(variant),
       },
     ],
-    profileInventory: [{ path: ".lore/profile.toml", bytes: "# active profile bytes\n" }],
+    profileInventory: [{ path: ".opum/context/profile.toml", bytes: "# active profile bytes\n" }],
     ladybugVersion: LADYBUG_VERSION,
     ladybugStorageVersion: LADYBUG_STORAGE_VERSION,
     warnings: [],
@@ -191,7 +192,7 @@ describe("Ladybug projection source", () => {
     writeFileSync(join(root, "docs/index.md"), index);
     mkdirSync(join(root, "docs/stories"), { recursive: true });
     writeFileSync(join(root, "docs/stories/ship.md"), story);
-    const profile = readFileSync(join(root, ".lore/profile.toml"));
+    const profile = readFileSync(join(root, ".opum/context/profile.toml"));
 
     const source = await loadLadybugProjectionSource({
       root,
@@ -203,13 +204,13 @@ describe("Ladybug projection source", () => {
     expect(source.counts).toEqual({ concepts: 2, tasks: 1, authoredEdges: 2 });
     expect(readFileSync(join(root, "docs/index.md"), "utf8")).toBe(index);
     expect(readFileSync(join(root, "docs/stories/ship.md"), "utf8")).toBe(story);
-    expect(readFileSync(join(root, ".lore/profile.toml"))).toEqual(profile);
-    expect(existsSync(join(root, LADYBUG_CACHE_REL_ROOT))).toBe(false);
+    expect(readFileSync(join(root, ".opum/context/profile.toml"))).toEqual(profile);
+    expect(existsSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT)))).toBe(false);
   });
 
   test("a tracker-none bundle builds its source snapshot with zero tasks, no adapter injected (LCLI-435)", async () => {
     const root = tempRepository();
-    writeFileSync(join(root, ".lore/config.toml"), '[tracker]\nbackend = "none"\n');
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "none"\n');
     writeFileSync(join(root, "docs/index.md"), '---\ntype: Reference\ntitle: Root\nokf_version: "0.1"\n---\n');
 
     const source = await loadLadybugProjectionSource({
@@ -237,7 +238,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     const root = tempRepository();
     const source = fixtureSource();
     const beforeDocs = readFileSync(join(root, "docs/source-marker.txt"));
-    const beforeProfile = readFileSync(join(root, ".lore/profile.toml"));
+    const beforeProfile = readFileSync(join(root, ".opum/context/profile.toml"));
     let sourceLoads = 0;
     let freshnessLoads = 0;
     const loadSource = async () => {
@@ -254,7 +255,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     expect(built.outcome).toBe("built");
     expect({ sourceLoads, freshnessLoads }).toEqual({ sourceLoads: 1, freshnessLoads: 1 });
     const generation = requireGeneration(built);
-    expect(generation.generationPath).toContain(join(LADYBUG_CACHE_REL_ROOT, "generations"));
+    expect(generation.generationPath).toContain(join(dataPath(root, LADYBUG_CACHE_REL_ROOT), "generations"));
     expect(statSync(generation.databasePath).mode & 0o222).toBe(0);
     expect(statSync(generation.controlPath).mode & 0o222).toBe(0);
     // DEC-281 (a3): immutability lives on the files; the directory stays owner-writable
@@ -283,7 +284,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     expect(stableControl(rebuiltGeneration.control)).toEqual(stableControl(generation.control));
 
     expect(readFileSync(join(root, "docs/source-marker.txt"))).toEqual(beforeDocs);
-    expect(readFileSync(join(root, ".lore/profile.toml"))).toEqual(beforeProfile);
+    expect(readFileSync(join(root, ".opum/context/profile.toml"))).toEqual(beforeProfile);
   });
 
   // DEC-281 (a3): running lore in an isolation worktree is legitimate, and the harness
@@ -311,7 +312,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
       expect({ mode, outcome: reused.outcome }).toEqual({ mode, outcome: "reused" });
 
       // No chmod, no thaw, no `lore cache clear`: exactly what the harness does.
-      const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+      const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
       expect(() => rmSync(cacheRoot, { recursive: true, force: false })).not.toThrow();
       expect(existsSync(cacheRoot)).toBe(false);
     }
@@ -364,7 +365,9 @@ nativeDescribe("Ladybug projection lifecycle", () => {
       // The fast path answers without loading the source at all; the slow inspector is
       // handed a source by the caller, so it loads exactly once.
       expect({ mode, sourceLoads }).toEqual({ mode, sourceLoads: mode === "fast" ? 0 : 1 });
-      expect(readdirSync(join(root, LADYBUG_CACHE_REL_ROOT)).some((name) => name.startsWith(".corrupt-"))).toBe(false);
+      expect(
+        readdirSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT))).some((name) => name.startsWith(".corrupt-")),
+      ).toBe(false);
       chmodSync(generation.generationPath, 0o755); // leave the fixture deletable for teardown
     }
   });
@@ -405,7 +408,9 @@ nativeDescribe("Ladybug projection lifecycle", () => {
       expect(reused.outcome).toBe("reused");
       expect(reused.generation?.generationPath).toBe(generation.generationPath);
       expect(sourceLoads).toBe(0);
-      expect(readdirSync(join(root, LADYBUG_CACHE_REL_ROOT)).some((name) => name.startsWith(".corrupt-"))).toBe(false);
+      expect(
+        readdirSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT))).some((name) => name.startsWith(".corrupt-")),
+      ).toBe(false);
     } finally {
       await reader.close();
     }
@@ -445,7 +450,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
         },
       }),
     ).rejects.toThrow("simulated interruption");
-    const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+    const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
     expect(readdirSync(cacheRoot).some((name) => name.startsWith(".building-"))).toBe(true);
     expect(readdirSync(join(cacheRoot, "generations"))).toEqual([]);
     expect(existsSync(join(cacheRoot, "writer.lock"))).toBe(false);
@@ -496,7 +501,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     const recovered = await reconcileLadybugProjection({ root, loadSource: async () => source });
     expect(recovered.classification).toBe("corrupt");
     expect(recovered.outcome).toBe("built");
-    const cacheEntries = readdirSync(join(root, LADYBUG_CACHE_REL_ROOT));
+    const cacheEntries = readdirSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT)));
     expect(cacheEntries.some((name) => name.startsWith(`.corrupt-${source.generationKey}-`))).toBe(true);
     expect((await readLadybugSourceRecords(requireGeneration(recovered).databasePath)).size).toBe(
       source.counts.concepts + source.counts.tasks + source.counts.authoredEdges,
@@ -531,7 +536,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     let source = fixtureSource("full");
     await reconcileLadybugProjection({ root, loadSource: async () => source });
     source = fixtureSource("changed");
-    const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+    const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
     const deadPid = 2_147_483_647;
     writeFileSync(
       join(cacheRoot, "writer.lock"),
@@ -573,7 +578,9 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     const rebuilt = await reconcileLadybugProjection({ root, loadSource: async () => source });
     expect(rebuilt.classification).toBe("rebuildable");
     expect(rebuilt.outcome).toBe("built");
-    expect(readdirSync(join(root, LADYBUG_CACHE_REL_ROOT)).some((name) => name.startsWith(".rebuildable-"))).toBe(true);
+    expect(
+      readdirSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT))).some((name) => name.startsWith(".rebuildable-")),
+    ).toBe(true);
   });
 
   test("classification is ordered: a live writer lock wins, then a newer format is preserved as unsupported", async () => {
@@ -591,7 +598,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
     chmodSync(generation.controlPath, 0o444);
     chmodSync(generation.generationPath, 0o555);
 
-    const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+    const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
     writeFileSync(
       join(cacheRoot, "writer.lock"),
       `${JSON.stringify({
@@ -616,6 +623,9 @@ nativeDescribe("Ladybug projection lifecycle", () => {
   });
 
   test("repository cache artifacts are ignored by Git", () => {
+    // This checks THIS repository's own committed `.gitignore`, which still patterns the legacy
+    // `.lore/cache/` (the repository itself has not migrated its data directory yet). Deliberately
+    // `.lore`; a migrated checkout would assert `.opum/context/cache/...` here instead.
     const result = Bun.spawnSync(
       ["git", "check-ignore", ".lore/cache/graph/ladybug/1/generations/example/projection.lbdb"],
       { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" },
@@ -629,7 +639,7 @@ nativeDescribe("Ladybug projection lifecycle", () => {
       const root = tempRepository();
       const outside = mkdtempSync(join(tmpdir(), "lore-ladybug-outside-"));
       roots.push(outside);
-      symlinkSync(outside, join(root, ".lore/cache"));
+      symlinkSync(outside, join(root, ".opum/context/cache"));
       const source = fixtureSource();
 
       await expect(reconcileLadybugProjection({ root, loadSource: async () => source })).rejects.toMatchObject({

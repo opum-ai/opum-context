@@ -139,6 +139,8 @@ describe("Ladybug benchmark fixture v1", () => {
       // Quest-default contract an unpinned legacy-Backlog bundle makes `graph index`
       // exit 6, which is what failed the four non-Windows matching-host lanes of
       // release dry-run 32924967387.
+      // Deliberately legacy: benchmark/ladybug/fixture.ts writes `.lore/config.toml` directly
+      // (outside this test-fixture migration's scope), so a generated root is a legacy repository.
       expect(readFileSync(join(generated.root, ".lore", "config.toml"), "utf8")).toEndWith(
         '[tracker]\nbackend = "backlog"\n',
       );

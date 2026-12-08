@@ -677,7 +677,7 @@ function envelope<T>(stdout: string): { data: T } {
 }
 
 function generationNames(): string[] {
-  const workspaceRoot = join(root, ".lore/cache/workspaces/1");
+  const workspaceRoot = join(root, ".opum/context/cache/workspaces/1");
   const workspace = readdirSync(workspaceRoot)[0] as string;
   return readdirSync(join(workspaceRoot, workspace, "generations")).sort();
 }

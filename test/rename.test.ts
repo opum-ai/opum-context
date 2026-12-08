@@ -836,14 +836,14 @@ describe("lore rename — end to end", () => {
     expect(readDoc("stories/bulk.md")).toContain("[orders](../reference/orders.md)"); // not rewritten
   });
 
-  test("honors a real .lore/profile.toml on disk when rewriting an inbound concept it reshapes (LORE-88, AC#1)", async () => {
+  test("honors a real .opum/context/profile.toml on disk when rewriting an inbound concept it reshapes (LORE-88, AC#1)", async () => {
     // Drives the real command layer (runRename → loadProfile reading the actual file) rather than
     // the in-memory compileProfile the "rewriteInbound — custom profile" describe block above uses —
     // the two are complementary: that block proves the engine honors an explicitly-passed profile;
     // this proves runRename actually loads and forwards ITS OWN project's profile end to end.
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       '[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Story"\nfields = { tasks = { kind = "string" } }\n',
     );
     writeDoc("reference/orders.md", "---\ntype: Reference\n---\nOrders.\n");
@@ -933,8 +933,8 @@ describe("lore rename — end to end", () => {
 // ── command: frontmatter comments survive the rewrite (LCLI-601) ───────────────────
 
 describe("lore rename — keeps the in-fence yaml-language-server modeline (LCLI-601)", () => {
-  const ADR_MODELINE = "# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json";
-  const EPIC_MODELINE = "# yaml-language-server: $schema=../../.lore/schemas/epic.schema.json";
+  const ADR_MODELINE = "# yaml-language-server: $schema=../../.opum/context/schemas/adr.schema.json";
+  const EPIC_MODELINE = "# yaml-language-server: $schema=../../.opum/context/schemas/epic.schema.json";
 
   /** Count the lines of `bytes` equal to `line` — the OPAG-438 repro's own measurement (1 before, 0 after). */
   function lineCount(bytes: string, line: string): number {

@@ -41,6 +41,10 @@ function doc(rel: string, body: string, title = rel): void {
   );
 }
 
+// DELIBERATELY legacy `.lore/`: `AgentProfile.path` is still the legacy-relative string
+// (src/core/agent-profile.ts), and `agent-workflow.ts` stats that path literally, so a
+// `.opum/context/agents/` fixture is not readable here until the product rebases it. Reported as a
+// product change; this fixture stays legacy so the projection tests keep exercising their subject.
 function specialist(name = "frontend-dev"): void {
   const path = join(root, ".lore/agents", `${name}.toml`);
   mkdirSync(join(path, ".."), { recursive: true });

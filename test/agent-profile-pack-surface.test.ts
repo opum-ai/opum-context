@@ -67,7 +67,7 @@ beforeEach(() => {
       "",
     ].join("\n"),
   );
-  mkdirSync(join(root, ".lore/agents"), { recursive: true });
+  mkdirSync(join(root, ".opum/context/agents"), { recursive: true });
 });
 
 afterEach(() => {
@@ -75,7 +75,7 @@ afterEach(() => {
 });
 
 function writeProfile(name: string, toml: string): void {
-  writeFileSync(join(root, ".lore/agents", `${name}.toml`), toml);
+  writeFileSync(join(root, ".opum/context/agents", `${name}.toml`), toml);
 }
 
 /** Drive the real CLI router (the seam `bin/lore.cjs` and the compiled binary wrap). */

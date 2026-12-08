@@ -32,7 +32,7 @@ describe("lore explorer command", () => {
     const root = tempRoot();
     const created = await invoke(root, []);
     expect(created.action).toBe("created");
-    expect(created.path).toBe(".lore/explorer/index.html");
+    expect(created.path).toBe(".opum/context/explorer/index.html");
     const html = readFileSync(join(root, created.path), "utf8");
     expect(html).toContain("Lore graph explorer");
     const unchanged = await invoke(root, []);

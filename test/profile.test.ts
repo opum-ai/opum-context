@@ -160,7 +160,7 @@ describe("loadProfile — zero-config and file resolution", () => {
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "lore-profile-"));
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -170,7 +170,7 @@ describe("loadProfile — zero-config and file resolution", () => {
 
   test("a profile.toml is loaded and its custom types compiled", () => {
     writeFileSync(
-      join(root, PROFILE_REL_PATH),
+      join(root, ".opum/context", "profile.toml"),
       [
         "[profile]",
         'name = "eck"',
@@ -195,7 +195,7 @@ describe("loadProfile — zero-config and file resolution", () => {
 
   test("profile.json is read when no profile.toml exists", () => {
     writeFileSync(
-      join(root, PROFILE_JSON_REL_PATH),
+      join(root, ".opum/context", "profile.json"),
       JSON.stringify({
         profile: { name: "json-profile", okf_version: "0.1" },
         base: { fields: { type: { required: true } } },
@@ -209,11 +209,11 @@ describe("loadProfile — zero-config and file resolution", () => {
 
   test("profile.toml wins over profile.json when both exist", () => {
     writeFileSync(
-      join(root, PROFILE_REL_PATH),
+      join(root, ".opum/context", "profile.toml"),
       '[profile]\nname = "from-toml"\nokf_version = "0.1"\n[base.fields]\ntype = { required = true }\n[[types]]\nname = "T"\n',
     );
     writeFileSync(
-      join(root, PROFILE_JSON_REL_PATH),
+      join(root, ".opum/context", "profile.json"),
       JSON.stringify({
         profile: { name: "from-json", okf_version: "0.1" },
         base: { fields: { type: { required: true } } },
@@ -223,10 +223,11 @@ describe("loadProfile — zero-config and file resolution", () => {
     expect(loadProfile({ root }).name).toBe("from-toml");
   });
 
-  test("a non-directory .lore is treated as no profile (falls back to the default)", () => {
+  test("a non-directory .opum/context is treated as no profile (falls back to the default)", () => {
     const fileRoot = mkdtempSync(join(tmpdir(), "lore-profile-file-"));
     try {
-      writeFileSync(join(fileRoot, ".lore"), "not a directory");
+      mkdirSync(join(fileRoot, ".opum"), { recursive: true }); // the data directory is nested
+      writeFileSync(join(fileRoot, ".opum/context"), "not a directory");
       expect(loadProfile({ root: fileRoot }).name).toBe("story-convention");
     } finally {
       rmSync(fileRoot, { recursive: true, force: true });
@@ -234,22 +235,22 @@ describe("loadProfile — zero-config and file resolution", () => {
   });
 
   test("malformed TOML throws a validation error naming the file", () => {
-    writeFileSync(join(root, PROFILE_REL_PATH), "this is = = not toml");
+    writeFileSync(join(root, ".opum/context", "profile.toml"), "this is = = not toml");
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toContain(PROFILE_REL_PATH);
   });
 
   test("an all-commented profile.toml (what `lore init` scaffolds) is zero-config — yields the default", () => {
-    writeFileSync(join(root, PROFILE_REL_PATH), '# every line commented\n# name = "x"\n');
+    writeFileSync(join(root, ".opum/context", "profile.toml"), '# every line commented\n# name = "x"\n');
     expect(loadProfile({ root }).name).toBe("story-convention");
   });
 
   test("an empty/commented profile.toml does NOT shadow a populated profile.json", () => {
     // Regression: lore init scaffolds a commented .toml; it must fall through to a real .json,
     // not short-circuit to the default and silently ignore the user's JSON profile.
-    writeFileSync(join(root, PROFILE_REL_PATH), "# commented out\n");
+    writeFileSync(join(root, ".opum/context", "profile.toml"), "# commented out\n");
     writeFileSync(
-      join(root, PROFILE_JSON_REL_PATH),
+      join(root, ".opum/context", "profile.json"),
       JSON.stringify({
         profile: { name: "from-json", okf_version: "0.1" },
         base: { fields: { type: { required: true } } },
@@ -588,14 +589,14 @@ describe("profile.strict_types — a per-bundle opt-in, off by default (LCLI-538
   });
 });
 
-describe("parseProfile — a [[types]].template value is confined to .lore/templates/ (LORE-139)", () => {
+describe("parseProfile — a [[types]].template value is confined to .opum/context/templates/ (LORE-139)", () => {
   function parse(doc: Record<string, unknown>): unknown {
     return parseProfile(doc, "test-profile");
   }
 
   test("a `..`-traversal template value is rejected at parse time, not read later", () => {
     // Reproduces the task's own live repro shape: a profile type declaring a `template` that
-    // climbs out of `.lore/templates/` to an arbitrary file elsewhere on disk. Rejected here
+    // climbs out of `.opum/context/templates/` to an arbitrary file elsewhere on disk. Rejected here
     // (profile PARSE time) means `lore new` can never reach `resolveTemplate` with it at all.
     const err = expectValidation(() =>
       parse({
@@ -662,7 +663,7 @@ describe("templateConfinementViolation — the shared guard both new.ts and prof
   // Direct unit coverage of the pure predicate itself, consolidated out of the two edge-case-
   // divergent implementations `assertTemplateConfined` (here) and `commands/new.ts`'s
   // `assertTemplateNameConfined` used to each carry. `commands/new.ts`'s own describe blocks
-  // ("--template is confined to .lore/templates/", "--template refuses to read through a
+  // ("--template is confined to .opum/context/templates/", "--template refuses to read through a
   // symlink") exercise the SAME function through the `--template` flag call path; this block
   // exercises it directly, and through the profile-declared call path above.
 
@@ -787,47 +788,47 @@ describe("loadProfile — JSON form errors", () => {
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "lore-profile-json-"));
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   test("malformed JSON throws the 'is not valid JSON' diagnostic naming the file, with a syntax hint (LORE-241 AC#2)", () => {
-    writeFileSync(join(root, PROFILE_JSON_REL_PATH), "{ not json");
+    writeFileSync(join(root, ".opum/context", "profile.json"), "{ not json");
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} is not valid JSON: JSON Parse error: Expected '}'`);
     expect(err.hint).toBe(`fix the JSON syntax in ${PROFILE_JSON_REL_PATH}`);
   });
 
   test("a JSON array profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
-    writeFileSync(join(root, PROFILE_JSON_REL_PATH), "[1, 2, 3]");
+    writeFileSync(join(root, ".opum/context", "profile.json"), "[1, 2, 3]");
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
     expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
   });
 
   test("a JSON string profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
-    writeFileSync(join(root, PROFILE_JSON_REL_PATH), '"hello"');
+    writeFileSync(join(root, ".opum/context", "profile.json"), '"hello"');
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
     expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
   });
 
   test("a JSON number profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
-    writeFileSync(join(root, PROFILE_JSON_REL_PATH), "42");
+    writeFileSync(join(root, ".opum/context", "profile.json"), "42");
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
     expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
   });
 
   test("a JSON boolean profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
-    writeFileSync(join(root, PROFILE_JSON_REL_PATH), "true");
+    writeFileSync(join(root, ".opum/context", "profile.json"), "true");
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
     expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
   });
 
   test("a JSON null profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
-    writeFileSync(join(root, PROFILE_JSON_REL_PATH), "null");
+    writeFileSync(join(root, ".opum/context", "profile.json"), "null");
     const err = expectValidation(() => loadProfile({ root }));
     expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
     expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);

@@ -41,6 +41,8 @@ beforeEach(() => {
       "",
     ].join("\n"),
   );
+  // DELIBERATELY legacy `.lore/`: the contract seam stats the legacy-relative `AgentProfile.path`
+  // literally, so a `.opum/context/agents/` fixture is invisible to it today.
   mkdirSync(join(root, ".lore", "agents"), { recursive: true });
   writeFileSync(join(root, ".lore", "profile.toml"), "# Built-in Lore profile; fixture bytes are intentional.\n");
   writeFileSync(

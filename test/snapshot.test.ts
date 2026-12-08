@@ -202,8 +202,8 @@ describe("explicit retained snapshot store", () => {
   test.skipIf(process.platform === "win32")("refuses a symlinked retained-snapshot cache ancestor", () => {
     const root = mkdtempSync(join(tmpdir(), "lore-snapshot-link-"));
     const outside = mkdtempSync(join(tmpdir(), "lore-snapshot-outside-"));
-    mkdirSync(join(root, ".lore", "cache"), { recursive: true });
-    symlinkSync(outside, join(root, ".lore", "cache", "snapshots"));
+    mkdirSync(join(root, ".opum/context", "cache"), { recursive: true });
+    symlinkSync(outside, join(root, ".opum/context", "cache", "snapshots"));
     expect(() => retainSnapshot(root, repositorySnapshot(D("1"), C("1"), []))).toThrow("symlink");
   });
 
@@ -321,7 +321,7 @@ describe("ADR-0021 relation qualifiers on retained edges (LCLI-540, rulings 12 a
   test("ruling 13: a snapshot whose declared key disagrees with its contained path still throws", () => {
     const root = storeRoot();
     retainSnapshot(root, repositorySnapshot(D("1"), C("1"), [qualifiedEdge()]));
-    const scopeRoot = join(root, ".lore/cache/snapshots/1/repository", "f".repeat(64));
+    const scopeRoot = join(root, ".opum/context/cache/snapshots/1/repository", "f".repeat(64));
     const stored = join(scopeRoot, `${"1".repeat(64)}.json`);
     const forged = JSON.parse(readFileSync(stored, "utf8")) as { snapshotKey: string };
     forged.snapshotKey = D("2");

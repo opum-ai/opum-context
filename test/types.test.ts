@@ -42,7 +42,7 @@ function expectUsage(fn: () => unknown): LoreError {
   throw new Error("expected runTypes to throw a usage LoreError, but it returned");
 }
 
-/** A minimal, valid custom `.lore/profile.toml` declaring one extra type (mirrors schema-export.test.ts). */
+/** A minimal, valid custom `.opum/context/profile.toml` declaring one extra type (mirrors schema-export.test.ts). */
 const CUSTOM_PROFILE = `[profile]
 name = "custom"
 okf_version = "0.1"
@@ -113,10 +113,10 @@ describe("lore types — default (story-convention) profile", () => {
   });
 });
 
-describe("lore types — a custom .lore/profile.toml", () => {
+describe("lore types — a custom .opum/context/profile.toml", () => {
   beforeEach(() => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/profile.toml"), CUSTOM_PROFILE);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/profile.toml"), CUSTOM_PROFILE);
   });
 
   test("reports the custom type's own required field, distinct from the base", () => {

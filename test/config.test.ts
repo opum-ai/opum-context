@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_REL_PATH, defaultConfig, type LoreConfig, loadConfig } from "../src/config";
 import { EXIT_CODES, exitCodeFor, LoreError } from "../src/errors";
+import { writeDataFile } from "./helpers/data-directory";
 
 // The zero-config defaults `loadConfig` returns when nothing overrides them —
 // the production source of truth, not a hand-copied literal, so these tests keep
@@ -17,15 +18,14 @@ const createdRoots: string[] = [];
 
 /**
  * Create a fresh temp repo root. When `toml` is provided, write it to
- * `<root>/.lore/config.toml`; otherwise leave `.lore/` absent (the missing-file
+ * `<root>/.opum/context/config.toml`; otherwise leave the data directory absent (the missing-file
  * case). Returns the root so it can be injected as `loadConfig({ root })`.
  */
 function repoRoot(toml?: string): string {
   const root = mkdtempSync(join(tmpdir(), "lore-config-"));
   createdRoots.push(root);
   if (toml !== undefined) {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), toml, "utf8");
+    writeDataFile(root, "config.toml", toml);
   }
   return root;
 }
@@ -656,8 +656,8 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
   test("a directory at the config path is reported with its OS reason, not as a permissions problem", () => {
     const root = mkdtempSync(join(tmpdir(), "lore-config-"));
     createdRoots.push(root);
-    // Make `.lore/config.toml` itself a directory so the read fails with EISDIR.
-    mkdirSync(join(root, ".lore", "config.toml"), { recursive: true });
+    // Make `.opum/context/config.toml` itself a directory so the read fails with EISDIR.
+    mkdirSync(join(root, ".opum/context", "config.toml"), { recursive: true });
     const err = expectValidationError(() => loadConfig({ root, env: {} }));
     expect(err.message).toContain("could not be read");
     expect(err.message).toMatch(/EISDIR|directory/i);
@@ -668,7 +668,7 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
       return; // root bypasses read-permission checks, so this repro can't be set up
     }
     const root = repoRoot("[validate]\nexternal_links = true\n");
-    const path = join(root, ".lore", "config.toml");
+    const path = join(root, ".opum/context", "config.toml");
     chmodSync(path, 0o000);
     let unreadable = false;
     try {
@@ -818,6 +818,8 @@ anything = true
     expect(loadConfig({ root: repoRoot(toml), env: {} })).toEqual(DEFAULTS);
   });
 
+  // Deliberately `.lore`: this repository has not migrated its own data directory yet, so this
+  // asserts the committed bytes that actually exist here.
   test("lore's own committed .lore/config.toml matches its documented cutover to Quest (AC#1)", () => {
     // Pinned to defaultConfig() plus exactly the one override this repo's committed
     // header documents (the 2026-09-03 Backlog-to-Quest cutover; the 2026-09-05

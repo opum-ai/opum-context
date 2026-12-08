@@ -104,7 +104,10 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     root = mkdtempSync(join(tmpdir(), "lore-check-capacity-"));
     mkdirSync(join(root, "docs"), { recursive: true });
     writeFileSync(join(root, "docs", "index.md"), "# Docs\n\nRoot.\n");
-    mkdirSync(join(root, ".lore", "agents"), { recursive: true });
+    mkdirSync(join(root, ".opum/context", "agents"), { recursive: true });
+    // Fixture files live under the new directory, but `AgentProfile.path` (and so `finding.file`)
+    // is still the legacy-relative `.lore/agents/<name>.toml` product string; those assertions are
+    // deliberately `.lore`.
   });
 
   afterEach(() => {
@@ -118,7 +121,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
   }
 
   function writeProfile(name: string, maxTokens: number, sources: readonly string[]): void {
-    writeFileSync(join(root, ".lore", "agents", `${name}.toml`), profileToml(name, maxTokens, sources));
+    writeFileSync(join(root, ".opum/context", "agents", `${name}.toml`), profileToml(name, maxTokens, sources));
   }
 
   /** `lore check --json`: exit code and the whole report. No fixture here links a task, so it is synchronous. */
@@ -417,11 +420,11 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     // invisible and the gate stayed green — this case is the one that reddens if that regression returns.
     writeDoc("reference/shared.md", referenceDoc("Shared", 8000));
     writeFileSync(
-      join(root, ".lore", "agents", "edited.toml"),
+      join(root, ".opum/context", "agents", "edited.toml"),
       `schema_version = 1\nname = "edited"\ndescription = "pin-only"\nkind = "specialist"\nmax_tokens = 20000\npinned = ["reference/shared"]\n`,
     );
     writeFileSync(
-      join(root, ".lore", "agents", "other.toml"),
+      join(root, ".opum/context", "agents", "other.toml"),
       `schema_version = 1\nname = "other"\ndescription = "pin-only"\nkind = "specialist"\nmax_tokens = 4000\npinned = ["reference/shared"]\n`,
     );
 

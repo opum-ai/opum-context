@@ -58,7 +58,7 @@ function doc(rel: string, body: string, title: string, summary = `Summary for ${
 }
 
 function specialist(maxTokens = 4000): void {
-  const path = join(root, ".lore/agents/frontend-dev.toml");
+  const path = join(root, ".opum/context/agents/frontend-dev.toml");
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(
     path,
