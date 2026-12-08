@@ -1,0 +1,38 @@
+{
+  "compilerOptions": {
+    // Environment & language level — Bun runs .ts directly; tsc is type-check only.
+    "lib": ["ESNext"],
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleDetection": "force",
+
+    // Bundler-mode resolution (matches Bun's loader and the Backlog.md recipe).
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+
+    // Strictness — the deterministic core depends on this being airtight.
+    "strict": true,
+    "skipLibCheck": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+
+    // Bun runtime globals (Bun.spawn, Bun.file, process, …).
+    "types": ["bun"]
+  },
+  // The mod's hooks/ (.ts/.tsx), types/ (.d.ts) and tests/ (.ts/.tsx) are deliberately NOT here: these
+  // globs stop at .ts, and the mod's own harness covers them -- scripts/mod-test.mjs (`bun run test:mod`,
+  // LCLI-664) runs `claude plugin validate --strict` and `claude plugin test`, and typechecks only where
+  // a declaration for the running Claude Code exists. The engine writes that declaration for a
+  // session-loaded plugin, so the typecheck is machine-local by nature: CI's runner has none, and there
+  // the harness reports NOT TYPECHECKED rather than implying a typecheck it did not run. A green CI run
+  // is therefore validate + tests, not a typecheck (LCLI-664 review F3; measured in the job's own log).
+  // tsconfig.scripts.json's coverage covenant records every top-level directory and what covers it.
+  "include": ["src/**/*.ts", "test/**/*.ts", "benchmark/**/*.ts", "scripts/**/*.ts", "*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

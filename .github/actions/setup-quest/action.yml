@@ -1,0 +1,197 @@
+name: Set up the Quest CLI
+description: >
+  Puts a `quest` on PATH for the jobs whose gates drive it. Exactly what those
+  jobs did before when the declared version is on npm — an exact
+  `npm install -g "@opum-ai/quest@<version>"` — then, when it is not, the
+  launcher staged under npm's `release-candidate` tag IF that tag carries the
+  declared version's base (X-rc.N for a declared X), and otherwise — only when a
+  caller passes `source-ref` — a build of opum-ai/quest-cli at that ref. Whatever
+  path installed it, the resulting `quest` is asserted to report the declared
+  version.
+inputs:
+  version:
+    description: The Quest version CLAUDE.md's managed block declares.
+    required: true
+  source-ref:
+    description: >
+      OPTIONAL escape hatch (LCLI-750). The opum-ai/quest-cli ref to build when
+      `version` is not on npm and no staged release candidate carries it. Leave it
+      unset in steady state: the published binary is what users get, and nothing
+      then needs hand-moving on a pair bump. A caller crossing an interim window
+      passes a full commit SHA that carries the declared version; the assertion step
+      fails loudly if the ref and the declared version disagree. With it unset and
+      the version unobtainable from npm, the build step fails the job.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # DEC-55 (operator ruling, 2026-09-29; relayed by opum-agent, opum-doc relay
+    # ODOC-OP-2026-09-29-21). Label, verbatim: "Build quest from source
+    # (Recommended)"; option text the operator saw, verbatim: "When the declared
+    # quest version isn't on npm yet, lore's docs gate and compile smoke build
+    # quest from quest-cli's matching ref. Both version locks stay strict and
+    # Article 3 is untouched." The ADR in this repository's docs bundle carries
+    # the ruling; this file is its implementation.
+    #
+    # WHY A FALLBACK AND NOT A FLOAT. lore refuses to drive any quest that is not
+    # exactly its own version (LCLI-650), so between lore's bump landing and
+    # quest's publish there is a window in which `npm install -g
+    # "@opum-ai/quest@X"` cannot resolve, and the docs gate and compile smoke
+    # cannot run at all. Building the peer at the version it will publish keeps
+    # both locks strict: nothing is floated, nothing is bypassed, and the built
+    # CLI is asserted to report the declared version before any gate uses it.
+    - id: npm
+      shell: bash
+      # DEC-240 item 4: an input reaches the shell through env:, never interpolated as ${{ }} in run:.
+      env:
+        VERSION: ${{ inputs.version }}
+        SOURCE_REF: ${{ inputs.source-ref }}
+      run: |
+        set -euo pipefail
+        # DEC-240 item 3, enforced again here so no caller can hand npm a range: the reader script
+        # already fails a partial or ranged declaration by name, and this covers a direct caller.
+        if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          shown="$(printf '%s' "$VERSION" | tr -cd '[:print:]' | cut -c1-40)"
+          echo "::error::setup-quest: the version input '$shown' is not an exact X.Y.Z (^[0-9]+\\.[0-9]+\\.[0-9]+\$), so it is not passed to npm as a range or a partial version."
+          exit 1
+        fi
+        # DEC-240 item 1: --ignore-scripts, so a dependency's lifecycle script never runs on the runner.
+        if npm install -g --ignore-scripts "@opum-ai/quest@${VERSION}"; then
+          echo "method=npm" >> "$GITHUB_OUTPUT"
+          echo "::notice::quest ${VERSION} installed from npm, exactly as before DEC-55"
+        else
+          # Any npm failure takes this path, not only "no matching version":
+          # an unreachable registry is indistinguishable from an absent version
+          # at the exit code, and every branch below is safe for both because the
+          # assertion step refuses a build that does not carry the right
+          # version. A genuine absence and a network blip then differ only in
+          # whether the clone that follows also fails.
+          #
+          # THE STAGED CANDIDATE, AND WHY IT IS NOT A FLOAT (LCLI-714; blocking
+          # finding in opum-doc's DEC-182 review of opum-ai/lore-cli#620). Until a
+          # version is promoted to `latest` its exact launcher is NOT on npm:
+          # quest stages the LAUNCHER as X-rc.N under `release-candidate` and the
+          # six platform packages at exact X. That mattered the moment this action
+          # was called from release.yml's probe matrix, because the source
+          # fallback below REFUSES Windows by design: without a staged install
+          # path no lore release could go green on win32 before quest was
+          # promoted, and quest cannot be promoted before lore is staged. The
+          # deadlock is the finding, not a side effect.
+          #
+          # IT IS NOT A FLOAT. The tag is read ONCE, the exact version it named is what
+          # gets installed, and that install happens ONLY when the version has the DECLARED
+          # base (X-rc.N for a declared X), so a release-candidate left over from an
+          # earlier release is refused here rather than installed. `quest --version` prints
+          # the BASE version through an rc launcher — measured on 0.13.0-rc.1, whose
+          # launcher package.json reads 0.13.0-rc.1 while the platform binary it execs
+          # answers 0.13.0 — so the assertion step needs no relaxation and stays the guard
+          # it already was.
+          staged_err="$(mktemp)"
+          staged=""
+          if raw="$(npm view @opum-ai/quest@release-candidate version 2>"$staged_err")"; then
+            # Accept only a line that IS a version. A warning or a multi-line read
+            # would otherwise be compared as if it were the value, and a false
+            # "no candidate" sends a Windows runner into the fallback that refuses it.
+            staged="$(printf '%s\n' "$raw" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' | head -n 1 || true)"
+          fi
+          # Report the read, including its stderr: silence here is what routes the
+          # job to the source build, so it must not be indistinguishable from a
+          # failed read.
+          echo "::notice::npm view @opum-ai/quest@release-candidate version => '${staged:-<none>}' (npm stderr: $(tr '\n' ' ' < "$staged_err" | cut -c1-400))"
+          rm -f "$staged_err"
+          if [ -n "$staged" ] && [ "${staged%-rc.*}" = "$VERSION" ]; then
+            # INSTALL THE EXACT VERSION JUST READ, never the tag (opum-doc, DEC-182 delta on
+            # #620). Naming the tag twice resolves it twice, and it can move between this
+            # read and the install; the assertion below would then catch a moved tag as a
+            # version mismatch, which reads as a ref problem rather than the race it is.
+            # The exact spec cannot move.
+            if npm install -g --ignore-scripts "@opum-ai/quest@$staged"; then
+              echo "method=npm" >> "$GITHUB_OUTPUT"
+              echo "::notice::quest ${VERSION} is not on npm yet; installed the staged $staged read from release-candidate, whose base is the declared version. The assertion step is unchanged and still requires the installed binary to report ${VERSION}."
+              exit 0
+            fi
+          fi
+          echo "method=source" >> "$GITHUB_OUTPUT"
+          echo "::notice::quest ${VERSION} did not install from npm and no staged release-candidate carries that base; source-ref is '${SOURCE_REF}' (empty means no source build is possible and the build step will fail the job)"
+        fi
+    - if: steps.npm.outputs.method == 'source'
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: .bun-version
+    - if: steps.npm.outputs.method == 'source'
+      shell: bash
+      env:
+        QUEST_SOURCE_REF: ${{ inputs.source-ref }}
+        DECLARED: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        # LCLI-750: a caller may pass no ref (ci.yml and release.yml pass one only while
+        # LCLI-775's and LCLI-784's pins stand), so reaching this step with no ref means
+        # the declared version is neither on npm nor staged. Say that, rather
+        # than letting `git cat-file -e '^{commit}'` fail with a message about a ref.
+        if [ -z "$QUEST_SOURCE_REF" ]; then
+          echo "::error::quest ${DECLARED} is not installable from npm (neither the exact version nor a staged release candidate carrying it as its base), and this caller passed no source-ref to build it from. Wait until quest has released or staged that version, or pass source-ref (a full commit SHA that carries it) as an interim crossing."
+          exit 1
+        fi
+        # The shim this writes is a bash script with no extension, which bash and a
+        # shebang-resolving lookup can run on Linux and macOS, and which a Windows
+        # bare-name lookup cannot resolve at all (PATHEXT walk, and CreateProcess
+        # will not run a script without a shell). The probe job in release.yml also
+        # runs Windows legs, which reach this refusal by design (promote-latest.mjs
+        # excuses exactly that, DEC-204 (a4)); a Windows caller would otherwise get a
+        # silent no-op instead of a quest, so refuse THERE — and only there, since a wider guard would refuse
+        # a runner this actually works on.
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          echo "::error::setup-quest's source fallback does not support Windows runners (this runner is $RUNNER_OS): its shim is an extensionless bash script, which a bare-name lookup cannot resolve there. A Windows caller needs a different mechanism — see ADR-0023 and DEC-55."
+          exit 1
+        fi
+        dest="$RUNNER_TEMP/quest-cli"
+        # A blob-filtered clone of a public repository: no token, no credentials,
+        # and no access to anything this workflow's GITHUB_TOKEN could reach.
+        #
+        # NOT `git fetch origin <sha>`, and NOT the codeload tarball. Both were
+        # measured: `git fetch --depth 1 origin <sha>` is refused by this remote
+        # ("upload-pack: not our ref"), and the tarball for the same commit is
+        # 207 MB. A blob-filtered, no-checkout clone brings every commit and tree
+        # but no file contents — 916 KB and about a second — after which the
+        # pinned commit is already present and a sparse checkout fetches only the
+        # blobs the source run needs (2.7 MB, measured).
+        git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/quest-cli.git "$dest"
+        git -C "$dest" cat-file -e "$QUEST_SOURCE_REF^{commit}" 2>/dev/null || {
+          echo "::error::the pinned quest-cli ref $QUEST_SOURCE_REF is not a commit in the cloned repository. Verify the ref against the remote rather than assuming the clone is broken: a 40-character value that resolves nowhere is usually a composed or mistyped id, and a string that denotes no object answers identically from every query (measured — the ref this workflow first carried had its first eight characters right and the rest invented)."
+          exit 1
+        }
+        git -C "$dest" sparse-checkout set src package.json bun.lock tsconfig.json
+        git -C "$dest" checkout --quiet "$QUEST_SOURCE_REF"
+        # Frozen, with the bun .bun-version pins: quest-cli's lockfile was written
+        # by that same runtime, so a different bun compares against another
+        # runtime's lock and fails for a reason that has nothing to do with the
+        # version under test.
+        (cd "$dest" && bun install --frozen-lockfile)
+        bin="$RUNNER_TEMP/quest-bin"
+        mkdir -p "$bin"
+        printf '#!/usr/bin/env bash\nexec bun run "%s/src/cli/main.ts" "$@"\n' "$dest" > "$bin/quest"
+        chmod +x "$bin/quest"
+        # GITHUB_PATH applies to SUBSEQUENT steps, which is why the assertion is
+        # its own step below rather than part of this one.
+        echo "$bin" >> "$GITHUB_PATH"
+    - shell: bash
+      env:
+        METHOD: ${{ steps.npm.outputs.method }}
+        DECLARED: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        reported="$(quest --version)"
+        # Which `quest` answered, printed rather than assumed: the success line
+        # below is a provenance claim, and "built from source at the pinned ref"
+        # would be a claim this step never checked if the lookup had resolved
+        # something else. Nothing can do that today (the npm install failed, and
+        # GITHUB_PATH prepends), so this is a belt on the braces, not a fix.
+        resolved="$(command -v quest)"
+        if [ "$reported" != "$DECLARED" ]; then
+          echo "::error::the quest installed by method '$METHOD' reports '$reported' but CLAUDE.md declares '$DECLARED'. On the source path the source-ref input must name the commit carrying the declared version; on the npm path the declared version and the published one have drifted apart. Either way no gate should run against the wrong peer, and the failure is named HERE rather than later as a pair-lock refusal that reads like a lore defect."
+          exit 1
+        fi
+        echo "quest --version => $reported (resolved at $resolved, method $METHOD)"

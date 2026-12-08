@@ -1,0 +1,506 @@
+# Change log
+
+## docs
+
+- 2026-06-21T01:22:19-05:00 ca8556d32818dad7b5ec6783d11ba869fd40e2d7 docs: author the OKF documentation bundle
+- 2026-06-21T01:33:34-05:00 6d9a4616532442ac469a704e1ab28b18262f27b4 docs(runbook): add developer kickoff handover
+- 2026-06-23T08:14:32-05:00 11946f5b6fc4baf3505d1b199a335abd1604f453 feat(LORE-11): shared error model, exit codes, and warning collector (#9)
+- 2026-06-25T05:48:58-05:00 08411e3a152487007d4e3fb4ebfd3c400fd2d512 feat(LORE-16): bundle.ts — walk docs/, build the concept + cross-link graph (#13)
+- 2026-06-26T16:15:03-05:00 8249d9e982d4c1b1d3d26053b387beb5290f9aa8 feat(LORE-47): GitAdapter seam + git-history log.md; resource stamping (#18)
+- 2026-06-27T22:58:52-05:00 96a69bc863cab30e70203258f10783c39ddfbd61 feat(LORE-30): lore check — internal link/anchor validation + portability lint (#21)
+- 2026-07-01T10:15:35-05:00 b9049fe69da203ea7f940e88c7bf68d782004091 feat(LORE-48): lore check follow-ups — --external liveness + MDX/filename portability rules (#29)
+- 2026-07-06T16:05:54-05:00 6361851bbe0699b09a4830fd8dcaad9b9794aa19 feat(LORE-24): lore link / unlink — wire tasks: frontmatter to Backlog (#35)
+- 2026-07-06T21:13:16-05:00 dfe23140a63d8534211e26446ed37000359f2b2e feat(LORE-26): lore sync — reconcile status, regen managed blocks/index/log, commit backlog/ (#36)
+- 2026-07-12T15:03:25-05:00 04070c650306cb37843c3828f13816b73590ae65 feat(LORE-39): lore scaffold mkdocs — additive MkDocs consumer config (#45)
+- 2026-07-12T15:07:03-05:00 46fcf1c79d59e2d613cae38f79bbd9f94044f4fd docs(LORE-14): Bun compile-compatibility spike — EXDEV trap + tech-stack corrections (#47)
+- 2026-07-12T15:13:04-05:00 a8e1cb65e9afc08e52f7a293f111e4c038ddec00 feat(LORE-9): release pipeline mechanics — compiled binaries + dual-artifact npm publish (#48)
+- 2026-07-16T10:37:34-05:00 5e0e6c8b2b3add1990ec2b5b15acfd09b74bdd5f feat(LORE-40): lore scaffold docusaurus — website/ + build smoke test (#49)
+- 2026-07-17T18:45:29-05:00 2f76fce661220ac7eeaca43ee9e3eb464ac7db2e docs(LORE-5): adopt upstream's --json contract instead of upstreaming the fork
+- 2026-07-18T09:33:31-05:00 f27f9ea98a7f0865ed42f7a4c8a9fd07443574a7 feat(LORE-53): migrate capability probe to upstream's --json contract
+- 2026-07-18T12:55:44-05:00 173605e0b529d7c84a9a51df2ecc708f06fbbab7 feat(LORE-54): rewrite backlog adapter against upstream's real --json contract
+- 2026-07-18T21:31:16-05:00 01c5b6735a76500abe056615a3bcf0dc894bce2f docs(LORE-5): record the Backlog.md release gate on lore's own v1 publish
+- 2026-07-18T22:08:41-05:00 6475cc54afcc5c387924b774397e868068d532c4 docs(LORE-52): reconcile stale remark/unified references vs shipped stack
+- 2026-07-19T10:25:07-05:00 9650cd44bdb8a1b2e2c0e43da30bcde8cd91e1bc feat(LORE-56): Docker E2E test harness — real lore + pinned upstream Backlog.md (#52)
+- 2026-07-19T12:17:20-05:00 63667ed2946c006796bdd6c7b8aaaf4f243c4ad4 fix(LORE-58): route link/unlink partial failures through the standard ErrorEnvelope (#54)
+- 2026-07-19T15:40:26-05:00 686a14afab2392d056d446100bfbc41c3b8f5f55 fix(LORE-59): scaffold the lore:tasks managed block in the Story template (#55)
+- 2026-07-19T15:45:42-05:00 b8a46675ba0b51b85d9de6c929d7dff472f6fbef docs(LORE-60): fix ADR-0002 exit-code claim for missing vs incapable backlog (#56)
+- 2026-07-19T18:30:06-05:00 ea60fd696798a34a1fcf6a9ffa7748dfb8fbfc04 fix(LORE-67): correct stale CLI-surface claims and dead validate config knobs
+- 2026-07-24T22:21:41-05:00 2e84d2bf13f643fe3c0be39656a66a930f7fdcc8 docs(LORE-254): document the upstream Backlog.md watch runbook
+- 2026-07-25T09:22:49-05:00 3f5f53abb7ed2d426d204b2e411a9472eea4ebe0 docs: fix stale publish-job description in tech-stack.md and ADR-0001
+- 2026-07-25T09:22:49-05:00 5052ebc5f4f28501e9eb9b65f6dbe05c6a224886 docs(release-publishing): fix os/cpu dry-run claim + npm-floor wording
+- 2026-07-25T14:25:25-05:00 1d985157372c3a831a34e1fd6c3f1f04fc59ff2f docs(init): document the TTY-gated wizard (ADR-0017) and the one-command flow
+- 2026-07-25T14:25:25-05:00 a64b1b5344b35854f5fd92e2c69ef2a6d6b5f15e docs(init): correct ADR-0017/CHANGELOG accuracy claims from review
+- 2026-07-25T15:19:21-05:00 346d3c15b2d3052da110051a0927996a311cb428 chore(docs): regenerate log.md via lore sync
+- 2026-07-25T15:19:21-05:00 e6a1aeeccbd6102d890152808148593c82d2c764 fix(docs): correct three stale stdin-only descriptions of the init TTY gate
+- 2026-07-26T21:25:31-05:00 0f15038ddbe6f7e0adf3fc755c1c71562227034b fix(wave2-integration): correct cd-carve-out misattribution and commaJoin universality claim
+- 2026-07-26T23:21:11-05:00 c37c689b9f64ba2175a9eefb386992cb845574fd fix(release): close round-5 readiness issues
+- 2026-07-27T07:17:12-05:00 047857cc4bb96060430c1735c5b6e46fd268cdf4 feat: add deterministic OKF projection export
+- 2026-07-28T08:20:58-05:00 6ceccfb6b36ecd6679d85edec33252364c046094 feat: add Claude and Codex init onboarding
+- 2026-07-28T11:38:12-05:00 0af37a96f85c864e8e2c2c170d116e6ea7eb4a47 chore: reconcile LORE-281 handoff metadata
+- 2026-07-28T12:22:07-05:00 7d5d3835e2028d3de6b4b7742817447819aac88c fix: close LORE-281 review gaps
+- 2026-07-28T21:23:02-05:00 fea4509a7a2a9be13a197bff638f03b6bcdb9717 chore: migrate backlog namespace to lcli
+- 2026-07-28T21:30:33-05:00 84fa4bd966db5d64bea9ddcb729b4a768a8839df ci: expose strict Lore composite action
+- 2026-07-28T21:47:51-05:00 05005738d705830a9029b35a82cdda6152458e9c fix: build pinned Backlog for strict action
+- 2026-07-28T21:54:50-05:00 c2109d94f74f62402cb5f382b5653659adde865e docs: finalize strict action task
+- 2026-07-30T08:52:39-05:00 69a218b1164dddb9804eecbf6ccbe654493be648 docs: prioritize LadybugDB local graph roadmap
+- 2026-07-30T09:49:16-05:00 1520b894f0c4af7d36bf959069bb1e189963981f docs: sequence Commander before indexed retrieval
+- 2026-07-30T10:40:14-05:00 1e2e6dc4c9f59328cf22b6ca3bb13e49ce111f6b docs: record dependency boundary audit
+- 2026-07-30T11:35:54-05:00 6ed37e2c9ccf260eeaf933ea47aab4a5d1d2272a refactor: delegate SSRF IP parsing to ipaddr.js
+- 2026-07-30T11:38:19-05:00 c0d0e442f0d900c8fa65f2e30d3672027b2e324a docs: advance dependency campaign to LCLI-287
+- 2026-07-30T11:54:18-05:00 60c953c7db84ffed7376ee72663eaf9c5641abff refactor: delegate heading slugging to github-slugger
+- 2026-07-30T11:56:37-05:00 82d321458ded7a971847042b49a613d40426adb6 docs: advance dependency campaign to LCLI-285
+- 2026-07-30T12:04:38-05:00 921032fe8653e09c62f647152e05e6cd9454865e refactor: delegate terminal width to string-width
+- 2026-07-30T12:07:11-05:00 c46620514f1705ef51a2b7ff5de4dcbd6ba6a205 docs: advance dependency campaign to LCLI-288
+- 2026-07-30T12:17:00-05:00 b9dcc4a3a88ffb01b217b9ad83bc06195935e9e6 refactor: consolidate config shape validation on Zod
+- 2026-07-30T12:21:28-05:00 8331d768d2c541f0f66d56f65c86872e2166c0af docs: complete dependency boundary campaign
+- 2026-07-30T12:36:44-05:00 f03786705b803a3742f98fbd90e5267e7264a29b docs: sync dependency campaign closeout log
+- 2026-07-30T12:37:18-05:00 484353d8d8a973aa24d6e429525c489fe44daca3 docs: record campaign closeout verification
+- 2026-07-30T13:56:08-05:00 15a3a29a661d904942e02fa19946a80685f6bd90 docs: freeze LadybugDB projection contract
+- 2026-07-30T14:00:06-05:00 02bc9694043958d27022be2c2de1e107572ab249 docs: advance release campaign to Commander
+- 2026-07-30T15:07:43-05:00 90e9fbd90cd42c49348be7b2d0834b4d7cbf1a76 refactor: migrate CLI parsing to Commander
+- 2026-07-30T15:08:52-05:00 743795bf0cc80f6c2b016cedaa424b5f9f189dfc docs: record protected branch handoff
+- 2026-07-30T15:10:18-05:00 a6348ff8971c5ad4f9a43aedb62643e70fc09deb docs: sync Commander campaign closeout log
+- 2026-07-30T17:03:49-05:00 edbd6f3abd1a37d9e04324db08e9ad8eea7657af feat: add deterministic LadybugDB projection lifecycle
+- 2026-07-30T19:26:25-05:00 0828913cdfa2f548ffa1385b77d9232570e9a785 feat: route retrieval through verified Ladybug index
+- 2026-07-30T22:23:34-05:00 7b81734764658048a9924b0ba64cd810e8c212b7 docs: record LCLI-283.1.4 qualification plan
+- 2026-07-31T19:33:18-05:00 5f4c20793e3587fa4f44d243bde01578b4518b3f docs: bound LadybugDB qualification scale
+- 2026-07-31T19:46:59-05:00 fb9db3a9e37e482f24b1b02c1d2287149efa14de docs: bound LadybugDB qualification scale
+- 2026-07-31T20:14:53-05:00 7d1b17459a34e9dff7dee2dbb820b507e5dc87b6 feat: qualify LadybugDB 0.19.0
+- 2026-08-01T00:02:30-05:00 4f0b69cdb1e3f2ddc2fde4c1dcc474974b6e510a feat: bound Ladybug qualification gate
+- 2026-08-01T00:34:58-05:00 d9dabbec82ceab714c9a2944d1234efa6aed13ad perf: bound Ladybug benchmark sessions
+- 2026-08-01T00:48:51-05:00 d9977c3f0625a7ea706585d3a646cecc2be88bbc docs: record Ladybug qualification result
+- 2026-08-01T06:12:24-05:00 36a5cac3f43b78826dec41cf37e1e730a04c3487 perf: accelerate Ladybug indexed retrieval
+- 2026-08-01T06:44:02-05:00 9b6562cd5e4c3070dfed0dbead4dc1e50756ad2b perf: reduce Ladybug cold-build overhead
+- 2026-08-01T06:52:17-05:00 ab16b3a3dae47bb4ea4d5cb7e28c00b4e80deb30 fix: resolve isolated Ladybug package layout
+- 2026-08-01T07:05:31-05:00 06f58feea2867f98f324b77514775ed293df29f9 perf: reuse Ladybug graph adjacency
+- 2026-08-01T07:15:08-05:00 a5a53bde39cb6121145602dad0f104383bd92ca6 perf: reduce forced GC pauses in Ladybug builds
+- 2026-08-01T08:36:49-05:00 fb2cc844f1c38ae28cbb8fc64382cb1c58cfdcc2 docs: sync qualification completion log
+- 2026-08-01T16:41:57-05:00 1f5114f85efa1c0f758afec0ce2a427156ee7c34 docs: refresh lore log
+- 2026-08-01T16:41:57-05:00 3ec3d77082adb5b7b389588fbc18a58464d636e3 feat: freeze graph explorer contract
+- 2026-08-01T17:26:19-05:00 e775c6dd30eea9ccec386b5f28c247e3ee3448a8 feat: add task-scoped agent context profiles
+- 2026-08-01T17:30:06-05:00 9a22ced4c31baf48579c533d7ce6a3bb0b71a1f0 docs: refresh lore log after agent profile rebase
+- 2026-08-01T19:19:30-05:00 a827f7cc7972348377f1edfd2bcc618e75d99c8e feat: add static graph explorer
+- 2026-08-01T19:22:13-05:00 235b1166321bbfa38fa2658bf68a58ae2fd5fb7f docs: refresh lore log for graph explorer
+- 2026-08-01T20:18:24-05:00 21ca7a90ffa24a80debc7ef8ccc53816a492cdb6 feat: harden graph explorer qualification
+- 2026-08-01T20:18:40-05:00 e1975086ea476b29cb40e5cc79a07d5d51827c49 docs: refresh lore log for explorer qualification
+- 2026-08-02T03:42:55-05:00 38797b5e4abaaa432d65d446888515a3cb16b0e0 feat: freeze local workspace identity contract
+- 2026-08-02T03:45:44-05:00 fb930f0eedd0ab8f923a1279f84a6b5c5017fb53 docs: refresh lore log for workspace contract
+- 2026-08-02T04:33:20-05:00 bd27379b9462e00f453038b45becadde23b46aa1 docs: refresh lore log for workspace delivery
+- 2026-08-02T10:53:09-05:00 4d8675470d25eb635df7715763cca4ec65f7876e feat: index and retrieve workspace repositories
+- 2026-08-02T10:54:09-05:00 3cdf87b5a3373dd1d23fbb3eff92010dbfc96bb4 docs: refresh lore log for workspace indexing
+- 2026-08-02T14:09:29-05:00 a2d747dd28cc0dd87b04e073d9484664de7f5787 docs: refresh lore log for workspace delivery
+- 2026-08-02T14:11:08-05:00 8bfb1f1725a891c52639f403e5936adadc63d9c8 docs: reconcile workspace delivery log
+- 2026-08-02T18:03:34-05:00 1034229ab8ef804498160acefa2f39d613dcb825 feat: add bounded path and impact traversal
+- 2026-08-02T18:04:16-05:00 467d66c09a151e48ec09ccf1b486dc9391f8d4a2 docs: refresh lore log for bounded traversal
+- 2026-08-02T19:15:38-05:00 242d43ee256a7ba6f54a5ae702daabd41ebea878 chore(LCLI-253): migrate off the pinned-commit Backlog.md build to the published release
+- 2026-08-03T08:39:40-05:00 a98014b4530903e2681c73c6762aa1e70e8aa67c feat: add snapshot change and provenance workflows
+- 2026-08-03T08:44:36-05:00 2a0c9693e06d31b4f48e99e49b8e06d3fed300dc docs: refresh lore log for snapshot workflows
+- 2026-08-03T08:45:25-05:00 d19c60e907f2ebed6f10075fb6df95f65e0fe645 docs: record snapshot workflow delivery evidence
+- 2026-08-03T08:55:36-05:00 234f71d71b5dabd00aec1ac2ff7003c6299b99f8 docs: record local graph capability settlement
+- 2026-08-03T09:07:42-05:00 57c5645e43014d592bc82fc017f432a173a3240f docs: record local graph roadmap settlement
+- 2026-08-03T11:24:52-05:00 f90527bb28c07098d30ed91f9480d05fdaf4dc29 docs: reconcile release truth and Story ownership
+- 2026-08-03T11:27:06-05:00 6fa326042c4c8945260f648056a28a1bdb3a7fec docs: record LCLI-293 settlement
+- 2026-08-03T11:28:27-05:00 fcf8e77919c1c7373f66dd720ff412726f8bd0e1 docs: record campaign disposition
+- 2026-08-03T11:30:36-05:00 389c8a071e8d9398e666b6c9417fc26e15eaa57a docs: finalize campaign tracker history
+- 2026-08-03T12:17:10-05:00 5d466d3f9a9174231f08b402a0a1d2d40b4c5288 test: align handover contract with current runbook
+- 2026-08-03T12:25:49-05:00 1deea8bcac5e36bfcb1bcb2e061da23312fc3efa docs: settle LCLI-293 remote delivery
+- 2026-08-03T13:29:13-05:00 c8fd3e385941f14596b17c615ab729f5d3cac374 docs: record completed campaign cleanup
+- 2026-08-03T17:40:37-05:00 66498ab3a8055eb27b4e8e62350f44a477328b84 chore: transfer repository ownership to opum-ai
+- 2026-08-03T17:48:20-05:00 b0bc1c46bf1766884093b5eb37734f49922a45a4 docs: close repository transfer task
+- 2026-08-03T17:49:07-05:00 468d510e45c9a14b5d7edf93fc4e8add96aac56e docs: record repository transfer closure
+- 2026-08-03T20:09:55-05:00 3f9511e95dd39421bec9eee267e0bcd49224f37b chore: move npm packages to opum-ai scope
+- 2026-08-03T20:31:09-05:00 307a3f428d36dd2669f38a354425fc699a0c24f7 chore: prepare 0.1.0 release
+- 2026-08-03T21:59:30-05:00 65abf9549a80da275de8d9b016467cf97421ae10 docs: record Lore CLI 0.1.0 release
+- 2026-08-03T22:17:25-05:00 7069c7fd589ecfa85775fbe8de2ef247cce7c8f3 docs: sync corrected campaign tracker
+- 2026-08-04T00:40:24-05:00 10ecee23dce84d23ee9803b4ab1515465666cf41 feat: add ARM64 Windows and script-free installs
+- 2026-08-04T00:43:21-05:00 0b5f50853e1b64aefd5e7e48f80928b1e272a9e0 docs: sync ARM64 release history
+- 2026-08-04T01:30:13-05:00 744c7a4d216b03a7b91b63a7328cb2d8a66a9172 docs: sync LCLI-298 completion
+- 2026-08-04T01:50:02-05:00 187ed8afe6622d0016586533ceea450e20bc15a1 docs: sync LCLI-299 completion
+- 2026-08-04T07:20:16-05:00 18c04690279f0cb4f60939ebfc3a1b485092d4ae docs: sync LCLI-300 completion
+- 2026-08-04T08:35:47-05:00 e9731203fa8a4b05cbdd92b0c1cee4fca89cd58b docs: route fleet cross-repo questions to opum-doc (LCLI-308)
+- 2026-08-04T08:38:30-05:00 bb33bd38a9fec3b582944209ee240d5853dbce76 docs: sync LCLI-308 provenance log
+- 2026-08-04T09:45:54-05:00 ca4221dd7d92a2fe86545a65faf315149c1923bf docs: fix stale herdr derivation and fact-shaped rules (LCLI-309)
+- 2026-08-04T09:47:47-05:00 bc0c135c6ac04f7d5518c95af9c0ebe0c8b62866 docs: sync LCLI-309 provenance log
+- 2026-08-04T09:57:26-05:00 b9a419eb1f63dc561ed9fb3fef0cc9431738d156 docs: sync LCLI-310 provenance log
+- 2026-08-04T10:06:02-05:00 b29a628c095d1ada8159073f182334dc2803b3d4 docs: sync LCLI-311 provenance log
+- 2026-08-04T15:17:39-05:00 964653638becae9961464334517b141672630e31 chore(release): prepare 0.1.1
+- 2026-08-04T15:30:08-05:00 efdc9318e2ced398a691a56dacc31ec48e1c0067 test(e2e): respect task coupling capability
+- 2026-08-04T15:46:22-05:00 458a0397d343da510690b574a426198c58c14507 docs: settle 0.1.1 release preparation
+- 2026-08-04T16:20:23-05:00 1f0c2c621754083a1b10be85e1c8c37acb4edd5b docs: track 0.1.1 publication
+- 2026-08-04T21:40:39-05:00 4ded93c0c67250928d1e382f9ca3b6105511d693 docs: record Lore CLI 0.1.1 release
+- 2026-08-05T06:40:08-05:00 90c5655cd37d3e5ddb11e8ed5aaa8d63e88fcdf3 feat: negotiate OKF bundle versions
+- 2026-08-05T06:45:22-05:00 5024767e6f66573bb7dd3dfb39a407bac62a9648 chore: reconcile backlog campaign wave 2
+- 2026-08-05T06:47:43-05:00 970097df328e8108d00dddc68f5b206d7ca348bf docs: refresh generated log after wave 2
+- 2026-08-05T07:34:03-05:00 5ca160df987ef547bebb5c72e42d0dfa31668545 feat: add OKF 0.2 generated provenance
+- 2026-08-05T07:40:28-05:00 4955830476f0833ade57be85c6fcdb299bcc174c docs: refresh generated log after wave 3
+- 2026-08-05T08:07:58-05:00 7a97b131822508b497e7fa14c8da1ffccda3dc58 feat: add OKF 0.2 sources provenance
+- 2026-08-05T08:14:15-05:00 dae32ed73bfedbc0f40bb3eb1c886a2dbb5499eb docs: refresh generated log after wave 4
+- 2026-08-05T10:40:30-05:00 0b31a9344268d81ae4f2ae6a276e51f0153edced feat: add OKF 0.2 trust and lifecycle
+- 2026-08-05T10:47:38-05:00 67a44b9a57a80c227f2bc87c9425730b3e1c50c6 docs: refresh generated log after wave 5
+- 2026-08-05T11:25:29-05:00 53bfad162a5d90383ee6ccfb80c1acc726a2a3b1 feat: add OKF 0.2 attested computations
+- 2026-08-05T11:30:59-05:00 b5eb101d7bac31331b358ab2a38c775f19f492c1 docs: refresh generated log after wave 6
+- 2026-08-05T11:32:55-05:00 b19b839c1a0acff9a33ce7ad2b8c62429c31d6c4 docs: reconcile generated log after wave 6
+- 2026-08-05T13:09:24-05:00 825e0b9421afe892c07ca31ccda3fdf017cf42dd feat: close OKF 0.2 conformance tiers
+- 2026-08-05T13:15:52-05:00 186d53aa266f50c6b4f6c7930e6ef828ec733d45 docs: refresh generated log after wave 7
+- 2026-08-05T13:16:47-05:00 a4ec2cbd790f18e1a50adeb22c974b46ae317363 docs: reconcile generated log after wave 7
+- 2026-08-07T06:35:13-05:00 49d494d6c7a1c328cf2f50af1b83b593501c4288 feat: add tracker adapter seam
+- 2026-08-07T06:53:08-05:00 536ed49173f724807ebd7237588d6d7235a2ea5f docs: record tracker seam completion
+- 2026-08-07T06:56:11-05:00 d0cb1609df952aaac11248c541fda9c688b99e43 docs: reconcile generated log
+- 2026-08-07T07:07:02-05:00 a245bfee147517bb5fbe172e2f47b667367604df docs: finalize generated log
+- 2026-08-07T07:39:04-05:00 32e6a9f4cc6b91448d057e1cd043336620f54157 docs: reconcile tracker seam merge
+- 2026-08-07T08:52:10-05:00 9ebfca9f0268f2f0448ee92eef42730cfc4dd205 feat: add jira-cli tracker adapter
+- 2026-08-07T15:06:59-05:00 d14d592e15073d3384fab36aa1bd5d58336e7880 docs: reconcile jira adapter merge
+- 2026-08-08T09:51:35-05:00 2300eb5370bb4a5bc58d13e5b9ebfbf79f50f8ad feat: add init tracker selection
+- 2026-08-08T09:56:58-05:00 ccc767b1dbea278e4616bc919f3900a1271732c1 docs: reconcile init tracker selection
+- 2026-08-09T02:30:44-05:00 8f3bc9213f9aa34234483fe94ef51bd99bda0120 chore(release): prepare 0.2.0 metadata
+- 2026-08-09T02:48:07-05:00 c7f0f6d9d101706ad583ad6c7e657f5615c5c2d3 docs: settle 0.2.0 release preparation
+- 2026-08-09T10:57:34-05:00 694b2ff89f4c91884b749d09d41a41a4f7343ad2 test: scope the stale-owner gate to the product family, not to two repositories
+- 2026-08-12T17:01:31-05:00 ca94e0c4aed06344925e67f822246a93659224b3 docs: record Lore CLI 0.2.0 release
+- 2026-08-12T17:19:07-05:00 3c813bdb12faf0bb790334d12b54ea523cf7499b docs: close Lore CLI 0.2.0 campaign
+- 2026-08-12T17:42:50-05:00 e8d9b1b918dcad3a70cb860f9f6dc9a62c3a26fe docs: initialize handover hygiene campaign
+- 2026-08-12T23:00:10-05:00 78db86044162ea25de3da085a8f2a6fec77c2b4d docs: competitive research on agent-native knowledge tooling (LCLI-323/324/325)
+- 2026-08-13T09:40:05-05:00 e46248ddefaca9017d2a97f8c29175b28e11a67a docs: fix Lore 0.2 install guidance
+- 2026-08-13T09:50:55-05:00 fa43e1dc00756b443c5d12ac8710dc7393af6d07 chore: finalize LCLI-325 campaign wave
+- 2026-08-13T12:22:34-05:00 419cbfeecde24262b44083a4fbca32caf7176910 fix: make check date evaluation deterministic
+- 2026-08-13T12:31:20-05:00 f3dcc987b3ab5045c1fe5ca8f3328a5a20dd0266 docs: refresh Lore log for LCLI-323 delivery
+- 2026-08-13T13:21:24-05:00 e897fa21b51123a74844d689b1e8471f0481d482 chore: finalize LCLI-323 campaign wave
+- 2026-08-13T13:31:56-05:00 4cdd7ab35b5eb0200e68ad8cfb1ce93029910a3b chore: reconcile LCLI-323 campaign closure
+- 2026-08-13T16:40:33-05:00 b64ec28342fef18812b48d1a56417a351a8fccc0 fix: report skipped out-of-bundle links
+- 2026-08-13T16:42:19-05:00 5aa786709a323fc9ac098e6c6fe480c0d86de0d5 docs: refresh Lore log for LCLI-324 delivery
+- 2026-08-13T16:44:57-05:00 94bfa2903a006219072d115343eb902f4cf54e15 docs: settle LCLI-324 delivery log
+- 2026-08-13T17:40:26-05:00 d8dc3341f91b42cd2bc9c8d65651ea95696f2915 chore: finalize LCLI-324 campaign wave
+- 2026-08-13T17:41:26-05:00 92062b699fe625d2d8975e44b67a898ed2386a5e docs: refresh Lore log for LCLI-324 settlement
+- 2026-08-13T17:49:45-05:00 de190beb01c15893098367e168fd1650eb0e6a8c chore: reconcile LCLI-324 campaign closure
+- 2026-08-13T20:35:28-05:00 ab5cbd7e84f38805f52194b7f4212cad669b48ab docs: route lore CLI docs through opum hub
+- 2026-08-13T21:19:24-05:00 872920908698e072395735ac4524e3336435958f docs: adopt autonomous campaign fast lane
+- 2026-08-13T22:08:08-05:00 327c9ed8c00a2054bcd8123cfdad06d0d18fe154 feat: complete autonomous campaign fast lane
+- 2026-08-13T22:15:50-05:00 3a3cbe248e80aa1a379821ba69ee6bc011d8903d fix: bind campaign enforcement to exact scope
+- 2026-08-13T22:20:45-05:00 0b87ce113afb56ff2976c7e5d14905b705d1f617 docs: settle Lore CLI campaign tasks
+- 2026-08-13T22:24:46-05:00 f5e8a827a3ed2e6e4f43b1fe172883518db90442 docs: couple Lore authority preflight task
+- 2026-08-13T22:36:02-05:00 e7ad3f0b18b2758c03b9866fa7c138bf3baf4240 docs: record portable preflight settlement
+- 2026-08-13T23:06:05-05:00 5802be7b184303ac233d78854abd33bb74a45067 docs: consolidate Lore authority routes
+- 2026-08-13T23:07:08-05:00 59bdbab951690723fcc822ec7f31cb295e885595 docs: sync Lore log
+- 2026-08-14T06:06:20-05:00 9ac392dda4a4917dbea5788343df19ede30ce61c docs: couple Lore CLI task lineage
+- 2026-08-14T07:17:52-05:00 6693b4bd7f87c180b68c7fd062651acbfd6915e8 docs: sync LCLI-327 task state
+- 2026-08-14T16:42:24-05:00 b521f2941b499c5a12dccd12c05342776ede0fda feat: harden autonomous Codex campaign loop
+- 2026-08-14T16:50:59-05:00 919cca5bb276702969332a4c1af03cb396a3f393 chore: settle LCLI-329 campaign
+- 2026-08-14T18:11:58-05:00 6b274c8ea4638ec25cc07001ef675398f6b65f4d docs: specify Backlog knowledge adoption contract
+- 2026-08-14T18:19:18-05:00 509adcef6061a4b6c5958c2c985c5b057c6da91c docs: refresh generated Lore log after LCLI-330 settlement
+- 2026-08-14T20:24:22-05:00 69ec0bb263d6960d0b8118e2097df31c754c64cf feat: implement Backlog knowledge adoption
+- 2026-08-16T08:28:16-05:00 ce46f0a4d643f93bf7f637933cb476de855520f4 chore: prepare 0.3.0 release
+- 2026-08-16T08:52:37-05:00 da289c199529375c90f220cce6b0aa243c5afa30 docs: refresh release handover log
+- 2026-08-16T09:38:04-05:00 94f0626731988ef3c57d7477c0fde07fccd56484 docs: record Lore CLI 0.3.0 release
+- 2026-08-16T13:08:57-05:00 690c1e32328b1fe65b0bfa7bcd6d44b03cb15b7f feat: teach agents workspace retrieval
+- 2026-08-16T17:24:08-05:00 d1730a1641c6b21d8abe3bb143fdeeb21a0991c5 chore: prepare 0.3.1 release
+- 2026-08-17T10:32:54-05:00 de6296138995a568262367f98c94c836e5d03d37 docs: align Quest tracker contract
+- 2026-08-17T10:58:24-05:00 39f9f91061bf92e2cf5594654bbd8d9a7d82494f feat: enforce Quest migration boundary
+- 2026-08-17T13:11:48-05:00 4f4934aea05328c0fe49525485f99f72fbbcb0ff docs: define Quest 0.2.2 migration contract
+- 2026-08-18T01:06:33-05:00 cdd94c78149aec07c3c4db8422fb11c93949008c feat: qualify Quest 0.2.7 tracker artifact
+- 2026-08-18T08:25:46-05:00 54387857814f0abfec82ab48eea977baad0ac3ba docs: reconcile log projection
+- 2026-08-18T17:43:32-05:00 4dc2f2fc8cc6bb79915eea16eb9bff2a1feef229 docs: record superseded 0.3.1 settlement
+- 2026-08-18T18:20:10-05:00 fcf64a11696d66f21e2f6938430d4ad12e600830 docs: reconcile retained PR 396 authority work
+- 2026-08-18T19:32:30-05:00 754a3d485c22a8873b40dd7b49fbc115eab494ff docs: reconcile Lore Story ownership
+- 2026-08-18T19:44:43-05:00 61d21b154cd26769859e5a497de6e30f8472ab98 docs: finalize ODOC-66 closeout
+- 2026-08-18T22:38:03-05:00 baca608ad6d2bfbd0fdf11ab802e47dd74f5fd86 feat: complete wave A correctness and interoperability
+- 2026-08-26T18:18:25-05:00 7a35d5ec0f79bb3b66b804b2b12559b36466536e chore(lore): regenerate docs/log.md from git history for release-truth settlement
+- 2026-08-27T11:07:07-05:00 85c3c254c8d835414334c055a8b6239a38c8fbeb docs(release): record the RC dist-tag publication procedure and 0.3.3 rc authorization
+- 2026-08-27T16:15:20-05:00 52c363b160ef121009a87884249cfe4c31686553 docs(release): record the completed 0.3.3 release-candidate publication and reconcile tag wording
+- 2026-08-28T17:17:43-05:00 1c4767742c768f0fd40dcf361ef30416704c59a9 feat(init): require a git worktree, and run every check before the first write (LCLI-358.1)
+- 2026-08-28T17:44:28-05:00 92fc1076b812cc36b86083001b152086399a9809 fix(init): classify git failures, defer `git init`, and refuse a blocked bundle first
+- 2026-08-28T18:01:08-05:00 0b3e1aebc9ff1faae6ac7c970279c171b617d140 feat(init): probe the tracker the bundle actually selected (LCLI-358.2)
+- 2026-08-28T18:15:19-05:00 2e5a002ca4db8ca6e1b301aeb7a1c6e4d9f12778 fix(quest): accept every Quest at or above a minimum floor, and gate at selection (LCLI-356)
+- 2026-08-28T18:29:41-05:00 d080b9329cc0a6bbc48157815232315e3a42d143 feat(init): detect tracker backends before the choice, and offer to install one (LCLI-358.3)
+- 2026-08-28T19:23:24-05:00 2cef5bbda5a812274319988caa910607d1129c19 feat(init): configure jira in lore init, and validate it before persisting (LCLI-358.4)
+- 2026-08-29T18:39:23-05:00 44781e3674d364ceba0d8fe0a0afb00f81f9afa3 fix(scaffold): stop generating a docs/tags.md lore's own strict gate rejects (LCLI-357) (#453)
+- 2026-08-29T18:44:49-05:00 137eda14d4c3f4ff09b824e0d326e9d723c5c5e9 docs: stop pinning a version in the bundle's most-read paragraph (LCLI-361) (#454)
+- 2026-08-30T09:31:38-05:00 d80b2c4bd8416e7c4294fb6c6595d389e01c766b docs: correct a stale repo-visibility claim, name the three-session pairing, refresh the tracker framing (#477)
+- 2026-09-03T02:03:00Z 8d59e477a314acd9d7fe04fb6a72f9ca9c1c88ed chore(backlog): correct LCLI-372/373/374/376 status after AC re-check (#525)
+- 2026-09-03T07:24:09-05:00 d02869894540672867e4b7ccfee96e4ad4f8d2da feat(quest): cut LCLI over from Backlog to Quest as tracker of record
+- 2026-09-03T07:26:25-05:00 99d3e4f3256f0f1087c9416a08322bbdc86044c8 chore(quest): log the cutover commit and file the sync link-drop bug (LCLI-428)
+- 2026-09-03T21:32:30-05:00 eadb5d3a0470058f08cadab34b13ffab22b4008c chore(quest): sharpen LCLI-428's blocker to name the release (#553)
+- 2026-09-03T23:32:41-05:00 6681f8bc253bbcc211e3a92297f438b8dec913eb fix(links): stop task-row links corrupting a non-markdown target with a .md suffix (LCLI-428) (#555)
+- 2026-09-05T12:29:05Z 4e6a9f675f4a904821bce6b14a39f0604401829a docs(CLAUDE.md): move three reference sections to docs/reference, close LCLI-439 (#577)
+- 2026-09-09T09:46:24Z 003039c15cb286c3b6d9b15709b0c1109b8ce58a docs(LCLI-333): fix stale Quest version-pin and actor language in the tracker contract (#624)
+- 2026-09-10T14:29:00-05:00 e3d758679d46cd0e80cd59432b059bf0a4f83e88 chore: fresh history for the public repository
+- 2026-09-11T20:01:02-05:00 901646cfe59e50e4f2dc5d9075eeb28cfe7f811d fix(LCLI-474): merge log.md regeneration instead of replacing it (#6)
+- 2026-09-13T17:58:47-05:00 39a3cd48817a31308f3d32f645facf1e7766c001 docs(LCLI-475): 0.6.1 released — record the release, the OIDC root cause, and close LCLI-475/278 (#14)
+- 2026-09-13T18:29:33-05:00 f11c10d257b393afab9b4da84b2b73707d26ed4f chore(LCLI-484): track the consumer report that 0.6.1 did not fix log.md clobbering (#17)
+- 2026-09-14T12:02:35-05:00 90f5b689e98b4405634ba0f3f1b6e105c2ec3aaa chore(LCLI-486): bring scripts/, bin/ and root .ts under lint and typecheck (#52)
+- 2026-09-14T12:34:56-05:00 34f6d8ce48b117011d9ad90cd7f91c07806e49e8 chore(LCLI-490): shellcheck in CI, and the 29 SC2034 findings triaged (#54)
+- 2026-09-14T15:07:02-05:00 661529cf49cbea86075c64df4b689ba5f455eb58 fix(LCLI-487): artifact names drop run_attempt so a partial re-run resolves (#56)
+- 2026-09-14T16:10:14-05:00 4913196690b1739ea7e687cd6201a5fbbe0a4cc5 fix(LCLI-479): mark required flags in the usage line and the machine manifest (#62)
+- 2026-09-14T16:41:19-05:00 33bc124aabad6f65d8262ce0a6595fe89f39344d docs(LCLI-492): document --fail-on-drop in the CLI surface reference
+- 2026-09-14T16:46:59-05:00 a1df02ceac555b80d3d0e95e656e30f4e4c929ad feat(LCLI-476): dependency edges reach lore's projections, traversal and export (#63)
+- 2026-09-14T18:22:42-05:00 c67109182beaf3ef5cd2b8e73126a57a52bebbb3 fix(LCLI-497): the indexed backend stopped working the moment a tracker had a prerequisite
+- 2026-09-14T18:42:41-05:00 6f39deae57413ac5693979b93e7faf44c08341db fix(LCLI-497): the indexed backend stopped working the moment a tracker had a prerequisite (#75)
+- 2026-09-14T18:43:25-05:00 72fcf6c36258485105b8d77194673892b80b8f5f feat(LCLI-477): typed authored relationships, and claim state as its own axis
+- 2026-09-14T18:45:37-05:00 ab8241b0862384e0965b56049e7a419aedc5dbb7 chore(LCLI-477): regenerate docs/log.md after the rebase onto dev
+- 2026-09-14T18:57:06-05:00 01f4ef749e38c8a97b540d08e8958b995c7a3f60 feat(LCLI-477): typed authored relationships, and claim state as its own axis (#76)
+- 2026-09-14T20:12:22-05:00 27070ef8da4db605a8ef377c139993636e71c105 chore(LCLI-478): write lore's half of the bounded-read contract as DEC-2 (#77)
+- 2026-09-14T20:25:45-05:00 72fb203cb4f8b6df12b91c4986819a3d0c9fb39f feat(LCLI-499): every retrieval-family command names the backend that served it
+- 2026-09-14T20:51:21-05:00 e4dc251821e7d7049c173f9600d162b0982c4a9c feat(LCLI-478): --max-tokens becomes a ceiling, and `lore read` is the exact read
+- 2026-09-14T21:02:03-05:00 255aa0ac7d271444067a6f996b65a78ba1f4fade feat(LCLI-478): --max-tokens becomes a ceiling, and `lore read` is the exact read (#79)
+- 2026-09-14T21:10:11-05:00 0333665395d39bb4ec975c8258f750ed1da08d79 fix(LCLI-494): a task record names the adapter that produced it, not always Backlog
+- 2026-09-14T21:32:43-05:00 c94088bcd9bdff869261605b89f57f7124d3e9a5 fix(LCLI-498): the fallback advisory names its cause, and every route announces itself
+- 2026-09-14T21:47:14-05:00 f5dd0d1e77de7391f9e69bd11ccea907961c0eb8 chore(LCLI-496): the 0.7.0 feature burndown is complete; item 1's deadline is met (#82)
+- 2026-09-14T22:01:31-05:00 9f4abdd23a22ea6e2f68fdc32eaa269382ff4af0 chore(LCLI-496): record the session handoff, and correct a stale brief (#85)
+- 2026-09-15T03:31:18-05:00 d9e8037000b60ebbc7d334971ed08acce2ede3fe chore(LCLI-496): the bump is landed and nothing is tagged; record what is still open (#89)
+- 2026-09-15T04:01:24-05:00 1f14c799e1dd711d0869f81e81c386544eb965f9 docs(LCLI-496): adjudicate target.body's optionality against cli-contract 7.1 (#90)
+- 2026-09-15T04:20:56-05:00 408668d0df40ee57a51c20f67a5ed400d6949cc2 chore(LCLI-496): void a conclusion I recorded today, and write the post-tag list down (#92)
+- 2026-09-15T05:15:19-05:00 5c437eb5137c19f4fd87c445ba88068671b993cc chore(LCLI-496): my own handoff note went stale; record the invariant, and a flake escalation (#96)
+- 2026-09-15T14:50:48-05:00 a390713c94f34896bf06130317fda23e60635940 fix(LCLI-510): generate the README's version lines, and refuse a release whose PACKED README disagrees
+- 2026-09-15T15:00:16-05:00 8b613e25352bfade06cb5de708be722ba8cc1050 fix(LCLI-510): markers must be INLINE — a line-initial one broke the rendered npm page
+- 2026-09-15T15:06:41-05:00 6051d57f054da204ea3682db14e1cde107a45c74 fix(LCLI-510): give clause 3 a sanctioned escape hatch, and prove the hatch ACCEPTS
+- 2026-09-15T16:14:45-05:00 bc4d58a0812cc8d7c4cb100c2d2339f685ba5da2 fix(LCLI-510): generate the README's version lines, and refuse a release whose packed README disagrees (#118)
+- 2026-09-16T18:55:31-05:00 758ea94ef73f572b798c1d24c03cca7f2db20946 docs(LCLI-506): ADR-0009's status vocabulary claim is Backlog-only and stale — supersede it on that point (#128)
+- 2026-09-16T19:22:53-05:00 3ccb3489b3b8d750bca23822cf1923a72ebd2461 fix(LCLI-502): gate the root launcher on registry visibility, not publish order (#131)
+- 2026-09-18T12:54:32Z 75a783a91ac345508d951b8979dec87580d5988f chore(OPAG-176): tracker dedupe pass, plus file LCLI-534/535/536 (#151)
+- 2026-09-18T09:32:33-05:00 1308fadf6659a006b12ec032b1adca6e560e64d6 feat(LCLI-538): add profile.strict_types so an unknown type can be an unconditional error (#157)
+- 2026-09-19T16:26:58-05:00 58c3c0023f761ba0f6123019e89e1ebf05073a6e feat(LCLI-554): rename Story to Arc, keeping Story as a resolving alias (#200)
+- 2026-09-19T16:32:57-05:00 4c225010f4e9da327dadf95d8f3b7fe490c8dc03 chore(LCLI-554): close the task its delivering PR should have closed (#202)
+- 2026-09-22T21:43:51Z 87a970a2fcc27017b0f388a48dc8c4ded1420b15 feat(LCLI-565): committed-schema generator stamp and lore check exit 7 (indeterminate) (#224)
+- 2026-09-22T17:23:00-05:00 3df7997eab3d34511ded356c0f4e7b5e66555910 chore(LCLI-566): open the 0.9.0 release preparation
+- 2026-09-22T22:39:44Z fd712748176b59175eaf40ec10eceb5ba6ac3bdd chore(LCLI-566): bump to 0.9.0 with the LCLI-565 rollout note (#227)
+- 2026-09-22T23:26:57Z 6b92f0029ac2eed29cc598488cfd982344f1a05e docs(LCLI-567): 0.9.0 is released — release truth, sweep exemptions, bun.lock; close LCLI-565 (#229)
+- 2026-09-24T14:14:04Z ff95a1ba9c66b90a80bcfe0cda44f0fdf720759a feat(LCLI-575): always append bundle-wide query hits to lore agent context (#245)
+- 2026-09-25T06:31:03Z 3d4536258b57e6bba84e42450c00bf4c1b7e19bc docs(LCLI-574): teach query-then-read first and drop the retired preflight gate (#272)
+- 2026-09-25T08:44:31Z 3ef31253c7a735ab36bf38a5d686d73f2e7f0f1f docs(LCLI-589): retire Backlog-era live instructions from three docs (#284)
+- 2026-09-26T19:07:43Z 340020a69d1885d42e76bb7505530f6c69753dbf docs(LCLI-603): place the editor modeline inside the frontmatter fence in ADR-0006 and ADR-0011 (#295)
+- 2026-09-26T18:11:37-05:00 096466e385cb83c67aae2add1bdc8ee02d67e9e2 feat(LCLI-606): lore check enforces validate's required sections and fields for every type (R11) (#311)
+- 2026-09-26T18:31:42-05:00 90841da4897cbda0cf62c0f9aa07c87899bf977c feat(LCLI-609): lore agent context auto-pins the bundle's Constitution (OPAG-425 R8, Amendment 4) (#314)
+- 2026-09-27T22:13:16-05:00 79433eafb17079155b7428ff54dbcd10f77d5b6f fix(LCLI-616, LCLI-618): README read-back after the final latest publish; post-latest checklist from promotion (#342)
+- 2026-09-27T23:16:52-05:00 58dcb391af2198dd9afbecbc4f520be2dc8a222f fix(LCLI-626): readme-readback / promote-latest review nits (#347)
+- 2026-09-28T12:04:11-05:00 4c23a1d50761b462ea5dd9f1766d409808d324e6 feat(LCLI-612): lore check enforces validate's error-tier quote-safety findings (#368)
+- 2026-09-29T02:10:35-05:00 8ba60a02711772f5e78754b4f073a02be81b5011 feat(LCLI-642): lore check reports a profile whose declared set cannot fit its budget (#407)
+- 2026-09-29T06:16:39-05:00 5af3fe561f6caa7f51bc34809f9b5a3860c92b9c feat(LCLI-650): lock lore to its exact quest pair version at runtime (DEC-31 / ODOC-328) (#421)
+- 2026-09-29T11:21:29-05:00 b3d7649b4a4fc2cecfc7dc58930adc7b25db78dc fix(LCLI-544): assert bun.lock's platform pins against package.json
+- 2026-09-29T12:14:30-05:00 788229458f0587cace85af956f22c286abbeac28 chore(LCLI-621): RECYCLE HANDOFF 17, written after the recycle request (#432)
+- 2026-09-29T13:50:17-05:00 dd8ece1a122004de0a88a626119a70ef3e8fddf6 chore(LCLI-621): RECYCLE HANDOFF 18, landed on dev (#435)
+- 2026-09-29T15:13:05-05:00 376b7b94a2931971d9b3d225ff01c3f3b23d7f1c docs(LCLI-655): land the DEC-57 draft ADR — lore init stops and instructs (no installs)
+- 2026-09-29T16:39:04-05:00 16343bea2c84d9ce71e8570fd28fd5f0d8589657 chore(LCLI-621): RECYCLE HANDOFF 19, written at opum-agent's instruction (#437)
+- 2026-09-29T16:58:42-05:00 7351fba1513cabd828e441ab28cad759d4b3119c chore(LCLI-621): RECYCLE HANDOFF 20, written after the orchestrator's recycle request (#438)
+- 2026-09-29T21:03:34-05:00 488b66a983bf30c220a9ad248744f03e9954f589 feat(LCLI-656): lore init detects, offers, and instructs — it never installs (ADR-0024, DEC-57) (#440)
+- 2026-09-30T23:17:48-05:00 0d568f0f0d353511435107a7c1ea57018682fd2d fix(LCLI-662): reserve the query section's worst case in the capacity measurement (DEC-98 B) (#460)
+- 2026-10-02T12:07:00-05:00 38f2affd4df8470019293189c09ddbaa0b28ecd4 docs(LCLI-664): describe the Lore pane mod
+- 2026-10-02T13:38:00-05:00 1f9d70e383ee576c108ccc626a691be2e9e48a6a docs(LCLI-664): record the operator's design answers as ADRs, verbatim
+- 2026-10-02T17:16:30-05:00 dab213522174e11b98029ad72b008925be9dd4e5 feat(LCLI-664): ship the Lore pane mod in the opum-lore plugin (#466)
+- 2026-10-05T23:52:55-05:00 390077f9f06b65cb9a4d381a848a84babaa41614 feat(LCLI-680): exclude zero-score filler from context selection, and bump both affected envelope kinds (#493)
+- 2026-10-06T01:37:49-05:00 16a4ef60fc70dfd91061b258c3c3427aab6f9abd fix(LCLI-679): require the contract binding in the help and docs, and split the absent marker (#494)
+- 2026-10-06T10:11:55-05:00 1604bc4fadfbd923a92f26485edcbd71ed690daa feat(LCLI-681): the lean task-startup pack from --task-contract (AC1, AC3) (#501)
+- 2026-10-09T23:37:42-05:00 99c46419c7bec4343a7f22023ecdb11eedb5aeca chore(LCLI-684): correct stale LCLI-680 claims in cli-contract, agent-context, and a test docstring (#527)
+- 2026-10-11T05:46:58-05:00 432298ed1f45bd4de086edbcbe077d16d2921e97 fix(LCLI-545): name the full remedy in lore check's schema-drift findings (#530)
+- 2026-10-11T23:55:09-05:00 a6806b83ee7cdbeaa9f19405fa59e13de1ee8d82 fix(LCLI-701): flag angle-bracket autolinks in the MDX portability scan (#555)
+- 2026-10-12T02:54:16-05:00 dd59c65f736f8db4fd0a62c9ac7eaa4d8d21c8ad feat(LCLI-702): fail lore check when a shared source leaves a pinning profile over capacity (#557)
+- 2026-10-13T21:27:25-05:00 238ae22b11b11679847fd2cb95bfb49b19c4bba6 feat(LCLI-682): role profiles declare context budgets the compiler measures and reports
+- 2026-10-13T22:38:38-05:00 5f92b35e218e51419a101cfe66761dba8feba4ea feat(LCLI-682): role profiles declare context budgets the compiler measures and reports [DRAFT: provider-usage + ADR held] (#577)
+- 2026-10-14T03:57:05-05:00 08414ef93ed6a7d650c1268863088c9f5a3264fe feat(LCLI-669): enforce the ADR lifecycle status enum on both OKF versions; supersede writes deprecated (DEC-192) (#579)
+- 2026-10-14T17:43:44-05:00 f1b775b37260afe2cd419b41a7c7fd234aa19f33 feat(LCLI-722): the budget report attributes each omitted ranked section (AC4, Piece B) (#600)
+
+## docs/adr
+
+- 2026-06-25T18:45:18-05:00 61d5b731ce59ce7ac312f881b7be952a984da254 feat(LORE-46): declarative .lore/profile.toml — generate validators from data (#17)
+- 2026-07-02T07:21:25-05:00 22ccd6b5aa366aa3cfb55333bf5a19f8af4d45f7 feat(LORE-22): managed-block.ts — regenerate the lore:tasks region from live Backlog data (#33)
+- 2026-07-19T18:30:06-05:00 8c7c43e7e3d1859598a4d0fde426f5f5acac1c31 fix(LORE-67): remove leftover false validate-options claim in ADR-0013
+- 2026-07-26T07:33:17-05:00 135bb3bf718cc92d513fb230182a593a13da8200 docs(adr): fix --label-vs-add-label drift found in LORE-265's wider sweep
+- 2026-07-26T07:33:17-05:00 24010c650030d6d384ef4b0c6881ef3399a39a7c docs(adr-0009): correct §2's orphans data-source and ownership-rule claims
+- 2026-07-26T21:25:31-05:00 dccfabfe1eea13ceeee034c70cc21ab68d52c8b1 docs(wave2-integration): fix label-flag comment/test contradictions and ADR-0002 item 6
+- 2026-09-03T02:33:01Z 043939c049ed1fe53d4b21ead70d9d39db1bb349 docs(new,adr): document the NNNN- ADR auto-numbering scheme (LCLI-373) (#527)
+- 2026-09-14T18:43:14-05:00 063ab399cf44384d24fb4ad3f3f0833e0f0a7958 docs(LCLI-477): ADR-0021 fixes the typed-relationship vocabulary before the code
+- 2026-09-29T19:00:23-05:00 09d15238335b7f9e400c7c15cd7fbd4993c92598 docs(LCLI-655): land the DEC-57 draft ADR — lore init stops and instructs (no installs) (#436)
+- 2026-09-29T21:16:09-05:00 5781f7ba13f9f894fc3e4c28f8b3620c166d4517 chore(LCLI-653, LCLI-654): bump lore to 0.12.0, and resolve quest from a pinned source build when its version is not on npm (DEC-55) (#433)
+- 2026-10-08T16:47:49-05:00 eae8f5959250cc0430c592e580b80446eb264eea feat(LCLI-691): check reports the frontmatter lint; retrieval stops emitting it (#525)
+- 2026-10-11T22:41:32-05:00 9ca945ad31acffc792d7c9511994058f0864c36f chore(LCLI-693): drop hard-coded bundle-derived counts from test docstrings, a src comment and an ADR (#553)
+- 2026-10-22T13:37:11-05:00 222ecb1bd8364772e78e69ec6229f7484cc92a35 chore(LCLI-750): drop the QUEST_SOURCE_REF source-build pin (#646)
+
+## docs/reference
+
+- 2026-06-28T20:04:43-05:00 1fb8b277274be3a03d39c8eccb7737e4f6f94032 feat(LORE-31): lore graph — cross-link graph export + shared subgraph traversal (#26)
+- 2026-06-28T21:18:21-05:00 63c0e31765d5adbf8b09eea457393c37e0bea63f feat(LORE-34): lore context — token-budgeted graph-expansion pack (#27)
+- 2026-07-01T20:05:43-05:00 2ba86aaaeddf1d5a694d9bd83e7ce57fcc8816cb feat(LORE-4): backlog capability probe + verified compiled fork binary (#30)
+- 2026-07-07T08:00:34-05:00 06a80638088e0f17541972b1025eaab7236c8ba7 feat(LORE-27): lore check — status reconciliation + managed-block drift (#37)
+- 2026-07-09T06:53:43-05:00 7bdfb15c6a12f7c67f6a0364894602f986041262 feat(LORE-37): lore instructions -- layered agent guides (#39)
+- 2026-07-10T08:45:44-05:00 19174d569425c7e9b31c8a368d6128141453980c feat(LORE-38): lore help — capability manifest + manifest-driven help (#41)
+- 2026-07-10T11:54:35-05:00 d655965982e8fe08a84a4801590ab1db642a2671 feat(LORE-25): lore tasks — a concept's live Backlog task rollup (#42)
+- 2026-07-10T13:30:16-05:00 13d1d45197c1342dcc248f5491989e569b9d5df5 feat(LORE-32): lore orphans — bidirectional doc↔task coupling report (#43)
+- 2026-07-11T08:10:01-05:00 387f3b923e11372761d7755baa9b78912a56db42 feat(LORE-49): link/unlink/rename commit their backlog/ writes immediately (#44)
+- 2026-07-18T20:21:05-05:00 be880319291c75ae7d7ab4ec3ee64dfe6bf497d4 fix(LORE-55): resolve PR #50 code-review findings for lore scaffold obsidian (#51)
+- 2026-07-21T09:08:24-05:00 120e7f1221c5b4e75389a4f6ba3b4501a7ace722 docs(LORE-74): document orphans' new --limit flag and bounded output
+- 2026-07-23T11:38:03-05:00 03faf9e38ed94e592e9fd5abba04ea9326fa0002 docs(cli-surface): correct check's docs — no token estimates
+- 2026-07-23T11:56:28-05:00 8da5feec07136fd4444b4ae071b4ac3915588f4e docs(cli-surface): clarify context --max-tokens has no default cap
+- 2026-07-24T22:55:21-05:00 c20e696c9ca1fa5d3cde8eba9d70a0cf8c2d94ca docs(cli-surface): fix scaffold exit-5 wording for dir vs file blockers
+- 2026-07-24T22:55:21-05:00 e8b668f877cbf2cc80e57e48a8399046af11e5ca docs(cli-surface): scaffold is idempotent-when-unchanged, not always-conflict
+- 2026-07-25T12:40:35-05:00 cac03fae04013bd5843b8153aa2adcac32dbe560 fix(orphans): correct ADR-0009 citation and match house-voice task-id style
+- 2026-07-25T12:40:35-05:00 dc91ca609d0e620d35342dd4d47f64926e65e62e docs(cli-surface): document orphans parent/subtask hierarchy awareness
+- 2026-07-25T14:25:25-05:00 bae8daf58f24ee351ae2425dd0f97323e6c1e16c docs(init): fix review round-3 text nits — CHANGELOG gloss, test count, EOF message, exit 6
+- 2026-07-25T15:19:21-05:00 08cbe4021a277f740de56d025e548daed2649f53 docs(reference): fold the init wizard and its --json fields into two summaries
+- 2026-07-26T07:33:17-05:00 7e07262db4033618096dd612a32dd1f545c661f2 docs(backlog-cli-contract): fix same orphans/unlink search-query drift
+- 2026-07-26T07:33:17-05:00 9508c63f61ed3f218fdda6195b1238c0ec496043 docs(backlog-json-schema): fix filter/label claims reviewer found in AC#3 miss
+- 2026-07-26T11:37:13-05:00 2899ff54a453e1916ea78c1c875fac033734d52f docs(backlog-cli-contract): fix task-list/task-edit label-flag conflation and version-count drift
+- 2026-07-26T11:37:13-05:00 3b1f7eab8c7df79cf6d622022e31d8a66bc43226 docs(backlog-cli-contract): fix version-split citations and close self-contradictory task record
+- 2026-07-26T11:37:13-05:00 56ee70fd5544e108c209635906bb8d44295f6b37 docs(backlog-cli-contract): fix §2.4 label-flag multiplicity drift, reconcile version pin
+- 2026-07-26T11:37:13-05:00 74a45a912ed6ade6d4843714cf98ecebfc16a694 docs(architecture): mark adapter sketch illustrative, fix stale pre-migration claims
+- 2026-08-04T09:56:08-05:00 913a04ca6787281098d4a9453095b293828a931d docs: forbid acts, not adverbs; enumerate the package gate (LCLI-310)
+- 2026-08-16T22:37:05-05:00 262f58d29a8b954ad46aea2cb9ae73a245194186 chore: prepare 0.3.2 release
+- 2026-08-17T13:16:05-05:00 340a88179a22c525ae5d3fce7cc015ef82f3b3ec fix: harden Quest migration recovery
+- 2026-08-18T08:17:16-05:00 422f8b95506aeda23ec595bad145e60e0f8c4f54 fix(log): render each commit once
+- 2026-08-18T08:17:16-05:00 677e729f746ee0c9da584443bf66d48a4f2a410f test(sync): cover log reprojection
+- 2026-08-24T21:28:04-05:00 e416f02faee6da3f56085e2249e8b7c6db7b5d3c feat(agents): serve opum-agent-workflow/v1 via `agent context --contract`
+- 2026-08-25T20:17:57-05:00 67fd24ca04196deca37a907ba36ea9ca9fd6ea1b chore(release): align the package family at 0.3.3 and refresh version-bearing baselines (LCLI-349)
+- 2026-08-25T21:29:13-05:00 935cef2cd26db06dcd4afb07e71929e3073dccb9 chore(backlog): renumber campaign tasks LCLI-348/349 to LCLI-350/351
+- 2026-08-26T18:11:47-05:00 6fdb8fa7a5639eb0de4a6a90aad3266cb08f0bf3 chore(release): pin the 0.3.3 candidate family truth to corrected tip (LCLI-351)
+- 2026-08-27T18:03:27-05:00 7becd24ea8e7d04ccf754f214e604b154548cf0e chore(release): align the package family at 0.3.4 for the Quest 0.2.7 criteria compatibility patch (LCLI-352)
+- 2026-08-27T19:42:12-05:00 d11c2894183de2d6f5112ffa3c69535c11510197 feat(agent): public opum-agent-workflow/v1 binding seam on lore agent context (LCLI-354)
+- 2026-08-29T00:38:10-05:00 5580207da7031c2932649cbc9a4ba953b10e08c7 fix(init): gate the Backlog migration on a real project, and stop hijacking the tracker question (LCLI-358.5)
+- 2026-08-29T18:59:46-05:00 a99391d4165d948d0411789ba218fbe395e49ba7 chore(release): align the package family at 0.3.5 and refresh version-bearing baselines (#455)
+- 2026-08-29T19:47:40-05:00 3d7efdd13fa453272b33fd969eeab1e96dc9c65b feat(agents): gate the codex bridge too, where one exists (LCLI-364) (#460)
+- 2026-08-30T10:17:23-05:00 7b7ec1bec55d1bf0e5273c899b121ece8559918d chore: retire Treehouse from Lore CLI
+- 2026-08-31T11:53:41-05:00 f5f3e1f2689f827034f7a278b621658559ff2d3b docs: fix stale repo-visibility claim and retired Codex campaign cursor
+- 2026-08-31T12:03:05-05:00 2531e1d39c4e45df31a386108e24f36788b86d05 fix: verify tracker backend before persisting in the wizard, default new bundles to backlog
+- 2026-08-31T12:12:58-05:00 3c4c239899563461e78d68c024ea3a6b9205f1be revert: keep lore init's default tracker backend as quest
+- 2026-09-03T04:07:07Z 24efbabb81619131bec90cfe0e060fa8845e4e70 docs(reference): record 0.4.0 as released in lore-cli release truth (#532)
+- 2026-09-04T00:58:08-05:00 44c70234519de5f875c25ac6f7a8a131bb7b7c46 docs(reference): record 0.4.1 release truth (#559)
+- 2026-09-05T09:02:37Z 4f7d3de28b02f7477090e04729c57911de6b3ec2 docs(release): record 0.4.2 release truth (#572)
+- 2026-09-05T12:38:25-05:00 9d460308139bc0149ad57fd6f1979669442112b0 chore(LCLI-444): dogfood skill_source=plugin, delete this repo's own SKILL.md (#581)
+- 2026-09-05T13:08:08-05:00 dc425a7b47ec0bb28c9718c72b28f05a7422e0c5 docs(reference): record 0.4.3 release truth (#584)
+- 2026-09-05T14:05:59-05:00 7ad52d7120bbcb6042e5fd421960262b36951610 feat(LCLI-432): lore agent context --workspace (PR 2/2) (#587)
+- 2026-09-05T15:11:32-05:00 5023b8243871a5ca36ce5f3f2c5c975396fb1faa docs(reference): record 0.4.4 release truth (#594)
+- 2026-09-05T15:25:18-05:00 ef9e78ea22461648c8e17fb0cc472f59b4c42fc9 chore(LCLI-452): retire the per-repo quest skill for the opum-quest plugin (#596)
+- 2026-09-07T08:29:55-05:00 ee98ebb842551554265f07ef570c575bf60919ed docs(reference): record 0.4.5 release truth (#601)
+- 2026-09-07T09:29:35-05:00 a87aa80c3664f95b8dae0e6448efe00f13c767d8 docs(reference): record 0.4.6 release truth (#606)
+- 2026-09-07T13:52:32-05:00 8841b23493ff5fe9c80ab5d71e439478da26a8b7 fix(LCLI-359): remove the deprecated InitResult.backlog field (#618)
+- 2026-09-08T00:20:11-05:00 1cc74d79f59149d68da6ebd39707ff0d8f41c7fd fix(LCLI-459): unify Quest actor-declaration errors as validation, document the requirement (#620)
+- 2026-09-08T09:57:19-05:00 e953ef318f20966114668f1e740b323dbd14bbbc docs(release): record lore 0.5.0's release truth, close LCLI-457 (#623)
+- 2026-09-09T05:11:07-05:00 f8b49f27de5ef4a32415b4bc39f4a4e8d1e45be0 docs(LCLI-461): correct 0.3.5's release-truth qualification citation, close LCLI-461
+- 2026-09-13T21:09:55-05:00 8c771dd71e886b5f115f5644029f9fc41ce45397 docs(LCLI-485): write down docs/log.md's content contract (#25)
+- 2026-09-14T01:47:06-05:00 e5b4152f58ba0334b63f149769a31c5710b237db docs(LCLI-488): 0.6.2 is released — replace the current-state claims (#48)
+- 2026-09-14T16:54:36-05:00 fcdf1e33dcb8275beb37a3440eed37c07ba2bdc1 feat(LCLI-492): --fail-on-drop refuses lore sync before any write (#64)
+- 2026-09-14T20:40:48-05:00 0205cb3dd6b2a8c5e0263ae6d1c8d30b1ecc6af0 feat(LCLI-499): every retrieval-family command names the backend that served it (#78)
+- 2026-09-14T21:19:48-05:00 66a296ace9bec0070dc00e12c5d7fdc34bd7c126 fix(LCLI-494): a task record names the adapter that produced it, not always Backlog (#80)
+- 2026-09-14T21:41:24-05:00 c1a25492d5aa42f83b61600ed4ea1a54ba691639 fix(LCLI-498): the fallback advisory names its cause, and every route announces itself (#81)
+- 2026-09-15T07:42:47-05:00 2b6181dfa5cec0a621973e809056d8f101f1add7 docs(LCLI-496): 0.7.0 is released — replace the release-truth and README current-state claims (#99)
+- 2026-09-15T15:01:41-05:00 5e5e5edabcfa8c7cd291e09f2fe64454bf0ae82e fix(LCLI-510): A4 re-runs the assertions instead of grepping — the literal would have gone red on a CORRECT release
+- 2026-09-15T16:57:43-05:00 eaa966374aa846ff9d94f9182c292719af8bb1ac docs(LCLI-511): the lockstep is an exact-version binding, and a unilateral patch is a declared break of it (#121)
+- 2026-09-16T18:57:07-05:00 e18661ed1aee417fdb7f98ad3894d5806e599634 docs(LCLI-505): cli-contract.md §2 was wrong about its own envelope's field set (#129)
+- 2026-09-16T20:17:39-05:00 c7251b60c27c24f437d3fe38d7e6fc24465f5a68 fix(LCLI-466): offer the wizard a way out of a Quest id-collision refusal (#137)
+- 2026-09-16T20:54:49-05:00 0035f43eeb2084bf4f82c9a26975d3f7b3ee4461 feat(LCLI-467): offer to delete backlog/ after a plain --migrate-backlog (#140)
+- 2026-09-16T23:02:45-05:00 6d654342624ca7725f9e342231eec85291bffda1 docs(LCLI-531): flag stale release-run citation after a workflow re-run (#145)
+- 2026-09-16T23:15:21-05:00 73780d3a491f31c9a4c85edbf6670a889e77c39e fix(LCLI-521): warn before a --preserve-source-ids retry leaves a family behind (#146)
+- 2026-09-18T08:51:52-05:00 32993cc8eb793aca10c2e347e01b84d99ed9d257 feat(LCLI-537): add lore types (type-vocabulary discovery) and name the valid set in the unknown-type warning (#155)
+- 2026-09-18T18:54:08-05:00 c6f03ac0c01c8fc01aaeb0b6d4f50e8c96e8b8c1 fix(LCLI-512): derive the advertised projection schema version (#177)
+- 2026-09-20T23:15:37-05:00 c3be779f5acd5433254fa821dfee6faacd9414af docs(LCLI-561): publish the 0.8.0 retained-snapshot upgrade note (#218)
+- 2026-09-23T23:28:49-05:00 a17bf202aacae872baed66595610bd57f5297927 docs(LCLI-570): 0.9.1 is released -- release truth, close LCLI-570 and LCLI-569 (#236)
+- 2026-09-23T23:57:21-05:00 d24af8cfdf168d4cc5a82ee8622c248987809120 fix(LCLI-573): retrieval-first agent guidance; generate the plugin skill; drop the retired preflight (#237)
+- 2026-09-24T13:52:52Z 9c12c64fbd30050454b8ff7d514f54672def79ed docs(LCLI-577): 0.9.2 is released -- release truth; close LCLI-577 and LCLI-576 (#247)
+- 2026-09-26T19:06:36Z dc09ca982a8997d18a109f58e7052b59be48328b feat(LCLI-592): detect the opum-lore marketplace plugin in lore init and lore agents --check (#291)
+- 2026-09-26T19:51:01Z 46133fc0ea42925dcba9fa092b65ff411e020e44 feat(LCLI-593): lore agents --target claude|codex; --target --force updates that runtime's plugin (Amendment 5, ruling 27) (#297)
+- 2026-09-26T20:02:09Z a319981562a472de10fcf047c64e924b7dd296e9 feat(LCLI-595): built-in Constitution document type (OPAG-425 R1-R4, R9) (#296)
+- 2026-09-26T16:24:52-05:00 16e4533040ef23424752c4e99e628a6c3d4f4185 feat(LCLI-604): ruling 28 — managed decides over every scope and is never updated (#305)
+- 2026-09-26T16:37:09-05:00 e6d504f6a7ebe07f5aa28fec656e3b82c6627823 fix(LCLI-608): a managed disabled row gets the managed detail, never an instruction to enable it (#308)
+- 2026-09-26T16:38:23-05:00 3b26881350910e23f25526e88242297fd5699e9c feat(LCLI-596): built-in Constants document type (OPAG-425 R1, R2, R5-R7, R9) (#306)
+- 2026-09-26T17:45:04-05:00 e67b07af0069002de98c9d02bc0d38250b2ffca5 feat(LCLI-597): lore agents renders the Constitution core and a Constants pointer into the managed block (OPAG-425 R8) (#310)
+- 2026-09-27T00:15:51-05:00 3ba875cb3a2099acdacb6d0bffa44655bc5cb4fb docs(LCLI-611): release-truth record for lore 0.11.0; close LCLI-611 (#323)
+- 2026-09-28T13:05:54-05:00 a1cfcf685ef8526ac842dce96c9c6edd1838a7c5 feat(LCLI-615): lore read renders markdown in pretty mode; --plain, piped and --json stay verbatim (#371)
+- 2026-09-29T04:14:34-05:00 32944509c545ffb8932af655c2f16092c035d7df chore(LCLI-648): pin Bun 1.4.2, keeping lore on the same runtime as quest-cli (#414)
+- 2026-09-29T10:51:37-05:00 50a02c5b50cb20bc6a326feba1b26a52e483e806 feat(LCLI-652): read the bundle across refs with `lore query --across-refs` (#429)
+- 2026-09-30T13:33:52-05:00 a60a4f27863a14aa29d37c63b028ab94724c28b5 docs(LCLI-621): the release-truth record now states 0.12.0 is released (#450)
+- 2026-10-02T12:38:10-05:00 07dbc136fd2e949fc9bb463caff18ee193557866 fix(LCLI-664): address the pre-landing review findings in the Lore pane mod
+- 2026-10-02T13:51:43-05:00 632b95530a93da200d6c281a0814eb904edf6260 feat(LCLI-664): the inline body editor, under the library pick the operator's instruction required
+- 2026-10-02T15:23:18-05:00 ebfbcced850ed759c4440c7bbce1edb16aa854e3 fix(LCLI-664): address the editor-arm review findings in the Lore pane mod
+- 2026-10-03T04:01:13-05:00 7f89b7b4d1a0f7eeb06bee73c4fbb174b221e8a1 feat(LCLI-666): the Lore pane's full-screen toggle, the /lore rename, and the dashboard tool (#476)
+- 2026-10-03T05:57:07-05:00 6fdd1612946253be70730dc7be87a8c2c178d62c feat(LCLI-672): the dashboard tool's honest result, and the band that seats an unasked pane (#479)
+- 2026-10-03T07:32:30-05:00 977aeaef13f894a473ca1bbfbd02deb93d2e3473 feat(LCLI-673): the band's line names the focus step its hotkey needs (#482)
+- 2026-10-03T11:22:25-05:00 ba0640247ed3695862e1fc79f0eb05a3b49a7047 fix(LCLI-675): the Lore pane's full mode follows the engine's sizing (DEC-154) (#486)
+- 2026-10-03T17:09:51-05:00 1273d9b4881399cd81a0eaac0df126ad6bf32418 fix(LCLI-676): a kept dock width reads as held on every short draw, in the pane and in the tool's answer (#488)
+- 2026-10-05T16:31:14-05:00 94044556320ca4d8458ccf08f942ad2640319a0e docs(LCLI-518): add --preserve-source-ids and --source-family to the init Key flags row (#490)
+- 2026-10-05T17:43:32-05:00 5175790df2d19c17175f624b972278658bb89bc6 docs(LCLI-528): correct the kind registry for init and new, and guard it against the manifest (#491)
+- 2026-10-06T09:21:55-05:00 5417d8db3a3e560dc028193a54b792f247c4d2a9 chore(LCLI-686): pin Bun back to 1.3.14 per DEC-163 (8) (#500)
+- 2026-10-06T12:05:43-05:00 13bb6efab8321d17a7adaf7209735c186e1f6a52 feat(LCLI-681): exact section reads by anchor on `lore read` (AC2) (#504)
+- 2026-10-06T14:11:21-05:00 1c5159d21093faa19a8b81436c8a7fd869ab56e7 feat(LCLI-687): add a built-in Standard document type (DEC-167 (3)) (#510)
+- 2026-10-07T12:26:33-05:00 1ecafea73e4dc2b8a89c8e38130267cb3b1c117f chore(LCLI-665): DEC-169 step 5, the 0.13.0 release record, and the finalization (#519)
+- 2026-10-11T06:52:10-05:00 ffe972102887722b3be4fbaee2d48980380a2ffc fix(LCLI-677): make the §2.1 kind registry exhaustive and the guard an equality (#534)
+- 2026-10-11T11:01:39-05:00 75db8d8ded9af0eadaad493c4f9020e7a7564a9f fix(LCLI-525): the denied --remove-backlog hint names a recovery that works (arm A) (#541)
+- 2026-10-11T15:39:20-05:00 2531769c4f8295f9c48e3a95b8fdc5b2c9e12af2 feat(LCLI-700): key migration idempotence on Quest's durable status (supersedes LCLI-699) (#548)
+- 2026-10-12T01:45:12-05:00 9ab611c6638ac6bfb59ef57d989d9376a2022cac fix(LCLI-705): gate the Lore pane's auto-start and clock (DEC-172 (4bg)) (#556)
+- 2026-10-12T07:34:48-05:00 1975b4f9f9b803bb03530517d0523ff4fb78144c fix(LCLI-706): the MDX autolink remedy reads 'use [text](url)' only (DEC-172 (4bi)) (#559)
+- 2026-10-12T07:57:20-05:00 92022b8be2f929e7337a3307542a8e7205b1f23b fix(LCLI-707): coalesce a person's in-flight refresh and reset both guards at session.end (#560)
+- 2026-10-12T09:09:13-05:00 5ad46ad54db77d6b2f2d9e2de4d65d99c112039f fix(LCLI-709): generation-token the refresh guards at session.end, and correct the tick-skip wording (#563)
+- 2026-10-14T04:14:06-05:00 350dba1c9a4fb7581e8594dfca14a876099f10d4 docs(LCLI-669): the three review follow-ups, and the record correction F1 (#583)
+- 2026-10-14T04:38:03-05:00 6ab1e32bc0b20be4d206dd5f5ad55b550783acf9 feat(LCLI-670): link a decision id the way a task id is linked (DEC-192 (2), (5)) (#581)
+- 2026-10-14T05:38:43-05:00 524e102fe5b709e7f711333b3153f752fd248695 feat(LCLI-723): the profile's declared status enum is the effective one (#586)
+- 2026-10-14T06:18:18-05:00 e9568455a0fda82436916a311e30687c977f5c49 fix(LCLI-727): the qualifier is a name at every arm; the label guards skip the doc-side arm (#588)
+- 2026-10-19T21:17:59-05:00 85d583c8c4338df6da65b57f9f4230c99ecea10e chore(LCLI-714): bump lore to 0.14.1 and repair the release gate probe (#620)
+- 2026-10-20T14:21:16-05:00 810815f2514d890c98fddd8d70ce2b5c976eeec7 docs(LCLI-714): release truth records 0.14.1 as released; promote output not captured (#629)
+- 2026-10-20T14:39:11-05:00 f1525d6a62ff19da6621d0ae8b15d76fdbb1f2a2 chore(LCLI-714): closing pass: round-3 verdict, AC scorecard, wording, retitle to 0.14.1 (#630)
+- 2026-10-23T08:50:37-05:00 13f844cc424d704a52cc3d4aad2d8dae6c7c59ed ` feat(LCLI-740): lore cache clear <path> removes a checkout's read-only .lore/cache (DEC-208) (#666) `
+- 2026-10-24T10:05:08-05:00 503c725169dfad8cce04079242fa43c434a45cb4 fix(LCLI-762): cache clear review follow-ups (denied exit, run-root resolution, tests) (#668)
+- 2026-10-25T08:15:17-05:00 0c712d768c5fb1cae36abaaea4670eddc0e21f72 chore(LCLI-764): drop skill_source=plugin so the lore skill is repo-local while opum-lore is off (DEC-238 a1) (#677)
+- 2026-10-25T08:50:03-05:00 93943e000bb97e6d1352bedef0d73b2a98f64f70 feat(LCLI-765): name the override that disables opum-lore, what up-to-date covers, pending bytes on protected files (DEC-238 a5/a6) (#678)
+
+## docs/runbooks
+
+- 2026-07-17T18:22:46-05:00 c7dee5d280b226388f17b829e2ea802435a4b15c docs(LORE-5): record upstream's independent --json contract (PR #790)
+- 2026-07-19T12:13:54-05:00 4772a41375a7a1110006b13ac793d67b51338d58 fix(LORE-57): stop sending --json to backlog task edit (#53)
+- 2026-07-20T12:01:16-05:00 25e941e86f20f64b954cc35c2e8a0bfe582fd579 feat(LORE-66): docker/e2e command-surface tail + housekeeping
+- 2026-07-22T11:43:11-05:00 a2236a120dda5e60e0d1e7fa8171292512ccc4e4 docs(release-publishing): note scoped-package public-access requirement
+- 2026-07-23T04:40:48-05:00 96040573b52dd06086e5b9ece6be77e58e97cb9c docs(runbooks): stop overclaiming CI/manual invocation identity
+- 2026-07-23T04:40:48-05:00 b3094e8777c0809de96a0b09b409ecb05cd503eb docs(runbooks): note docker-e2e now runs as a required CI gate
+- 2026-07-24T10:20:29-05:00 e99f2b6f1c44163ab0a6900ecf418e72bed29b3b ci(LORE-251): cut GitHub Actions minute cost (event-scoped OS matrix, concurrency cancel, drop redundant push:dev) (#241)
+- 2026-07-24T22:21:41-05:00 5a4071a9d499a89d898114a4eb626d0ec9093ee3 fix(LORE-254): correct runbook path refs, release-order and issue-list robustness
+- 2026-07-25T09:22:49-05:00 1025eb1b2fb7f51191fee2f11f072be90a78d182 docs(release-publishing): add partial-publish rollback + fix version-bump gap
+- 2026-07-25T09:22:49-05:00 88f664119d29da8d982ec674782b1e199c83bcbb docs(release-publishing): add first-release checklist + rehearsal evidence
+- 2026-07-26T07:44:22-05:00 697a3317da83d907a82fc93679ac72ff863c67a8 docs(release-publishing): close the and/or gap in the checklist, add self-review/bypass_actors caveats
+- 2026-07-26T07:44:22-05:00 7a6056b2cb67a837e471c302fc3a091423d09117 docs(release-publishing): fix branch-policy guidance, move repo-admin section
+- 2026-07-26T07:44:22-05:00 d3a2be67eba12a58af900409bfb2efb6427cfc86 docs(release-publishing): document the release Environment repo-admin steps
+- 2026-07-26T08:17:26-05:00 421f7bb755f284e08dda406155a8061c1fd4390a docs(runbooks): fix inert/count claims and dispatch-pause gaps in release-publishing.md
+- 2026-07-26T08:17:26-05:00 ba6c7f35748a15534dcba88e747a0b982ed5b461 docs(runbooks): fix release-publishing.md prose left stale by LORE-268
+- 2026-07-26T11:36:20-05:00 39a8ac8454b75da0442038789ce776bc1b965e74 docs(docker-e2e): warn against direct run-e2e.sh invocation
+- 2026-07-26T11:36:20-05:00 5c38ff8f171a3bfc951d18f65d6ebae884d09009 docs(runbooks): fix stale --exit-code-from e2e claim and 1643→1642 comment cite
+- 2026-07-26T11:36:20-05:00 a22f41d8a03207fe4e8497628575d25d3c6755e5 fix(docker-e2e): close three falsifiable claims in LORE-269's new text
+- 2026-08-14T07:16:03-05:00 13386102daa2365666639555aa35367817ca9020 fix: prevent E2E git identity leakage
+- 2026-08-29T19:11:51-05:00 2f973f85f18efa459ec099abc1e5e1c4998454db docs(release): write down the version-bearing Ladybug baseline refresh (#456)
+- 2026-08-29T20:12:04-05:00 a19172e84d8228b50894db52cbc1075f4c88e561 feat(release): script the npm publish, with durable auth instead of an OTP wall (#462)
+- 2026-08-29T22:48:39-05:00 d27ee3036ed76f4139e48e73bf92e593bb764d88 docs(release): make trusted publishing the documented path, and file the qualification gap it exposed (#471)
+- 2026-09-02T19:29:28-05:00 63e46d814ac3aab96e903969bda31f65596dedbd fix(agents): full-body retrieval for agent context packs (ODOC-63.1) (#518)
+- 2026-09-05T14:43:20-05:00 7807fce27d294cc48a1c589a635955cce1b64690 fix(LCLI-447): keep .claude-plugin/plugin.json in lockstep with package.json (#591)
+- 2026-09-13T17:27:51-05:00 c44045bb8ffe86ee5b5532085386b74b4a37059d docs(LCLI-278): record the release Environment gate as verified, not absent (#13)
+- 2026-09-13T21:11:36-05:00 d0829f66d147a743e85e52eba34dea9e31a9d8f3 docs(LCLI-481): document the dangling provenance, and that 0.6.1/0.6.2 ship unattested (#26)
+- 2026-09-14T02:03:23-05:00 51803177af3246ae2705adac5a56400113613d8f feat(LCLI-489): make publish-release.sh perform its own prerequisites
+- 2026-09-14T02:13:04-05:00 efd5482f53eb28030010b2a037b43b2e3bd920c0 fix(LCLI-489): close the reviewer's findings on the publish script
+- 2026-09-14T02:24:16-05:00 cc1db067fa85e8f7461915286a4bf3ba6318cf5c feat(LCLI-489): publish-release.sh performs its own prerequisites, and its digest claim matches what it checks (#50)
+- 2026-09-15T03:25:10-05:00 8598f885140b362f8be37d46728a893afa805067 docs(LCLI-469): the release runbook names the marketplace notification, at the tag (#87)
+- 2026-09-25T06:21:41Z 7e5ca28a66b07fa0371a1e07a60466b4f2aac8c7 feat(LCLI-578,LCLI-572): refuse to publish without a qualification receipt; surface gh's report-download error (#269)
+- 2026-09-25T07:22:55Z 4aa2d3e75ee984a946b6d0a85eb79f53deab6843 fix(LCLI-586): re-hash each tarball against the receipt immediately before npm publish (#275)
+- 2026-09-25T08:00:25Z 1d421972700e215b5d406cd7a2d7a100904d9e54 docs(LCLI-587): runbook no longer says publish-release.sh resolves the run attempt (#281)
+- 2026-09-26T22:26:59-05:00 bb225f1c43d39e896d2ec7094fdc7427072d2e4d feat(LCLI-613): publication gates for the paired release: version parity, release-candidate staging, pair-receipt-gated latest move (Article 3) (#319)
+- 2026-09-27T12:05:54Z 7028c26ba40282259ece1c9f279e053125f448dd fix(LCLI-620): evaluate lore/quest version parity on every release.yml dispatch (#329)
+- 2026-09-27T19:23:06-05:00 bb8b2662db25f211836efcf7142410516ec8dc5d feat(LCLI-621): stage the root launcher as X-rc.N, publish final X to latest (ODOC-302) (#337)
+- 2026-09-27T23:07:07-05:00 b119209c92de298bc6bb9bc9fb90fff9b2bf3c3d fix(LCLI-625): provenance-post checks the rc launcher a Release run published (#346)
+- 2026-09-28T00:14:28-05:00 c9f356ed2e343cf33961305eca4ea278df9ce369 fix(LCLI-627): provenance-pre checks releases, not launcher version strings (#349)
+- 2026-09-28T00:57:05-05:00 767af75b7912c2a405ef4115f03e39ace2544a19 fix(LCLI-629): publish-release.sh refuses a malformed registry window or cushion before any remote read (#350)
+- 2026-09-28T11:48:28-05:00 640195ecf84378638268c74dbe93a55c99f191e4 fix(LCLI-631): promote-latest refuses a --version older than latest or not plain X.Y.Z (#362)
+- 2026-09-28T12:34:17-05:00 1d1ebb899365f632ea24dbe78d740926c010944d feat(LCLI-622): promote-latest cuts lore's GitHub Release as an executed, refusing step (#370)
+- 2026-09-28T17:23:16-05:00 87795b7e721e14e2067830a3e2a0ec007fc45fb4 feat(LCLI-632): release-prep refuses a patch bump on a breaking changelog entry (paired with quest-cli QCLI-328) (#379)
+- 2026-09-28T17:57:23-05:00 c29e1866f8224c014eaccd0ffdca6502d6b047ef fix(LCLI-634): refuse a malformed window variable before the first publish, and in rehearsals (#383)
+- 2026-09-28T19:06:22-05:00 dadd8ed9da0a3fbf0dbad13906cfbe1eaca95f36 fix(LCLI-635): provenance-post leads its not-published warning with the cause the publish job allows (#387)
+- 2026-09-28T21:14:53-05:00 f3305628b2e21aed7e02236cee98dfd9a7f081c7 fix(LCLI-638): a RESUMED promote-latest refuses when any current latest is newer than --version (#392)
+- 2026-09-28T23:33:30-05:00 ffc3ab3b66a866d4b00729d19066186990f1e475 fix(LCLI-639): read the release notes at the tagged commit, not the working tree (paired with quest-cli QCLI-407) (#398)
+- 2026-09-29T03:11:47-05:00 ceef2b1f625d6c7b6a18e10c4f110f8c7b26f4cc docs(LCLI-644): the runbook now says how to choose a profile's max_tokens (#410)
+- 2026-09-29T12:02:42-05:00 10274f641a9e5e6408772eeede1780a8a9bef9a2 fix(LCLI-544): assert bun.lock's platform pins against package.json (#431)
+- 2026-10-02T18:29:42-05:00 8702c08f3d28082ee40c5e580d8eeb45cffa0e4c chore(LCLI-665): apply ruling A, and file the full-screen toggle task (#475)
+- 2026-10-11T18:22:23-05:00 acca9ff20a865743db0621a5f755b4c66a008890 docs(LCLI-690): name the schema regeneration in the LCLI-469 pin-bump handshake (#552)
+- 2026-10-20T04:51:21-05:00 d434a27344eaf6ac83683caa4aa6108651847552 feat(LCLI-744): promote-latest accepts a failed run only under the DEC-204 (a4) Windows-probe excuse (#625)
+- 2026-10-20T15:59:40-05:00 fae2617b951d791f994ca272c7a9dbc4e99108ca fix(LCLI-689): promote-latest waits out npm read lag in its post-write verification (#633)
+- 2026-10-21T12:26:59-05:00 a1840ade82a717ef166f46a79f9df142c92fbe41 fix(LCLI-748): promote-latest resume-path read-lag gate (DEC-225) and wait announcements (#639)
+- 2026-10-22T16:54:36-05:00 ec4178dbd28135e1d842bb545cba619323e6eb25 docs(LCLI-752): record the release Environment's main + v* branch policy (DEC-234) (#652)
+
+## docs/specs
+
+- 2026-06-23T19:50:34-05:00 b7395b168c68393bee89d437b33c92daf224e53b feat(LORE-10): .lore/config.toml loader (native TOML + env overlay) (#10)
+- 2026-09-20T23:27:18-05:00 90abf91826a84a2739977f0b3268c0e01fbecfba docs(LCLI-563): specify the committed-schema generator stamp (#219)
+- 2026-10-14T09:23:31-05:00 63140e3e075ed197e2214997755127e7233ebc76 feat(LCLI-722): a declared task_evidence CAPS evidence selection, and budgets name their sections (#592)
+- 2026-10-14T11:04:12-05:00 8145c1f76060b425537ee640f04cfcc88fccc349 feat(LCLI-722): the four role profiles pin the DEC-194 (8) anchor sets (#596)
+
+## docs/stories
+
+- 2026-08-12T23:24:56-05:00 63df417250ab1039404369b3626c35f9aee481df chore: enforce single active handover cursor
+- 2026-09-15T11:43:19-05:00 e4b384b92db59087eff27ea1eabfc5adc1c63225 fix(LCLI-333): unstrand the "Blocked" record and delete the override standing in for it (#108)

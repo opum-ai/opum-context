@@ -1,0 +1,17 @@
+{
+  "name": "@opum-ai/lore-darwin-x64",
+  "version": "0.15.1",
+  "description": "lore compiled binary for macOS (Intel, x64, baseline). Do not depend on this directly — install @opum-ai/lore.",
+  "publishConfig": {
+    "access": "public"
+  },
+  "os": ["darwin"],
+  "cpu": ["x64"],
+  "files": ["bin/lore"],
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/lore-cli.git"
+  }
+}

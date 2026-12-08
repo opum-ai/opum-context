@@ -1,0 +1,42 @@
+schema_version = 1
+name = "documentation"
+description = "Grounds documentation authoring in this bundle's entry point, the records that say who owns which documentation and how a campaign runs here, and the portability and coherence rules that keep a docs/ bundle rendering the same on GitHub, Obsidian, MkDocs and Docusaurus."
+kind = "specialist"
+# Holds this profile's COMPLETE declared set, as a real pack renders it (LCLI-642, DEC-11: a profile
+# whose declared sources cannot fit its budget is the `lore check` finding `agent-profile-capacity`).
+# The headroom above that measurement covers document growth plus the one thing it still does not
+# count -- the pack header's task line, which grows with the task text. Since LCLI-662 (DEC-98 B,
+# ADR-0025) the measurement reserves the bundle-wide query section's worst case and renders score
+# annotations at full width, so the query section is inside it. No number is
+# written here on purpose: it moves with every edit to a declared source, and `lore check` prints
+# the current requirement when it is exceeded.
+max_tokens = 63000
+pinned = [
+  "index#current-control-set",
+  "index#architecture--design",
+  "index#references",
+  "index#adrs",
+  "index#runbooks",
+]
+sources = [
+  "reference/lore-cli-documentation-ownership",
+  "reference/operate-autonomous-lore-cli-documentation-campaigns",
+  "stories/maintain-lore-cli-documentation-authority",
+  "reference/portable-markdown",
+  "adr/0010-multi-consumer-docs-layer",
+  "adr/0007-validation-and-coherence",
+  "reference/lore-cli-repository-notes",
+  "reference/consumer-compatibility",
+  "runbooks/agent-profile-operation",
+  "runbooks/release-publishing",
+]
+
+# Context-budget TARGETS the compiler measures a compiled pack against and reports (MDL-7,
+# ODOC-437 AC3). Design defaults, NOT ceilings enforced before a request -- `max_tokens` above
+# stays the ceiling. The initial code map and the harness/tools floor of the total startup are
+# composed by opum-cli and are reported not-applicable by lore.
+[targets]
+policy_and_role = 3000
+task_contract = 2000
+task_evidence = 6000
+lore_subtotal = 11000
