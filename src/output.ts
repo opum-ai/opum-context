@@ -550,7 +550,7 @@ function assertSerializedEnvelope(serialized: string): void {
 }
 
 /**
- * One row for the shared 3-column id/status/title alignment: `lore tasks`'s rollup rows and `lore
+ * One row for the shared 3-column id/status/title alignment: `lore rollup`'s rollup rows and `lore
  * orphans`' orphan-task block render the identical `{id, title, status}` shape through the identical
  * `  <id>  <status>  <title>` layout, so both commands share this type and {@link renderTaskSummaryRows}
  * rather than keeping two byte-identical redeclarations that could silently diverge (LORE-51).

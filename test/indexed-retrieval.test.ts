@@ -229,12 +229,12 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
       ],
       ["query filters-only empty text boundary", ["query", "--status", "Done", "--json"]],
       ["query punctuation-only boundary", ["query", "%%%", "--field", "status=In Progress", "--json"]],
-      ["context JSON", ["context", "stories/root", "--depth", "2", "--json"]],
-      ["context budget truncation", ["context", "stories/root", "--max-tokens", "1", "--plain"]],
-      ["context pretty", ["context", "stories/root"], { isTTY: true }],
-      ["context depth zero", ["context", "stories/root", "--depth", "0", "--json"]],
+      ["pack JSON", ["pack", "stories/root", "--depth", "2", "--json"]],
+      ["pack budget truncation", ["pack", "stories/root", "--max-tokens", "1", "--plain"]],
+      ["pack pretty", ["pack", "stories/root"], { isTTY: true }],
+      ["pack depth zero", ["pack", "stories/root", "--depth", "0", "--json"]],
       ["graph not-found error envelope", ["graph", "missing/id", "--json"]],
-      ["context not-found plain error", ["context", "missing/id", "--plain"]],
+      ["pack not-found plain error", ["pack", "missing/id", "--plain"]],
     ];
 
   for (const [name, args, options] of cases) {
@@ -253,7 +253,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     const commands: readonly (readonly string[])[] = [
       ["graph", "--json"],
       ["query", "archive", "--json"],
-      ["context", "stories/root", "--json"],
+      ["pack", "stories/root", "--json"],
       [
         "path",
         "stories/root",
@@ -386,7 +386,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     for (const args of [
       ["graph", "--json"],
       ["query", "--json"],
-      ["context", "missing", "--json"],
+      ["pack", "missing", "--json"],
     ] as const) {
       expectSameResult(await invoke(indexedLoader, args), await invoke(referenceLoader, args));
     }
@@ -587,7 +587,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
       loads++;
       throw new Error("native loader must not run");
     };
-    const expected = await invoke(referenceLoader, ["context", "stories/root", "--json"]);
+    const expected = await invoke(referenceLoader, ["pack", "stories/root", "--json"]);
     const actual = await invoke(
       (options) =>
         loadRetrievalGraph({
@@ -596,7 +596,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
           resolveGitCommit: () => null,
           loadNativeDriver: noNative,
         }),
-      ["context", "stories/root", "--json"],
+      ["pack", "stories/root", "--json"],
     );
     // The payload matches the reference backend's exactly; the stderr does not, and must not — this
     // route previously fell back with NO advisory at all, so its silence was indistinguishable from
@@ -835,7 +835,7 @@ describe("native lazy-loading and fallback boundary", () => {
     const observed = await invoke(async () => {
       retrievals++;
       throw new Error("must not retrieve");
-    }, ["context", "--depth", "1", "--json"]);
+    }, ["pack", "--depth", "1", "--json"]);
     expect(observed.code).toBe(2);
     expect(retrievals).toBe(0);
     expect(observed.stdout).toBe("");

@@ -394,7 +394,7 @@ describe("workspace source and reference retrieval", () => {
     expect(boundedData).toMatchObject({ total: 4, shown: 2, truncated: true });
 
     const context = await invoke(loader, [
-      "context",
+      "pack",
       "alpha::shared",
       "--workspace",
       manifestPath,
@@ -410,7 +410,7 @@ describe("workspace source and reference retrieval", () => {
   test("workspace flags remain explicit and qualified ids fail loud", async () => {
     const loader = commandLoader("reference");
     expect((await invoke(loader, ["query", "x", "--repository", "alpha", "--json"])).code).toBe(2);
-    expect((await invoke(loader, ["context", "shared", "--workspace", manifestPath, "--json"])).code).toBe(2);
+    expect((await invoke(loader, ["pack", "shared", "--workspace", manifestPath, "--json"])).code).toBe(2);
     expect(
       (
         await invoke(loader, [
@@ -639,7 +639,7 @@ function unknownMemberCommands(selectedManifestPath = manifestPath, unknownMembe
   return [
     ["graph", ...selection],
     ["query", "evidence", ...selection],
-    ["context", "alpha::shared", ...selection],
+    ["pack", "alpha::shared", ...selection],
     [
       "path",
       "alpha::shared",

@@ -258,7 +258,7 @@ lore new adr   "Use soft deletes"
 ```
 lore link stories/bulk-archive-orders task-42 task-57   # add to frontmatter + tag task
 lore unlink stories/… task-42
-lore tasks stories/…              # live status via `backlog task list --plain`
+lore rollup stories/…              # live status via `backlog task list --plain`
 lore orphans                      # tasks with no owning doc; docs whose tasks vanished
 ```
 
@@ -300,7 +300,7 @@ Started via `lore mcp` (stdio transport), built on
 |---|---|---|
 | `lore_new_concept` | `lore new` | type, title, tags, parent |
 | `lore_link_tasks` | `lore link` | story ↔ task IDs (writes both sides) |
-| `lore_story_status` | `lore tasks` | live task rollup for a story |
+| `lore_story_status` | `lore rollup` | live task rollup for a story |
 | `lore_sync` | `lore sync` | returns what changed (diff summary) |
 | `lore_check` | `lore check` | structured drift/lint report |
 | `lore_graph` | `lore graph` | bundle cross-link graph as JSON |

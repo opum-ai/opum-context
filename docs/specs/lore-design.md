@@ -297,7 +297,7 @@ cli → commands/link  (story-id, task-id...)
 The label convention and reconciliation are
 [ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md).
 
-### 3.7 `lore query` / `lore context`
+### 3.7 `lore query` / `lore pack`
 
 ```
 cli → commands/query  ("text" --type story --tag orders)
@@ -383,7 +383,7 @@ class LoreError extends Error {
 |---|---|---|
 | `0` | OK | command succeeded; or a clean `check` |
 | `2` | usage | unknown flag, missing required argument |
-| `3` | not-found | `lore context missing/id`; a referenced task absent |
+| `3` | not-found | `lore pack missing/id`; a referenced task absent |
 | `4` | denied | Backlog `--json` probe fails the min-version requirement |
 | `5` | conflict / exists | `lore new` target file already exists |
 | `6` | validation or drift | `lore validate` ERROR tier; `lore check` drift |

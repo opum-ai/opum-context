@@ -236,7 +236,7 @@ count the query returned.
 
 ### Read
 
-Opens a concept with `lore read`, and its linked tasks with `lore tasks` (id and live
+Opens a concept with `lore read`, and its linked tasks with `lore rollup` (id and live
 status; a rollup that cannot be read leaves the strip empty rather than failing the
 read). The header names the id, type, status, tags and linked-task count, and lists the
 type's required sections as a present/missing checklist from `lore types`.

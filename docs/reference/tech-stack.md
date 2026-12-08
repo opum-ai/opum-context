@@ -207,7 +207,7 @@ makes *locating* the right span safe and idempotent:
   comment pair guarantees we replace exactly that region and that unchanged input
   yields byte-identical output (clean diffs, safe agent loops).
 - **Link discovery for the graph.** [`lore graph`](cli-surface.md) and
-  [`lore context`](cli-surface.md) walk link nodes to build the cross-link graph.
+  [`lore pack`](cli-surface.md) walk link nodes to build the cross-link graph.
 - **Link rewriting.** [`lore rename`](cli-surface.md) and `lore supersede` rewrite
   every inbound link across the bundle; [`lore replace`](cli-surface.md) does
   find/replace while **skipping lore-managed regions** — both need to operate on

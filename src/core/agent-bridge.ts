@@ -83,7 +83,7 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
     summary:
       "Reconcile status + managed task blocks, regen index/log; commits tracker files on the Backlog backend only",
   },
-  { name: "tasks", summary: "Show the live status rollup for a concept's linked tasks" },
+  { name: "rollup", summary: "Show the live status rollup for a concept's linked tasks" },
   { name: "orphans", summary: "Report tasks with no owning doc + docs whose linked task vanished" },
   {
     name: "schema",
@@ -108,7 +108,7 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
   { name: "explorer", summary: "Build a deterministic self-contained local graph explorer" },
   { name: "export", summary: "Emit a deterministic, consumer-neutral OKF projection as JSONL" },
   { name: "query", summary: "Full-text search the bundle with frontmatter filters" },
-  { name: "context", summary: "Assemble a concept + neighbor summaries within a token budget" },
+  { name: "pack", summary: "Assemble a concept + neighbor summaries within a token budget" },
   { name: "read", summary: "Read one concept exactly as authored, with no budget and no assembly" },
   { name: "agent", summary: "List context profiles or compile bounded task-scoped evidence" },
   { name: "instructions", summary: "Print task-scoped agent guidance on demand" },
@@ -240,7 +240,7 @@ To answer a question from the docs, search before you browse — do not start fr
 
 1. \`lore query "<a few words from the question>" --limit 5\` — full-text search over every concept.
 2. \`lore read <id>\` — the best hit exactly as authored, with no budget.
-3. \`lore context <id> --max-tokens <n>\` — only when you need the neighbors too. \`--max-tokens\` is a
+3. \`lore pack <id> --max-tokens <n>\` — only when you need the neighbors too. \`--max-tokens\` is a
    hard ceiling: if the concept's own body does not fit, the body is dropped rather than exceeding
    the budget, so use \`lore read\` for the body.
 

@@ -430,15 +430,15 @@ describe("cli — option terminator and bare dash", () => {
 describe("cli — post-`--` tokens are positionals, not re-scanned flags (LORE-223)", () => {
   test("`--version <command> -- -x` still prints the version: a `-`-prefixed token after `--` is a positional", () => {
     const c = ctx();
-    expect(run(argv("--version", "tasks", "--", "-x"), c)).toBe(0);
+    expect(run(argv("--version", "rollup", "--", "-x"), c)).toBe(0);
     expect(c.stdout.text()).toBe(`${VERSION}\n`);
   });
 
   test("`--help <command> -- -x` still renders that command's help: a `-`-prefixed token after `--` is a positional", () => {
     const c = ctx();
-    expect(run(argv("--help", "tasks", "--", "-x"), c)).toBe(0);
+    expect(run(argv("--help", "rollup", "--", "-x"), c)).toBe(0);
     // Command-specific help (not the top-level catalog): has the command's own usage/flags.
-    expect(c.stdout.text()).toContain("lore tasks <id>");
+    expect(c.stdout.text()).toContain("lore rollup <id>");
     expect(c.stdout.text()).toContain("--status");
     expect(c.stdout.text()).not.toContain("Commands:");
   });
@@ -467,7 +467,7 @@ describe("cli — post-`--` tokens are positionals, not re-scanned flags (LORE-2
 
   test("regression guard: a stray flag BEFORE any `--`, after a command, is still rejected on the version path", () => {
     const c = ctx();
-    expect(run(argv("--version", "tasks", "--bogus"), c)).toBe(EXIT_CODES.usage);
+    expect(run(argv("--version", "rollup", "--bogus"), c)).toBe(EXIT_CODES.usage);
     expect(c.stderr.text()).toContain('unknown option "--bogus"');
   });
 

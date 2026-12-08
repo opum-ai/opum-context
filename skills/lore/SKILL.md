@@ -48,7 +48,7 @@ To answer a question from the docs, search before you browse — do not start fr
 
 1. `lore query "<a few words from the question>" --limit 5` — full-text search over every concept.
 2. `lore read <id>` — the best hit exactly as authored, with no budget.
-3. `lore context <id> --max-tokens <n>` — only when you need the neighbors too. `--max-tokens` is a
+3. `lore pack <id> --max-tokens <n>` — only when you need the neighbors too. `--max-tokens` is a
    hard ceiling: if the concept's own body does not fit, the body is dropped rather than exceeding
    the budget, so use `lore read` for the body.
 
@@ -81,7 +81,7 @@ detail with `lore instructions <topic>`:
 - `link`          Add task ids to a concept's tasks: + the doc: back-ref, or a decision id to its decisions:
 - `unlink`        Remove task ids from a concept's tasks: + the doc: back-ref
 - `sync`          Reconcile status + managed task blocks, regen index/log; commits tracker files on the Backlog backend only
-- `tasks`         Show the live status rollup for a concept's linked tasks
+- `rollup`        Show the live status rollup for a concept's linked tasks
 - `orphans`       Report tasks with no owning doc + docs whose linked task vanished
 - `schema`        Export the profile's editor JSON Schemas to .lore/schemas/ (the fix for `lore check`'s schema-drift; commit the result)
 - `types`         Print the active profile's declared type vocabulary — fields, requiredness, sections
@@ -96,7 +96,7 @@ detail with `lore instructions <topic>`:
 - `explorer`      Build a deterministic self-contained local graph explorer
 - `export`        Emit a deterministic, consumer-neutral OKF projection as JSONL
 - `query`         Full-text search the bundle with frontmatter filters
-- `context`       Assemble a concept + neighbor summaries within a token budget
+- `pack`          Assemble a concept + neighbor summaries within a token budget
 - `read`          Read one concept exactly as authored, with no budget and no assembly
 - `agent`         List context profiles or compile bounded task-scoped evidence
 - `instructions`  Print task-scoped agent guidance on demand

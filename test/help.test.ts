@@ -92,7 +92,7 @@ describe("core/manifest — shape and invariants", () => {
       "provenance",
       "explorer",
       "query",
-      "context",
+      "pack",
       // LCLI-432: `lore agent context --workspace` compiles a profile-bounded pack across an
       // explicit workspace manifest — the one profile-scoped command in this set.
       "agent",
@@ -147,7 +147,7 @@ describe("core/manifest — shape and invariants", () => {
       link: [0, 2, 3, 4, 5, 6],
       unlink: [0, 2, 3, 4, 5, 6],
       sync: [0, 2, 3, 4, 5, 6],
-      tasks: [0, 2, 3, 4, 6], // bundle (3/4/6) + backlog (3/6); no write seam → no 5
+      rollup: [0, 2, 3, 4, 6], // bundle (3/4/6) + backlog (3/6); no write seam → no 5
       orphans: [0, 2, 3, 4, 6], // same seams as tasks: bundle + backlog; a report, not a gate
       schema: [0, 2, 4, 5, 6], // no 3: no read seam / no id lookup
       types: [0, 2, 6], // profile (6) only: read-only introspection, no write/read/bundle seam
@@ -162,7 +162,7 @@ describe("core/manifest — shape and invariants", () => {
       explorer: [0, 2, 3, 4, 5, 6],
       export: [0, 2, 3, 4, 6],
       query: [0, 2, 3, 4, 6],
-      context: [0, 2, 3, 4, 6],
+      pack: [0, 2, 3, 4, 6],
       read: [0, 2, 3, 4, 6],
       agent: [0, 2, 3, 4, 5, 6],
       instructions: [0, 2, 3],
@@ -208,7 +208,7 @@ describe("core/manifest — shape and invariants", () => {
       link: "link.result",
       unlink: "unlink.result",
       sync: "sync.result",
-      tasks: "tasks.rollup",
+      rollup: "tasks.rollup",
       orphans: "orphans.report",
       schema: "schema.result",
       types: "types.report",
@@ -223,7 +223,7 @@ describe("core/manifest — shape and invariants", () => {
       explorer: "explorer.artifact",
       export: "projection.export",
       query: "query.results",
-      context: "context.export",
+      pack: "context.export",
       read: "read.concept",
       agent: "agent.profiles",
       instructions: "instructions.text",

@@ -11,7 +11,7 @@ timestamp: 2026-08-02T14:58:41.345Z
 
 `LCLI-283.3.2` implements the first multi-repository read surface on the frozen
 [`lore-workspace-manifest/1`](local-workspace-identity-contract.md) identity
-contract. `lore graph`, `lore query`, and `lore context` can read one explicit
+contract. `lore graph`, `lore query`, and `lore pack` can read one explicit
 JSON manifest, validate every named repository export, and compose a complete
 namespaced workspace projection. The existing single-repository behavior is
 unchanged when no workspace is selected.

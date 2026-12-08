@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: "Agent onboarding: how a coding agent uses lore"
-description: The canonical agent loop for working with lore — choose owner-local or explicit workspace scope, find docs with `lore query` then `lore read`, follow a Story, check live task status with `lore tasks`, do the work, `lore sync`, then `lore check` as the CI gate. Covers how Claude Code and Codex learn lore, the generated skills and nudges, `lore instructions`, the `lore help --json` capability manifest, the machine contract agents depend on, and the guardrails around local authority and bounded cross-repository retrieval.
+description: The canonical agent loop for working with lore — choose owner-local or explicit workspace scope, find docs with `lore query` then `lore read`, follow a Story, check live task status with `lore rollup`, do the work, `lore sync`, then `lore check` as the CI gate. Covers how Claude Code and Codex learn lore, the generated skills and nudges, `lore instructions`, the `lore help --json` capability manifest, the machine contract agents depend on, and the guardrails around local authority and bounded cross-repository retrieval.
 tags:
   - runbook
   - agents
@@ -112,7 +112,7 @@ lore query → lore read 1. find the doc you need: query, then read the best hit
 a Story concept        2. follow a link to the Story you'll work on
    │
    ▼
-lore tasks <story>     3. pull LIVE task status from the configured tracker
+lore rollup <story>     3. pull LIVE task status from the configured tracker
    │
    ▼
 do the work            4. write code; edit docs OUTSIDE managed regions
@@ -145,7 +145,7 @@ lore read <id>
 hit's id, type, title and a snippet; narrow it with `--type`, `--tag`,
 `--status` or `--field k=v`. `lore read <id>` returns the best hit exactly as
 authored. Read the next hit if the first does not answer the question. Reach
-for `lore context <id> --max-tokens <n>` only when you need the surrounding
+for `lore pack <id> --max-tokens <n>` only when you need the surrounding
 concepts; `--max-tokens` is a hard ceiling. A query and one read usually cost a
 few KB, where browsing the index and grepping `docs/` usually costs tens to
 hundreds of KB. `lore instructions retrieval` carries the full recipe.
@@ -163,13 +163,13 @@ Read the Story's narrative (Context, Acceptance criteria) for *what* and *why*;
 get the *live* state from the next step rather than trusting any status text in
 the body.
 
-### Step 3 — `lore tasks <story>` (live status)
+### Step 3 — `lore rollup <story>` (live status)
 
 ```sh
-lore tasks stories/bulk-archive-orders --json
+lore rollup stories/bulk-archive-orders --json
 ```
 
-`lore tasks` returns the **live** task rollup for a Story through the configured
+`lore rollup` returns the **live** task rollup for a Story through the configured
 tracker adapter. It probes that tracker, then reads each linked task through
 the tracker's own CLI:
 
@@ -476,7 +476,7 @@ non-destructive.
 
 - **Keep output bounded.** Read-heavy commands cap output and tell you so via
   `total`/`shown`/`truncated`/`hint` (or a "showing N of M" line). Honor the
-  hint (e.g. `--type story`, raise `--limit`, or use `lore context <id>
+  hint (e.g. `--type story`, raise `--limit`, or use `lore pack <id>
   --max-tokens`) instead of trying to widen output past your context budget.
 
 ---
@@ -486,14 +486,14 @@ non-destructive.
 | You want to… | Command | Notes |
 |---|---|---|
 | Find a doc | `lore query "<words>" --limit 5`, then `lore read <id>` | search before browsing; don't start from docs/index.md or grep `docs/` |
-| See a Story's live tasks | `lore tasks <story> --json` | `kind: tasks.rollup`; reads each task through the configured tracker's CLI (Quest by default) |
+| See a Story's live tasks | `lore rollup <story> --json` | `kind: tasks.rollup`; reads each task through the configured tracker's CLI (Quest by default) |
 | Couple a task to a Story | `lore link <story> <task-id>` | sets frontmatter + `doc:` label; lore commits only on Backlog.md; Quest needs `OPUM_CONTEXT_QUEST_ACTOR*` set |
 | Make the bundle coherent | `lore sync --json` | recompute status, rewrite managed blocks, regen index |
 | Gate the bundle | `lore check` | read-only; exit `6` on drift (`lore:tasks` block drift: warning, error under `--strict`)/broken-link/anchor/portability, `7` when it cannot judge a committed schema |
 | Pull guidance on demand | `lore instructions [<topic>]` | just-in-time, mirrors `backlog instructions` |
 | Discover the surface | `lore help --json` | capability manifest in the canonical envelope |
 | Refactor across docs | `lore replace` / `lore rename` / `lore supersede` | graph-aware; skips managed regions |
-| Get bounded context for an id | `lore context <id> --max-tokens N` | body + 1-line neighbor summaries, never above N; `omitted` names what was dropped |
+| Get bounded context for an id | `lore pack <id> --max-tokens N` | body + 1-line neighbor summaries, never above N; `omitted` names what was dropped |
 | Read one concept exactly, no budget | `lore read <id>` | the concept verbatim — use this when you need to quote it |
 | Get task-scoped context for a role | `lore agent context <profile> --task "<text>"` | deterministic evidence from a committed profile allowlist |
 
@@ -506,8 +506,8 @@ non-destructive.
 - [CLI surface](../reference/cli-surface.md) — every command, its flags, and per-command `kind`/exit mappings.
 - [ADR-0004: CLI-first; SKILL.md bridge; MCP deferred](../adr/0004-cli-first-skill-bridge-mcp-deferred.md) — why the bridge is a skill, not a server.
 - [ADR-0014: core has no LLM dependency](../adr/0014-core-has-no-llm-dependency.md) — why lore never auto-authors prose.
-- [ADR-0009: Story ↔ Task coupling & reconciliation](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md) — the `tasks:` coupling and status rules behind `lore tasks`/`sync`.
+- [ADR-0009: Story ↔ Task coupling & reconciliation](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md) — the `tasks:` coupling and status rules behind `lore rollup`/`sync`.
 - [ADR-0012: Backlog coexistence & git ownership](../adr/0012-backlog-coexistence-git-ownership.md) — lore as the sole committer of `backlog/` on the Backlog.md backend.
-- [Backlog CLI contract](../reference/backlog-cli-contract.md) — the inbound Backlog.md `--json` contract `lore tasks` drives on the Backlog.md backend.
+- [Backlog CLI contract](../reference/backlog-cli-contract.md) — the inbound Backlog.md `--json` contract `lore rollup` drives on the Backlog.md backend.
 - [MCP tools (deferred)](../reference/mcp-tools.md) — the v2 transport that will re-expose these same core functions.
 - [lore design](../specs/lore-design.md) — the overall design this loop serves.

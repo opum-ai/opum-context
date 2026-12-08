@@ -94,7 +94,7 @@ function mockLore(
 
       return ok(readOf(id, body));
     }
-    if (sub === "tasks") {
+    if (sub === "rollup") {
       return ok(ROLLUP);
     }
     if (sub === "new") {
@@ -1759,7 +1759,7 @@ test("the landing strip belongs to an open document, not to an empty Read tab", 
     if (sub === "read") {
       return ok(readOf(argv[2] ?? ""));
     }
-    if (sub === "tasks") {
+    if (sub === "rollup") {
       return ok(ROLLUP);
     }
 

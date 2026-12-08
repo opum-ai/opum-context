@@ -26,7 +26,7 @@ export type TypeInfo = {
   requiredSections: string[];
 };
 
-/** One tracker task linked to the open concept, from `lore tasks`. */
+/** One tracker task linked to the open concept, from `lore rollup`. */
 export type LinkedTask = {
   id: string;
   title: string;

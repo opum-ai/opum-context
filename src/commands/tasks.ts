@@ -1,5 +1,5 @@
 /**
- * commands/tasks.ts — `lore tasks <id> [--status <S>]` (cli-surface §tasks).
+ * commands/tasks.ts — `lore rollup <id> [--status <S>]` (cli-surface §tasks).
  *
  * The thin, read-only view of a concept's **live** Backlog task rollup: it loads the
  * `docs/` bundle, resolves the target concept by id, reads that concept's `tasks:`
@@ -60,7 +60,7 @@ export interface TasksOptions {
   adapter?: BacklogAdapter;
 }
 
-/** The parsed form of `lore tasks`'s arguments. */
+/** The parsed form of `lore rollup`'s arguments. */
 interface TasksArgs {
   /** The target concept id (positional, already {@link idFromPath}-normalized). */
   id: string;
@@ -82,7 +82,7 @@ export interface TaskRollup {
 }
 
 /**
- * Run `lore tasks`: parse the arguments, load the bundle, resolve the concept, fetch its
+ * Run `lore rollup`: parse the arguments, load the bundle, resolve the concept, fetch its
  * linked tasks' live status from Backlog, emit the `tasks.rollup`, and return `0`. Async
  * because it drives the Backlog subprocess. See the module docstring for the failure modes.
  */
@@ -93,7 +93,7 @@ export async function runTasks(options: TasksOptions): Promise<number> {
   const profile = loadProfile({ root: options.root });
   const graph = loadBundle(docsRoot, { warnings: advisories, frontmatterLint: false, profile });
   // Flush load warnings before the not_found throw below, so an advisory explaining *why* a
-  // file is not a concept survives on exactly the path that most needs it (mirrors `lore context`).
+  // file is not a concept survives on exactly the path that most needs it (mirrors `lore pack`).
   advisories.flush({ color: options.output.color, stderr: options.stderr });
 
   const concept = graph.concepts.get(parsed.id);
@@ -218,10 +218,10 @@ function warnDangling(ids: readonly string[], options: TasksOptions): void {
  * accepting the `--status=value` form). Commander has already resolved Lore's global flags, so a
  * `--`-prefixed token here is a command flag: an unrecognized one, a repeated/value-less `--status`, a
  * missing `<id>`, or a second positional is a `usage` error (exit 2). A `--` ends option parsing. The
- * `<id>` is {@link idFromPath}-normalized so path/`.md`/`./` forms resolve (mirrors `lore context`).
+ * `<id>` is {@link idFromPath}-normalized so path/`.md`/`./` forms resolve (mirrors `lore pack`).
  */
 function parseTasksArgs(args: readonly string[]): TasksArgs {
-  const parsed = parseCommandArgs(args, "tasks");
+  const parsed = parseCommandArgs(args, "rollup");
   const positionals = parsed.positionals;
   const status = singleOptionValue(parsed, "status");
   if (status === "") {
@@ -229,12 +229,12 @@ function parseTasksArgs(args: readonly string[]): TasksArgs {
   }
   if (positionals.length === 0) {
     throw usage(
-      "`lore tasks` needs a concept id",
-      "give the concept whose task rollup to show, e.g. `lore tasks stories/x`",
+      "`lore rollup` needs a concept id",
+      "give the concept whose task rollup to show, e.g. `lore rollup stories/x`",
     );
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore tasks <id> [--status <S>]`");
+    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore rollup <id> [--status <S>]`");
   }
   return { id: idFromPath(positionals[0] as string), status };
 }
