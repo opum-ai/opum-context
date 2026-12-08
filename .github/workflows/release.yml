@@ -1,0 +1,1908 @@
+name: Release
+
+# Manual-only trigger (workflow_dispatch) — never fires on a push or tag, so simply
+# committing/tagging code can never kick off a release. `publish` defaults to false:
+# a plain dispatch (or any dispatch that leaves `publish` at its default) only builds
+# and packages every platform artifact and proves the npx/launcher mechanism resolves
+# the right binary end-to-end (LCLI-9 AC#1/AC#2) — the `publish` job below simply does
+# not run. The `version-parity` job runs either way (LCLI-620), so a rehearsal still
+# refuses a mismatched lore/quest pair. Setting `publish: true` additionally runs that job, publishing every
+# platform package and the root launcher to npm via OIDC Trusted Publishing (LCLI-255),
+# all under the release-candidate dist-tag: the platforms at X and the launcher at X-rc.N,
+# with the X launcher carried in the artifact and never staged (LCLI-621, Article 3.5)
+# — but only once a maintainer has completed the one-time npmjs.com Trusted Publisher
+# setup for every package;
+# see docs/runbooks/release-publishing.md's First-release checklist for the full
+# mechanical sequence (version bump, the bin.lore flip, tag, dispatch).
+# Before TAGGING, re-base scripts/release-gate-probe.mjs onto the new binary behaviour of the
+# release being cut: the probe goes red BY DESIGN for the release after LCLI-771's (LCLI-751).
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish every platform package and the launcher to npm via OIDC Trusted Publishing (requires the one-time npmjs.com setup — see docs/runbooks/release-publishing.md). Leave false to only build/package/dry-run."
+        type: boolean
+        default: false
+      ladybug_scale_observation:
+        description: "Run the non-blocking 1 GiB Ladybug scale observation (30-minute time box)."
+        type: boolean
+        default: false
+      acknowledge_dangling_provenance:
+        # THE SANCTIONED WAY PAST A TRUE POSITIVE, and the reason nobody should ever need to
+        # delete the provenance-pre job. That job re-checks ALREADY-PUBLISHED history, so once
+        # a version's attestation starts pointing at a commit GitHub no longer has, it fails on
+        # every subsequent dispatch and `publish` (which lists it in `needs:`) is unreachable.
+        # Setting this to the task id tracking the loss waives the finding FOR THIS DISPATCH
+        # ONLY: every dangling package is still listed, the reference is echoed into the log and
+        # the job summary, and the next run fails again. The durable fix is to raise
+        # KNOWN_DANGLING_THROUGH in scripts/release-provenance.mjs in a commit citing that task.
+        # Deliberately a task id and not a checkbox — a waiver should name what it is
+        # accountable to.
+        description: "Only if provenance-pre failed: the task id tracking an accepted dangling-provenance loss (e.g. LCLI-481). Waives the finding for THIS dispatch, loudly, and does not persist. Leave empty."
+        type: string
+        default: ""
+      launcher_rc:
+        # N in the root launcher's release-candidate version X-rc.N (constitution Article 3
+        # clause 5 as amended by ODOC-302; LCLI-621). The launcher stages as X-rc.N and reaches
+        # `latest` later by a fresh publish of X; the six platform packages stage as X.
+        #
+        # DEFAULT 1, because the first staging of any X is rc.1 (paired design P1: N starts at 1)
+        # and every rehearsal is a first staging. A RE-STAGE of the same X must pass N+1: npm
+        # versions are immutable, so an X-rc.N already on the registry cannot carry new bytes.
+        # A required input with no default was the alternative; it would make every
+        # publish:false rehearsal name a number that means nothing to it.
+        description: "N in the launcher's staged version X-rc.N (a positive integer, no leading zero). 1 for the first staging of X; a re-stage of the same X takes the next N."
+        type: number
+        default: 1
+
+permissions:
+  contents: read
+
+env:
+  # LCLI-784, DEC-55 (ODOC-556, the 0.15.1 pair cut). The opum-ai/quest-cli commit that carries the
+  # Quest version CLAUDE.md's managed block declares, read by .github/actions/setup-quest ONLY when
+  # that version is neither on npm nor staged as a release candidate.
+  #
+  # WHY THE PROBE NEEDS IT AT DISPATCH TIME. The release-gate probe installs quest at the declared
+  # version before any lore publish. quest's own staging hard-refuses without opum-cli-e2e's quest
+  # receipt, whose pair lock needs a lore binary from a lore release run, and this run is that run:
+  # without a source build the cycle never closes. (Measured: run 41314948217 failed all six probe
+  # legs at setup-quest with notarget @opum-ai/quest@0.15.0.) 0.14.1 crossed the same way (LCLI-714)
+  # and LCLI-750 dropped the pin afterwards; LCLI-781 drops this one, with ci.yml's, once quest 0.15.1
+  # is on npm latest.
+  #
+  # This file carries its own copy because a workflow_dispatch run executes THIS file from the
+  # dispatch ref's tree and cannot read ci.yml's env. The two may name different commits; both must
+  # carry the declared version, and setup-quest asserts the built quest reports it, so a ref that
+  # does not fails loudly as a ref problem.
+  #
+  # It names quest-cli's dev squash 7f6ab548 (#782), whose package.json reads 0.15.1 (verified against the remote
+  # before it was written here: a composed 40-hex id answers like a real one from every query).
+  QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e
+
+jobs:
+  setup:
+    name: resolve the release platform matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      names: ${{ steps.matrix.outputs.names }}
+      namesSpace: ${{ steps.matrix.outputs.namesSpace }}
+    steps:
+      - id: matrix
+        # The ONE place the supported platform triples are declared (ADR-0001 §"Build"; x64
+        # targets are -baseline to avoid AVX2-only SIGILL on older/virtualized CPUs, arm64
+        # is standard). `build`'s matrix, `verify-versions`, and `package`'s per-platform
+        # loop all derive their platform list from this job's outputs instead of each
+        # re-typing it — a platform added/removed here propagates everywhere automatically.
+        # `namesSpace` is the same list pre-joined space-separated for `for name in ...`
+        # shell loops, computed once here rather than re-decoded from `names` (JSON) in
+        # every consuming step.
+        run: |
+          matrix='[{"name":"darwin-arm64","target":"bun-darwin-arm64","binary":"lore","runner":"macos-15","os":"darwin","cpu":"arm64","ladybugPackage":"@ladybugdb/core-darwin-arm64","ladybugIntegrity":"sha512-3Ut3XL9kowzBoHw0wrN3QnW4xy5wYoPBypeuMtH92j59fol2w9e3lQJ6DM29YJ4F6mAVfW2cYGBXH2l9aXGmmw=="},{"name":"darwin-x64","target":"bun-darwin-x64-baseline","binary":"lore","runner":"macos-15-intel","os":"darwin","cpu":"x64","ladybugPackage":"@ladybugdb/core-darwin-x64","ladybugIntegrity":"sha512-KHuCBx+jkyxdfFEmmbsfUS1f108P4rS+VNkwCrMLvzJmJOZTZgNKeRmT0vO7qRum5KEoHSIPJLj2Le//rCYigQ=="},{"name":"linux-arm64","target":"bun-linux-arm64","binary":"lore","runner":"ubuntu-24.04-arm","os":"linux","cpu":"arm64","ladybugPackage":"@ladybugdb/core-linux-arm64","ladybugIntegrity":"sha512-z4Z67LZlgj6H7YnKMB1PornbdmeszVxfENusfDQ2MFyOyrze1X6c/3MkhVPyunuaTtriN9SBnEdyK39mB7NdyQ=="},{"name":"linux-x64","target":"bun-linux-x64-baseline","binary":"lore","runner":"ubuntu-24.04","os":"linux","cpu":"x64","ladybugPackage":"@ladybugdb/core-linux-x64","ladybugIntegrity":"sha512-aJOh7+XbTzCLNloK+KlDXuRmHgr7nLqyQwR/BR8fP/XsWVnxCKGpVVL8s+Lms7JNQAh6vEsvExttGgUq9hAu1Q=="},{"name":"win32-arm64","target":"bun-windows-arm64","binary":"lore.exe","runner":"windows-11-arm","os":"win32","cpu":"arm64","ladybugPackage":null,"ladybugIntegrity":null},{"name":"win32-x64","target":"bun-windows-x64-baseline","binary":"lore.exe","runner":"windows-latest","os":"win32","cpu":"x64","ladybugPackage":"@ladybugdb/core-win32-x64","ladybugIntegrity":"sha512-y2/IOMKmydo4ZfQPDZuZhiFC104VJQ9lwc0w1KVdvb4Z2RIUUL8/tn5QD4Uq8DUrJGxQhoEESPnlkk69cKaaDQ=="}]'
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          names=$(node -e "console.log(JSON.stringify(JSON.parse(process.argv[1]).map((p) => p.name)))" "$matrix")
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+          namesSpace=$(node -e "console.log(JSON.parse(process.argv[1]).map((p) => p.name).join(' '))" "$matrix")
+          echo "namesSpace=$namesSpace" >> "$GITHUB_OUTPUT"
+
+  # LCLI-620, constitution Article 3 clause 6, on EVERY dispatch. The publish job's own parity
+  # step (below) only runs when publish is true, because that whole job is skipped otherwise --
+  # so before this job a publish:false rehearsal went green on a mismatched lore/quest pair,
+  # where quest-cli's release.yml already refused (QCLI-386; OPAG-465 AC1). Deliberately no `if:`
+  # on inputs.publish, and `publish` lists it in `needs:`, so a real publish cannot start without
+  # it. The publish job's step stays as the re-check nearest the irreversible `npm publish`:
+  # the qualification jobs in between can run a long time, and quest-cli main can move.
+  # Same checker, same two-file sparse checkout of the dispatched commit, same fail-closed read.
+  version-parity:
+    name: lore/quest version parity (constitution Article 3 clause 6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the version-parity gate (package.json and its checker only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: parity
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Anchored: in non-cone mode a bare "package.json" matches at ANY depth (LCLI-613 N1).
+          #
+          # THE CHECKER'S OWN RELATIVE IMPORT IS PART OF WHAT IT READS (LCLI-637 review F1): the
+          # script imports ./is-main.mjs, and a sparse tree without it makes node fail to LOAD the
+          # module (ERR_MODULE_NOT_FOUND, exit 1) before the gate runs at all — on every dispatch,
+          # rehearsals included. measured in a real --no-cone sparse clone.
+          sparse-checkout: |
+            /package.json
+            /scripts/version-parity.mjs
+            /scripts/is-main.mjs
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      # Any read failure refuses: no continue-on-error, and no input or variable skips it.
+      - name: Gate on lore/quest version parity (constitution Article 3 clause 6)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node parity/scripts/version-parity.mjs --require
+
+  # LCLI-634, and the same shape as version-parity above: no `if:` on inputs.publish, and the
+  # publish job lists this one in `needs:`, so a malformed window variable cannot reach a publish
+  # and a publish:false rehearsal refuses exactly what a real publish would.
+  #
+  # WHY THIS EXISTS AT ALL. Both window variables are release-path inputs whose only checks used to
+  # run AFTER the irreversible step. REGISTRY_WINDOW_SECONDS was first checked by the visibility
+  # wait inside the publish job (LCLI-630, which stays), so a bad value failed a release that had
+  # already published; PROVENANCE_WAIT_SECONDS was never checked anywhere -- release.yml handed it
+  # to scripts/release-provenance.mjs, which read it with parseInt, so 30m was silently 30, 08 was
+  # 8 and 1e3 was 1 (LCLI-634 gave that script the grammar too), and abc threw only after the
+  # publish. A rehearsal, which never reaches the publish job at all, saw neither.
+  release-window:
+    name: window variables are whole seconds (LCLI-634)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse a malformed REGISTRY_WINDOW_SECONDS or PROVENANCE_WAIT_SECONDS (LCLI-634)
+        # SCOPE, because this job and the publish job do not resolve `vars` the same way. A job sees
+        # a release-ENVIRONMENT variable only if it declares `environment:`, and this one
+        # deliberately does not: the `release` environment carries a required reviewer (measured
+        # 2026-09-28 with `gh api repos/opum-ai/lore-cli/environments`), so declaring it here would
+        # make every publish:false rehearsal wait for a human before a single check could run. The
+        # scopes refused here are therefore the repository and organisation ones, on every dispatch;
+        # the publish job refuses the environment-resolved value before its first publish, and the
+        # LCLI-630 refusal nearest the irreversible step stays as the third layer.
+        # PROVENANCE_WAIT_SECONDS has no environment-level reader to miss: provenance-post declares
+        # no environment, so the scope checked here is exactly the scope that job reads.
+        env:
+          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+          PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+        run: |
+          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
+          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
+          # 0 to 999999999, no leading zero, nothing but digits.
+          # test/lcli634-release-window-preflight.test.ts holds this literal to REGISTRY_WINDOW.source
+          # and runs this block.
+          #
+          # The value is shown only through printf %q, so a newline or control character prints as an
+          # escape on the one ::error:: line, and every % in that is then written %25, because
+          # workflow-command escaping decodes %0A, %0D and %25 in a message. One line, one annotation:
+          # an unescaped line break in the value would end this command and print the rest of the
+          # value as a forged one (the same rule release-provenance.mjs applies to --acknowledge).
+          #
+          # Exit 2, like the scripts' refusals. Nothing was published: this job gates the publish job,
+          # so a red here means the publish never started.
+          window_re='^(0|[1-9][0-9]{0,8})$'
+          refuse_unless_whole_seconds() {
+            if ! [[ $2 =~ $window_re ]]; then
+              shown="$(printf '%q' "$2")"
+              printf '::error::%s must be a whole number of seconds (0 to 999999999, no leading zero); got %s. %s Nothing was published (LCLI-634).\n' "$1" "${shown//%/%25}" "$3"
+              exit 2
+            fi
+          }
+          refuse_unless_whole_seconds REGISTRY_WINDOW_SECONDS "$REGISTRY_WINDOW_SECONDS" "It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. The publish job checks the release-environment value it resolves, before it publishes."
+          refuse_unless_whole_seconds PROVENANCE_WAIT_SECONDS "$PROVENANCE_WAIT_SECONDS" "It comes from vars.PROVENANCE_WAIT_SECONDS, read at the repository or organisation level: provenance-post declares no environment, so an environment-level value is never read. Correct it where it is set, or delete it for the 180s default."
+  # LCLI-632, mirror of quest-cli QCLI-328 (opum-ai/quest-cli#367, bee16361): a breaking
+  # CHANGELOG entry needs at least a minor bump. Because lore and quest share one version
+  # (constitution Article 3 clause 1), the gate checks BOTH changelogs on every dispatch:
+  # lore's from the dispatched commit (its package.json version, after the bump is in), and
+  # quest-cli's BY REF through the GitHub API on main -- the same ref the version-parity gate
+  # above reads (the checker's CLI default is dev; release prep passes --next before the bump).
+  # Same shape as version-parity: no `if:`, no `needs:`, `publish` lists it, any read failure
+  # refuses (an unreadable quest changelog is not a clean one), and the sparse checkout carries
+  # exactly the files the checker reads — INCLUDING THE SIBLING IT IMPORTS, scripts/is-main.mjs
+  # (LCLI-637): without it the module does not load (ERR_MODULE_NOT_FOUND) and the gate never
+  # runs, on every dispatch. The list is at the workspace root so test/release-workflow.test.ts's
+  # LCLI-616 scan (which strips only a parity/ prefix) sees them where the job runs them; that
+  # scan now follows relative imports, which is why this entry is required rather than optional.
+  breaking-bump:
+    name: breaking CHANGELOG entry vs the bump (lore and quest, QCLI-328)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the breaking-bump gate (package.json, CHANGELOG.md and its checker only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Anchored (LCLI-613 N1): in non-cone mode a bare "package.json" matches at ANY depth.
+          #
+          # /scripts/is-main.mjs is the sibling the checker imports (LCLI-637): without it node
+          # cannot load the module and this gate never runs, on every dispatch including
+          # rehearsals. measured in a real --no-cone sparse clone.
+          sparse-checkout: |
+            /package.json
+            /CHANGELOG.md
+            /scripts/check-breaking-bump.mjs
+            /scripts/is-main.mjs
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      # No --next: the dispatched commit's package.json already names the bumped version, so its
+      # "## [X]" section is the one checked, against the versioned section below it (quest-cli's
+      # own rule, QCLI-328); a leftover note still under [Unreleased] does not redirect the check.
+      # Any read failure refuses, like the parity gate above: no continue-on-error, and no input
+      # or variable skips it.
+      - name: Gate on breaking CHANGELOG entries vs the bump (QCLI-328)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-breaking-bump.mjs --quest-ref main
+
+  verify-versions:
+    name: assert release package versions + metadata are consistent
+    needs: setup
+    runs-on: ubuntu-latest
+    env:
+      PLATFORM_MATRIX: ${{ needs.setup.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Assert the platform package SET is consistent (shared with ci.yml's package-set job, LCLI-513)
+        # Cross-checks the platform SET itself, not just per-platform fields: the setup job
+        # matrix literal, root package.json's optionalDependencies keys, and the directories
+        # under npm/ are three independently maintained declarations of "which platforms
+        # ship", and nothing else catches them drifting apart (a 6th platform added to one
+        # but not the others; a directory silently deleted by `git add -A`). This comparison
+        # used to live inline in the step below and ran ONLY here -- on a manual dispatch --
+        # so a lost platform directory landed on dev and was first seen mid-release. It now
+        # lives in scripts/check-package-artifacts.mjs, which ci.yml runs on every pull
+        # request; this step is the release-time call site of that ONE assertion, with the
+        # matrix passed in so the third declaration is compared too.
+        env:
+          PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
+        run: node scripts/check-package-artifacts.mjs --platforms "$PLATFORM_NAMES_SPACE"
+      - name: Assert bun.lock pins the platform packages at the versions package.json declares (LCLI-544)
+        # The version site the step below cannot see. That step compares declared versions
+        # across package.json, the six npm/<platform>/package.json manifests and plugin.json
+        # -- all FILES, internally consistent, all correct -- and can say nothing about
+        # bun.lock, whose agreement is otherwise decided by `bun install --frozen-lockfile`:
+        # a lockfile left behind by a bump passes that check while the new version is
+        # unpublished, then kills every job that runs a frozen install the moment publishing
+        # makes it resolvable.
+        # This is the release-time call site of scripts/check-lockfile-pins.mjs; ci.yml's
+        # package-set job runs the same script on every pull request, so a bump PR is refused
+        # before it lands rather than at dispatch.
+        run: node scripts/check-lockfile-pins.mjs
+      - name: Assert version, license, author, repository, os/cpu, binary filename, and the optionalDependencies pin all match
+        # bin/lore.cjs resolves a platform optionalDependency purely by name; npm silently
+        # SKIPS it if the installed version doesn't satisfy root's pinned range — for an
+        # exact pin, "doesn't exactly match." A missed version bump on any of: the root
+        # `version`, a platform package's `version`, or root's `optionalDependencies` pin
+        # for that package, would surface as "no compiled binary found" for a fully
+        # supported platform, indistinguishable from a genuinely unsupported one. license/
+        # author/repository drift is lower-stakes (cosmetic/registry-page metadata) but
+        # checked here too since it is duplicated the same way. os/cpu drift is higher-stakes
+        # again: it is what gates npm's optionalDependencies install decision, so a wrong
+        # value either silently skip-installs a platform package on its own matching host or
+        # wrongly installs it elsewhere. Fail loud, before any compile work, naming every
+        # mismatch found (not just the first).
+        run: |
+          # The ${...} below are JS template literals for `node -e`, not shell
+          # interpolation — single-quoting is intentional.
+          # shellcheck disable=SC2016
+          node -e '
+            const fs = require("fs");
+            const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const matrix = JSON.parse(process.env.PLATFORM_MATRIX);
+            const platforms = matrix.map((p) => p.name);
+            const fields = ["version", "license", "author"];
+            const problems = [];
+
+            // Field-by-field, not JSON.stringify — stringify-equality is fragile to key
+            // order (two semantically-identical {type,url} objects with keys typed in a
+            // different order would otherwise false-positive as a mismatch).
+            function sameShallowObject(a, b) {
+              const av = a || {};
+              const bv = b || {};
+              const keys = new Set([...Object.keys(av), ...Object.keys(bv)]);
+              for (const key of keys) {
+                if (av[key] !== bv[key]) return false;
+              }
+              return true;
+            }
+
+            function sameStringArray(actual, expected) {
+              return (
+                Array.isArray(actual) &&
+                actual.length === expected.length &&
+                expected.every((value, i) => actual[i] === value)
+              );
+            }
+
+            // The platform name is the single source of truth for its npm os/cpu gate and
+            // its compiled binary filename: the segment before/after the first "-" (e.g.
+            // "darwin-arm64" -> os "darwin", cpu "arm64"; "win32-x64" -> os "win32", cpu
+            // "x64") already uses the npm-style os token ("win32", not "windows"), matching
+            // what npm/<name>/package.json declares.
+            function expectedOsCpu(name) {
+              const dash = name.indexOf("-");
+              return { os: name.slice(0, dash), cpu: name.slice(dash + 1) };
+            }
+
+            // The platform SET (setup matrix vs optionalDependencies vs npm/ directories) is
+            // asserted by the previous step, via scripts/check-package-artifacts.mjs, so
+            // that ci.yml runs the identical comparison on every pull request (LCLI-513).
+            // Only the per-platform FIELDS are checked here.
+
+            for (const { name, binary } of matrix) {
+              const pkg = JSON.parse(fs.readFileSync(`npm/${name}/package.json`, "utf8"));
+              for (const field of fields) {
+                if (pkg[field] !== root[field]) {
+                  problems.push(`npm/${name}/package.json: ${field} is "${pkg[field]}", root is "${root[field]}"`);
+                }
+              }
+              if (!sameShallowObject(pkg.repository, root.repository)) {
+                problems.push(`npm/${name}/package.json: repository does not match root`);
+              }
+              const pin = root.optionalDependencies && root.optionalDependencies[pkg.name];
+              if (pin !== pkg.version) {
+                problems.push(`root package.json optionalDependencies["${pkg.name}"] is "${pin}", but npm/${name}/package.json version is "${pkg.version}"`);
+              }
+
+              const { os: expectedOs, cpu: expectedCpu } = expectedOsCpu(name);
+              if (!sameStringArray(pkg.os, [expectedOs])) {
+                problems.push(`npm/${name}/package.json: os is ${JSON.stringify(pkg.os)}, expected ["${expectedOs}"] (derived from platform name "${name}")`);
+              }
+              if (!sameStringArray(pkg.cpu, [expectedCpu])) {
+                problems.push(`npm/${name}/package.json: cpu is ${JSON.stringify(pkg.cpu)}, expected ["${expectedCpu}"] (derived from platform name "${name}")`);
+              }
+
+              // The setup job per-entry `binary` is what the build job --outfile AND
+              // bin/lore.cjs own hardcoded BINARY_NAME must agree on ("lore.exe" only for
+              // win32, "lore" everywhere else) — assert it here, before any compile work,
+              // rather than only implicitly via the build job writing to whatever path it
+              // was given.
+              const expectedBinary = expectedOs === "win32" ? "lore.exe" : "lore";
+              if (binary !== expectedBinary) {
+                problems.push(`setup job matrix entry "${name}": binary is "${binary}", expected "${expectedBinary}" for os "${expectedOs}"`);
+              }
+            }
+            if (problems.length > 0) {
+              for (const p of problems) console.error(`::error::${p}`);
+              process.exit(1);
+            }
+            console.log(`the launcher and all ${platforms.length} platform packages are consistent (version ${root.version})`);
+          '
+
+  ladybug-qualification:
+    name: Ladybug bounded 100 MiB qualification (ubuntu-24.04 x64)
+    needs: verify-versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # A second dispatch queues instead of overlapping the bounded timing gate.
+    concurrency:
+      group: ladybug-release-qualification
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Assert the qualification host and toolchain
+        shell: bash
+        run: |
+          actual_bun="$(bun --version)"
+          if [ "$actual_bun" != "1.3.14" ]; then
+            echo "::error::Ladybug qualification requires Bun 1.3.14, observed $actual_bun"
+            exit 1
+          fi
+          if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
+            echo "::error::Ladybug release qualification requires Linux x64"
+            exit 1
+          fi
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::GitHub runner image identity is unavailable"
+            exit 1
+          fi
+      - name: Run the bounded paired Ladybug qualification
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          bun benchmark/ladybug/run.ts \
+            --fixture large \
+            --output artifacts/ladybug-benchmark-v1.json \
+            --runner-image "${ImageOS}-${ImageVersion}"
+      - name: Assert conclusive threshold success
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          # The ${...} below is a JavaScript template literal inside the single-quoted
+          # bun program, not shell interpolation.
+          # shellcheck disable=SC2016
+          bun -e '
+            const report = await Bun.file("artifacts/ladybug-benchmark-v1.json").json();
+            const fixtures = report.fixtures?.map((fixture) => fixture.name);
+            if (
+              report.schema !== "lore.ladybug-benchmark/1" ||
+              report.mode !== "qualification" ||
+              report.host?.platform !== "linux" ||
+              report.host?.arch !== "x64" ||
+              report.repository?.commit !== process.env.EXPECTED_COMMIT ||
+              report.repository?.dirty !== false ||
+              JSON.stringify(fixtures) !== JSON.stringify(["large"]) ||
+              report.gates?.evaluation?.status !== "pass"
+            ) {
+              console.error("::error::Ladybug qualification artifact is not a conclusive Linux-x64 pass");
+              process.exit(1);
+            }
+            console.log(`Ladybug qualification passed ${report.gates.results.length} approved gates`);
+          '
+      # ARTIFACT NAMES CARRY run_id BUT NOT run_attempt, AND THAT IS DELIBERATE -- read this
+      # before "fixing" a duplicate-name failure by putting the attempt back (LCLI-487).
+      #
+      # They DID carry `-${{ github.run_attempt }}` until 2026-09-14, for a real reason:
+      # artifacts are scoped to the RUN, not the attempt, so on a PARTIAL re-run
+      # (`gh run rerun --failed`) a re-running job's upload collides with the copy that
+      # survived from the earlier attempt, and upload-artifact v4 FAILS on a duplicate name.
+      # The suffix bought collision-freedom and paid for it with something worse: jobs that
+      # SUCCEEDED on attempt 1 keep their `-1` names while the consumer on attempt 2 looks
+      # only for `-2`, so the evidence job could never resolve them and `--failed` was
+      # structurally unusable on this workflow. Measured on run 34801853367.
+      #
+      # `overwrite: true` solves the collision without the suffix: a re-running job replaces
+      # its OWN artifact, while a job that did not re-run keeps its artifact under the same
+      # stable name the consumer looks for. Its documented behaviour includes "does not fail
+      # if the artifact does not exist", so it is safe on a first attempt too, and the input
+      # exists at the pinned sha ea165f8d (v4.6.2) -- checked at that exact ref, not on the
+      # action's default branch.
+      #
+      # PROVEN, not reasoned about: a probe workflow with one always-green producer, one
+      # producer failing on attempt 1, and a consumer needing both was run and then re-run
+      # with `--failed`. On attempt 2 the consumer read "produced on attempt 1" from the
+      # non-re-run job and "produced on attempt 2" from the re-run one, with no duplicate
+      # artifacts left behind.
+      #
+      # Mixing attempts within a run is safe because every artifact in a run comes from the
+      # same head_sha, and the `package` job below independently asserts
+      # `report.repository.commit == GITHUB_SHA` for each platform report.
+      - name: Upload qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ladybug-benchmark-qualification-linux-x64-${{ github.run_id }}
+          path: |
+            artifacts/ladybug-benchmark-v1.json
+            benchmark/ladybug/gates/v1.json
+          if-no-files-found: warn
+          retention-days: 90
+          overwrite: true
+
+  ladybug-scale-observation:
+    name: Ladybug optional 1 GiB observation (ubuntu-24.04 x64)
+    if: inputs.ladybug_scale_observation == true
+    continue-on-error: true
+    needs: verify-versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run the informational 1 GiB observation
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          bun benchmark/ladybug/run.ts \
+            --fixture large \
+            --observation-1gib \
+            --output artifacts/ladybug-benchmark-observation-1gib-v1.json \
+            --runner-image "${ImageOS}-${ImageVersion}"
+      - name: Upload informational observation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ladybug-benchmark-observation-1gib-${{ github.run_id }}
+          path: artifacts/ladybug-benchmark-observation-1gib-v1.json
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
+  ladybug-concurrency-qualification:
+    name: Ladybug concurrency and crash qualification (ubuntu-24.04 x64)
+    needs: verify-versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run focused multi-process contention, crash, lifecycle, and indexed retrieval tests
+        shell: bash
+        env:
+          LADYBUG_CONCURRENCY_EVIDENCE: artifacts/ladybug-concurrency-evidence-v1.json
+        run: |
+          mkdir -p artifacts
+          # LCLI-491. This invocation carried no --timeout, so every test here ran
+          # under bun's bare default of 5000ms (`bun test --help`: "per-test timeout
+          # ... default is 5000") -- never a value anyone chose for this job. Run
+          # 34801853367 (2026-09-14, attempt 1) failed with "test/ladybug-lifecycle.test.ts
+          # > builds, verifies, reuses, disposes, and deterministically rebuilds one
+          # immutable generation -- timed out after 5000ms", then passed on re-run.
+          #
+          # Measured directly from real GitHub-hosted-runner job logs (bun's own
+          # per-test "(pass) ... [Xms]" lines), not estimated: five clean passes of
+          # that exact test at 687.23ms / 718.41ms / 722.52ms / 738.54ms / 1889.87ms
+          # (release runs 34888537835, 34783940117, 34786808767, a same-job rerun of
+          # 34968280818, and 34968280818 itself), plus the one failure clocked at
+          # 5000.81ms -- a floor, not a true duration, since the timeout truncated it.
+          # The fixture this test builds is a fixed two-concept/one-task snapshot
+          # (see fixtureSource() in test/ladybug-lifecycle.test.ts), not data that
+          # scales run to run, so the spread is runner I/O contention on the native
+          # LadybugDB build, not unbounded work -- 5000ms was simply too tight a
+          # safety margin for that contention, not a wrong test.
+          #
+          # This exact test, on essentially the same runner image (ubuntu-24.04 /
+          # ubuntu-latest), already runs under an explicit --timeout=10000 as part of
+          # ci.yml's "lint · typecheck · test (ubuntu-latest)" required check on every
+          # PR -- a far larger real sample than this job's handful of release
+          # dispatches -- with no recorded flake. Matching that number here rather
+          # than inventing a new one keeps one budget for one test across both
+          # workflows, so a future reader cannot raise just this one back down by
+          # reflex without also contradicting the still-passing ci.yml leg.
+          # 10000ms sits ~5.3x above the largest clean sample (1889.87ms) and ~2x
+          # above the failing run's observed floor (5000.81ms).
+          #
+          # This is bun's own hang-detection safety valve, not a performance
+          # assertion the test makes about itself (its expect()s are all behavioral:
+          # classification, outcome, permissions, deterministic control equality) --
+          # so widening it is not weakening a release gate, it is correcting an
+          # unset default to match the budget already proven for the same test
+          # elsewhere. Per-test timing already reaches the job log for free (bun
+          # prints it); if a trend needs watching later, read the logs
+          # (`gh run view --job <id> --log`) rather than building new gate machinery
+          # for a single flaky-test fix.
+          bun test --isolate --timeout=10000 \
+            test/ladybug-concurrency.test.ts \
+            test/ladybug-lifecycle.test.ts \
+            test/indexed-retrieval.test.ts
+      - name: Assert complete sanitized concurrency evidence
+        shell: bash
+        env:
+          REPORT_PATH: artifacts/ladybug-concurrency-evidence-v1.json
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          bun -e '
+            import {
+              LADYBUG_CONCURRENCY_EVIDENCE_KILL_POINTS,
+              parseLadybugConcurrencyEvidenceReport,
+            } from "./benchmark/ladybug/concurrency-evidence";
+            const path = process.env.REPORT_PATH;
+            if (!path) throw new Error("concurrency evidence report path is unavailable");
+            const report = parseLadybugConcurrencyEvidenceReport(await Bun.file(path).json());
+            if (
+              report.toolchain.bun !== "1.3.14" ||
+              report.repository.commit !== process.env.EXPECTED_COMMIT ||
+              report.repository.dirty ||
+              report.status !== "pass" ||
+              JSON.stringify(report.coverage.killPoints) !== JSON.stringify(LADYBUG_CONCURRENCY_EVIDENCE_KILL_POINTS)
+            ) {
+              throw new Error("concurrency artifact is not clean pinned-Bun executable evidence");
+            }
+          '
+      - name: Upload concurrency and crash evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ladybug-concurrency-qualification-${{ github.run_id }}
+          path: artifacts/ladybug-concurrency-evidence-v1.json
+          if-no-files-found: warn
+          retention-days: 90
+          overwrite: true
+
+  package-qualification:
+    name: "matching-host package qualification (${{ matrix.name }})"
+    needs: [setup, verify-versions, ladybug-qualification, ladybug-concurrency-qualification]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.setup.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # DEC-240 (a5): the flagless global install in package-qualification.ts is only safe where npm
+      # blocks and reports unapproved install scripts, which is npm 12. The runner images ship npm 10 or 11
+      # (measured from release run 37568141200), so every host pins an exact Node that npm 12's engines accept
+      # ("^22.22.2 || ^24.15.0 || >=26.0.0") and then an exact npm 12. package-qualification.ts re-checks
+      # `npm --version` before that install and records it in the report.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.21.0
+      # TWO Windows traps, both measured (release runs 40357346933 and 40360244788). Bun's PATH walk found
+      # Node's bundled npm 11, so the step hands the qualification the exact path bash resolved. And npm.cmd
+      # looks for a newer npm in the GLOBAL PREFIX, which the qualification then isolates into a scratch
+      # directory, so a `npm install -g npm@12` into the default Windows prefix is invisible to it and the bundled
+      # 11 runs. On Windows the upgrade therefore goes into Node's own directory, which npm.cmd uses first. The
+      # probe below runs the recorded path under an isolated prefix, exactly as the qualification will.
+      - name: Pin npm 12 (DEC-240 a5)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            node_dir="$(cygpath -w "$(dirname "$(command -v node)")")"
+            npm install -g --ignore-scripts --prefix "$node_dir" npm@12.2.1
+          else
+            npm install -g --ignore-scripts npm@12.2.1
+          fi
+          npm --version
+          npm_path="$(command -v npm)"
+          if [ "$RUNNER_OS" = "Windows" ]; then npm_path="$(cygpath -w "$npm_path").cmd"; fi
+          echo "qualification npm: $npm_path"
+          probe_prefix="$RUNNER_TEMP/npm-prefix-probe"
+          mkdir -p "$probe_prefix"
+          recorded_version="$(npm_config_prefix="$probe_prefix" "$npm_path" --version)" || {
+            echo "::error::the recorded qualification npm $npm_path could not be run under an isolated prefix"
+            exit 1
+          }
+          if [ "$recorded_version" != "12.2.1" ]; then
+            echo "::error::the recorded qualification npm $npm_path reports $recorded_version under an isolated prefix, not 12.2.1"
+            exit 1
+          fi
+          echo "LORE_QUALIFICATION_NPM=$npm_path" >> "$GITHUB_ENV"
+      # The shared action is the isolated frozen install. Its Bun pin and
+      # --linker=isolated flags are part of the package-qualification contract.
+      # Ladybug publishes no Windows ARM64 addon, so that one host installs the
+      # frozen dependency graph without running its unsupported source-build script.
+      - uses: ./.github/actions/setup-bun
+        with:
+          ignore-scripts: ${{ matrix.name == 'win32-arm64' }}
+      - name: Build, pack, install, smoke, uninstall, and audit ${{ matrix.name }}
+        shell: bash
+        # DEC-240 item 4: the matrix is produced by needs.setup.outputs.matrix, so its values reach the
+        # shell through env:, not interpolated into the script.
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINARY: ${{ matrix.binary }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_CPU: ${{ matrix.cpu }}
+          MATRIX_LADYBUG_PACKAGE: ${{ matrix.ladybugPackage }}
+          MATRIX_LADYBUG_INTEGRITY: ${{ matrix.ladybugIntegrity }}
+        run: |
+          bun benchmark/ladybug/package-qualification.ts \
+            --name "$MATRIX_NAME" \
+            --target "$MATRIX_TARGET" \
+            --binary "$MATRIX_BINARY" \
+            --os "$MATRIX_OS" \
+            --cpu "$MATRIX_CPU" \
+            --ladybug-package "$MATRIX_LADYBUG_PACKAGE" \
+            --ladybug-integrity "$MATRIX_LADYBUG_INTEGRITY" \
+            --output "artifacts/ladybug-package-qualification-${MATRIX_NAME}.json"
+      - name: Assert the approved native platform verdict
+        shell: bash
+        env:
+          REPORT_PATH: artifacts/ladybug-package-qualification-${{ matrix.name }}.json
+          EXPECTED_OS: ${{ matrix.os }}
+          EXPECTED_CPU: ${{ matrix.cpu }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          bun -e '
+            import { assertPackageQualificationReport } from "./benchmark/ladybug/package-qualification";
+            const path = process.env.REPORT_PATH;
+            if (!path) throw new Error("package qualification report path is unavailable");
+            const report = await Bun.file(path).json();
+            assertPackageQualificationReport(report);
+            if (
+              report.mode !== "qualification" ||
+              report.platform.os !== process.env.EXPECTED_OS ||
+              report.platform.cpu !== process.env.EXPECTED_CPU ||
+              report.repository.commit !== process.env.EXPECTED_COMMIT
+            ) {
+              throw new Error("package qualification artifact does not match its matrix host");
+            }
+            if (
+              process.env.EXPECTED_OS === "win32"
+                ? report.native.supportClaim !== "reference-fallback-only" ||
+                  report.native.referenceFallbackDatabaseAbsent !== true ||
+                  report.native.databaseCreated
+                : report.native.supportClaim !== "native-index" ||
+                  report.native.probeOutcome !== "pass" ||
+                  !report.native.executableEvidence ||
+                  !report.native.databaseCreated
+            ) {
+              throw new Error("package qualification artifact violates the approved native support policy");
+            }
+          '
+      - name: Upload matching-host package evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ladybug-package-qualification-${{ matrix.name }}-${{ github.run_id }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 90
+          overwrite: true
+
+  ladybug-qualification-evidence:
+    name: Assemble Ladybug acceptance evidence
+    needs: [ladybug-qualification, ladybug-concurrency-qualification, package-qualification]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Download bounded benchmark evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ladybug-benchmark-qualification-linux-x64-${{ github.run_id }}
+          path: qualification-inputs/benchmark
+      - name: Download concurrency evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ladybug-concurrency-qualification-${{ github.run_id }}
+          path: qualification-inputs/concurrency
+      - name: Download all matching-host package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ladybug-package-qualification-*-${{ github.run_id }}
+          path: qualification-inputs/packages
+          merge-multiple: true
+      - name: Build the strict task-level evidence manifest
+        shell: bash
+        run: |
+          benchmark_report="$(find qualification-inputs/benchmark -type f -name 'ladybug-benchmark-v1.json' -print -quit)"
+          gate_policy="$(find qualification-inputs/benchmark -type f -name 'v1.json' -print -quit)"
+          concurrency_report="$(find qualification-inputs/concurrency -type f -name 'ladybug-concurrency-evidence-v1.json' -print -quit)"
+          if [ -z "$benchmark_report" ] || [ -z "$gate_policy" ] || [ -z "$concurrency_report" ]; then
+            echo "::error::required Ladybug qualification input is missing"
+            exit 1
+          fi
+          package_reports=()
+          while IFS= read -r report; do
+            package_reports+=(--package-report "$report")
+          done < <(find qualification-inputs/packages -type f -name 'ladybug-package-qualification-*.json' -print | sort)
+          bun benchmark/ladybug/qualification-evidence.ts \
+            --linux-benchmark "$benchmark_report" \
+            --gates "$gate_policy" \
+            --concurrency "$concurrency_report" \
+            "${package_reports[@]}" \
+            --output artifacts/ladybug-qualification-evidence-v1.json
+      - name: Assert the final manifest maps all acceptance criteria to this commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          bun -e '
+            import { parseLadybugQualificationEvidenceManifest } from "./benchmark/ladybug/qualification-evidence";
+            const manifest = parseLadybugQualificationEvidenceManifest(
+              await Bun.file("artifacts/ladybug-qualification-evidence-v1.json").json(),
+            );
+            if (
+              manifest.repository.commit !== process.env.EXPECTED_COMMIT ||
+              manifest.status !== "pass" ||
+              manifest.acceptanceCriteria.map(({ number }) => number).join(",") !== "1,2,3,4"
+            ) {
+              throw new Error("Ladybug qualification manifest does not map a clean passing evidence set");
+            }
+          '
+      - name: Upload final Ladybug qualification manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ladybug-qualification-evidence-${{ github.run_id }}
+          path: artifacts/ladybug-qualification-evidence-v1.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  package:
+    name: package + install-sanity (dry-run, never publishes)
+    needs: [setup, package-qualification, ladybug-qualification-evidence]
+    runs-on: ubuntu-latest
+    env:
+      PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ladybug-package-qualification-*-${{ github.run_id }}
+          path: qualified-packages
+      - name: Assemble the exact matching-host-qualified platform tarballs
+        run: |
+          mkdir -p dist-npm
+          version="$(node -p "require('./package.json').version")"
+          for name in $PLATFORM_NAMES_SPACE; do
+            artifact_dir="qualified-packages/ladybug-package-qualification-${name}-${{ github.run_id }}"
+            report="${artifact_dir}/ladybug-package-qualification-${name}.json"
+            tarball="${artifact_dir}/opum-ai-lore-${name}-${version}.tgz"
+            # shellcheck disable=SC2016
+            REPORT_PATH="$report" TARBALL_PATH="$tarball" EXPECTED_NAME="$name" EXPECTED_COMMIT="$GITHUB_SHA" node -e '
+              const { createHash } = require("node:crypto");
+              const { readFileSync } = require("node:fs");
+              const report = JSON.parse(readFileSync(process.env.REPORT_PATH, "utf8"));
+              const digest = `sha256:${createHash("sha256").update(readFileSync(process.env.TARBALL_PATH)).digest("hex")}`;
+              if (
+                report.schema !== "lore.ladybug-package-qualification/4" ||
+                report.mode !== "qualification" ||
+                report.platform?.distribution !== process.env.EXPECTED_NAME ||
+                report.repository?.commit !== process.env.EXPECTED_COMMIT ||
+                report.package?.platform !== `@opum-ai/lore-${process.env.EXPECTED_NAME}` ||
+                report.package?.platformTarballSha256 !== digest
+              ) {
+                throw new Error(`qualified platform tarball identity check failed for ${process.env.EXPECTED_NAME}`);
+              }
+            '
+            cp "$tarball" dist-npm/
+          done
+      - name: npm pack every package (LCLI-9 AC#1 — produces all platform artifacts; never publishes)
+        # Platform tarballs above are byte-for-byte the artifacts that already ran
+        # the matching-host forced-indexed package qualification. Pack only the root
+        # launcher here so publication cannot substitute an unqualified binary.
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          npm pack --pack-destination "$PWD/dist-npm" .
+          ls -la dist-npm
+          echo "ROOT_TARBALL=dist-npm/opum-ai-lore-${version}.tgz" >> "$GITHUB_ENV"
+          echo "LINUX_X64_TARBALL=dist-npm/opum-ai-lore-linux-x64-${version}.tgz" >> "$GITHUB_ENV"
+      - name: "npm pack the release-candidate launcher X-rc.N (constitution Article 3 clause 5, LCLI-621)"
+        # The EIGHTH tarball. Constitution Article 3 clause 5 as amended by ODOC-302: the root
+        # launcher stages as X-rc.N under release-candidate, and the X launcher packed above
+        # reaches `latest` later by a fresh publish, never by a dist-tag move. Both come from
+        # this one checkout, and the ONLY source difference is the one this step makes:
+        #
+        #   - package.json's own "version" line becomes X-rc.N. optionalDependencies keep
+        #     pinning the six platform packages at exactly X, because those stage as X.
+        #   - README.md's lore-version managed blocks are re-rendered for X-rc.N by the same
+        #     generator the X launcher's README comes from (scripts/shipped-readme-version.mjs),
+        #     never by ad-hoc sed. Rendering the rc's OWN version (paired design, refinement
+        #     (i), settled with quest-cli on QCLI-399) is what lets LCLI-510's --tarball
+        #     assertion below hold unmodified for both launchers, and substituting X-rc.N -> X
+        #     carries every generated line to the X launcher's bytes.
+        #
+        # Then both files are restored and the restore is asserted, so the install-sanity step
+        # and anything after it read the X tree the tag names. The equivalence gate below is
+        # what proves the two launchers differ by the version string alone.
+        env:
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          case "$LAUNCHER_RC" in
+            ""|0*|*[!0-9]*)
+              echo "::error::launcher_rc must be a positive integer with no leading zero (X-rc.N, N >= 1); got '${LAUNCHER_RC}'"
+              exit 1 ;;
+          esac
+          version="$(node -p "require('./package.json').version")"
+          rc_version="${version}-rc.${LAUNCHER_RC}"
+          if ! git diff --quiet -- package.json README.md; then
+            echo "::error::package.json or README.md is already modified in this checkout; refusing to pack the rc launcher from a tree the tag does not name"
+            exit 1
+          fi
+          # The ${...} below are JS template literals for `node -e`, not shell interpolation.
+          # shellcheck disable=SC2016
+          FROM="$version" TO="$rc_version" node -e '
+            const fs = require("node:fs");
+            const text = fs.readFileSync("package.json", "utf8");
+            const line = `  "version": "${process.env.FROM}",`;
+            const count = text.split("\n").filter((l) => l === line).length;
+            if (count !== 1) throw new Error(`expected exactly one ${line} line in package.json, found ${count}`);
+            fs.writeFileSync("package.json", text.replace(line, `  "version": "${process.env.TO}",`));
+          '
+          node scripts/shipped-readme-version.mjs --write
+          npm pack --pack-destination "$PWD/dist-npm" .
+          git checkout -- package.json README.md
+          git diff --exit-code -- package.json README.md
+          ls -la dist-npm
+          echo "RC_TARBALL=dist-npm/opum-ai-lore-${rc_version}.tgz" >> "$GITHUB_ENV"
+          echo "LAUNCHER_RC_VERSION=${rc_version}" >> "$GITHUB_ENV"
+      - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"
+        # THE GATE for the contract in opum-doc's docs/reference/shipped-readme-version-assertions.md
+        # (main@ba3055d). It refuses the release when the README npm will serve as this package's
+        # landing page disagrees with the package.json being published.
+        #
+        # WHY HERE AND NOT IN verify-versions. A1's subject is the file INSIDE the publishable
+        # tarball, never the file in the working tree: a check reading the repository copy can pass
+        # while the packed one is stale, and the packed one is what the registry serves. This step
+        # therefore runs immediately after `npm pack` and reads package/README.md back out of the
+        # artifact that is about to be published, which is the only reading that can be wrong in
+        # the direction that matters.
+        #
+        # WHAT IT WOULD HAVE CAUGHT. `npm view @opum-ai/lore@0.7.0 readme` served a README
+        # asserting 0.6.2 on three lines, because the README bump is authored as post-tag
+        # bookkeeping and the tag therefore always carries the prior version's file. That is a
+        # release-machinery defect realised by the NEXT publish, so it is gated at release time
+        # rather than tested on a green tree.
+        #
+        # ci.yml gates the worktree copy too, via `bun test` — test/shipped-readme-version.test.ts
+        # runs `--check` against the real README on every pull request. That is early feedback and
+        # deliberately NOT the gate; this step is.
+        #
+        # BOTH LAUNCHERS (LCLI-621). The X-rc.N launcher is the one staged and qualified, and its
+        # README renders its own version, so it is held to the same assertion as the X launcher.
+        run: |
+          node scripts/shipped-readme-version.mjs --tarball "$ROOT_TARBALL"
+          node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"
+      - name: "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)"
+        # THE GATE the amended clause names: "the qualified X-rc.N and the published X must be
+        # identical once X-rc.N is substituted for X throughout, checked mechanically in CI".
+        # Entry by entry over the unpacked tarballs (same paths, same modes, byte-identical
+        # content after substitution), never whole tar or gzip bytes; it also refuses an rc not
+        # at X-rc.N and an rc pinning its platforms at anything but X. A red here stops the
+        # artifact from ever being uploaded, so no pair that fails it can be staged from this run.
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" \
+            --version "$version" --rc-version "$LAUNCHER_RC_VERSION"
+      - name: Install-sanity — npx-equivalent resolution through the real launcher (LCLI-9 AC#2)
+        # Same comparison mechanism as ci.yml's compile-smoke job (ci.yml:56-64): read
+        # package.json's version, compare strictly, hard-fail naming both values on mismatch.
+        # This job has no bun toolchain (no setup-bun step), so `node -p` reads package.json
+        # here, matching the `node -p` already used earlier in this same job.
+        #
+        # RUN FOR BOTH LAUNCHERS (LCLI-621), and they assert different things on purpose.
+        # `lore --version` is answered by the PLATFORM BINARY, not the launcher (bin/lore.cjs
+        # only resolves and execs it), and the platform packages stage as X, so the binary must
+        # print X through either launcher. The launcher's OWN version is a different fact, read
+        # from its installed package.json: X for the final, X-rc.N for the rc. Asserting X-rc.N
+        # from `lore --version` would demand a binary that is never built; asserting only X would
+        # let an rc launcher that is secretly the final pass. The rc's platform pins are checked
+        # to be exactly X as well, so the install below resolves the X linux-x64 tarball because
+        # the rc asks for it, not by accident.
+        run: |
+          expected="$(node -p "require('./package.json').version")"
+          sanity() {
+            local tarball="$1" launcher_version="$2"
+            rm -rf /tmp/lore-install-sanity && mkdir -p /tmp/lore-install-sanity
+            (
+              cd /tmp/lore-install-sanity || exit 1
+              npm init -y >/dev/null
+              npm install --ignore-scripts "$GITHUB_WORKSPACE/$tarball" "$GITHUB_WORKSPACE/$LINUX_X64_TARBALL"
+              # The ${...} below are JS template literals for `node -e`, not shell interpolation.
+              # shellcheck disable=SC2016
+              LAUNCHER_VERSION="$launcher_version" BINARY_VERSION="$expected" node -e '
+                const manifest = require("./node_modules/@opum-ai/lore/package.json");
+                if (manifest.dependencies && Object.keys(manifest.dependencies).length > 0) {
+                  throw new Error("published launcher unexpectedly contains runtime dependencies");
+                }
+                try {
+                  require.resolve("@ladybugdb/core/package.json");
+                  throw new Error("published launcher unexpectedly installed @ladybugdb/core");
+                } catch (error) {
+                  if (error.code !== "MODULE_NOT_FOUND") throw error;
+                }
+                if (manifest.version !== process.env.LAUNCHER_VERSION) {
+                  throw new Error(`installed launcher is ${manifest.version}, expected ${process.env.LAUNCHER_VERSION}`);
+                }
+                for (const [name, pin] of Object.entries(manifest.optionalDependencies ?? {})) {
+                  if (pin !== process.env.BINARY_VERSION) throw new Error(`launcher pins ${name} at ${pin}, expected ${process.env.BINARY_VERSION}`);
+                }
+              '
+              version="$(node node_modules/.bin/lore --version)"
+              echo "launcher ${launcher_version}: lore --version (via bin/lore.cjs -> the linux-x64 optionalDependency) => '${version}' (expected binary '${expected}')"
+              if [ -z "$version" ]; then
+                echo "::error::the ${launcher_version} launcher did not resolve/run the installed platform binary"
+                exit 1
+              fi
+              if [ "${version}" != "${expected}" ]; then
+                echo "::error::version mismatch through the ${launcher_version} launcher: binary='${version}' package.json='${expected}'"
+                exit 1
+              fi
+            )
+          }
+          sanity "$ROOT_TARBALL" "$expected"
+          sanity "$RC_TARBALL" "$LAUNCHER_RC_VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-packages
+          path: dist-npm/
+          if-no-files-found: error
+          overwrite: true
+
+  # LCLI-738, DEC-204 (b). Prove that the host binary this release QUALIFIED can do something the
+  # previous published release cannot, on every platform in the matrix. The probe feature is where
+  # the Codex skill lives (LCLI-771, re-based by LCLI-751): a bridge a binary from this tree writes
+  # (`lore agents --target codex`) puts it at `.agents/skills/lore/SKILL.md`, so
+  # `lore agents --check --target codex` exits 0 under that binary and under 0.14.1 exits 6 with
+  # the exact line `out-of-date .codex/skills/lore/SKILL.md`. The job NAME below still says
+  # `[targets]` because scripts/promote-latest.mjs and its tests match job names; it is a label,
+  # not the feature. scripts/release-gate-probe.mjs owns both expectations and the failure
+  # messages and writes the bridge into its own scratch directory; this job only supplies the two
+  # binaries.
+  #
+  # THE FRESH BINARY IS THE QUALIFIED ARTIFACT, never a rebuild: it is unpacked from the matching
+  # platform tarball that package-qualification produced for THIS run. The previous binary comes
+  # from npm's `latest` dist-tag -- deliberately NOT `release-candidate`, which is where this run
+  # stages -- so the control is the release users actually have.
+  #
+  # publish lists this job in `needs:`, so no real publish can start without both arms: the fresh
+  # binary accepts the feature and the previous one rejects it with the exact rejection it prints.
+  # The job itself has no `if:`, so a publish:false rehearsal runs it too.
+  #
+  # THE JOB STILL CARRIES `quest`, but the probe no longer needs it (LCLI-714, re-based by
+  # LCLI-751). The probe used to run `lore check`, which drives `quest` and exits 3 ("the `quest`
+  # CLI is not installed or not on PATH") before the `[targets]` schema was reached; that is what
+  # reddened all six jobs on the v0.14.0 dispatch (run 39347496150). It now runs
+  # `lore agents --check --target codex`, and `agents` imports no quest adapter and the CLI start-up
+  # does not touch quest, so the step is probably dead weight here. It stays because
+  # test/release-workflow.test.ts pins it and promote-latest.mjs's DEC-204 (a4) Windows excuse
+  # keys on its refusal; the follow-up removal is tracked as LCLI-773. The step is the same
+  # composite action the tracker, docs-gate and build jobs use, so the npm-then-source resolution
+  # -- and its assertion that the built quest reports CLAUDE.md's declared version -- is the ONE
+  # implementation, not a fourth inline install that bypasses the source fallback.
+  #
+  # The version is DERIVED from CLAUDE.md rather than pinned a second time here, and the derive
+  # step needs `shell: bash` because this matrix includes Windows runners, whose default shell is
+  # PowerShell. On Windows the action's source fallback refuses an extensionless shim it cannot
+  # resolve rather than no-opping, so a Windows runner whose npm install failed fails loudly —
+  # the correct outcome, and the reason the fallback is not silently useless there.
+  release-gate-probe:
+    name: "release gate probe (${{ matrix.name }}: fresh build accepts [targets], previous release rejects it)"
+    needs: [setup, package-qualification]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.setup.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      # Same pattern the package job uses; each artifact lands in its own directory named by the
+      # platform and run id, which is how the tarball for THIS matrix entry is located below.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ladybug-package-qualification-*-${{ github.run_id }}
+          path: qualified-packages
+      # The Quest version is DERIVED from the managed block in CLAUDE.md, exactly as ci.yml's
+      # tracker job does it — a second VERSION pin would drift from the block that already declares it.
+      # (The source ref above is a commit, not a version, and is the one pin this file carries.)
+      - name: Resolve the Quest version CLAUDE.md declares
+        id: quest
+        shell: bash
+        run: |
+          # DEC-240 item 3: read inside the managed block only, exact X.Y.Z, failing by name.
+          bash scripts/read-declared-quest-version.sh CLAUDE.md
+      - uses: ./.github/actions/setup-quest
+        with:
+          version: ${{ steps.quest.outputs.version }}
+          source-ref: ${{ env.QUEST_SOURCE_REF }}
+      - name: Probe the qualified fresh binary and the previous release binary
+        shell: bash
+        env:
+          PLATFORM_NAME: ${{ matrix.name }}
+          BINARY_NAME: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          artifact_dir="qualified-packages/ladybug-package-qualification-${PLATFORM_NAME}-${{ github.run_id }}"
+          version="$(node -p "require('./package.json').version")"
+          tarball="${artifact_dir}/opum-ai-lore-${PLATFORM_NAME}-${version}.tgz"
+          if [ ! -f "$tarball" ]; then
+            echo "::error::the matching-host qualified tarball is missing: $tarball"
+            exit 1
+          fi
+
+          fresh_dir="$RUNNER_TEMP/lore-release-gate-probe-fresh-${PLATFORM_NAME}"
+          rm -rf "$fresh_dir"
+          mkdir -p "$fresh_dir"
+          # LCLI-751: NEVER hand tar a `-C` directory built from $RUNNER_TEMP. On Windows that
+          # variable is `D:\a\_temp`, and GNU tar reads `D:\...` as `host:path` ("tar:
+          # D\:\a\\_temp/...: Cannot open", exit 2), so every win32 leg died here before the probe
+          # ran. Extract from inside the directory instead, with the tarball named by an absolute
+          # path taken from bash's own $PWD (POSIX-style on every runner).
+          tarball_abs="$PWD/$tarball"
+          (cd "$fresh_dir" && tar -xzf "$tarball_abs" "package/bin/${BINARY_NAME}")
+          fresh_binary="$fresh_dir/package/bin/${BINARY_NAME}"
+          if [ ! -f "$fresh_binary" ]; then
+            echo "::error::the qualified tarball $tarball does not carry package/bin/${BINARY_NAME}"
+            exit 1
+          fi
+          # npm pack preserves the compiled binary's mode; assert it rather than assume it.
+          # Windows binaries need no executable bit (and chmod on one is meaningless there).
+          if [ "$BINARY_NAME" != "lore.exe" ]; then
+            chmod +x "$fresh_binary"
+            if [ ! -x "$fresh_binary" ]; then
+              echo "::error::the qualified binary $fresh_binary is not executable after chmod, so the probe could not run it"
+              exit 1
+            fi
+          fi
+
+          previous_version="$(npm view @opum-ai/lore version)" || {
+            echo "::error::could not read the previous release: npm view @opum-ai/lore version failed. The negative control needs the published platform package at npm's latest dist-tag."
+            exit 1
+          }
+          if [ -z "$previous_version" ]; then
+            echo "::error::npm view @opum-ai/lore version printed nothing, so the previous release could not be identified"
+            exit 1
+          fi
+          # DEC-240 item 3: what npm printed reaches an install argument below, so it must be an exact X.Y.Z --
+          # the WHOLE value, not one of its lines. grep -q succeeds when ANY line matches, so a value carrying a
+          # second line rode through the old gate; a bash `=~` anchored at both ends matches the entire string
+          # or nothing (measured: "0.14.1\n;pwn" is refused here).
+          if [[ ! "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::npm view @opum-ai/lore version printed $(printf '%s' "$previous_version" | head -c 80 | tr -c '[:print:]' '?'), which is not an exact X.Y.Z, so it is not installed"
+            exit 1
+          fi
+          previous_dir="$RUNNER_TEMP/lore-release-gate-probe-previous-${PLATFORM_NAME}"
+          rm -rf "$previous_dir"
+          mkdir -p "$previous_dir"
+          npm install --ignore-scripts --prefix "$previous_dir" "@opum-ai/lore-${PLATFORM_NAME}@${previous_version}"
+          previous_binary="$previous_dir/node_modules/@opum-ai/lore-${PLATFORM_NAME}/bin/${BINARY_NAME}"
+          if [ ! -f "$previous_binary" ]; then
+            echo "::error::npm installed @opum-ai/lore-${PLATFORM_NAME}@${previous_version} but $previous_binary is missing"
+            exit 1
+          fi
+          if [ "$BINARY_NAME" != "lore.exe" ]; then
+            chmod +x "$previous_binary"
+            if [ ! -x "$previous_binary" ]; then
+              echo "::error::the previous release binary $previous_binary is not executable after chmod, so the control could not run it"
+              exit 1
+            fi
+          fi
+
+          # BOTH ARMS IN THE SAME JOB AND CHECKOUT. `present` runs the fresh, qualified binary;
+          # `absent` runs the previous release and requires a nonzero exit whose output carries
+          # the exact line `out-of-date .codex/skills/lore/SKILL.md` (release-gate-probe.mjs
+          # ABSENT_SIGNATURE), so neither an unrelated breakage nor output that merely mentions the
+          # word can stand in for the control.
+          node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
+          node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent --fresh-binary "$fresh_binary"
+
+  provenance-pre:
+    name: re-verify published provenance still resolves (LCLI-481)
+    runs-on: ubuntu-latest
+    # NO `needs:` and NO `if:` — this runs on every dispatch, dry-run included. It reads the
+    # public registry and the public GitHub API and touches nothing, so there is no reason to
+    # reserve the signal for real publishes, and a dry-run dispatch is exactly when a
+    # maintainer wants to find out that a history rewrite broke the last release's provenance.
+    #
+    # THIS JOB MUST NOT CARRY `continue-on-error:` EITHER. GitHub runs the dependents of a job
+    # that failed under continue-on-error, so adding it here would leave every wiring assertion
+    # green while `publish` proceeds past a red gate — the single cheapest way to neuter this
+    # without anyone noticing. test/release-workflow.test.ts asserts its absence, along with
+    # the absence of an `if:` and of any `|| true` in the step below.
+    permissions:
+      contents: read
+    # Bounded because this job gates `publish`: a hung connection must not hold a runner for
+    # the 6-hour default while the release waits on it. Every request inside the script has its
+    # own 20s ceiling too (LORE_PROVENANCE_TIMEOUT_MS), so reaching this limit means something
+    # is wrong with the job, not with one endpoint.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          # DELIBERATELY no `registry-url:` — that input makes setup-node write
+          # `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into the job's .npmrc. This
+          # job only ever GETs public JSON; giving it a credential line would be handing a
+          # publishing-shaped credential to a job that has no business publishing.
+      - name: Re-verify the provenance already on the registry (--pre)
+        # WHAT THIS CATCHES: a history rewrite between two releases. Every @opum-ai/lore*
+        # version published from CI before 0.6.1 pins a commit destroyed when this repo was
+        # deleted and recreated on 2026-09-10 (LCLI-481) — 0.6.0 pins
+        # 59ba30e497f8e98aa6c6be022d9363fd718fb4ee, which api.github.com answers 422 for. Those
+        # links cannot be repaired: the attestation is signed and the version cannot be
+        # republished. So the script treats everything at or below its KNOWN_DANGLING_THROUGH
+        # baseline as accepted damage — listed on every run, never failed on — and fails only
+        # when a version published AFTER the baseline stops resolving, which is the signature of
+        # a NEW rewrite. Blocking here is the point: it stops this release from adding another
+        # permanently-dangling version to the pile before anyone has looked at the rewrite.
+        #
+        # It never calls git. The destroyed commits are still present as loose objects in a
+        # clone made before the rewrite, so a local `git cat-file -t` prints `commit` and exits
+        # 0 on exactly the artifacts this gate exists to catch (verified 2026-09-13).
+        #
+        # IF THIS FAILS, READ THE ERROR BEFORE CHANGING ANYTHING. A true positive does not clear
+        # by itself — it re-fails every run and blocks `publish` — so the script prints the two
+        # sanctioned ways forward, and the `acknowledge_dangling_provenance` input below is the
+        # one that unblocks a release TODAY without pretending the finding went away.
+        env:
+          # 60 requests/hour unauthenticated is not enough headroom for a release run, and an
+          # exhausted rate limit degrades to "inconclusive" (a loud pass), which would quietly
+          # turn the gate off. contents: read is all the commits endpoint needs.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACKNOWLEDGE: ${{ inputs.acknowledge_dangling_provenance }}
+        # Two literal invocations rather than an interpolated argument string: an unquoted
+        # "$args" expansion would word-split, and a quoted one would pass an empty argument.
+        # Neither branch may grow a `|| true` — that is an assertion in the wiring test.
+        run: |
+          if [ -n "$ACKNOWLEDGE" ]; then
+            node scripts/release-provenance.mjs --pre --acknowledge "$ACKNOWLEDGE"
+          else
+            node scripts/release-provenance.mjs --pre
+          fi
+
+  publish:
+    name: publish (npm, OIDC trusted publishing)
+    # Only runs on an explicit `publish: true` dispatch (the input defaults to
+    # false) — this workflow is itself workflow_dispatch-only (never fires on a
+    # push or tag), so a real publish always requires a maintainer to
+    # deliberately opt in on that one run, never as a side effect of any other
+    # trigger.
+    if: ${{ inputs.publish == true }}
+    # provenance-pre gates this job: a rewrite that dangled an already-published version's
+    # attestation must stop the release rather than be added to (LCLI-481).
+    needs: [setup, version-parity, release-window, breaking-bump, package, release-gate-probe, provenance-pre]
+    runs-on: ubuntu-latest
+    # LCLI-268: an OUT-OF-FILE gate, on top of (not instead of) the `if:` guard above.
+    # npm Trusted Publishing (LCLI-255) matches OIDC tokens on repo + WORKFLOW FILENAME,
+    # not a ref, and this workflow is workflow_dispatch-reachable on any branch — so an
+    # actor with write access could push a branch carrying a release.yml with every
+    # in-file guard stripped (the `if:` above, the 0.0.0 refusal, the npm-version floor)
+    # and dispatch it there. An in-workflow `if: github.ref == …` guard would NOT close
+    # that: it lives in the exact file the attacker already controls, so it is trivially
+    # deleted along with everything else. `environment: release` instead ties this job to
+    # GitHub Environment protection rules (required reviewers / allowed deployment
+    # branches), which are repo Settings configuration evaluated by GitHub's deployment
+    # subsystem, not workflow content — they still apply to a run using a wholesale-
+    # replaced copy of this file. This line is INERT on its own: referencing an
+    # environment that has no protection rules configured auto-creates it with none, and
+    # an attacker who deletes this line from their forged copy skips the gate entirely
+    # unless every package's npm Trusted Publisher config also requires this
+    # environment's OIDC claim. Both of those are repo-admin actions this workflow change
+    # does not and cannot perform — see docs/runbooks/release-publishing.md's "Repo-admin
+    # setup for the release Environment (LCLI-268)" section for the exact steps and the
+    # residual risk until they're done.
+    environment: release
+    # Job-scoped (not workflow-scoped): only serializes overlapping runs of THIS job —
+    # two `publish: true` dispatches queued back-to-back run one after the other rather
+    # than interleaving their `npm publish` calls, which the resumable skip-check
+    # (below) tolerates but does not need to race against. Dry-run-only dispatches
+    # (the common case) never touch this job, so they are unaffected and can still run
+    # concurrently. `cancel-in-progress: false` because canceling a real publish
+    # mid-flight is worse than queuing behind it.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    # id-token: write is scoped to ONLY this job — the workflow-level
+    # `permissions:` block above stays `contents: read`, so no other job in
+    # this workflow (including this one's own upstream dependencies) can mint
+    # an OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-packages
+          path: dist-npm
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # LCLI-613, constitution Article 3 clause 6: this job otherwise has no checkout (it
+      # publishes the packed tarballs), so the parity gate brings exactly two files: the
+      # checker and the package.json of the commit this run was dispatched on -- the commit
+      # verify-versions already bound every tarball's version to. Sparse, in its own
+      # directory, and without persisted credentials, so the only job holding id-token: write
+      # gains no working tree and no token on disk.
+      - name: Check out the version-parity gate (package.json and its checker only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: parity
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Anchored with a leading "/": in non-cone mode a bare "package.json" matches at ANY
+          # depth (7 tracked here, measured with git ls-files --ignored), not just the root (LCLI-613 N1).
+          #
+          # /scripts/is-main.mjs is what the checker imports (LCLI-637): this job holds
+          # id-token: write, and without the sibling node fails to load the module, so the gate
+          # that guards the first publish never runs. measured in a real --no-cone sparse clone.
+          sparse-checkout: |
+            /package.json
+            /scripts/version-parity.mjs
+            /scripts/is-main.mjs
+      # Refuse unless quest-cli's package.json on its main names this same version. The rule is
+      # quest-cli's scripts/qualification/version-parity.mjs (QCLI-386), mirrored in
+      # scripts/version-parity.mjs; quest-cli's release.yml runs the mirror against lore-cli.
+      # quest-cli is public, so the job's own token reads it. Any read failure refuses: there is
+      # no continue-on-error here and no input or variable that skips it.
+      # test/release-workflow.test.ts pins that this runs before the first npm publish.
+      - name: Gate on lore/quest version parity (constitution Article 3 clause 6)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node parity/scripts/version-parity.mjs --require
+      # LCLI-634. THIS JOB'S OWN COPY OF THE WINDOW REFUSAL, and it is here rather than only in the
+      # always-run release-window job because of variable SCOPE, not for want of trust in that job.
+      # This job declares `environment: release` (LCLI-268), so it is the only place the
+      # environment-resolved value exists; a job without that declaration cannot see it at all. That
+      # is the scope LCLI-630's own refusal message names FIRST as a place this variable can be set,
+      # so a pre-publish check that skipped it would have a hole exactly where its message points.
+      # Placed before the first publish, not after it: the visibility wait near the end of this job
+      # refuses the same value (LCLI-630) and that refusal STAYS as defence in depth, but it fires
+      # once the bytes are already on the registry, which is the failure LCLI-634 exists to remove.
+      # PROVENANCE_WAIT_SECONDS is deliberately NOT checked here: this job is not its reader, and its
+      # reader (provenance-post) declares no environment, so a release-environment value for it is
+      # never read at all -- refusing one here would be a red X for a value that changes nothing.
+      - name: Refuse a malformed window before the first publish (LCLI-634)
+        env:
+          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+        run: |
+          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
+          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
+          # 0 to 999999999, no leading zero, nothing but digits. Checked before `npm install -g npm`
+          # and before any registry call, so a bad value costs seconds rather than a finished
+          # release. The visibility wait's own refusal (LCLI-630) still runs later, unchanged.
+          # test/lcli634-release-window-preflight.test.ts holds this literal to REGISTRY_WINDOW.source,
+          # runs this block, and pins that it runs before the first publish.
+          window_re='^(0|[1-9][0-9]{0,8})$'
+          if ! [[ $REGISTRY_WINDOW_SECONDS =~ $window_re ]]; then
+            shown="$(printf '%q' "$REGISTRY_WINDOW_SECONDS")"
+            printf '::error::REGISTRY_WINDOW_SECONDS must be a whole number of seconds (0 to 999999999, no leading zero); got %s. It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. Nothing was published: this refused before the first publish of this job (LCLI-634).\n' "${shown//%/%25}"
+            exit 2
+          fi
+      - name: Upgrade npm to meet the OIDC trusted-publishing floor
+        # Trusted publishing needs npm >= 11.5.1. `node-version: 24` above resolves to
+        # whatever the latest 24.x ships, which is not guaranteed to bundle a new-enough
+        # npm — upgrade here so the floor is actually MET, not merely checked below. Cheap
+        # (npm is already on PATH from setup-node) and keeps this job self-sufficient
+        # rather than depending on a future Node release to happen to bundle the floor.
+        # Pinned to the `^11` major (not `@latest`): this is the only job with
+        # `id-token: write`, so an unpinned global install of npm's own CLI would let a
+        # compromised npm release run with publish capability the moment it ships —
+        # `^11` keeps the auto-upgrade intent (still tracks patch/minor fixes, still
+        # satisfies the floor assertion below) while narrowing that window to versions
+        # that predate any such compromise landing on a new major.
+        run: npm install -g npm@^11
+      - name: Assert no token is shadowing OIDC (quest-cli QCLI finding, 2026-08-30)
+        # THE FAILURE THIS PREVENTS IS SILENT AND COSTS HOURS. `actions/setup-node` with
+        # `registry-url` writes `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into the
+        # job's .npmrc.
+        #
+        # WHAT A CONFIGURED TOKEN ACTUALLY DOES, read out of npm's own source (lib/utils/oidc.js
+        # and lib/commands/publish.js, verified identical in npm 11.19.1 and 12.0.2 -- 11.x is
+        # what the step above installs). An earlier revision of this comment said a real token
+        # makes npm "NEVER ATTEMPT OIDC". That is FALSE and it sent a sibling repo down a
+        # six-dispatch blind alley, so the mechanism is spelled out here rather than summarised:
+        #
+        #   - publish.js calls `await oidc({...})` UNCONDITIONALLY, and does it BEFORE reading
+        #     credentials at all (`getCredentialsByURI` runs on the NEXT line).
+        #   - oidc.js has NO early return on an existing `_authToken`. It bails only on: not a
+        #     recognised CI vendor, ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN absent, no id_token, the
+        #     exchange request threw, or the exchange response carried no `.token`.
+        #   - On success it OVERWRITES whatever .npmrc held:
+        #         opts[authTokenKey] = response.token
+        #         config.set(authTokenKey, response.token, 'user')
+        #
+        # So a configured token does not BLOCK OIDC -- it becomes the silent FALLBACK for when
+        # the exchange fails, because oidc.js swallows that failure (log.verbose, return
+        # undefined) and npm carries on with .npmrc. That is why the check below still earns its
+        # place, and it is a WORSE hazard than the one the old comment described: a dead or
+        # wrongly-scoped token turns a failed exchange into an E404 on PUT that looks exactly
+        # like a missing trust relationship, and a LIVE one lets the publish SUCCEED under the
+        # wrong identity with no provenance and no diagnostic at all.
+        #
+        # setup-node's own placeholder (`XXXXX-XXXXX-XXXXX-XXXXX`, exported unconditionally when
+        # `registry-url` is set and no token is configured) is accepted below for the same
+        # reason: it cannot prevent the exchange either. v0.6.0 published successfully from CI,
+        # with provenance, with that placeholder present -- `git show v0.6.0:.github/workflows/
+        # release.yml` has a byte-identical setup-node step. Do not "fix" the placeholder and
+        # expect a broken publish to start working; see LCLI-482.
+        #
+        # Adding an NPM_TOKEN secret later would silently switch this job's auth mode with no
+        # diagnostic. Assert it instead.
+        #
+        # npm gives E404 on PUT for at least four distinct causes -- token cannot write, token
+        # invalid, npm too old so OIDC was skipped, and no trust relationship -- and no way to
+        # tell them apart. Every cause we CAN rule out before touching the registry is one that
+        # cannot masquerade as another later.
+        run: |
+          token="$(npm config get //registry.npmjs.org/:_authToken 2>/dev/null | tr -d '[:space:]')"
+          case "$token" in
+            ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
+              echo "no real registry token configured — OIDC will be used" ;;
+            *)
+              echo "::error::a registry auth token is configured for this job. npm still ATTEMPTS OIDC first, but this token becomes the silent fallback if the exchange fails -- publishing under the wrong identity without provenance, or returning an E404 that looks like a missing trust relationship. Remove the NPM_TOKEN secret / node-auth-token input from the publish job; trusted publishing needs no stored credential."
+              exit 1 ;;
+          esac
+      - name: Assert npm CLI meets the OIDC trusted-publishing floor (docs/runbooks/release-publishing.md Prerequisites)
+        # Post-condition check for the upgrade step above — fail loud here, before
+        # touching the registry, rather than letting an unmet floor surface as a
+        # confusing mid-publish auth error. A non-numeric prerelease segment (e.g.
+        # "11.5.1-pre.0") makes `Number(...)` yield NaN, and every NaN comparison below
+        # is false, so `meetsFloor` is false — this deliberately fails CLOSED (reported
+        # as "older than the floor") rather than risking a false pass.
+        run: |
+          # The ${...} below are JS template literals for `node -e`, not shell
+          # interpolation — single-quoting is intentional.
+          # shellcheck disable=SC2016
+          node -e '
+            const { execSync } = require("node:child_process");
+            const version = execSync("npm --version").toString().trim();
+            const [major, minor, patch] = version.split(".").map(Number);
+            const meetsFloor = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            if (!meetsFloor) {
+              console.error(`::error::npm ${version} is older than the >= 11.5.1 floor OIDC trusted publishing requires`);
+              process.exit(1);
+            }
+            console.log(`npm ${version} meets the >= 11.5.1 trusted-publishing floor`);
+          '
+      - name: Publish platform binaries first, launcher LAST (resumable) via OIDC trusted publishing
+        # ORDER IS LOAD-BEARING: the root launcher's optionalDependencies pin the
+        # platform packages at an EXACT version, and bin/lore.cjs require.resolve()s them
+        # at runtime. Publishing root first would (a) leave a window where
+        # `npx @opum-ai/lore` installs a launcher whose platform deps 404 (npm skips
+        # an unresolvable optional dep, so the install "succeeds" and only fails at run
+        # time with "no compiled binary found"), and (b) on any mid-loop failure leave the
+        # root published at a version that can never be republished — with that
+        # publish having already set a dist-tag on it. Root last means a partial
+        # failure leaves nothing users can install, so the same version can be retried
+        # after fixing the cause (see docs/runbooks/release-publishing.md Rollback).
+        #
+        # RESUMABLE: `run:` blocks execute under `bash -e`, so the first failing `npm
+        # publish` aborts the loop. Re-dispatching would otherwise 403 (EPUBLISHCONFLICT)
+        # on the packages already published. `publish_or_skip` checks the registry first
+        # and skips anything already there, so re-dispatching after a partial failure
+        # completes the rest instead of being permanently stuck.
+        #
+        # STAGED, NEVER `latest` (constitution Article 3 clause 5, LCLI-613). Every publish carries
+        # `--tag release-candidate`: a bare `npm publish` moves `latest` as a side effect, and
+        # `latest` moves only through scripts/promote-latest.mjs once opum-cli-e2e's pair receipt
+        # for this version verifies, quest first and then lore. test/release-workflow.test.ts fails
+        # on any `npm publish` in this file without the tag.
+        #
+        # This job has no full checkout (only the packed tarballs and the two-file parity
+        # checkout), so the platform set comes from `needs.setup.outputs.namesSpace` (the same
+        # single source of truth every other job derives its platform list from).
+        #
+        # EIGHT TARBALLS ARRIVE, SEVEN ARE STAGED (Article 3 clause 5 as amended by ODOC-302,
+        # LCLI-621). The artifact carries the six platform tarballs at X, the launcher at
+        # X-rc.N and the launcher at X. The staged launcher is the X-rc.N one, named exactly
+        # from X (parity/package.json, the dispatched commit's) and this dispatch's launcher_rc
+        # input. The X launcher is CARRIED, NEVER STAGED: it reaches `latest` later by a fresh
+        # publish, only after the pair receipt verifies. Every tarball must be one of those
+        # eight by name, asserted, so a naming/count drift fails loud instead of silently
+        # publishing the wrong thing last (or not at all).
+        env:
+          PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          # npm logs the ONE line that says why trusted publishing was refused at verbose only:
+          #   log.verbose('oidc', `Failed token exchange request with body message: ${...}`)
+          # At the default loglevel that failure is swallowed (oidc.js returns undefined) and the
+          # run surfaces it four layers downstream as a generic E404 on PUT, which has at least
+          # four indistinguishable causes. Every OIDC diagnosis on LCLI-482 so far -- ours and a
+          # sibling repo's, one of which was wrong -- is an INFERENCE from that E404, because
+          # nobody had the registry's own words. This costs one env var and turns the next failed
+          # dispatch into an answer instead of another theory.
+          #
+          # Checked before enabling, because this repo is public and so are these logs: npm's
+          # `redactLog` is applied to argv, error messages and audit URIs -- NOT to every
+          # verbose line -- so verbose is not blanket-safe by construction. It is safe HERE
+          # because oidc.js never logs the exchanged token (only "Successfully retrieved and
+          # set token"), registry auth travels as a header rather than in the logged URL, and
+          # the redact matchers catch an `npm_`-prefixed token anywhere they do apply. If a
+          # future npm starts logging credentials at verbose, this env var is the thing to pull.
+          NPM_CONFIG_LOGLEVEL: verbose
+        run: |
+          # `publish_or_skip <tgz> check` makes the SAME registry comparison and publishes nothing:
+          # the pre-flight below runs it over all seven before the first write (LCLI-621 review).
+          publish_or_skip() {
+            local tgz="$1" mode="${2:-publish}"
+            local name version
+            # Here-string (not a heredoc): the RHS is a command substitution whose
+            # output ("name version", space-separated) `read` splits into the two
+            # variables below.
+            read -r name version <<< "$(tar -xzOf "$tgz" package/package.json | node -e '
+              let data = "";
+              process.stdin.on("data", (chunk) => { data += chunk; });
+              process.stdin.on("end", () => {
+                const pkg = JSON.parse(data);
+                console.log(pkg.name, pkg.version);
+              });
+            ')"
+            # `read ... <<< "$(cmd)"` fails OPEN if `cmd` errors: a here-string always
+            # supplies a trailing newline, so `read` sees at least one (empty) line and
+            # returns 0 regardless of whether `tar`/`node` above actually produced
+            # anything — and `run:` steps execute under `bash -e` WITHOUT `pipefail`, so
+            # neither a `tar` extraction failure nor a `node` JSON-parse crash aborts
+            # this function on their own. Without this guard, `name`/`version` silently
+            # become empty, `npm view "@" version` fails (indistinguishable from "not
+            # published"), and the tarball below gets published unconditionally —
+            # turning a resumable re-dispatch back into the EPUBLISHCONFLICT abort this
+            # function exists to prevent.
+            if [ -z "$name" ] || [ -z "$version" ]; then
+              echo "::error::could not read name/version from $tgz (unexpected tarball layout?)"
+              exit 1
+            fi
+            # `npm view` exits non-zero for a name@version that has never been published —
+            # that is the expected/common case, hence the explicit guard rather than
+            # letting `bash -e` treat it as a failure. But ONLY npm's own not-found (E404) means
+            # absent (LCLI-621 review): a timeout or a 5xx read as absent would let the pre-flight
+            # pass a taken X-rc.N and refuse only after six platform publishes. Any other failure,
+            # or an exit 0 that printed nothing, fails the step.
+            local probe probe_rc=0 present=false
+            probe="$(npm view "${name}@${version}" version 2>&1)" || probe_rc=$?
+            if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
+              present=true
+            elif [ "$probe_rc" -eq 0 ] || ! grep -qE 'E404|No match found for version' <<< "$probe"; then
+              printf '%s\n' "$probe"
+              echo "::error::could not tell whether ${name}@${version} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404); its output is above. Whether it is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."
+              exit 1
+            fi
+            if [ "$present" = true ]; then
+              # ALREADY PUBLISHED IS A RESUME ONLY AS THESE BYTES (LCLI-621 review). Anything else
+              # was published outside this run -- an earlier Release run, a hand publish -- and a
+              # skip would stage it under THIS run's qualification. For a platform package that is
+              # the bad case: an X-rc.N launcher pins the platforms at exactly X, so it would
+              # install the registry's bytes, not this run's. Compared by dist.integrity (sha512,
+              # what npm verifies installs against), the same field scripts/publish-release.sh
+              # compares; an unreadable integrity fails too, since that match was never observed.
+              local want got
+              want="sha512-$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$tgz")"
+              got="$(npm view "${name}@${version}" dist.integrity | tr -d '[:space:]')"
+              if [ -z "$got" ] || [ "$got" != "$want" ]; then
+                echo "::error::${name}@${version} is already on the registry with different bytes (registry dist.integrity '${got}', this run's ${tgz} ${want}). It was published outside this run. npm versions are immutable: for the X-rc.N launcher, re-dispatch with launcher_rc set to the next N; for an X platform package a new rc cannot help (every rc pins X), so re-run the failed publish job of the Release run whose platform tarballs are the registry's ('Re-run failed jobs', NOT 'Re-run all jobs', which re-runs package and overwrites npm-packages; a re-dispatch rebuilds and may not match), or, if those platforms were staged by scripts/publish-release.sh from a publish: false run that has no failed publish job, run 'scripts/publish-release.sh ${version} <that run id>'; otherwise cut a new version. Do NOT run npm unpublish."
+                exit 1
+              fi
+              if [ "$mode" = check ]; then
+                echo "pre-flight: ${name}@${version} is already on the registry as this run's bytes (will be skipped)"
+                return 0
+              fi
+              echo "${name}@${version} already published as this run's bytes — skipping (resuming a partially-failed publish)"
+              return 0
+            fi
+            if [ "$mode" = check ]; then return 0; fi
+            echo "::group::npm publish $tgz ($name@$version)"
+            npm publish "$tgz" --tag release-candidate
+            echo "::endgroup::"
+          }
+
+          shopt -s nullglob
+          read -r -a platform_names <<< "$PLATFORM_NAMES_SPACE"
+          expected_platform_count=${#platform_names[@]}
+          # Six platform tarballs, the X-rc.N launcher and the carried X launcher.
+          expected_total_count=$((expected_platform_count + 2))
+          # `./` is LOAD-BEARING, not style. npm parses a bare relative path containing a slash
+          # as a GitHub shorthand: `npm publish dist-npm/x.tgz` resolves to
+          # `github:dist-npm/x.tgz` and fails trying to `git ls-remote
+          # ssh://git@github.com/dist-npm/x.tgz.git`. The `./` prefix forces the file
+          # interpretation. Reproduced locally on 2026-08-30: the bare form errors EALLOWGIT
+          # ("Refusing to fetch github:dist-npm/..."), the `./` form reads the tarball and
+          # reports the right name and version.
+          #
+          # This bit the FIRST EVER `publish: true` dispatch (run 33295294957) -- every job
+          # before it passed, then the publish died on the first platform package. The path had
+          # never been exercised because LCLI-278 prohibited that input, so a bug in the one job
+          # that only runs at release time sat here from the day it was written.
+          all_tgz=(./dist-npm/*.tgz)
+          if [ "${#all_tgz[@]}" -ne "$expected_total_count" ]; then
+            echo "::error::expected ${expected_total_count} tarballs in dist-npm (${expected_platform_count} platform + the X-rc.N launcher + the carried X launcher), found ${#all_tgz[@]}"
+            ls -la dist-npm
+            exit 1
+          fi
+
+          case "$LAUNCHER_RC" in
+            ""|0*|*[!0-9]*)
+              echo "::error::launcher_rc must be a positive integer with no leading zero; got '${LAUNCHER_RC}'"
+              exit 1 ;;
+          esac
+          version="$(node -p "require('./parity/package.json').version")"
+          launcher_rc_version="${version}-rc.${LAUNCHER_RC}"
+          # The ONLY launcher this job stages.
+          root="./dist-npm/opum-ai-lore-${launcher_rc_version}.tgz"
+          # Carried for the later fresh publish of X to latest, and never handed to npm here.
+          carried="./dist-npm/opum-ai-lore-${version}.tgz"
+          if [ ! -f "$root" ] || [ ! -f "$carried" ]; then
+            echo "::error::expected the launcher tarballs $root (staged) and $carried (carried, never staged) in dist-npm"
+            ls -la dist-npm
+            exit 1
+          fi
+
+          platform_tgz=()
+          for tgz in "${all_tgz[@]}"; do
+            if [ "$tgz" = "$root" ] || [ "$tgz" = "$carried" ]; then continue; fi
+            is_platform=false
+            for name in "${platform_names[@]}"; do
+              if [ "$tgz" = "./dist-npm/opum-ai-lore-${name}-${version}.tgz" ]; then is_platform=true; fi
+            done
+            if [ "$is_platform" != true ]; then
+              echo "::error::unexpected tarball in dist-npm: $tgz (neither a platform package at ${version} nor one of the two launchers)"
+              exit 1
+            fi
+            platform_tgz+=("$tgz")
+          done
+          if [ "${#platform_tgz[@]}" -ne "$expected_platform_count" ]; then
+            echo "::error::expected ${expected_platform_count} platform tarballs, found ${#platform_tgz[@]}"
+            ls -la dist-npm
+            exit 1
+          fi
+
+          # Refuse to publish the pre-release placeholder version. Every other
+          # precondition in this workflow fails loud (the npm floor assertion above,
+          # the derived tarball-count asserts above and verify-versions' metadata
+          # cross-check in the `verify-versions` job) — this is the only irreversible
+          # action in the repo, and the First-release checklist deliberately orders
+          # Trusted Publisher registration (step 1) BEFORE the version bump (step 2),
+          # so a `publish: true` dispatch made between those two steps would otherwise
+          # sail through every other check and publish an installable `0.0.0`
+          # release, staging it for promotion. Checked against the staged launcher's own
+          # package.json, which must name exactly X-rc.N (verify-versions already proved
+          # every platform manifest shares X).
+          root_version="$(tar -xzOf "$root" package/package.json | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>console.log(JSON.parse(d).version));')"
+          if [ -z "$root_version" ] || [ "$version" = "0.0.0" ]; then
+            echo "::error::refusing to publish version '${version}' (launcher '${root_version}') — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
+            exit 1
+          fi
+          if [ "$root_version" != "$launcher_rc_version" ]; then
+            echo "::error::the staged launcher tarball names version '${root_version}', not '${launcher_rc_version}'"
+            exit 1
+          fi
+          echo "staging platform packages at ${version} and the launcher at ${launcher_rc_version}; the ${version} launcher is carried, not staged"
+          # The verify step below reads back exactly what was staged, never the carried X launcher.
+          printf '%s\n' "${platform_tgz[@]}" "$root" > staged-tarballs.txt
+
+          # PRE-FLIGHT, before the first write (LCLI-621 review): a package already on the registry
+          # with other bytes fails the job here, with nothing published, rather than after the
+          # platforms ahead of it in the loop went out. publish_or_skip re-checks at publish time.
+          for tgz in "${platform_tgz[@]}" "$root"; do
+            publish_or_skip "$tgz" check
+          done
+
+          for tgz in "${platform_tgz[@]}"; do
+            publish_or_skip "$tgz"
+          done
+          publish_or_skip "$root"
+      - name: Verify the registry serves what was published (LCLI-460)
+        # npm's publish confirmation is authoritative; the registry's READ API is not
+        # immediately consistent with it. Observed on @opum-ai/lore-linux-arm64 across three
+        # consecutive releases and WORSENING rather than jittering: 0.4.5 ~15s, 0.4.6 ~35s,
+        # 0.5.0 ~25 MINUTES (resolved 2026-09-08T14:49:18Z), confirmed origin-side via
+        # cf-cache-status/age headers rather than a stale CDN edge. On 0.5.0 the lag ran long
+        # enough that a sibling session flagged it as a possible install-breaking defect before
+        # it resolved on its own. docs/reference/lore-cli-release-truth.md's 0.5.0 entry has
+        # the timeline.
+        #
+        # TWO DISTINCT FAILURES, and collapsing them is what turns a slow release into a false
+        # alarm:
+        #   NOT VISIBLE YET  -> propagation. Not a defect. Waiting fixes it.
+        #   VISIBLE, WRONG BYTES -> a real failure. Waiting never fixes it.
+        # A version-string check cannot tell them apart, and would pass against a registry
+        # serving the right version with the wrong tarball. So the content assertion compares
+        # the registry's dist.shasum against the sha1 of the tarball THIS JOB published.
+        #
+        # ONE SHARED WINDOW, NOT ONE PER PACKAGE. The deadline is wall-clock and starts once;
+        # every package still missing is re-polled each round against that same deadline. Total
+        # wait is bounded at REGISTRY_WINDOW_SECONDS however many packages are outstanding, and
+        # each still gets the whole remaining window. Per-package would either be too short for
+        # the slowest or serialise seven waits. If a release is paused here: ONE 30-minute
+        # window, not seven. 30 minutes because the worst observed was 25 and the trend is up.
+        #
+        # This step NEVER fails the job for propagation alone -- it reports and exits 0 -- because
+        # the publish already succeeded and failing here would attach a red X to a release that is
+        # fine, inviting someone to "fix" it destructively. It DOES fail on a content mismatch.
+        env:
+          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+        run: |
+          # THE WINDOW IS CHECKED FIRST (LCLI-630), before any registry read or wait. Unchecked, the
+          # value went straight into $(( )) below, and on the runner's bash 5.2 (measured in an
+          # ubuntu:24.04 container, bash 5.2.21, this block run as `bash -e <file>`, which is how a
+          # step with no `shell:` runs): abc or an empty value is read as a variable name, so the
+          # window was silently 0s and a lagging package got a green step and no content check;
+          # 30m or 08 is an arithmetic error that aborts only its own line, bash -e carries on with
+          # `deadline` EMPTY, every deadline test fails with "integer expression expected", and
+          # against a lagging package the loop NEVER EXITS -- it sleeps 60s at a time until the
+          # job's own timeout, which this job does not set; and a value such as x[$(cmd)] is
+          # evaluated as an expression whose subscript RUNS cmd, in the one job holding
+          # id-token: write. The measurement is recorded on LCLI-630.
+          #
+          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
+          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
+          # 0 to 999999999, no leading zero, nothing but digits.
+          # test/lcli630-release-window-guard.test.ts holds this literal to REGISTRY_WINDOW.source
+          # and runs this block. An unset or empty variable never reaches here as empty: the `||
+          # 1800` in `env:` above is where the default lives, so an empty value is refused too.
+          #
+          # The value is shown only through printf %q, so a newline or control character prints as
+          # an escape on the one ::error:: line. Every % in that is then written %25, because
+          # workflow-command escaping, as documented, decodes %0A, %0D and %25 in a message, so an
+          # unescaped %0A in the value would render as a line break in the annotation. That
+          # decoding is GitHub's documented behaviour, not something measured for LCLI-630.
+          #
+          # Exit 2, like the scripts' refusals. The publish above has already happened, so this red
+          # X means "not verified", not "not published", and the message says so.
+          window_re='^(0|[1-9][0-9]{0,8})$'
+          if ! [[ $REGISTRY_WINDOW_SECONDS =~ $window_re ]]; then
+            shown="$(printf '%q' "$REGISTRY_WINDOW_SECONDS")"
+            printf '::error::REGISTRY_WINDOW_SECONDS must be a whole number of seconds (0 to 999999999, no leading zero); got %s. It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. Nothing was verified: the registry was not read and no dist.shasum was compared (LCLI-630). The publish itself is not in question -- do NOT unpublish.\n' "${shown//%/%25}"
+            exit 2
+          fi
+
+          # No associative array on purpose: `declare -A` needs bash 4+, which the runner has
+          # but a maintainer's macOS /bin/bash (3.2) does not -- and code in a release path
+          # that cannot be run locally cannot be tested locally. The content loop below
+          # re-derives name/version from each tarball instead of carrying a map.
+          spec_of_tgz() {
+            tar -xzOf "$1" package/package.json | node -e '
+              let d=""; process.stdin.on("data",c=>d+=c);
+              process.stdin.on("end",()=>{const p=JSON.parse(d);console.log(p.name+"@"+p.version);});
+            '
+          }
+
+          # EXACTLY WHAT WAS STAGED (LCLI-621): the carried X launcher is in dist-npm but was never
+          # published here, so polling for it would burn the whole window and report a false lag.
+          # An absent or empty list fails, rather than verifying nothing and reporting clean.
+          if [ ! -s staged-tarballs.txt ]; then
+            echo "::error::staged-tarballs.txt is missing or empty; the publish step did not record what it staged"
+            exit 1
+          fi
+          # A read loop rather than `mapfile`, which is bash 4+ (see the declare -A note above).
+          staged=()
+          while IFS= read -r line; do staged+=("$line"); done < staged-tarballs.txt
+          pending=""
+          for tgz in "${staged[@]}"; do
+            spec="$(spec_of_tgz "$tgz")"
+            case "$spec" in
+              ""|"@"|*"@") echo "::error::could not read name/version from $tgz"; exit 1 ;;
+            esac
+            pending="$pending $spec"
+          done
+          pending="${pending# }"
+
+          started=$(date +%s)
+          deadline=$(( started + REGISTRY_WINDOW_SECONDS ))
+          delay=5
+          visible=""
+          while : ; do
+            next=""; missing=0
+            for spec in $pending; do
+              if npm view "$spec" version >/dev/null 2>&1; then
+                echo "visible  $spec after $(( $(date +%s) - started ))s"
+                visible="$visible $spec"
+              else
+                next="$next $spec"; missing=$(( missing + 1 ))
+              fi
+            done
+            pending="${next# }"
+            [ -z "$pending" ] && break
+            now=$(date +%s)
+            [ "$now" -ge "$deadline" ] && break
+            nap="$delay"
+            [ $(( now + nap )) -gt "$deadline" ] && nap=$(( deadline - now ))
+            echo "waiting  ${missing} package(s) not visible yet; $(( deadline - now ))s of the shared window left"
+            sleep "$nap"
+            if [ "$delay" -lt 60 ]; then
+              delay=$(( delay * 2 ))
+              if [ "$delay" -gt 60 ]; then delay=60; fi
+            fi
+          done
+
+          # CONTENT. Only meaningful for what is actually visible; a package still propagating
+          # has no bytes to compare yet.
+          rc=0
+          for tgz in "${staged[@]}"; do
+            spec="$(spec_of_tgz "$tgz")"
+            # Skip anything still propagating -- it has no bytes on the registry to compare yet.
+            case " ${visible# } " in *" $spec "*) ;; *) continue ;; esac
+            want="$(sha1sum "$tgz" | cut -d" " -f1)"
+            got="$(npm view "$spec" dist.shasum 2>/dev/null | tr -d "[:space:]")"
+            if [ "$want" = "$got" ]; then
+              echo "content  $spec matches the published tarball (sha1 $want)"
+            else
+              echo "::error::$spec is on the registry but serves DIFFERENT BYTES than this job published (published sha1 $want, registry dist.shasum ${got:-<none>}). This is not propagation and waiting will not fix it."
+              rc=1
+            fi
+          done
+
+          if [ -n "$pending" ]; then
+            echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."
+          fi
+          exit "$rc"
+      # NO README READ-BACK HERE (LCLI-616). This job only STAGES, and a staged X-rc.N never sets
+      # npm's package-level `readme`: only the final X launcher's fresh publish onto `latest` does
+      # (OPAG-474). So A4 of the shipped-README contract (LCLI-510) runs in
+      # scripts/promote-latest.mjs, after that publish, as scripts/readme-readback.sh against the X
+      # tarball's own package.json and README.md; the rationale lives in that script's header. It
+      # used to be this job's last step, and this job's sparse checkout never carried the script,
+      # so every `publish: true` run concluded failure and promote-latest.mjs, which requires
+      # `success`, could not take it. test/release-workflow.test.ts now pins that every scripts/
+      # file a job runs is in that job's checkout.
+
+  provenance-post:
+    name: verify this release's own provenance (LCLI-481)
+    needs: publish
+    # Runs whenever `publish` actually RAN — success or failure — and only skips when publish
+    # itself was skipped (the dry-run dispatches, where nothing was published).
+    #
+    # THE FAILED CASE IS THE ONE THAT MATTERS MOST, which is why this is not a bare `needs:`.
+    # A publish can die partway, with some packages on the registry and the rest not. That
+    # partial state is when this check matters most, and the default `needs:`-only behaviour
+    # would skip it. `publish_or_skip` resumes it: it skips a package already on the registry
+    # ONLY when the registry's dist.integrity equals this run's tarball. So the sanctioned
+    # resume is "Re-run failed jobs" on the SAME run (same commit, same tarballs). A fresh
+    # dispatch rebuilds the platforms, and conflicts on them unless the rebuild is
+    # byte-identical; the publish step's "already on the registry with different bytes"
+    # error names the remedies when it does conflict. A
+    # resume by a different run, or by scripts/publish-release.sh, gets past that check only
+    # when its tarballs are byte-identical (measured once, on one commit). Then one version
+    # holds packages published by two different runs, and their pinned commits can differ.
+    if: ${{ !cancelled() && needs.publish.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Bounded: worst case is PROVENANCE_WAIT_SECONDS (180) spent on each of the six packages
+    # that could still be propagating, ~18 minutes, and the script only ever waits when at
+    # least one package of this release already carries an attestation.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          # No `registry-url:` here either — see the note in provenance-pre. This job reads
+          # public JSON and must not be handed a registry credential line.
+      - name: Check the attestation this release produced, if it produced one (--post)
+        # WHAT THIS ANSWERS, and it is two different questions that must not be collapsed:
+        #
+        #   NO ATTESTATION      -> PASS, with a `::warning::` and a job-summary row naming the
+        #                          cause. This is the EXPECTED result right now: OIDC trusted
+        #                          publishing is broken for this repo (LCLI-482, still open),
+        #                          so releases go out through scripts/publish-release.sh, which
+        #                          cannot mint provenance. Failing here would red every release
+        #                          for something the release cannot fix, and the gate would be
+        #                          switched off within one dispatch. Passing SILENTLY would be
+        #                          the opposite mistake — unattested releases would accumulate
+        #                          unnoticed — so the gap is recorded on every single run.
+        #   ATTESTATION PRESENT,
+        #   PINNED COMMIT GONE  -> FAIL. The LCLI-481 defect, caught on the release run rather
+        #                          than found later on npmjs.com, where a provenance link to a
+        #                          non-existent commit reads as tampering.
+        #
+        # This CANNOT un-publish anything — by the time it runs the bytes are on the registry.
+        # Its value is that the verdict lands on the release run within minutes, while the
+        # cause is still obvious, instead of in a bug report months later. It is also the last
+        # job in the workflow, so unlike provenance-pre a failure here blocks nothing; there is
+        # deliberately no acknowledgement input for it.
+        #
+        # WHAT IT CHECKS (LCLI-625): what this run actually published -- the six platform
+        # packages at X and the launcher at X-rc.N, never the launcher at X. The names and X
+        # come from the checked-out package.json (root name + every optionalDependencies key;
+        # verify-versions has already asserted those pins are exact and equal to X). N is this
+        # dispatch's launcher_rc, the same input the package and publish jobs stage with, passed
+        # explicitly because the script refuses --post without it and validates it itself. The
+        # launcher at X reaches npm later, through scripts/promote-latest.mjs, and carries no
+        # provenance ("provenance-missing, byte-bound to the qualified rc"; opum-agent's
+        # OPAG-127 owns restoring it); the script prints that on every run.
+        #
+        # WHICH CAUSE A NOT-PUBLISHED FINDING LEADS WITH IS THIS JOB'S OWN RESULT (LCLI-635).
+        # A version this release expected and the registry does not list has two explanations --
+        # a publish that stopped partway, or the read API lagging a publish that DID succeed
+        # (LCLI-460) -- and this job's result tells them apart: if `publish` succeeded, every
+        # package went out and only lag remains, so the warning must not lead with a partial
+        # publish and must not prescribe "Re-run failed jobs". Passed as the expression, never a
+        # literal: a literal would describe some other run's publish. The script validates it and
+        # refuses --post without it, the same way it treats --launcher-rc.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          # Attestations propagate on the registry's own schedule — the same read-API lag
+          # LCLI-460 documents for tarballs (0.5.0 took ~25 minutes to become visible). Without
+          # a bounded wait, a genuinely attested release would be reported as unattested purely
+          # because the check was fast, which is the one way the "absent is fine" rule could
+          # become misleading. The window is PER PACKAGE, and the script skips it entirely when
+          # not one package of the release carries an attestation — with LCLI-482 open that is
+          # the structural case, and spending 180s per package to re-learn it would make every
+          # release slower for nothing.
+          PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+        run: node scripts/release-provenance.mjs --post --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS"

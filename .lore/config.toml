@@ -1,0 +1,49 @@
+# .lore/config.toml — lore's own configuration.
+#
+# Most keys are optional. This repository cut over LCLI's live tasks from
+# Backlog to Quest on 2026-09-03 (see .quest/workspace.toml and
+# docs/reference/backlog-to-quest-cutover-runbook.md, opum-agent/dev). The
+# 297 excluded LORE-family records were all proven non-unique (twins in the
+# migrated LCLI family, or an archived draft against an already-retired
+# subsystem) and removed at commit f84f586; they remain in git history, not
+# on disk. See docs/adr/0013-lore-state-directory.md for the full
+# tracker-backend contract.
+#
+# This file sets exactly one non-default value, and test/config.test.ts pins
+# that list so a second cannot arrive silently: tracker.backend = "quest" (the
+# 2026-09-03 cutover above). It also set agents.skill_source = "plugin" (LCLI-444)
+# from 2026-09-05 until LCLI-764 dropped it (DEC-238 a1): opum-lore is off in this
+# checkout, so the lore skill is the repo-local generated .claude/skills/lore/SKILL.md.
+#
+# A third lived here for a few hours on 2026-09-15, between LCLI-504's two
+# halves: a reconcile override mapping the retired "Blocked" literal, which
+# quest 0.7.0 renamed to "Paused", so `lore check` could go green while
+# LCLI-333 sat at a status no conformant quest could move it off. quest 0.7.1
+# restored `task start` on such a record. LCLI-333 now carries "Paused", the
+# override is gone as its own removal condition required, and the rollup is
+# unchanged either way -- which was the point of choosing "in-progress" for it.
+#
+# The Confluence API token is NEVER stored here — it is read only from
+# $LORE_CONFLUENCE_TOKEN, and a token committed under [confluence] is rejected
+# with a fail-loud validation error.
+
+[tracker]
+backend = "quest"
+
+[reconcile]
+# Status roll-up policy for `lore sync` / `lore check`:
+# all tasks Done -> done; any In Progress -> in-progress; else todo.
+mode = "task-rollup"
+
+[validate]
+external_links = false      # external-link liveness is opt-in (`lore check --external`)
+promote_portability = false # the portability lint stays a warning, not an error
+
+# [confluence] — omitted: lore does not publish to Confluence (the one-way
+# publish adapter is deferred, LCLI-43). When enabled, set base_url / space /
+# parent_page_id / format here and provide the token via $LORE_CONFLUENCE_TOKEN.
+
+# [tracker.jira] — omitted: this repository explicitly uses Quest. When
+# enabled, set profile / project / board / issue_type /
+# default_labels / status_flow here. jira-cli owns credentials; run
+# `jira init --yes` instead of storing any Jira credential in this file.
