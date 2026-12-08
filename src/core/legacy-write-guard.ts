@@ -41,7 +41,10 @@ export const COMMAND_CLASSES: Readonly<Record<string, CommandClassification>> = 
   // Exempt, each for a stated reason.
   init: { class: "exempt", reason: "creates the directory, and must stay reachable on a repository that has none" },
   agents: { class: "exempt", reason: "writes agent instruction files, not the data directory; `--check` is read-only" },
-  backlog: { class: "exempt", reason: "the tracker migration lifecycle, which owns its own guards and has its own exit codes" },
+  backlog: {
+    class: "exempt",
+    reason: "the tracker migration lifecycle, which owns its own guards and has its own exit codes",
+  },
   cache: { class: "exempt", reason: "removes derived, regenerable state; refusing it would strand a stale cache" },
   // Readers. `explorer` and `agent --out` write a named output artifact, never the bundle or the
   // data directory, so they read.
@@ -95,7 +98,11 @@ export function isWriteCommand(command: string, args: readonly string[]): boolea
  * The refusal when this invocation must not run, else null: a write on a legacy-only directory
  * (Q3) or with both present ((a9)). Both are exit 6 `drift`.
  */
-export function legacyOnlyWriteRefusal(command: string, args: readonly string[], kind: DataDirectoryKind): string | null {
+export function legacyOnlyWriteRefusal(
+  command: string,
+  args: readonly string[],
+  kind: DataDirectoryKind,
+): string | null {
   if (!isWriteCommand(command, args)) return null;
   if (kind === "legacy") return LEGACY_ONLY_WRITE_MESSAGE;
   if (kind === "both") return BOTH_PRESENT_WRITE_MESSAGE;
@@ -103,7 +110,11 @@ export function legacyOnlyWriteRefusal(command: string, args: readonly string[],
 }
 
 /** DEC-317 (a9): the one stderr line a READ prints when both directories exist, else null. */
-export function bothPresentReadNotice(command: string, args: readonly string[], kind: DataDirectoryKind): string | null {
+export function bothPresentReadNotice(
+  command: string,
+  args: readonly string[],
+  kind: DataDirectoryKind,
+): string | null {
   if (kind !== "both") return null;
   if (isWriteCommand(command, args) || NO_REPOSITORY.has(command)) return null;
   return BOTH_PRESENT_READ_NOTICE;

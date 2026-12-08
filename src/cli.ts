@@ -16,6 +16,7 @@
 
 import { Command } from "commander";
 import type { BacklogAdapter } from "./adapters/backlog";
+import { resolveDataDirectory } from "./adapters/data-directory";
 import type { TrackerEnvironment } from "./adapters/tracker-environment";
 import { runLockedCommand } from "./commands/advisory-run";
 import { runAgent } from "./commands/agent";
@@ -52,7 +53,6 @@ import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { readModuleEnv } from "./core/env";
-import { resolveDataDirectory } from "./adapters/data-directory";
 import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE, legacyOnlyWriteRefusal } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";

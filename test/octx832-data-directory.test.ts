@@ -130,7 +130,18 @@ describe("the classification table", () => {
     expect(isWriteCommand("snapshot", ["retain"])).toBe(true);
     expect(isWriteCommand("snapshot", ["delete", "x"])).toBe(true);
     expect(isWriteCommand("snapshot", ["list"])).toBe(false);
-    for (const command of ["query", "pack", "read", "check", "validate", "rollup", "graph", "export", "explorer", "agent"]) {
+    for (const command of [
+      "query",
+      "pack",
+      "read",
+      "check",
+      "validate",
+      "rollup",
+      "graph",
+      "export",
+      "explorer",
+      "agent",
+    ]) {
       expect(isWriteCommand(command, [])).toBe(false);
     }
     for (const command of ["init", "agents", "backlog", "cache", "help", "no-such-command"]) {
