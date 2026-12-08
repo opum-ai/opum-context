@@ -45,9 +45,9 @@ function engine(on: On, opens: Record<string, unknown>[]): void {
     return { value: { isPlaced: true } as UiOpenResult };
   });
   on("ui.panes", async () => ({
-    value: [{ id: "lore-pane", title: "Lore", isShown: true, isFocused: false, isPlaced: true }],
+    value: [{ id: "context-pane", title: "Context", isShown: true, isFocused: false, isPlaced: true }],
   }));
-  on("tool.register", async (_$, e) => ({ value: { tool: `mcp__opum-lore__${e.name}` } }));
+  on("tool.register", async (_$, e) => ({ value: { tool: `mcp__opum-context__${e.name}` } }));
   on("session.start", async (_$, e) => ({ cwd: e.cwd }));
   on("session.end", async (_$, e) => ({ sessionId: e.sessionId }));
 }
@@ -277,10 +277,10 @@ test("a refresh during an in-flight refresh is COALESCED: exactly one more runs 
   await clock.settle();
 
   held.hold();
-  const first = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // refresh #1, held in flight
+  const first = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // refresh #1, held in flight
   await clock.settle();
   const mid = seen.length;
-  const second = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // in flight -> coalesced, not dropped
+  const second = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // in flight -> coalesced, not dropped
   await clock.settle();
   // #2 does not START while #1 runs (still one refresh at a time).
   expect(seen.length).toBe(mid);
@@ -309,13 +309,13 @@ test("session.end clears the refresh guard, so a later refresh is not blocked (L
   await clock.settle();
 
   held.hold();
-  const first = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // refresh #1, held in flight
+  const first = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // refresh #1, held in flight
   await clock.settle();
   // The session ends while #1 is STILL running, so its guard is the only thing that could clear it.
   await $.session.end({ reason: "clear", sessionId: "lcli707-cur", resume: { id: "lcli707-cur" } });
 
   const before = seen.length;
-  const second = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // runs only if the guard was reset
+  const second = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // runs only if the guard was reset
   await clock.settle();
   // Without the reset, `refreshInFlight` is still set (from #1) and this refresh is swallowed -> 0, red.
   expect(seen.length).toBeGreaterThan(before);
@@ -367,11 +367,11 @@ test("a refresh that outlives session.end cannot clear the successor session's g
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
 
-  const first = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // #1 (old generation), held on gate1
+  const first = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // #1 (old generation), held on gate1
   await clock.settle();
   await $.session.end({ reason: "clear", sessionId: "lcli709-cur", resume: { id: "lcli709-cur" } });
   armed = 2;
-  const second = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // #2 (new generation), held on gate2
+  const second = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // #2 (new generation), held on gate2
   await clock.settle();
   const mid = seen.length;
 
@@ -379,7 +379,7 @@ test("a refresh that outlives session.end cannot clear the successor session's g
   await clock.settle();
   await first;
 
-  const third = $.tool.call({ tool: "mcp__opum-lore__dashboard" }); // must COALESCE onto #2's guard
+  const third = $.tool.call({ tool: "mcp__opum-context__dashboard" }); // must COALESCE onto #2's guard
   await clock.settle();
   // With the generation token nothing new starts. Without it, #1's unwind left `refreshInFlight`
   // false and this third request starts a SECOND concurrent refresh -> seen grows -> red.
