@@ -86,6 +86,14 @@ const PROVENANCE_EXEMPT = new Map([
   ["CHANGELOG.md", "records the superseded @salient-data/lore package family as release history"],
   ["docs/adr/0001-runtime-build-distribution.md", "records jeremy-newhouse/lore as its decision-time repository"],
   ["test/repository-location.test.ts", "defines the superseded identifiers this gate searches for"],
+  [
+    "test/fixtures/lcli680/LCLI-289.json",
+    "a byte-for-byte copy of an archived tracker record (DEC-322 L4), provenance rather than routing",
+  ],
+  [
+    "test/fixtures/lcli680/LCLI-380.json",
+    "a byte-for-byte copy of an archived tracker record (DEC-322 L4), provenance rather than routing",
+  ],
 ]);
 
 /**
@@ -220,6 +228,8 @@ describe("canonical npm package family", () => {
     expect([...PROVENANCE_EXEMPT.keys()].sort()).toEqual([
       "CHANGELOG.md",
       "docs/adr/0001-runtime-build-distribution.md",
+      "test/fixtures/lcli680/LCLI-289.json",
+      "test/fixtures/lcli680/LCLI-380.json",
       "test/repository-location.test.ts",
     ]);
 

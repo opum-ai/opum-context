@@ -76,9 +76,7 @@ const TASK_B_ID = "LCLI-380"; // "Adopt LadybugDB for persistent local indexing"
  * repository's own would not measure what CTX-01 asks about.
  */
 function realTaskTitle(id: string): string {
-  const record = JSON.parse(
-    readFileSync(join(import.meta.dir, "fixtures", "lcli680", `${id}.json`), "utf8"),
-  ) as {
+  const record = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "lcli680", `${id}.json`), "utf8")) as {
     title?: string;
   };
   if (typeof record.title === "string" && record.title.trim() !== "") return record.title;
