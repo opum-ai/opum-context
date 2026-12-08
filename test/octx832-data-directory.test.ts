@@ -1,0 +1,244 @@
+/**
+ * OCTX-832 (DEC-305 (11), DEC-317 Q3 and (a9)): the data-directory resolver and the dormant legacy
+ * write guard. The pure policy is tested without a directory; the probe against real layouts; and
+ * `run()` end to end with the guard override the production entry never passes.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveDataDirectory } from "../src/adapters/data-directory";
+import { run } from "../src/cli";
+import {
+  activeDataDirectory,
+  BOTH_PRESENT_READ_NOTICE,
+  BOTH_PRESENT_WRITE_MESSAGE,
+  classifyDataDirectory,
+  type DataDirectoryKind,
+  LEGACY_ONLY_WRITE_MESSAGE,
+} from "../src/core/data-directory";
+import {
+  bothPresentReadNotice,
+  COMMAND_CLASSES,
+  isWriteCommand,
+  LEGACY_WRITE_GUARD_ACTIVE,
+  legacyOnlyWriteRefusal,
+} from "../src/core/legacy-write-guard";
+import { manifestCommandNames } from "../src/core/manifest";
+
+const roots: string[] = [];
+function repo(layout: { legacy?: boolean; next?: boolean }): string {
+  const root = mkdtempSync(join(tmpdir(), "octx832-"));
+  roots.push(root);
+  if (layout.legacy) mkdirSync(join(root, ".lore"), { recursive: true });
+  if (layout.next) mkdirSync(join(root, ".opum", "context"), { recursive: true });
+  return root;
+}
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    try {
+      chmodSync(join(root, ".opum"), 0o755);
+    } catch {
+      // Not every layout has one.
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function sink() {
+  const chunks: string[] = [];
+  return { write: (s: string) => void chunks.push(s), text: () => chunks.join("") };
+}
+async function invoke(root: string, args: readonly string[], guard: boolean | undefined) {
+  const stdout = sink();
+  const stderr = sink();
+  const code = await run(["bun", "lore", ...args], {
+    cwd: root,
+    stdout,
+    stderr,
+    isTTY: false,
+    ...(guard === undefined ? {} : { legacyWriteGuard: guard }),
+  });
+  return { code, stdout: stdout.text(), stderr: stderr.text() };
+}
+
+const KINDS: DataDirectoryKind[] = ["new", "legacy", "both", "none"];
+
+describe("classification", () => {
+  test("covers new, legacy, both and none", () => {
+    expect(classifyDataDirectory({ hasNew: true, hasLegacy: false })).toBe("new");
+    expect(classifyDataDirectory({ hasNew: false, hasLegacy: true })).toBe("legacy");
+    expect(classifyDataDirectory({ hasNew: true, hasLegacy: true })).toBe("both");
+    expect(classifyDataDirectory({ hasNew: false, hasLegacy: false })).toBe("none");
+  });
+
+  test("the active directory is the new one only when it exists", () => {
+    expect(activeDataDirectory("new")).toBe(".opum/context");
+    expect(activeDataDirectory("both")).toBe(".opum/context");
+    expect(activeDataDirectory("legacy")).toBe(".lore");
+    expect(activeDataDirectory("none")).toBe(".lore");
+  });
+});
+
+describe("the probe", () => {
+  test("reads the filesystem for each of the four layouts", async () => {
+    expect(await resolveDataDirectory(repo({ next: true }))).toBe("new");
+    expect(await resolveDataDirectory(repo({ legacy: true }))).toBe("legacy");
+    expect(await resolveDataDirectory(repo({ legacy: true, next: true }))).toBe("both");
+    expect(await resolveDataDirectory(repo({}))).toBe("none");
+  });
+
+  test("a file named .lore is not a data directory, and a file named .opum is not a parent", async () => {
+    const root = repo({});
+    writeFileSync(join(root, ".lore"), "x");
+    writeFileSync(join(root, ".opum"), "x");
+    expect(await resolveDataDirectory(root)).toBe("none");
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "anything but ENOENT and ENOTDIR surfaces rather than reading as absent",
+    async () => {
+      const root = repo({ next: true });
+      chmodSync(join(root, ".opum"), 0o000);
+      await expect(resolveDataDirectory(root)).rejects.toMatchObject({ code: "EACCES" });
+    },
+  );
+});
+
+describe("the classification table", () => {
+  test("names exactly the manifest's commands (a new command cannot escape classification)", () => {
+    const manifest = new Set(manifestCommandNames());
+    expect(manifest.size).toBeGreaterThanOrEqual(30); // a positive control: the manifest was read
+    expect([...manifest].filter((name) => !(name in COMMAND_CLASSES))).toEqual([]);
+    expect(Object.keys(COMMAND_CLASSES).filter((name) => !manifest.has(name))).toEqual([]);
+  });
+
+  test("every exemption carries a reason", () => {
+    const exempt = Object.entries(COMMAND_CLASSES).filter(([, entry]) => entry.class === "exempt");
+    expect(exempt.length).toBeGreaterThanOrEqual(4);
+    expect(exempt.filter(([, entry]) => !entry.reason)).toEqual([]);
+  });
+
+  test("a write is a write, a dry run and a reader are not, and snapshot splits by verb", () => {
+    for (const command of ["new", "link", "unlink", "schema", "scaffold"]) {
+      expect(isWriteCommand(command, [])).toBe(true);
+    }
+    for (const command of ["replace", "rename", "supersede", "sync"]) {
+      expect(isWriteCommand(command, ["a"])).toBe(true);
+      expect(isWriteCommand(command, ["a", "--dry-run"])).toBe(false);
+    }
+    expect(isWriteCommand("snapshot", ["retain"])).toBe(true);
+    expect(isWriteCommand("snapshot", ["delete", "x"])).toBe(true);
+    expect(isWriteCommand("snapshot", ["list"])).toBe(false);
+    for (const command of [
+      "query",
+      "pack",
+      "read",
+      "check",
+      "validate",
+      "rollup",
+      "graph",
+      "export",
+      "explorer",
+      "agent",
+    ]) {
+      expect(isWriteCommand(command, [])).toBe(false);
+    }
+    for (const command of ["init", "agents", "backlog", "cache", "help", "no-such-command"]) {
+      expect(isWriteCommand(command, [])).toBe(false);
+    }
+  });
+});
+
+describe("the policy", () => {
+  test("a write refuses on legacy-only and on both, never on new or none; a read never refuses", () => {
+    const refusals = KINDS.map((kind) => legacyOnlyWriteRefusal("link", ["a", "t"], kind));
+    expect(refusals).toEqual([null, LEGACY_ONLY_WRITE_MESSAGE, BOTH_PRESENT_WRITE_MESSAGE, null]);
+    for (const kind of KINDS) expect(legacyOnlyWriteRefusal("query", ["x"], kind)).toBeNull();
+  });
+
+  test("the messages name the one command, and both paths with the reconcile instruction", () => {
+    expect(LEGACY_ONLY_WRITE_MESSAGE).toContain("`opum context migrate`");
+    for (const message of [BOTH_PRESENT_WRITE_MESSAGE, BOTH_PRESENT_READ_NOTICE]) {
+      expect(message).toContain(".lore/");
+      expect(message).toContain(".opum/context/");
+      expect(message).toContain("by hand");
+    }
+  });
+
+  test("the both-present notice is for reads that read a repository, only", () => {
+    expect(bothPresentReadNotice("query", ["x"], "both")).toBe(BOTH_PRESENT_READ_NOTICE);
+    for (const kind of ["new", "legacy", "none"] as const) {
+      expect(bothPresentReadNotice("query", ["x"], kind)).toBeNull();
+    }
+    expect(bothPresentReadNotice("link", ["a", "t"], "both")).toBeNull();
+    expect(bothPresentReadNotice("help", [], "both")).toBeNull();
+    expect(bothPresentReadNotice("instructions", [], "both")).toBeNull();
+  });
+});
+
+describe("run() with the guard on", () => {
+  test("a write on a legacy-only repository exits 6 drift naming migrate, in every output mode", async () => {
+    const root = repo({ legacy: true });
+    const json = await invoke(root, ["link", "a", "t", "--json"], true);
+    expect(json.code).toBe(6);
+    expect(json.stdout).toBe("");
+    expect(JSON.parse(json.stderr)).toMatchObject({ error_type: "drift" });
+    expect(json.stderr).toContain("opum context migrate");
+    const plain = await invoke(root, ["link", "a", "t", "--plain"], true);
+    expect(plain.code).toBe(6);
+    expect(plain.stderr).toContain("opum context migrate");
+  });
+
+  test("a write on a both-present repository exits 6 drift naming both paths, in every output mode", async () => {
+    const root = repo({ legacy: true, next: true });
+    const json = await invoke(root, ["link", "a", "t", "--json"], true);
+    expect(json.code).toBe(6);
+    expect(JSON.parse(json.stderr)).toMatchObject({ error_type: "drift" });
+    expect(json.stderr).toContain(".lore/");
+    expect(json.stderr).toContain(".opum/context/");
+    const plain = await invoke(root, ["link", "a", "t", "--plain"], true);
+    expect(plain.code).toBe(6);
+  });
+
+  test("a read on a legacy-only repository is not refused", async () => {
+    const result = await invoke(repo({ legacy: true }), ["types", "--json"], true);
+    expect(result.stderr).not.toContain("migrate");
+    expect(result.code).toBe(0);
+  });
+
+  test("a read on a both-present repository prints one stderr line and leaves stdout untouched", async () => {
+    const root = repo({ legacy: true, next: true });
+    const guarded = await invoke(root, ["types", "--json"], true);
+    const plain = await invoke(root, ["types", "--json"], false);
+    expect(guarded.code).toBe(0);
+    expect(guarded.stdout).toBe(plain.stdout);
+    expect(guarded.stderr.split("\n").filter((line) => line === BOTH_PRESENT_READ_NOTICE)).toHaveLength(1);
+    expect(plain.stderr).not.toContain(BOTH_PRESENT_READ_NOTICE);
+  });
+
+  test("a new-only or empty repository is not refused", async () => {
+    for (const layout of [{ next: true }, {}]) {
+      const result = await invoke(repo(layout), ["link", "a", "t", "--json"], true);
+      expect(result.stderr).not.toContain("legacy .lore/");
+      expect(result.stderr).not.toContain("Both the legacy");
+    }
+  });
+});
+
+describe("the guard is dormant", () => {
+  test("the source constant is off until OCTX-833 converts the writers", () => {
+    expect(LEGACY_WRITE_GUARD_ACTIVE).toBe(false);
+  });
+
+  test("with no override, a write on a legacy-only repository is not refused", async () => {
+    const result = await invoke(repo({ legacy: true }), ["link", "a", "t", "--json"], undefined);
+    expect(result.stderr).not.toContain("opum context migrate");
+  });
+
+  test("nothing but the constant and the test override reaches the guard (no env, config or tracker path)", () => {
+    const source = readFileSync(join(import.meta.dir, "..", "src", "cli.ts"), "utf8");
+    const guard = source.slice(source.indexOf("legacyWriteGuard ??"), source.indexOf("legacyWriteGuard ??") + 200);
+    expect(guard).not.toMatch(/process\.env|context\.env|config/);
+  });
+});
