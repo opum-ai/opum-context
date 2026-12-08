@@ -18,11 +18,6 @@ export interface SnapshotCommandOptions {
   readonly root: string;
   readonly output: OutputContext;
   readonly args: readonly string[];
-  /**
-   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
-   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
-   */
-  readonly legacyWriteGuard?: boolean;
   readonly stdout?: Writer;
   readonly stderr?: Writer;
   readonly adapter?: BacklogAdapter;
@@ -55,7 +50,7 @@ export async function runSnapshot(options: SnapshotCommandOptions): Promise<numb
   // OCTX-833: the first workspace access, after the verb has been validated, so a malformed
   // `lore snapshot` exits 2 (usage) even on a repository the guard would refuse. `list` reads, so
   // isWriteCommand leaves it unrefused.
-  assertWorkspaceWritable(options.root, "snapshot", options.args, options.legacyWriteGuard);
+  assertWorkspaceWritable(options.root, "snapshot", options.args);
   const selection = runtimeSelection(parsed);
   const advisories = new WarningCollector();
   let result: SnapshotCommandResult;

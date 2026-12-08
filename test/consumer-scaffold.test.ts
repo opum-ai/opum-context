@@ -636,12 +636,12 @@ describe("lore scaffold docusaurus — never-silent-clobber (AC: user-owned, nev
 });
 
 describe("lore scaffold docusaurus — profile independence", () => {
-  test("a malformed .lore/profile.toml does NOT block it (buildDocusaurusScaffold never reads profile)", () => {
+  test("a malformed .opum/context/profile.toml does NOT block it (buildDocusaurusScaffold never reads profile)", () => {
     // Regression: runScaffold used to call loadProfile() unconditionally for every target, so a
     // repo with a broken profile file (unrelated to Docusaurus) blocked `lore scaffold docusaurus`
     // even though ConsumerScaffoldOptions.profile is documented as unused by this builder.
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/profile.toml"), "not = [valid");
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/profile.toml"), "not = [valid");
     const { code, result } = scaffold(["docusaurus"]);
     expect(code).toBe(0);
     expect(result.target).toBe("docusaurus");
@@ -908,9 +908,9 @@ describe("lore scaffold mkdocs — output rendering", () => {
 
 describe("lore scaffold mkdocs — a pre-existing custom profile without Reference", () => {
   test("still scaffolds docs/tags.md, without a $schema modeline", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -929,9 +929,9 @@ describe("lore scaffold mkdocs — a pre-existing custom profile without Referen
     expect(concept.type).toBe("Reference");
   });
 
-  test("a malformed .lore/profile.toml surfaces as a validation error (exit 6), not a crash", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/profile.toml"), "not = [valid");
+  test("a malformed .opum/context/profile.toml surfaces as a validation error (exit 6), not a crash", () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/profile.toml"), "not = [valid");
     const err = expectError("validation", () =>
       runScaffold({ root, output: JSON_CTX, args: ["mkdocs"], stdout: capture() }),
     );
@@ -957,7 +957,9 @@ describe("lore scaffold — a freshly scaffolded bundle still passes lore's own 
 
   /** Lay down a real, strict-clean OKF bundle (init's own plan) at `root`. */
   function initBundle(): void {
-    const plan = buildScaffold({ timestamp: "2026-07-11T12:00:00.000Z" });
+    // The new layout: `lore scaffold` is a write, so a legacy-only fixture would be refused
+    // (OCTX-833's guard) before the strict gates this block exists to exercise.
+    const plan = buildScaffold({ timestamp: "2026-07-11T12:00:00.000Z", dataDirectory: "new" });
     for (const dir of plan.dirs) mkdirSync(join(root, dir), { recursive: true });
     for (const file of plan.files) writeFileSync(join(root, file.path), file.contents);
   }

@@ -65,11 +65,6 @@ export interface ScaffoldOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
-  /**
-   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
-   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
-   */
-  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /**
@@ -226,7 +221,7 @@ export function runScaffold(options: ScaffoldOptions): number {
   const parsed = parseScaffoldArgs(options.args);
   // OCTX-833: the first workspace access, after this command's own argument validation, so a
   // malformed `lore scaffold` exits 2 (usage) even on a repository the guard would refuse.
-  assertWorkspaceWritable(options.root, "scaffold", options.args, options.legacyWriteGuard);
+  assertWorkspaceWritable(options.root, "scaffold", options.args);
   const result = applyScaffold({
     root: options.root,
     target: parsed.target,

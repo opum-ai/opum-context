@@ -68,16 +68,11 @@ export function dataPath(root: string, legacyRel: string): string {
  * (opum-tasks#19). Keeping the probe here (rather than in the pure policy module) keeps
  * `core/legacy-write-guard.ts` filesystem-free.
  *
- * `active` is the test seam the production entry never passes (`RunContext.legacyWriteGuard`);
- * the source constant alone decides in production (DEC-317 (a9)). OCTX-833 flips it on.
+ * The source constant alone decides (DEC-317 (a9)); OCTX-833 leaves it on, and the test-only
+ * override seam is gone so no caller can reach this function's decision.
  */
-export function assertWorkspaceWritable(
-  root: string,
-  command: string,
-  args: readonly string[],
-  active: boolean = LEGACY_WRITE_GUARD_ACTIVE,
-): void {
-  if (!active) return;
+export function assertWorkspaceWritable(root: string, command: string, args: readonly string[]): void {
+  if (!LEGACY_WRITE_GUARD_ACTIVE) return;
   const refusal = legacyOnlyWriteRefusal(command, args, resolveDataDirectorySync(root));
   if (refusal !== null) throw new LoreError("drift", refusal);
 }

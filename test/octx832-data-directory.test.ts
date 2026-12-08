@@ -50,16 +50,10 @@ function sink() {
   const chunks: string[] = [];
   return { write: (s: string) => void chunks.push(s), text: () => chunks.join("") };
 }
-async function invoke(root: string, args: readonly string[], guard: boolean | undefined) {
+async function invoke(root: string, args: readonly string[]) {
   const stdout = sink();
   const stderr = sink();
-  const code = await run(["bun", "lore", ...args], {
-    cwd: root,
-    stdout,
-    stderr,
-    isTTY: false,
-    ...(guard === undefined ? {} : { legacyWriteGuard: guard }),
-  });
+  const code = await run(["bun", "lore", ...args], { cwd: root, stdout, stderr, isTTY: false });
   return { code, stdout: stdout.text(), stderr: stderr.text() };
 }
 
@@ -205,24 +199,24 @@ describe("the policy", () => {
 describe("run() with the guard on", () => {
   test("a write on a legacy-only repository exits 6 drift naming migrate, in every output mode", async () => {
     const root = repo({ legacy: true });
-    const json = await invoke(root, ["link", "a", "t", "--json"], true);
+    const json = await invoke(root, ["link", "a", "t", "--json"]);
     expect(json.code).toBe(6);
     expect(json.stdout).toBe("");
     expect(JSON.parse(json.stderr)).toMatchObject({ error_type: "drift" });
     expect(json.stderr).toContain("opum context migrate");
-    const plain = await invoke(root, ["link", "a", "t", "--plain"], true);
+    const plain = await invoke(root, ["link", "a", "t", "--plain"]);
     expect(plain.code).toBe(6);
     expect(plain.stderr).toContain("opum context migrate");
   });
 
   test("a write on a both-present repository exits 6 drift naming both paths, in every output mode", async () => {
     const root = repo({ legacy: true, next: true });
-    const json = await invoke(root, ["link", "a", "t", "--json"], true);
+    const json = await invoke(root, ["link", "a", "t", "--json"]);
     expect(json.code).toBe(6);
     expect(JSON.parse(json.stderr)).toMatchObject({ error_type: "drift" });
     expect(json.stderr).toContain(".lore/");
     expect(json.stderr).toContain(".opum/context/");
-    const plain = await invoke(root, ["link", "a", "t", "--plain"], true);
+    const plain = await invoke(root, ["link", "a", "t", "--plain"]);
     expect(plain.code).toBe(6);
   });
 
@@ -231,36 +225,37 @@ describe("run() with the guard on", () => {
       const root = repo(layout);
       // `lore new` with no type is the opum-tasks#19 shape: the usage error must win over the
       // repository-state refusal, or a caller whose command line is wrong is told to migrate.
-      const malformed = await invoke(root, ["new", "--json"], true);
+      const malformed = await invoke(root, ["new", "--json"]);
       expect(malformed.code).toBe(2);
       expect(JSON.parse(malformed.stderr)).toMatchObject({ error_type: "usage" });
       // The control, in the SAME repository: a well-formed write is still refused, so the exit 2
       // above is the argument check winning, not the guard being absent.
-      const valid = await invoke(root, ["link", "a", "t", "--json"], true);
+      const valid = await invoke(root, ["link", "a", "t", "--json"]);
       expect(valid.code).toBe(6);
       expect(JSON.parse(valid.stderr)).toMatchObject({ error_type: "drift" });
     }
   });
 
   test("a read on a legacy-only repository is not refused", async () => {
-    const result = await invoke(repo({ legacy: true }), ["types", "--json"], true);
+    const result = await invoke(repo({ legacy: true }), ["types", "--json"]);
     expect(result.stderr).not.toContain("migrate");
     expect(result.code).toBe(0);
   });
 
   test("a read on a both-present repository prints one stderr line and leaves stdout untouched", async () => {
     const root = repo({ legacy: true, next: true });
-    const guarded = await invoke(root, ["types", "--json"], true);
-    const plain = await invoke(root, ["types", "--json"], false);
-    expect(guarded.code).toBe(0);
-    expect(guarded.stdout).toBe(plain.stdout);
-    expect(guarded.stderr.split("\n").filter((line) => line === BOTH_PRESENT_READ_NOTICE)).toHaveLength(1);
-    expect(plain.stderr).not.toContain(BOTH_PRESENT_READ_NOTICE);
+    const both = await invoke(root, ["types", "--json"]);
+    expect(both.code).toBe(0);
+    expect(both.stderr.split("\n").filter((line) => line === BOTH_PRESENT_READ_NOTICE)).toHaveLength(1);
+    // The control: the same read in a legacy-only checkout prints no such line, so the notice is
+    // about BOTH directories being present, not about the guard being live.
+    const legacy = await invoke(repo({ legacy: true }), ["types", "--json"]);
+    expect(legacy.stderr).not.toContain(BOTH_PRESENT_READ_NOTICE);
   });
 
   test("a new-only or empty repository is not refused", async () => {
     for (const layout of [{ next: true }, {}]) {
-      const result = await invoke(repo(layout), ["link", "a", "t", "--json"], true);
+      const result = await invoke(repo(layout), ["link", "a", "t", "--json"]);
       expect(result.stderr).not.toContain("legacy .lore/");
       expect(result.stderr).not.toContain("Both the legacy");
     }
@@ -300,7 +295,7 @@ describe("writer coverage: every declared writer is guarded (OCTX-833)", () => {
       const argv = WRITE_ARGV[name];
       if (argv === undefined) throw new Error(`no argv row for write command "${name}"`);
       for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
-        const result = await invoke(repo(layout), [name, ...argv, "--json"], true);
+        const result = await invoke(repo(layout), [name, ...argv, "--json"]);
         // One assertion object per command/layout, so a failure names the writer that escaped.
         expect({ command: name, layout, code: result.code }).toMatchObject({ code: 6 });
         expect(JSON.parse(result.stderr)).toMatchObject({ error_type: "drift" });
@@ -309,23 +304,26 @@ describe("writer coverage: every declared writer is guarded (OCTX-833)", () => {
   });
 });
 
-describe("the guard is dormant", () => {
-  test("the source constant is off until OCTX-833 converts the writers", () => {
-    expect(LEGACY_WRITE_GUARD_ACTIVE).toBe(false);
+describe("the guard is live (OCTX-833 6/6)", () => {
+  test("the source constant is on, and this test fails when it is off (DEC-317 (a9))", () => {
+    expect(LEGACY_WRITE_GUARD_ACTIVE).toBe(true);
   });
 
-  test("with no override, a write on a legacy-only repository is not refused", async () => {
-    const result = await invoke(repo({ legacy: true }), ["link", "a", "t", "--json"], undefined);
-    expect(result.stderr).not.toContain("opum context migrate");
+  test("with no override anywhere, a write on a legacy-only repository is refused", async () => {
+    const result = await invoke(repo({ legacy: true }), ["link", "a", "t", "--json"]);
+    expect(result.code).toBe(6);
+    expect(JSON.parse(result.stderr)).toMatchObject({ error_type: "drift" });
   });
 
-  test("nothing but the constant and the test override reaches the guard (no env, config or tracker path)", () => {
-    // OCTX-833 moved the activation from `run()` to the handlers' shared seam, so the pin follows it.
+  test("nothing but the constant reaches the guard (no override seam, env, config or tracker path)", () => {
     const source = readFileSync(join(import.meta.dir, "..", "src", "adapters", "data-directory.ts"), "utf8");
     const anchor = source.indexOf("export function assertWorkspaceWritable");
     expect(anchor).toBeGreaterThanOrEqual(0); // positive control: the anchor was found
     const guard = source.slice(anchor, anchor + 700);
     expect(guard).toContain("LEGACY_WRITE_GUARD_ACTIVE");
-    expect(guard).not.toMatch(/process\.env|context\.env|config/);
+    expect(guard).not.toMatch(/process\.env|context\.env|config|active =/);
+    // The seam is gone: no RunContext field and no cli.ts forwarding of one.
+    const cli = readFileSync(join(import.meta.dir, "..", "src", "cli.ts"), "utf8");
+    expect(cli).not.toContain("legacyWriteGuard");
   });
 });

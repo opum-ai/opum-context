@@ -72,15 +72,15 @@ export const COMMAND_CLASSES: Readonly<Record<string, CommandClassification>> = 
 const NO_REPOSITORY = new Set(["help", "instructions"]);
 
 /**
- * OCTX-832 ships the guard DORMANT. About 90 source lines and 70 test files still hardcode
- * `.lore/`, so a live guard would refuse nearly every write until OCTX-833 converts them.
- * OCTX-833 flips this to `true` in the PR that converts the writers, and its acceptance criteria
- * require it; the 1.0.0 candidate must not be cut with this `false` (DEC-317 (a9)).
+ * OCTX-833 switches the guard ON, in the PR that converted the writers (OCTX-832 shipped it
+ * dormant). A write in a legacy-only or both-present repository now refuses with exit 6 `drift`
+ * naming `opum context migrate`; the 1.0.0 candidate must not be cut with this `false`
+ * (DEC-317 (a9)).
  *
  * A source constant and nothing else (DEC-317 (a9) condition 1): no environment variable,
- * configuration or tracker field sets it. The production entry passes no override; only tests do.
+ * configuration or tracker field sets it, and since OCTX-833 no caller can override it either.
  */
-export const LEGACY_WRITE_GUARD_ACTIVE = false;
+export const LEGACY_WRITE_GUARD_ACTIVE = true;
 
 /** True when this invocation changes the repository's data (see {@link COMMAND_CLASSES}). */
 export function isWriteCommand(command: string, args: readonly string[]): boolean {

@@ -84,11 +84,6 @@ export interface LinkOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
-  /**
-   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
-   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
-   */
-  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /** stderr sink for bundle-load advisories; defaults to `process.stderr`. */
@@ -957,7 +952,7 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
   }
   // OCTX-833: the first workspace access, after this command's own argument validation, so a
   // malformed `lore link`/`lore unlink` exits 2 (usage) even on a repository the guard would refuse.
-  assertWorkspaceWritable(options.root, command, options.args, options.legacyWriteGuard);
+  assertWorkspaceWritable(options.root, command, options.args);
   const docsRoot = join(options.root, DOCS_DIR);
   const advisories = new WarningCollector();
   const producerProfile = loadProfile({ root: options.root });

@@ -47,11 +47,6 @@ export interface ReplaceOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
-  /**
-   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
-   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
-   */
-  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /** stderr sink for discovery advisories; defaults to `process.stderr`. */
@@ -125,7 +120,7 @@ export function runReplace(options: ReplaceOptions): number {
   // OCTX-833: the first workspace access, after the pattern has been validated, so a bad pattern
   // exits 2 (usage) even on a repository the guard would refuse. `--dry-run` reads (see
   // isWriteCommand), so it is not refused here.
-  assertWorkspaceWritable(options.root, "replace", options.args, options.legacyWriteGuard);
+  assertWorkspaceWritable(options.root, "replace", options.args);
 
   const advisories = new WarningCollector();
   const targets = discoverFiles(options.root, parsed.in, advisories);
