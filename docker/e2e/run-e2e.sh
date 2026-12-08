@@ -2110,8 +2110,8 @@ step_declared_kind export       -- lore export --json
 step_declared_kind query        -- lore query "orders" --json
 step_declared_kind help         -- lore help --json
 step_declared_kind agents       -- lore agents --check --json
-step_declared_kind tasks        -- lore rollup index --json
-step_declared_kind context      -- lore pack index --json
+step_declared_kind rollup       -- lore rollup index --json
+step_declared_kind pack         -- lore pack index --json
 step_declared_kind instructions -- lore instructions --json
 step_declared_kind schema       -- lore schema export --json
 step_declared_kind scaffold     -- lore scaffold mkdocs --json

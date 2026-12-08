@@ -109,7 +109,7 @@ describe.skipIf(process.platform === "win32")(
     });
 
     test("context --json: a target whose full body alone exceeds the pipe buffer", () => {
-      const { code, stdout } = runCliThroughPipe(["context", "hub", "--depth", "0", "--json"]);
+      const { code, stdout } = runCliThroughPipe(["pack", "hub", "--depth", "0", "--json"]);
       expect(code).toBe(0);
       expect(stdout.length).toBeGreaterThan(HUB_BODY_LEN);
 

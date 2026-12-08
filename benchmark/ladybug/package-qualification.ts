@@ -1225,7 +1225,7 @@ async function smoke(
     { name: "query", args: ["--json", "query", "constellation-common", "--limit", "2"], kind: "query.results" },
     {
       name: "context",
-      args: ["--json", "context", "index", "--max-tokens", "512", "--depth", "1"],
+      args: ["--json", "pack", "index", "--max-tokens", "512", "--depth", "1"],
       kind: "context.export",
     },
   ];

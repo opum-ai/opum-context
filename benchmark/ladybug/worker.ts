@@ -261,7 +261,7 @@ function commandArgs(operation: Exclude<BenchmarkOperation, { kind: "projection-
     return ["query", operation.text, "--limit", String(operation.limit), "--json"];
   }
   return [
-    "context",
+    "pack",
     operation.root,
     "--depth",
     String(operation.depth),

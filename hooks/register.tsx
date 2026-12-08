@@ -675,7 +675,7 @@ async function loadConcept($: EngineInterface, id: string, patch: Partial<View> 
   await setView($, { isLoading: true });
   const [readRun, tasksRun] = await Promise.all([
     runLore($, root, ["read", id, "--json"]),
-    runLore($, root, ["tasks", id, "--json"]),
+    runLore($, root, ["rollup", id, "--json"]),
   ]);
   const result = parseRead(readRun, tasksRun, id);
   if (!result.ok) {
