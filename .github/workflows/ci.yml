@@ -1,0 +1,1053 @@
+name: CI
+
+on:
+  push:
+    # Was [dev, main]. `dev` dropped deliberately (LCLI-251): every change reaches
+    # dev through a PR that already runs full CI pre-merge, so the post-merge dev
+    # push just re-ran the identical bytes (444 redundant runs in the last
+    # campaign). `main` stays as the cross-OS + e2e integration checkpoint
+    # (dev is fast-forwarded onto main).
+    #
+    # THIS IS NOT A GAP TO FIX. dev's branch ruleset (require-ci-on-dev) requires
+    # a set of status contexts on every push -- read the live set with
+    # `gh api repos/opum-ai/lore-cli/rulesets/22838594`; do not carry a count or a
+    # list forward from this comment (it said "3" read 2026-09-11, and the set has
+    # grown since) -- but a direct push to dev triggers no
+    # workflow run at all -- so those checks can never be satisfied and GitHub
+    # refuses the push outright (GH013, confirmed 2026-08-31 attempting exactly
+    # this). Read live 2026-09-11; main has NO ruleset, so it is ungated rather
+    # than gated-and-passing. An earlier revision of this comment named an
+    # "operating block digest" check that no longer exists -- it went with the
+    # fleet-operating content in #654, and Tracker integrity (LCLI-471/OPAG-79)
+    # took its place. Re-read the ruleset with `gh api repos/opum-ai/lore-cli/
+    # rules/branches/dev` before trusting any of this; a context matches by
+    # RENDERED job name, and some contain U+00B7, not an ASCII period.
+    # That is not incidental: it is what makes landing on dev structurally
+    # impossible except through a PR (whose `pull_request` trigger below does
+    # run CI), in a fleet where PR-into-dev is otherwise only a convention.
+    # Do not copy this `branches: [main]`-only shape into a sibling repo
+    # (opum-agent, opum-doc, quest-cli, opum-cli-e2e) without checking whether
+    # that repo's own dev ruleset depends on it the same way -- for a repo that
+    # promotes dev->main by direct push rather than PR, this exact shape would
+    # make a routine dev push permanently unable to go green.
+    branches: [main]
+    # Docs/metadata-only pushes to main don't need the compute pipeline. NOTE:
+    # applied to `push` ONLY — `pull_request` is intentionally left unfiltered
+  # below (see its comment) so the required status check can never be skipped
+    # into a permanent "pending" that deadlocks a PR.
+    #
+    # Root Markdown is ignored by NAME, not by `**/*.md` (LCLI-602). CLAUDE.md and
+    # README.md are deliberately absent: Tracker integrity, the docs gate and
+    # compile smoke read CLAUDE.md's declared Quest version, compile smoke runs
+    # README.md's quickstart, and the test suite reads both. A CLAUDE.md-only
+    # push to main used to run none of that. Per GitHub's filter-pattern cheat
+    # sheet, `*` never matches `/` and `docs/**/*.md` matches `docs/README.md`,
+    # so `*/**/*.md` matches Markdown at any depth below a directory and never
+    # a root file. A root .md added later is NOT ignored until listed here:
+    # every ambiguity in this list errs toward running more, not less. A `!`
+    # re-include was rejected because the docs define ordered negation for
+    # `paths` only; were it unsupported under `paths-ignore`, CLAUDE.md would
+    # silently stay ignored -- the failure this entry exists to remove.
+    # test/ci-workflow.test.ts pins this list.
+    #
+    # This filter is cost control, and it is safe ONLY because every job in this
+    # file already ran on the identical tree through `pull_request`. A job that
+    # runs only on the push to main has no such earlier run, so it must never
+    # live in this file: `main is fast-forward of dev` moved out to its own
+    # unfiltered workflow for exactly that reason (LCLI-605,
+    # main-fast-forward-guard.yml). GitHub applies this list to the whole file,
+    # not per job.
+    paths-ignore:
+      - "*/**/*.md"
+      - "CHANGELOG.md"
+      - "CODE_OF_CONDUCT.md"
+      - "CONTRIBUTING.md"
+      - "DEVELOPMENT.md"
+      - "ECK-ALIGNMENT.md"
+      - "SECURITY.md"
+      - "lore-spec.md"
+      - "docs/**"
+      - "backlog/**"
+      - ".claude/**"
+  # Unfiltered so PRs to dev (and stacked feature-branch PRs) all get CI.
+  # Deliberately NOT paths-ignore'd: the docker-e2e job is a required status
+  # check on dev (LCLI-196), and a workflow skipped by a path filter
+  # leaves its required checks permanently pending, blocking the merge. The
+  # per-PR matrix is ubuntu+windows only (macOS is push/dispatch-gated below),
+  # so an all-docs PR still runs cheaply rather than being skipped.
+  pull_request:
+  # Manual full-matrix run (includes the 10x-billed macOS leg) on demand. The
+  # narrow Ladybug qualification mode runs only the two exact host/architecture
+  # combinations that the normal matrix does not cover.
+  workflow_dispatch:
+    inputs:
+      ladybug_exact_hosts_only:
+        description: "Run only LadybugDB qualification on Darwin x64 and Linux arm64"
+        type: boolean
+        default: false
+
+# Cancel superseded in-flight PR runs so rapid review fix-up pushes stop instead
+# of running the whole pipeline (10x macOS leg + docker-e2e cold build) to
+# completion. Key PR runs by PR NUMBER (unique — the same branch name PR'd to two
+# bases or arriving from a fork can't collide into one group). push and
+# workflow_dispatch fall back to the unique run_id, so every push/dispatch run
+# gets its OWN group: it is never grouped with — hence never cancelled by, nor
+# left pending-then-superseded behind — another push or dispatch. (GitHub cancels
+# a *queued* run in a shared group even when cancel-in-progress is false, so a
+# per-ref key could drop a main-integration SHA's run; a per-run key can't.) A
+# main-integration run and a manual full-matrix dispatch therefore always run to
+# completion; cancel-in-progress only ever applies to PR runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # LCLI-775, DEC-55 (ODOC-556 pair release 0.15.1): the opum-ai/quest-cli commit that
+  # carries the Quest version CLAUDE.md's managed block declares. Read by
+  # .github/actions/setup-quest ONLY when that version does not install from npm,
+  # which is the window between this bump landing and quest's publish: lore's pair
+  # lock otherwise leaves the docs gate and compile smoke unable to run at all.
+  #
+  # This is quest-cli's dev squash of #782 (the 0.15.1 bump, DEC-290), resolved against the
+  # remote before it was written here. Remove this pin, and the three `source-ref`
+  # lines below, once quest 0.15.1 is on npm (LCLI-781); the action asserts the built
+  # quest reports the declared version, so a drifted ref fails by name.
+  QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e
+
+jobs:
+  check:
+    # OS list is computed inline by event: pull requests verify on ubuntu + windows
+    # (the OSes this codebase's path/FS handling actually breaks on); macOS — billed
+    # at 10x Linux and ~half a run's cost for ~40s of work — is added only on a
+    # push (integration to main) or a manual workflow_dispatch, never on a PR
+    # (LCLI-251). Done as an inline fromJSON expression, NOT a needs: setup job, so
+    # no upstream job can fail/skip and silently drop these (soon-to-be-required,
+    # LCLI-196) legs.
+    name: "lint · typecheck · test (${{ matrix.os }})"
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || github.event_name == 'workflow_dispatch' && inputs.ladybug_exact_hosts_only == true && '["macos-15-intel","ubuntu-24.04-arm"]' || '["ubuntu-latest","windows-latest","macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun run lint
+      # Linux only, and not skipped anywhere else by accident. Verified against the
+      # runner-images manifests rather than assumed: ubuntu-24.04 and ubuntu-24.04-arm both
+      # ship shellcheck (0.9.0-1); the windows image ships none. The script itself FAILS
+      # rather than skips when shellcheck is absent, so this `if:` is the single visible
+      # place that platform decision is made (LCLI-490).
+      #
+      # THIS STEP IS ENFORCING. `dev`'s ruleset requires four contexts, and
+      # "lint · typecheck · test (ubuntu-latest)" -- the leg this step runs in -- is one of
+      # them, so a shellcheck failure blocks the merge rather than reddening a job nobody has
+      # to act on. It was ADVISORY when first added (LCLI-490): the ubuntu leg was not
+      # required while the windows leg was, an asymmetry that meant lint, typecheck, test AND
+      # shell lint all gated nothing on Linux. The repository owner added the ubuntu context
+      # on 2026-09-14 rather than giving shell lint its own, deliberately: a new required
+      # context is a standing promise that the job reports on EVERY pull request forever, and
+      # a paths filter, an `if:` that evaluates false, or a rename turns that context absent
+      # -- which is not green, and blocks dev until someone with admin rights notices.
+      #
+      # So do not add an `if:` to the enclosing job, do not path-filter it, and do not rename
+      # it without updating the ruleset in the same change.
+      - name: Shell lint (shellcheck over every tracked .sh)
+        if: runner.os == 'Linux'
+        run: bun run lint:shell
+      - run: bun run typecheck
+      # LCLI-507: how to judge a required-check failure here as a flake vs. a
+      # regression, refined across four occurrences in this job (init-wizard
+      # TTY tests, an agent-workflow-adapter hang, LCLI-491's Ladybug
+      # projection-lifecycle timeout, and a Playwright webkit page-setup
+      # timeout) before it was written down anywhere but a session's own
+      # memory. Ask two questions:
+      #   (a) does the diff touch anything the failing test exercises?
+      #   (b) did the identical tree already pass this exact job?
+      # Two "no"s mean flake, regardless of platform or which test name is
+      # reported — an earlier version of this rule said "same failure on a
+      # second OS, or a different test name, means it's real", and both of
+      # those happened at once on 2026-09-15 (PR #91) and it was still a
+      # flake. A "no" on (a) takes checking what the failing test actually
+      # reads or spawns, not just what changed in the diff's file list — the
+      # Playwright case was decided by confirming the test builds every
+      # fixture it renders in-process and never touches this repo's own docs
+      # bundle or .lore config, even though ci.yml itself was in that diff.
+      # Re-running the failed job is the correct response to a flake; raising
+      # a timeout or "fixing" the named test is not, because neither addresses
+      # a tree that was never at fault.
+      #
+      # LCLI-564: READ THE FAILING LOG BEFORE YOU DECIDE, AND IT SURVIVES A
+      # RE-RUN. An earlier reading of this held that re-running destroys the
+      # evidence, so a flake could only be judged by tree identity. That is
+      # true of run ARTIFACTS and false of job LOGS: a re-run creates a NEW
+      # job id per attempt, and the old attempt's job keeps serving its own
+      # log forever. So the assertion text is recoverable after the fact --
+      # recovered that way for this very task, four hours and one green
+      # re-run later.
+      #
+      #   gh api "repos/opum-ai/lore-cli/actions/runs/<run_id>/attempts/1/jobs" \
+      #     -q '.jobs[] | "\(.id) \(.name) \(.conclusion)"'
+      #   gh api "repos/opum-ai/lore-cli/actions/jobs/<that_id>/logs" \
+      #     --allow-escape-sequences > failing.log
+      #
+      # `--allow-escape-sequences` is not optional: without it `gh` writes
+      # NOTHING and exits 1 with a message about terminal escape sequences,
+      # which reads exactly like the log being gone.
+      #
+      # This matters because tree identity proves a flake WITHOUT saying what
+      # broke, and the two questions above both need to know what broke. It
+      # cost this repository a wrong hypothesis: LCLI-564 was recorded as
+      # "probably a fast compile failure at the exitCode assertion", and the
+      # recovered log showed every assertion PASSING and the scratch-tree
+      # `rmSync` in the `finally` throwing EBUSY instead.
+      #
+      # LCLI-516: the per-test-TIMEOUT shape, and its two arms. One failure
+      # shape this job shows is an INDIVIDUAL test killed by bun's own per-test
+      # --timeout while the process completes and reports a plain pass/fail
+      # count -- distinct from the whole-process hang LCLI-507's epoll guard
+      # caught. It has appeared on BOTH ubuntu and windows. On ubuntu it is the
+      # SAME LCLI-507 epoll/stdio race, just caught by the per-test timer before
+      # it can print EEXIST or wedge the run; LCLI-659's classifier branch in
+      # the ubuntu leg below retries it.
+      #
+      # On windows it CANNOT be that race: epoll is Linux-only and this leg
+      # never prints the EEXIST line. It is therefore a DISTINCT mechanism --
+      # but WHICH one is NOT measured: the support is that negative argument
+      # alone, plus the runner's pre-existing, separately-motivated note that
+      # windows hits FS/resource pressure under --max-concurrency=4. Record it
+      # as a standing hypothesis, not a finding, exactly as LCLI-516 asked. The
+      # guard does not need the mechanism either way -- it keys on the OBSERVED
+      # failure shape, which is the same on both arms -- and neither arm raises
+      # a timeout: the shape is a flake, and a longer wait models the wrong
+      # theory of the failure.
+      - name: Test
+        shell: bash
+        run: |
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            # Windows runners hit FS/resource pressure under default parallelism, and
+            # the pinned 700k-row Ladybug fixture can take nearly 50 seconds there.
+            #
+            # LCLI-516: the per-test-timeout SHAPE. An individual test can be killed
+            # by bun's OWN per-test budget while the surrounding process finishes
+            # normally and reports a plain pass/fail count. This leg is a REQUIRED
+            # context (lint · typecheck · test (windows-latest)) and, until this
+            # change, had NO guard at all -- so that shape failed the job outright
+            # and a human re-run was the only way past it.
+            #
+            # The mechanism here is DISTINCT from the ubuntu arm's -- the LCLI-507
+            # Bun epoll/stdio race is Linux-only, so it cannot be what this leg
+            # hits -- but it is NOT measured: the support is that negative argument
+            # plus the windows runner's known FS/resource pressure under
+            # --max-concurrency=4, so treat it as a hypothesis rather than a
+            # finding. The guard does not depend on it: the OBSERVED failure shape
+            # is the same as the ubuntu arm's, so the same rule decides it -- the
+            # LCLI-659 classifier below, scripts/ci-flake-classify.sh, retries once
+            # ONLY when EVERY failing test hung at the per-test budget. One
+            # sub-budget failure is a product signal and stays fatal, and a test
+            # that hangs every time still fails here, because the retry count stays
+            # at one.
+            #
+            # No `timeout` wrapper on this leg: Windows ships a conflicting
+            # timeout.exe, and the classifier reads bun's own recorded per-test
+            # durations rather than an outer kill, so it does not need one.
+            lore_per_test_ms=60000
+            lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
+            set +e
+            bun test --isolate --max-concurrency=4 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
+            lore_bun_status=${PIPESTATUS[0]}
+            set -e
+            if [[ "${lore_bun_status}" -eq 0 ]]; then
+              exit 0
+            fi
+            if bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}"; then
+              echo "::warning::every failing test on attempt 1 hung at the ${lore_per_test_ms}ms per-test budget (exit ${lore_bun_status}); attempt 2 follows."
+              if ! bun test --isolate --max-concurrency=4 --timeout="${lore_per_test_ms}"; then
+                echo "::error::attempt 2 ALSO failed after the per-test-hang retry. The retry count stays at one by design -- a test that hangs every time must still fail this job -- so this run belongs to whoever can measure the hang."
+                exit 1
+              fi
+              echo "::warning::attempt 2 PASSED. This job's green is a RETRY-GREEN, not a clean run: attempt 1's failures were all per-test-budget hangs."
+            else
+              exit "${lore_bun_status}"
+            fi
+          elif [[ "${{ matrix.os }}" == "macos-15-intel" ]]; then
+            # The 700k-row orphan-render regression takes ~30s on the slower Intel
+            # hosted runner. Keep its exact-host qualification bounded without
+            # weakening the ordinary matrix's per-test timeout.
+            bun test --isolate --timeout=40000
+          elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+            # Bun can race Linux epoll registration when isolated files
+            # concurrently construct streams over the process stdio fds. The
+            # LCLI-660 two-window measurement (2026-10-06; 20 trials per pin,
+            # arms started together and ran concurrently -- the FULL suite in
+            # window 1, and the same suite with the LCLI-648 test excluded from
+            # both arms in window 2)
+            # found the race on the 1.4.2 pin in 10/20 and 17/20 runs and NEVER
+            # on 1.3.14 (0/20 in both windows) -- which is why DEC-163 (8) pinned
+            # back to 1.3.14. The retry STAYS as the guard for the race; it comes
+            # off only once the SAME two-window measurement confirms a Bun epoll
+            # fix. Keep file isolation and serialization, and retry once only
+            # when the first bounded run proves that exact runtime failure.
+            # Product-test failures remain fatal without a retry.
+            #
+            # LCLI-507: the race has TWO observed presentations, and both must
+            # retry, not just the noisy one. It can print
+            # "error: EEXIST: file already exists, epoll_ctl" and exit non-zero
+            # quickly (the original guard), OR it can hang before ever printing
+            # that line, in which case the `timeout --kill-after=10s 6m` wrapper
+            # below is what actually kills it, six minutes later, with exit 124.
+            # Job 104458113048 on PR #107 (2026-09-15) hit exactly that: grep
+            # found nothing because the process never got far enough to log the
+            # EEXIST, the job failed outright, and a re-run with no code change
+            # went green. Retrying on EITHER signal is the fix; do not narrow
+            # this back to the grep alone, and do not raise either timeout
+            # instead — a longer wait models the wrong theory of the failure
+            # (see the diff-reachability note on the step above for why this
+            # was judged a flake and not a regression).
+            lore_per_test_ms=10000
+            lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
+            lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
+            : > "${lore_hung_log}"
+            set +e
+            timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
+            lore_bun_status=${PIPESTATUS[0]}
+            set -e
+            if [[ "${lore_bun_status}" -eq 0 ]]; then
+              exit 0
+            fi
+            # LCLI-659: the race's THIRD presentation. It hangs a few tests, each dies at its own
+            # per-test budget, and the suite COMPLETES with those as failures -- so the status is
+            # neither 124 nor accompanied by the EEXIST line, and the two older signals below are
+            # both silent. Classified over the WHOLE run on purpose: retryable only when EVERY
+            # failing test hung at the budget. One sub-budget failure is a product signal, and the
+            # script exits non-zero for it, so an assertion failure never reaches the retry.
+            lore_race_retry=false
+            if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "${lore_bun_log}" || [[ "${lore_bun_status}" -eq 124 ]]; then
+              lore_race_retry=true
+              echo "::warning::The known Linux epoll runtime race fired on attempt 1 (exit ${lore_bun_status}); attempt 2 follows. No per-test durations are listed because this presentation kills the run rather than individual tests."
+            elif bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" > "${lore_hung_log}"; then
+              lore_race_retry=true
+              echo "::warning::The known Linux epoll runtime race hung every failing test on attempt 1; attempt 2 follows."
+              echo "::notice::attempt 1's failures were ALL hangs at the ${lore_per_test_ms}ms per-test budget (${lore_bun_status}):"
+              sed 's/^/    /' "${lore_hung_log}"
+            else
+              exit "${lore_bun_status}"
+            fi
+            if [[ "${lore_race_retry}" == "true" ]]; then
+              if ! timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}"; then
+                echo "::error::attempt 2 ALSO failed after the race retry. The retry count stays at one by design -- a test that hangs every time must still fail this job -- so this run is red and belongs to whoever can measure the race."
+                exit 1
+              fi
+              echo "::warning::attempt 2 PASSED. This job's green is a RETRY-GREEN, not a clean run: attempt 1's failures were the Linux epoll runtime race, and if they were per-test hangs they are listed above."
+            fi
+          elif [[ "${{ matrix.os }}" == "macos-15" ]]; then
+            # LCLI-760 / DEC-236. This leg wedges: the last `(pass)` prints 2-18 s into the step,
+            # then nothing for ~19.5 minutes until the 20-minute JOB timeout cancels it (13 of the
+            # last 43 main-push attempts, 9 of 20 since 2026-10-06; every one a cancel, never a test
+            # failure). macOS has no GNU `timeout`, and a wall-clock cap alone cannot bound it: the
+            # slowest healthy Test step is 579 s (28 passing runs, 283-579 s, median 428 s), so two
+            # attempts at any cap that spares it overrun the job. The wedge's signature is SILENCE,
+            # so scripts/run-hang-guarded.mjs keys on that: no output for 120 s is a hang. 120 s is
+            # 8x the largest gap between consecutive log lines in those 28 runs (14.9 s, over 5000+
+            # lines each), and a wedge never prints again. Before killing, it samples every bun in
+            # the process group into this log so each wedge leaves cause evidence.
+            #
+            # Same shape as the ubuntu arm: a HUNG run (exit 124) retries once, as does the LCLI-659
+            # classifier's "every failing test hung at the per-test budget"; any other failure is a
+            # product signal and is never retried. Exit 125 (output arriving but 660 s elapsed) is
+            # NOT a hang and is not retried either. A green after a retry is labelled RETRY-GREEN,
+            # and each one on main is to be noted on LCLI-760 with its sample (DEC-236), so the
+            # retry cannot hide a rising wedge rate.
+            #
+            # Budget, so the red lands at this step and not at the job's 20-minute cancel: pre-Test
+            # steps took 11-36 s; hang-then-pass is ~36 s + <=150 s (detect + sample + kill) + the
+            # slowest healthy run 579 s = ~765 s; hang-twice is red after ~2 x 150 s.
+            # Attempt 2's wall backstop is clipped to what is left of the job, so even the
+            # classifier arm (a full attempt 1, then a retry) cannot run into the job timeout.
+            lore_per_test_ms=10000
+            lore_silence_s=120
+            lore_wall_s=660
+            lore_job_budget_s=1100
+            lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
+            lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
+            : > "${lore_hung_log}"
+            set +e
+            node scripts/run-hang-guarded.mjs --silence-seconds "${lore_silence_s}" --timeout-seconds "${lore_wall_s}" -- bun test --isolate --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
+            lore_bun_status=${PIPESTATUS[0]}
+            set -e
+            if [[ "${lore_bun_status}" -eq 0 ]]; then
+              exit 0
+            fi
+            lore_hang_retry=false
+            if [[ "${lore_bun_status}" -eq 124 ]]; then
+              lore_hang_retry=true
+              echo "::warning::bun test went SILENT for ${lore_silence_s}s on attempt 1 and was sampled and killed (the macOS wedge, LCLI-760); attempt 2 follows. The sample is in this log."
+            elif [[ "${lore_bun_status}" -eq 125 ]]; then
+              echo "::error::bun test was still printing after ${lore_wall_s}s on attempt 1. That is not the silent wedge, so it is not retried."
+              exit 1
+            elif bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" > "${lore_hung_log}"; then
+              lore_hang_retry=true
+              echo "::warning::every failing test on attempt 1 hung at the ${lore_per_test_ms}ms per-test budget; attempt 2 follows."
+              echo "::notice::attempt 1's failures were ALL hangs at the ${lore_per_test_ms}ms per-test budget (${lore_bun_status}):"
+              sed 's/^/    /' "${lore_hung_log}"
+            else
+              exit "${lore_bun_status}"
+            fi
+            if [[ "${lore_hang_retry}" == "true" ]]; then
+              lore_wall_2_s=$(( lore_job_budget_s - SECONDS ))
+              if [[ "${lore_wall_2_s}" -gt "${lore_wall_s}" ]]; then lore_wall_2_s="${lore_wall_s}"; fi
+              if [[ "${lore_wall_2_s}" -lt 120 ]]; then
+                echo "::error::attempt 1 used ${SECONDS}s of the ${lore_job_budget_s}s budget, too little left for attempt 2."
+                exit 1
+              fi
+              if ! node scripts/run-hang-guarded.mjs --silence-seconds "${lore_silence_s}" --timeout-seconds "${lore_wall_2_s}" -- bun test --isolate --timeout="${lore_per_test_ms}"; then
+                echo "::error::attempt 2 ALSO failed after the hang retry. The retry count stays at one by design -- a run that hangs every time must still fail this job -- so this run is red and belongs to whoever can measure the wedge (LCLI-760)."
+                exit 1
+              fi
+              echo "::warning::RETRY-GREEN: attempt 2 PASSED. This job's green is NOT a clean run: attempt 1 hung or hung its failing tests. Note it on LCLI-760 with attempt 1's process sample from this log."
+            fi
+          elif [[ "${{ matrix.os }}" == "ubuntu-24.04-arm" ]]; then
+            bun test --isolate --max-concurrency=1 --timeout=10000
+          else
+            bun test --isolate --timeout=10000
+          fi
+
+  tracker:
+    # OPAG-79. Two assertions about the tracker, deliberately kept as separate
+    # steps so a red build names which one failed rather than just "tracker broke".
+    # Reference implementation authored and negative-tested by opum-web.
+    name: Tracker integrity
+    # Carries the shared narrow-mode skip guard like every other non-promotion job:
+    # a manual exact-host Ladybug qualification run has no reason to reinstall the
+    # Quest CLI. test/ci-workflow.test.ts asserts this guard on every such job.
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # This repo has no .nvmrc (it is a bun project — see .bun-version), so the
+      # node used to install the Quest CLI is stated explicitly rather than read
+      # from a file that does not exist. 22 matches the scaffold jobs below.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      # The Quest version is DERIVED from the managed block in CLAUDE.md, not
+      # pinned again here and not floated at @latest. A second pin drifts silently
+      # from the block that already declares the version; a float turns an
+      # unrelated upstream publish into a red build on somebody's unrelated PR.
+      # Deriving it makes a version bump one deliberate edit, in the one place
+      # that already declares it.
+      - name: Resolve the Quest version CLAUDE.md declares
+        id: quest
+        run: |
+          # DEC-240 item 3: read inside the managed block only, exact X.Y.Z, failing by name.
+          bash scripts/read-declared-quest-version.sh CLAUDE.md
+      - uses: ./.github/actions/setup-quest
+        with:
+          version: ${{ steps.quest.outputs.version }}
+          source-ref: ${{ env.QUEST_SOURCE_REF }}
+
+      # Catches a duplicated task identity — the same id present in both
+      # .quest/tasks/ and .quest/completed/ — which exits conflict/5 and makes
+      # every tracker read in the repository fail.
+      #
+      # LCLI-661: the read is redirected rather than streamed. The runner parses a step's
+      # stdout as workflow commands, record text is session-written and arbitrary, and a
+      # record quoting a CI log line ("##[error]Process completed with exit code 1." lives
+      # in .quest/completed/LCLI-507.json) forged a failure annotation on this job while it
+      # was green (check-run 110060733763, 2026-09-30). Both streams go to $RUNNER_TEMP; on
+      # failure the tracker's own error text is replayed inside a stop-commands block. The
+      # record count is the positive control: zero records is a failed read, not a clean one.
+      - name: Tracker reads cleanly
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/quest-task-list.json"
+          status=0
+          quest task list --json >"${out}" 2>"${out}.stderr" || status=$?
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::quest task list --json exited ${status}; the tracker does not read cleanly"
+            token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+            echo "::stop-commands::${token}"
+            if [ -s "${out}.stderr" ]; then
+              cat "${out}.stderr"
+              # A stream not ending in a newline would glue to the resume marker and leave
+              # the stop block open for the rest of the step (LCLI-661 review F2).
+              [ "$(tail -c 1 "${out}.stderr" | od -An -tx1 | tr -d ' \n')" = "0a" ] || echo
+            fi
+            echo "(captured stdout: $(wc -c < "${out}") bytes, not replayed)"
+            echo "::${token}::"
+            exit "${status}"
+          fi
+          count="$(jq -er 'if (.data | type) == "array" then (.data | length) else error(".data is not an array") end' "${out}")" || {
+            echo "::error::could not count the task records quest returned; treating the read as failed"
+            exit 1
+          }
+          if [ "${count}" -eq 0 ]; then
+            echo "::error::quest task list --json returned zero task records; failing rather than reading as clean"
+            exit 1
+          fi
+          echo "read ${count} task record(s)"
+
+      # Catches managed skill/instruction drift, which exits 6. This drifts on its
+      # own whenever the CLI moves underneath the committed copy, with no commit
+      # here to blame. Checked against the version CLAUDE.md declares, so a
+      # version-only difference against a newer locally-installed CLI — tolerated,
+      # exit 0 — cannot turn into a red here.
+      #
+      # Routed through ci-quiet-gate.sh (LCLI-661) so drift text cannot be parsed as
+      # workflow commands; the script's header has the full reason.
+      - name: Managed instructions are current
+        run: scripts/ci-quiet-gate.sh quest agents --check --require-installed --target claude
+
+  docs-gate:
+    # LCLI-504. The fleet operating rule is "`lore check` exiting 0 is the definition of
+    # done for a docs change", and until this job existed nothing in CI ran it — in this
+    # repository or in seven others (OPAG-146). A gate nothing runs is a gate that
+    # silently stopped gating: measured on dev at effd5dea, `lore check` was exiting 6
+    # and had been for some time, with no build anywhere to say so.
+    #
+    # Deliberately NOT `needs: tracker`, even though both install the Quest CLI. A
+    # `needs:` would make this context SKIP whenever tracker fails, and a skipped
+    # context is absent rather than green — which blocks dev until someone with admin
+    # rights notices. That is the same trap the `check` job's own comment warns about
+    # above, reached through a dependency instead of an `if:`. The duplicated
+    # version-resolution step below is the cheaper half of that trade.
+    name: lore check (docs gate)
+    # The shared narrow-mode skip guard, as on every job but `check` and the two
+    # promotion guardrails; test/ci-workflow.test.ts asserts it. It is false only under
+    # `workflow_dispatch`, never on a pull request or a push, so it cannot make this
+    # context absent where a required check is actually consumed.
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      # Quest is a HARD requirement here, not a convenience: this repository's tracker
+      # backend is quest, so `lore check`'s reconciliation shells out to
+      # `quest task status-flow` and `quest task view`. Measured rather than assumed —
+      # with the binary off PATH, `lore check` exits 3 ("the `quest` CLI is not installed
+      # or not on PATH") after printing its file counts.
+      #
+      # Version DERIVED from the managed block in CLAUDE.md for the reasons the tracker
+      # job states at length: a second pin drifts from the block that already declares
+      # the version, and a float turns an unrelated upstream publish into a red build on
+      # somebody's unrelated PR. Keep every copy in step (tracker, docs gate, compile smoke).
+      - name: Resolve the Quest version CLAUDE.md declares
+        id: quest
+        run: |
+          # DEC-240 item 3: read inside the managed block only, exact X.Y.Z, failing by name.
+          bash scripts/read-declared-quest-version.sh CLAUDE.md
+      - uses: ./.github/actions/setup-quest
+        with:
+          version: ${{ steps.quest.outputs.version }}
+          source-ref: ${{ env.QUEST_SOURCE_REF }}
+
+      # Runs lore FROM SOURCE, not the published package. In this repository that is the
+      # stronger assertion of the two: a PR that breaks `lore check` fails on its own
+      # code rather than on whatever version happens to be installed, and the docs bundle
+      # is validated by the lore the PR actually proposes.
+      #
+      # Routed through ci-quiet-gate.sh (LCLI-661): findings quote document text, and a
+      # line beginning "::" in that text would otherwise be parsed as a workflow command.
+      - name: lore check
+        run: scripts/ci-quiet-gate.sh bun run lore check
+
+      # Bridge currency (OPAG-378 AC4, LCLI-579). This runs from source, not from a pinned
+      # published binary: this repository owns the generator, so a PR that changes generated
+      # bridge text must regenerate CLAUDE.md's lore:agents block (`bun run lore agents`) in the
+      # same PR. Exit 6 means the block is stale.
+      #
+      # Routed through ci-quiet-gate.sh (LCLI-661) like the sibling steps above.
+      - name: lore agents --check (bridge currency)
+        run: scripts/ci-quiet-gate.sh bun run lore agents --check
+
+  package-set:
+    # LCLI-513. The platform package SET on disk (the directories under npm/) must equal the
+    # set root package.json declares in optionalDependencies, and each must carry an explicit
+    # `files` list. release.yml has compared that set since LCLI-9 -- and release.yml is
+    # `workflow_dispatch` only, so the comparison never ran on a push or a pull request. A
+    # platform package silently deleted by a bare `git add -A` (which stages a deletion for
+    # any tracked file merely ABSENT from the tree, then reports the tree clean) would land on
+    # dev and first be detected mid-release. quest-cli lost npm/quest-darwin-arm64/ exactly
+    # this way on a tracker-only commit on 2026-09-15; its PR-time check caught it, ours did
+    # not exist. This job is the same assertion release.yml's verify-versions job now invokes
+    # -- ONE script, two call sites -- run where it can refuse a pull request.
+    #
+    # LCLI-544 added the second, sibling assertion to this job: bun.lock's platform pins must
+    # agree with those same optionalDependencies. A lockfile left behind by a bump is invisible
+    # until the new version publishes -- `--frozen-lockfile` passes while the pins are
+    # unresolvable -- and then kills every job that runs a frozen install, in setup-bun, at once:
+    # read 2026-09-29 that is nine of this file's twelve jobs, four of them the jobs `dev`
+    # requires. That version site is checked nowhere else; the job name carries both so it does
+    # not read as a gate narrower than what runs.
+    #
+    # NOT a required context, deliberately: the dev ruleset is edited by an admin, by hand,
+    # against a real run's rendered job name, and this change does not touch it. Plain ASCII
+    # name so that, if it is ever promoted, it can be typed into the ruleset without a
+    # codepoint check.
+    #
+    # No `needs:` -- an upstream job that fails or skips would turn this context absent
+    # rather than red, and absent is not a verdict.
+    name: platform package set and lockfile pins (npm/ and bun.lock vs optionalDependencies)
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # The versions this proof resolved, in the log rather than inferred from the pin: a
+      # reader comparing a run against their own machine needs the number, not the exit code.
+      - name: Toolchain
+        run: |
+          echo "bun $(bun --version)"
+          echo "node $(node --version)"
+      - name: Assert npm/ holds exactly the platform packages root package.json declares
+        run: bun run check:packages
+      # LCLI-544. Pure file comparison, which is the point: the check that would catch a stale
+      # lockfile by RESOLVING it cannot run before the publish that makes it stale, so this one
+      # reads the two files instead and fires on the bump PR.
+      - name: Assert bun.lock pins the platform packages at the versions package.json declares
+        run: bun run check:lockfile-pins
+
+  promotion-is-manual:
+    # Fails on purpose on any PR targeting main, so the merge button shows an
+    # unmissable red X exactly where a wrong promotion would otherwise land
+    # silently (the shape of opum-doc's 2026-08-31 incident: `gh pr merge
+    # --squash` stapled a merge commit onto main that dev never had, breaking
+    # the ancestor relationship the whole fast-forward promotion model
+    # depends on). Never touches the direct-push promotion path this repo
+    # actually uses. Pattern copied from opum-doc's ODOC-73 guardrail
+    # (docs/runbooks/promote-dev-to-main.md there); this repo's own procedure
+    # is documented in CLAUDE.md's repo profile, under "Constraints and couplings
+    # to respect". That citation named an "Ownership section" until 2026-09-15 and
+    # pointed at nothing: the profile itself was absent from CLAUDE.md, lost in the
+    # fresh-history cutover, and a gating workflow citing a section that does not
+    # exist is a defect in the workflow (LCLI-509).
+    #
+    # Deliberately NOT wired into any required status check: opum-doc verified
+    # empirically that a check scoped to `pull_request` never runs on a direct
+    # push, so requiring it would make `dev`'s tip permanently unable to carry
+    # a passing record for it — locking out the one correct promotion path too.
+    name: promotion is manual
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse the merge button
+        run: |
+          echo "::error::Promoting dev to main here is a fast-forward push (git push origin origin/dev:main), never the GitHub merge button — the button staples a merge commit onto main that dev never had, breaking the ancestor relationship the promotion model depends on. Push the REMOTE-TRACKING ref: local dev can be stale in a recycled session, and dev:main then fast-forwards main to the wrong SHA while still reporting success. Close this PR without merging; land the promotion with the exact command instead (CLAUDE.md's repo profile, \"Constraints and couplings to respect\")."
+          exit 1
+
+  config-test-newest-bun:
+    # Catches wording/behavior drift in Bun's own native TOML parser (LCLI-436) between this
+    # project's pinned floor (.bun-version, checked by every other job's setup-bun) and the
+    # newest available Bun release — narrow and fast (just the config test) rather than doubling
+    # the full matrix's CI cost for a risk that is specifically about Bun.TOML.parse. 1.3.14 to
+    # 1.4.x changed both a malformed-TOML error's exact wording and how an imprecise bare integer
+    # literal is handled (silently rounded then caught by lore's own check, vs. rejected by Bun's
+    # parser itself before lore ever sees a value) — config.test.ts's assertions are written to
+    # accept either observed shape, so a genuinely NEW divergence is what actually fails this job.
+    #
+    # LCLI-648 left this job SUSPENDED: while the floor was 1.4.2 and `latest` was that same
+    # release, the differential was EMPTY and could not fail. DEC-163 (8) pinned back to 1.3.14,
+    # so the differential is LIVE again -- this job now compares the 1.3.14 floor against
+    # `latest` (1.4.x), which is exactly the comparison config.test.ts's either-shape assertions
+    # are written for, and a genuinely NEW divergence is what fails it.
+    name: config test (newest Bun)
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile --linker=isolated
+      - run: bun test test/config.test.ts
+
+  ladybug-benchmark-smoke:
+    # Functional evidence only: --smoke uses one measured repetition, reports
+    # every gate as inconclusive, and exits successfully when parity/schema/
+    # accounting all hold. Timing thresholds remain release-only (LCLI-283.1.4).
+    name: ladybug benchmark smoke (non-timing)
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run the complete small-fixture one-repetition smoke
+        shell: bash
+        run: |
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::GitHub runner image identity is unavailable"
+            exit 1
+          fi
+          mkdir -p artifacts
+          bun benchmark/ladybug/run.ts \
+            --fixture small \
+            --output artifacts/ladybug-benchmark-smoke-v1.json \
+            --runner-image "${ImageOS}-${ImageVersion}" \
+            --smoke
+      - name: Upload functional benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # run_id only, plus overwrite -- the same pair as release.yml (LCLI-487). An
+          # attempt-suffixed name cannot be resolved by a consumer on a later attempt, and
+          # without overwrite a re-running job collides with the artifact that survived from
+          # the earlier attempt, because artifacts are scoped to the RUN not the attempt.
+          name: ladybug-benchmark-smoke-${{ github.run_id }}
+          path: |
+            artifacts/ladybug-benchmark-smoke-v1.json
+            benchmark/ladybug/gates/v1.json
+          overwrite: true
+          if-no-files-found: warn
+          retention-days: 30
+
+  build:
+    name: compile smoke (ubuntu)
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # Lightweight buildability smoke (host-native compile only). The
+      # release-grade -baseline per-platform matrix and npm dual-artifact
+      # packaging are in .github/workflows/release.yml (LCLI-9).
+      - name: Compile and smoke-test the binary
+        shell: bash
+        run: |
+          # `--outfile` inside the checkout keeps this on the runner's single filesystem —
+          # do not redirect it to a separately-mounted volume/tmpfs: a cross-device rename
+          # during `bun build --compile` can silently produce a 0-byte binary at exit 0
+          # (see docs/reference/tech-stack.md §1, LCLI-14).
+          bun build --compile src/compiled.ts --outfile dist/lore
+          # Assert the binary WORKS, not merely that it exits 0. A broken compile
+          # (e.g. the 0-byte binary `bun build --compile` silently emits on some
+          # filesystems) exits 0 with empty output, so an exit-code-only smoke is blind.
+          version="$(./dist/lore --version)"
+          expected="$(bun -e 'console.log(require("./package.json").version)')"
+          echo "lore --version => '${version}' (package.json: '${expected}')"
+          if [ -z "${version}" ]; then
+            echo "::error::lore --version produced no output (broken binary)"; exit 1
+          fi
+          if [ "${version}" != "${expected}" ]; then
+            echo "::error::version mismatch: binary='${version}' package.json='${expected}'"; exit 1
+          fi
+          # --help exercises the other output path; assert it emits the banner too.
+          ./dist/lore --help | grep -q "OKF-native documentation CLI"
+      # README quickstart, run verbatim against the binary just compiled (LCLI-571). The README
+      # ships in the npm tarball, and its quickstart sat broken through three releases because
+      # nothing ran it: `lore new spec --story` never existed, and step 3 coupled Backlog.md
+      # task ids that no fresh repository has. The script reads the commands from README.md
+      # itself, so this fails when the README drifts from the CLI, not when a copy does.
+      # It also compares each `<!-- quickstart:example -->` transcript with real output from the
+      # same repository (LCLI-588): LCLI-583 found a `lore check --json` example showing a shape
+      # that never existed, with every gate green. jq comes from the runner image.
+      # Quest version derived from CLAUDE.md, as in the docs gate above; keep the copies in step.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      - name: Resolve the Quest version CLAUDE.md declares
+        id: quest
+        run: |
+          # DEC-240 item 3: read inside the managed block only, exact X.Y.Z, failing by name.
+          bash scripts/read-declared-quest-version.sh CLAUDE.md
+      - uses: ./.github/actions/setup-quest
+        with:
+          version: ${{ steps.quest.outputs.version }}
+          source-ref: ${{ env.QUEST_SOURCE_REF }}
+      - name: README quickstart runs verbatim and its examples match real output
+        run: scripts/readme-quickstart.sh dist/lore
+
+  explorer-browser-qualification:
+    name: explorer browser qualification (chromium · firefox · webkit)
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    # 40m, not 20m: the install step is a COLD `bunx playwright install
+    # --with-deps chromium firefox webkit` — ~500MB across three engine
+    # downloads plus ~30 shared-lib apt packages from azure.archive.ubuntu.com.
+    # Under normal network windows that finishes in ~15m, but when the
+    # ubuntu mirror or Playwright CDN are in a slow burst the install alone
+    # can exceed 20m and the actual `test:browser` step never starts (see
+    # run 32296206324, jobs 96207965307 + 96237735458 — both cancelled mid
+    # `apt-get Get:28 librsvg2-2`). 40m leaves headroom for the install to
+    # finish and the three-engine Playwright test to run; it is still far
+    # below GitHub Actions' 360m per-job default.
+    timeout-minutes: 40
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: .lore/cache/ms-playwright
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # LCLI-753. The old single `playwright install --with-deps` step stalled 20-38 minutes on
+      # five runs on 2026-10-22 (#646, #647, #648, the push to main at 6ff69788, and #653) and
+      # nothing ended it but a human cancel, because the only bound was the 40-minute JOB timeout
+      # above. It is now two steps, so a stall names its half and each half gets the bound that
+      # can actually work.
+      #
+      # 1. System deps. apt runs as ROOT through sudo, so the runner user cannot signal it: a
+      #    wrapper that kills on timeout orphans apt-get, which keeps the dpkg lock, and the retry
+      #    fails in 2 s on that lock (run 39866700524, observed on the first draft of this fix).
+      #    So no wrapper and no retry here. apt retries itself (Acquire::Retries) and gives up on
+      #    a silent connection (Timeout 60 s), and the native step timeout is the backstop.
+      #    20 minutes: ~17x the slowest healthy apt half measured below, and still well under
+      #    the 40-minute job timeout. Where the five stalls above sat, read from their attempt-1
+      #    logs: ALL FIVE inside this apt half (last `Get:` line at index 62-177 of the package
+      #    list, none had printed an engine "Downloading" line), and apt was still printing
+      #    `Get:` lines within seconds of the cancel. So the stall is a slow-but-live mirror, not a
+      #    dead connection: Retries/Timeout will not rescue it, and a 20-minute run that is cut
+      #    fails red at the step instead of hanging toward the job timeout.
+      # 2. Engines. Every process is runner-owned, so scripts/run-bounded.mjs's process-group
+      #    kill works and one retry is meaningful. Per-attempt cap 120 s is derived from the
+      #    download-only time, read as first engine "Downloading" line to the next step's start
+      #    in the step logs of 11 passing runs read 2026-10-22 (runs created 2026-10-21 to
+      #    2026-10-22; three are the passing attempt 2 of a re-run stalled run): 13-25 s, median
+      #    17 s (the apt half over the same runs: 25-71 s). 120 s is 4.8x the slowest. No
+      #    stall was ever observed in this half. Two attempts; step timeout 6
+      #    minutes = both caps (4 min) plus the 10 s kill grace each and headroom, which also
+      #    backstops run-bounded.mjs itself hanging. A stall FAILS RED; it is never swallowed
+      #    (no continue-on-error, no `|| true`).
+      #
+      # No actions/cache on PLAYWRIGHT_BROWSERS_PATH: the engines are ~17 s of the install, so a
+      # cache would save little and adds a stale-cache-passes-with-wrong-browsers risk.
+      - name: Install browser system deps
+        timeout-minutes: 20
+        run: |
+          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "60";\nAcquire::https::Timeout "60";\n' | sudo tee /etc/apt/apt.conf.d/80-retries
+          bunx playwright install-deps chromium firefox webkit
+      - name: Install pinned browser engines
+        timeout-minutes: 6
+        run: node scripts/run-bounded.mjs --timeout-seconds 120 --attempts 2 -- bunx playwright install chromium firefox webkit
+      - name: Qualify the static explorer
+        run: bun run test:browser
+
+  scaffold-mkdocs:
+    name: mkdocs scaffold smoke
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.x"
+      - run: pip install "mkdocs>=1.6" "mkdocs-material>=9"
+      # Real end-to-end smoke (LCLI-39 AC#1): scaffold against this repo's own bundle,
+      # then actually build it. A generated-bytes unit test alone can't catch a config
+      # setting that mkdocs itself rejects or a plugin that silently no-ops.
+      #
+      # No --strict: the scaffolded config deliberately tolerates broken-link/anchor
+      # WARNINGS (`not_found: warn`, OKF's broken-link tolerance, ADR-0010 §4's known
+      # cross-tree `backlog/` and doc-todo limitations) — this asserts the build the
+      # shipped config actually produces (exit 0), not a stricter one it never promised.
+      - name: Scaffold and build the live bundle
+        run: |
+          bun src/cli.ts scaffold mkdocs
+          mkdocs build --site-dir /tmp/mkdocs-site
+
+  scaffold-docusaurus:
+    name: docusaurus scaffold smoke
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      # Real end-to-end smoke (LCLI-40 AC#1/AC#2): scaffold against this repo's own bundle,
+      # then actually build it with real Docusaurus + webpack. A generated-bytes unit test
+      # alone can't catch a config setting Docusaurus itself rejects, or the raw `<`/`{` in
+      # OKF prose (e.g. `<!-- lore:tasks:begin -->`) being parsed as MDX/JSX and breaking the
+      # build — the exact failure mode `markdown.format: 'detect'` exists to prevent.
+      #
+      # onBrokenLinks/onBrokenAnchors stay at the scaffolded 'warn' (not a stricter override):
+      # this asserts the build the shipped config actually produces (exit 0), not one it never
+      # promised — OKF's broken-link tolerance means cross-tree `backlog/`/`../../lore-spec.md`
+      # style links are expected warnings, not failures (consumer-compatibility.md §4).
+      - name: Scaffold and build the live bundle
+        run: |
+          bun src/cli.ts scaffold docusaurus
+          cd website
+          npm install
+          npm run build
+
+  docker-e2e:
+    name: docker e2e harness (real lore + backlog binaries)
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    # Intentionally runs on every pull_request (no event/paths gating): this job is
+    # the required dev merge-gate status check (LCLI-196), so it must report
+    # on every PR. Its check-run context name above must stay byte-identical to the
+    # string a human selects in branch protection — do not rename it.
+    #
+    # A full cold build (Backlog.md clone + build, lore compile, apt/pip/npm installs) plus
+    # ~300 real-binary assertions measured ~5m on GH-hosted 2-core ubuntu runners (2026-07,
+    # no docker layer cache). 20m bounds a genuinely hung step (e.g. a stalled network fetch)
+    # at ~4x the observed cold build — ample for network variance yet failing far faster than
+    # the 360m default (and the earlier unmeasured 45m guess). A docker layer cache is a
+    # deferred follow-up (LCLI-251).
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # The ~1500-line hermetic E2E harness under docker/e2e/ (LCLI-56..68) builds real `lore`
+      # and `backlog` binaries and drives the full `lore` command surface against a real,
+      # mutating backlog project — no mocked adapter (ADR-0002). It was previously runnable
+      # only by hand (docs/runbooks/docker-e2e-testing-environment.md) and never wired into
+      # any workflow, so a regression anywhere it covers (LCLI-61..68) could merge cleanly
+      # (LCLI-100). `--exit-code-from e2e` is required, not cosmetic: plain `docker compose
+      # up` always exits 0 regardless of the service's own exit code (LCLI-104), which would
+      # silently turn this into a no-op smoke test that never fails the job.
+      # PUID/PGID must match the runner's real uid/gid: ubuntu-latest runs as 1001:1001,
+      # not the container's default 1000:1000 (docker-compose.yml's own header documents
+      # this exact invocation). Without it, every write to the bind-mounted
+      # docker/e2e/results/report.jsonl EACCESes (that dir is tracked via .gitkeep and
+      # checked out owned by the runner's uid), and run-e2e.sh Phase 25 deliberately exits
+      # 1 whenever REPORT_WRITE_FAILURES>0 (LCLI-103 AC1) — so the job fails even when
+      # every scenario passes, and the report artifact never exists on the host.
+      # Runs BEFORE the container build, deliberately: it is seconds rather than minutes, needs no
+      # Docker at all, and a broken assertion helper invalidates every case in the harness below.
+      # It proves each helper DISCRIMINATES -- reports FAIL when it should -- which nothing did
+      # before (LCLI-360). step_fail asserts a conjunction (exit code AND empty stdout AND a
+      # matching stderr envelope), so a dropped conjunct would let a whole class of cases pass
+      # vacuously with the suite still green. Each conjunct is violated independently.
+      - name: Prove the E2E assertion helpers discriminate
+        run: bash docker/e2e/selftest.sh
+      # LCLI-430: Phase 19 of run-e2e.sh (`lore scaffold docusaurus` + `npm install`) used to hit
+      # the live public npm registry on every run of this REQUIRED check -- a transient registry
+      # hiccup failed the check with no visible cause (375/378 assertions passing, the 3 reds all
+      # one root cause: the install's exit 1 starved the downstream build of a binary, exit 127).
+      # docker-compose.yml bind-mounts docker/e2e/.npm-cache into the container at /opt/npm-cache;
+      # restoring/saving it here across runs means a warm cache (the steady state after the first
+      # run) never touches the registry at all. Keyed on src/core/consumer-scaffold.ts because
+      # that's where DOCUSAURUS_VERSION/REACT_VERSION are pinned -- any change to that file
+      # (a version bump or otherwise) invalidates the cache rather than risk serving a stale
+      # dependency set. run-e2e.sh's Phase 19 uses `--prefer-offline`, not `--offline`, so a cold
+      # or evicted cache still falls back to the network and re-warms itself instead of hard-
+      # failing a check that has nothing actually wrong with it.
+      - name: Restore Docusaurus npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docker/e2e/.npm-cache
+          key: docusaurus-npm-cache-${{ hashFiles('src/core/consumer-scaffold.ts') }}
+      - name: Build and run the E2E harness
+        run: PUID="$(id -u)" PGID="$(id -g)" docker compose -f docker/e2e/docker-compose.yml up --build --exit-code-from e2e
+      # Always attempt this (even after a failing run above) — the structured
+      # docker/e2e/results/report.jsonl (one JSON object per step) is the fastest way to see
+      # which scenario(s) failed without re-running the whole harness locally. Best-effort:
+      # a build-time failure (before run-e2e.sh's entrypoint ever executes) leaves no report
+      # file, so a missing file here is expected, not itself a workflow failure.
+      - name: Upload E2E report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # THE NAME IS DELIBERATELY FIXED and stays that way: artifacts are scoped to the RUN,
+          # so it cannot collide across runs, and docs/runbooks/docker-e2e-testing-environment.md
+          # tells people to look for this exact name. What it lacked was `overwrite`. This step
+          # is `if: always()` in the "docker e2e harness" job -- one of the four REQUIRED
+          # contexts on dev -- so a `gh run rerun --failed` that re-ran this job hit
+          # upload-artifact v4's duplicate-name failure on its LAST step, turning a required
+          # check red on the re-run even when the harness itself passed (LCLI-487).
+          name: docker-e2e-report
+          path: docker/e2e/results/report.jsonl
+          if-no-files-found: warn
+          overwrite: true
+
+  mod-gate:
+    # LCLI-664. The opum-lore plugin ships a hooks module (a "mod"): hooks/register.tsx draws
+    # the Lore pane, and tests/ holds the tests Claude Code's own engine runs for it. Neither
+    # is executed by anything else in this workflow — the mod's tests import
+    # 'claude-code/testing', which exists only inside that engine, and tests/ is deliberately
+    # NOT this repository's CLI suite under test/ (bunfig.toml's [test] pathIgnorePatterns
+    # keeps `bun test` out of it) — so the one gate over them is scripts/mod-test.mjs
+    # (`bun run test:mod`), which stages what the plugin ships and runs `claude plugin
+    # validate --strict` plus `claude plugin test` against the stage.
+    #
+    # The pin is the fleet freeze, 2.1.287: mods need >= 2.1.287, and the harness fails rather
+    # than skipping on anything older, so a runner that resolves a different CLI is red here
+    # rather than quietly testing another build.
+    #
+    # NOT a required context, deliberately: this change adds it to no ruleset. Plain ASCII
+    # name, so that if it is ever promoted it can be typed into the ruleset without a
+    # codepoint check.
+    name: mod gate (opum-lore plugin)
+    # The shared narrow-mode skip guard, as on every job but `check` and the two promotion
+    # guardrails; test/ci-workflow.test.ts asserts it on every job that has it.
+    if: github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # Node is not used by the harness itself; it is how the Claude Code CLI is installed,
+      # and the pinned setup-node + global-install pattern is the one the tracker, docs and
+      # build jobs already use for the quest binary.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      - name: Install the Claude Code CLI the mod's tests are run by
+        run: |
+          set -euo pipefail
+          # DEC-240 item 1 (a3 review G): --ignore-scripts costs nothing here, because install.cjs
+          # is run explicitly below.
+          npm install -g --ignore-scripts @anthropic-ai/claude-code@2.1.287
+          # The wrapper package's own postinstall copies the platform-native binary over the
+          # bin/claude.exe stub, and npm may gate dependency lifecycle scripts (measured on
+          # npm 12.2.0: the install prints "install scripts blocked" and leaves the stub,
+          # whose `claude --version` exits 1). The remedy the stub itself names is run
+          # unconditionally rather than probed for: it is idempotent, it removes the
+          # dependency on the runner's npm policy, and `claude --version` below fails this
+          # step if the result is not a working binary. Validated against an unauthenticated
+          # npm install: validate and test are local engine operations and make no model calls.
+          node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
+          claude --version
+      # The versions this gate resolved, in the log rather than inferred from the pin: a
+      # reader comparing a run against their own machine needs the numbers, not the exit code.
+      - name: Toolchain
+        run: |
+          echo "bun $(bun --version)"
+          echo "node $(node --version)"
+          echo "claude $(claude --version)"
+      # Routed through ci-quiet-gate.sh (LCLI-661): the harness replays the engine's output
+      # for source-controlled test files, and the runner parses a step's stdout as workflow
+      # commands — the same reason the tracker and docs gates are routed. The script keeps
+      # the child's exit status, so the gate gates exactly as it would bare.
+      - name: Run the mod gate
+        run: scripts/ci-quiet-gate.sh node scripts/mod-test.mjs

@@ -1,0 +1,1127 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as yaml from "js-yaml";
+
+const WORKFLOWS_DIR = join(import.meta.dir, "..", ".github", "workflows");
+const WORKFLOW_PATH = join(WORKFLOWS_DIR, "ci.yml");
+const GUARD_WORKFLOW_PATH = join(WORKFLOWS_DIR, "main-fast-forward-guard.yml");
+
+interface WorkflowJob {
+  env?: Record<string, string>;
+  if?: string;
+  /** Present only when a job declares a dependency; the docs gate (LCLI-504) asserts it is absent. */
+  needs?: string | string[];
+  "continue-on-error"?: boolean | string;
+  steps?: Array<{
+    name?: string;
+    run?: string;
+    /** A step that calls a composite action, e.g. `./.github/actions/setup-quest` (DEC-55). */
+    uses?: string;
+    with?: Record<string, unknown>;
+    env?: Record<string, string>;
+    "timeout-minutes"?: number;
+    "continue-on-error"?: boolean;
+  }>;
+  strategy?: {
+    matrix?: {
+      os?: string;
+    };
+  };
+}
+
+interface WorkflowDoc {
+  on: {
+    push?: {
+      branches?: string[];
+      "paths-ignore"?: string[];
+    };
+    pull_request?: unknown;
+    workflow_dispatch?: {
+      inputs?: {
+        ladybug_exact_hosts_only?: {
+          description?: string;
+          default?: boolean;
+          type?: string;
+        };
+      };
+    };
+  };
+  /** Workflow-level env, where DEC-55's pinned quest-cli ref lives. */
+  env?: Record<string, string>;
+  jobs: Record<string, WorkflowJob>;
+}
+
+/** The composite action DEC-55 put the Quest CLI resolution into. */
+const SETUP_QUEST_PATH = join(import.meta.dir, "..", ".github", "actions", "setup-quest", "action.yml");
+
+function loadWorkflow(path: string = WORKFLOW_PATH): WorkflowDoc {
+  return yaml.load(readFileSync(path, "utf8"), { schema: yaml.JSON_SCHEMA }) as WorkflowDoc;
+}
+
+/** An inline quest install, flagged or not: DEC-240 added --ignore-scripts, which the old literal pin no longer matched. */
+const INLINE_QUEST_INSTALL = /npm install(\s+-\S+)*\s+"?@opum-ai\/quest@/;
+
+describe("ci.yml exact-host LadybugDB qualification", () => {
+  test("the narrow manual mode is explicit and defaults off", () => {
+    const input = loadWorkflow().on.workflow_dispatch?.inputs?.ladybug_exact_hosts_only;
+    expect(input).toEqual({
+      description: "Run only LadybugDB qualification on Darwin x64 and Linux arm64",
+      type: "boolean",
+      default: false,
+    });
+  });
+
+  test("the narrow mode selects only Darwin x64 and Linux arm64 without changing normal matrices", () => {
+    const matrix = loadWorkflow().jobs.check?.strategy?.matrix?.os ?? "";
+    expect(matrix).toContain("inputs.ladybug_exact_hosts_only == true");
+    expect(matrix).toContain('["macos-15-intel","ubuntu-24.04-arm"]');
+    expect(matrix).toContain('["ubuntu-latest","windows-latest"]');
+    expect(matrix).toContain('["ubuntu-latest","windows-latest","macos-15"]');
+  });
+
+  test("the narrow mode skips every unrelated CI job", () => {
+    const jobs = loadWorkflow().jobs;
+    expect(Object.keys(jobs)).toEqual([
+      "check",
+      "tracker",
+      "docs-gate",
+      "package-set",
+      "promotion-is-manual",
+      "config-test-newest-bun",
+      "ladybug-benchmark-smoke",
+      "build",
+      "explorer-browser-qualification",
+      "scaffold-mkdocs",
+      "scaffold-docusaurus",
+      "docker-e2e",
+      "mod-gate",
+    ]);
+
+    // promotion-is-manual (LCLI-458) is a pull_request-scoped promotion guardrail, not
+    // Ladybug-related — it never runs under workflow_dispatch at all (any variant, narrow or not),
+    // by virtue of its OWN if: condition, not this shared guard. Its push-side sibling, main is
+    // fast-forward of dev, now lives in its own workflow (LCLI-605).
+    const skippedUnderNarrowMode = new Set(["check", "promotion-is-manual"]);
+    const exactHostSkipGuard = "github.event_name != 'workflow_dispatch' || inputs.ladybug_exact_hosts_only != true";
+    for (const [name, job] of Object.entries(jobs)) {
+      if (skippedUnderNarrowMode.has(name)) continue;
+      expect(job.if).toBe(exactHostSkipGuard);
+    }
+  });
+
+  test("the two promotion guardrails (LCLI-458) never run under any workflow_dispatch, narrow mode or not", () => {
+    const jobs = loadWorkflow().jobs;
+    expect(jobs["promotion-is-manual"]?.if).toBe("github.event_name == 'pull_request' && github.base_ref == 'main'");
+    // The push-side guardrail's workflow has no workflow_dispatch trigger at all (LCLI-605).
+    expect(Object.keys(loadWorkflow(GUARD_WORKFLOW_PATH).on)).toEqual(["push"]);
+  });
+
+  test("the explorer qualification installs and runs all pinned Playwright engines from a repo-local cache", () => {
+    const job = loadWorkflow().jobs["explorer-browser-qualification"];
+    expect(job?.env?.PLAYWRIGHT_BROWSERS_PATH).toBe(".lore/cache/ms-playwright");
+    // LCLI-753: the install is two steps. System deps run unwrapped (apt is root-owned, so a
+    // runner-user kill would orphan it and hold the dpkg lock), with apt-native retries and a
+    // native step timeout; the engines run bounded, one retry, red on failure.
+    const deps = job?.steps?.find((step) => step.name === "Install browser system deps");
+    expect(deps?.run).toContain('Acquire::Retries "3"');
+    expect(deps?.run).toContain('Acquire::http::Timeout "60"');
+    expect(deps?.run).toContain('Acquire::https::Timeout "60"');
+    expect(deps?.run).toContain("sudo tee /etc/apt/apt.conf.d/80-retries");
+    expect(deps?.run).toContain("bunx playwright install-deps chromium firefox webkit");
+    expect(deps?.run).not.toContain("run-bounded");
+    expect(deps?.run).not.toContain("kill");
+    expect(deps?.["timeout-minutes"]).toBe(20);
+    const install = job?.steps?.find((step) => step.name === "Install pinned browser engines");
+    expect(install?.run).toBe(
+      "node scripts/run-bounded.mjs --timeout-seconds 120 --attempts 2 -- bunx playwright install chromium firefox webkit",
+    );
+    expect(install?.run).not.toContain("--with-deps");
+    expect(install?.["timeout-minutes"]).toBe(6);
+    const names = job?.steps?.map((step) => step.name);
+    expect(names?.indexOf("Install browser system deps")).toBeLessThan(
+      names?.indexOf("Install pinned browser engines") ?? -1,
+    );
+    // A bound that is swallowed is not a bound: no `continue-on-error` on either step, and no
+    // `|| true` anywhere in what they run.
+    for (const step of [deps, install]) {
+      expect(step?.["continue-on-error"]).toBeUndefined();
+      expect(step?.run).not.toContain("|| true");
+    }
+    expect(job?.steps?.find((step) => step.name === "Qualify the static explorer")?.run).toBe("bun run test:browser");
+  });
+
+  test("platform-specific concurrency and timeouts stay explicitly bounded", () => {
+    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    // The windows leg's per-test budget is a single value used by the run AND by
+    // the LCLI-516 classifier (scripts/ci-flake-classify.sh), so the two cannot
+    // drift apart -- the same coupling LCLI-659 established for the ubuntu leg.
+    expect(testScript).toContain("lore_per_test_ms=60000");
+    expect(testScript).toContain('bun test --isolate --max-concurrency=4 --timeout="$' + '{lore_per_test_ms}"');
+    expect(testScript).toContain('"macos-15-intel"');
+    expect(testScript).toContain("bun test --isolate --timeout=40000");
+    expect(testScript).toContain('== "ubuntu-latest"');
+    expect(testScript).toContain('== "ubuntu-24.04-arm"');
+    expect(testScript).toContain("bun test --isolate --max-concurrency=1 --timeout=10000");
+    // The ubuntu leg's budget is a single value used by the run AND by the LCLI-659 classifier,
+    // so the two cannot drift apart; the wrapper and the bound are both still asserted.
+    expect(testScript).toContain("lore_per_test_ms=10000");
+    expect(testScript).toContain(
+      'timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="$' + '{lore_per_test_ms}"',
+    );
+    expect(testScript).toContain("error: EEXIST: file already exists, epoll_ctl");
+    expect(testScript).toContain("lore_bun_status=$" + "{PIPESTATUS[0]}");
+    expect(testScript).toContain('exit "$' + '{lore_bun_status}"');
+    expect(testScript).toContain("else\n  bun test --isolate --timeout=10000");
+  });
+
+  test("the macOS Test arm is bounded by the hang guard, retries only hangs, and labels a retried green (LCLI-760, DEC-236)", () => {
+    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    const start = testScript.indexOf('== "macos-15"');
+    const end = testScript.indexOf('== "ubuntu-24.04-arm"');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const arm = testScript.slice(start, end);
+    // The bound: both runs go through the guard, and neither is a bare `bun test`.
+    const guarded = arm.match(
+      /node scripts\/run-hang-guarded\.mjs [^\n]*-- bun test --isolate --timeout="\$\{lore_per_test_ms\}"/g,
+    );
+    expect(guarded).toHaveLength(2);
+    expect(arm).toContain("lore_silence_s=120");
+    expect(arm).toContain("lore_wall_s=660");
+    expect(arm).toContain("lore_per_test_ms=10000");
+    expect(arm.split("\n").filter((line) => /^\s*bun test /.test(line))).toEqual([]);
+    // Hung-only retry: 124 (silent) and the LCLI-659 classifier retry; 125 and any other
+    // failure do not. Real failures keep their own status.
+    expect(arm).toContain('"$' + '{lore_bun_status}" -eq 124');
+    expect(arm).toContain('"$' + '{lore_bun_status}" -eq 125');
+    expect(arm).toContain('scripts/ci-flake-classify.sh "$' + '{lore_bun_log}" "$' + '{lore_per_test_ms}"');
+    expect(arm).toContain('exit "$' + '{lore_bun_status}"');
+    // The retry is labelled with the exact token the "note every RETRY-GREEN on main" duty greps for.
+    expect(arm).toContain("::warning::RETRY-GREEN:");
+    // A bound that is swallowed is not a bound.
+    expect(arm).not.toContain("|| true");
+    expect(loadWorkflow().jobs.check?.["continue-on-error"]).toBeUndefined();
+    expect(
+      loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.["continue-on-error"],
+    ).toBeUndefined();
+  });
+
+  test("the Bun-epoll retry (LCLI-507) triggers on the bounded-timeout exit as well as the EEXIST string", () => {
+    // The same race can present as a quick EEXIST error (the original guard) OR
+    // as a full hang killed by the `timeout --kill-after=10s 6m` wrapper with
+    // exit 124 — job 104458113048 on PR #107 hit exactly that and the grep-only
+    // guard missed it. This asserts the source contains the widened condition;
+    // "ci.yml ubuntu Bun-epoll retry trigger (LCLI-507)" below exercises it.
+    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    expect(testScript).toContain(
+      'if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "$' +
+        '{lore_bun_log}" || [[ "$' +
+        '{lore_bun_status}" -eq 124 ]]; then',
+    );
+  });
+});
+
+describe("ci.yml ubuntu Bun-epoll retry trigger (LCLI-507)", () => {
+  // Extracts the actual retry condition from ci.yml's ubuntu Test step, rather
+  // than a hand-copied approximation of it, so this test tracks the real guard
+  // and fails loudly if a future edit narrows it back to a single signal.
+  function extractRetryCondition(): string {
+    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    const match = testScript.match(/if (grep -Fq "error: EEXIST:[^\n]*?); then\n/);
+    const condition = match?.[1];
+    if (!condition) {
+      throw new Error("could not find the ubuntu Bun-epoll retry condition in ci.yml's Test step");
+    }
+    return condition;
+  }
+
+  // Runs the extracted condition in a real bash subshell against a fabricated
+  // log file and exit status, exactly the two inputs the condition reads in
+  // ci.yml, and reports whether the retry branch fired. This is a behavioral
+  // check of the guard's logic, not a second string match.
+  function retryFires(logContents: string, exitStatus: number): boolean {
+    const dir = mkdtempSync(join(tmpdir(), "lcli-507-retry-"));
+    try {
+      const logPath = join(dir, "lore-bun-test.log");
+      writeFileSync(logPath, logContents);
+      const condition = extractRetryCondition();
+      const script = `
+        lore_bun_log="${logPath}"
+        lore_bun_status=${exitStatus}
+        if ${condition}; then
+          echo RETRY
+        else
+          echo NO_RETRY
+        fi
+      `;
+      const result = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+      if (result.status !== 0) {
+        throw new Error(`retry-condition harness exited ${result.status}: ${result.stderr}`);
+      }
+      return result.stdout.trim() === "RETRY";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("retries on the EEXIST string, as before", () => {
+    expect(retryFires("error: EEXIST: file already exists, epoll_ctl\n", 1)).toBe(true);
+  });
+
+  test("retries on exit 124 (the bounded-timeout hang) even with no EEXIST in the log", () => {
+    expect(retryFires("", 124)).toBe(true);
+  });
+
+  test("retries when both signals are present", () => {
+    expect(retryFires("error: EEXIST: file already exists, epoll_ctl\n", 124)).toBe(true);
+  });
+
+  test("does not retry a genuine product-test failure — neither signal present", () => {
+    expect(retryFires("FAIL: expected 1 to equal 2\n", 1)).toBe(false);
+  });
+});
+
+describe("ci.yml windows per-test-hang retry (LCLI-516)", () => {
+  // The windows REQUIRED context (lint · typecheck · test (windows-latest)) had
+  // no retry at all until LCLI-516: a test killed by bun's own per-test budget
+  // (the process still completing normally) failed the job outright. The guard
+  // added there is the SAME classifier LCLI-659 gave the ubuntu leg --
+  // scripts/ci-flake-classify.sh, retry once only when EVERY failing test hung
+  // at the budget. These exercise the real extracted condition against the real
+  // script, so the evidence is behavioural rather than a string match.
+  const REPO_ROOT = join(import.meta.dir, "..");
+
+  function windowsRetryCondition(): string {
+    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    // Anchored to a line-leading `if`, so the ubuntu leg's `elif` classifier call
+    // (which redirects to the hung log) is never the one extracted.
+    const match = testScript.match(/^\s*if (bash scripts\/ci-flake-classify\.sh[^\n]*?); then\n/m);
+    const condition = match?.[1];
+    if (!condition) {
+      throw new Error("could not find the windows per-test-hang retry condition in ci.yml's Test step");
+    }
+    return condition;
+  }
+
+  // Runs the extracted condition in a real bash subshell against a fabricated
+  // bun log, using the REAL classifier script (ci.yml invokes it by relative
+  // path, so cwd is the repo root). Reports whether the retry branch fired.
+  function winRetryFires(logContents: string): boolean {
+    const dir = mkdtempSync(join(tmpdir(), "lcli-516-retry-"));
+    try {
+      const logPath = join(dir, "lore-bun-test.log");
+      writeFileSync(logPath, logContents);
+      const condition = windowsRetryCondition();
+      const script = `
+        lore_bun_log="${logPath}"
+        lore_per_test_ms=60000
+        if ${condition}; then
+          echo RETRY
+        else
+          echo NO_RETRY
+        fi
+      `;
+      const result = spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: REPO_ROOT });
+      if (result.status !== 0) {
+        throw new Error(`windows retry-condition harness exited ${result.status}: ${result.stderr}`);
+      }
+      // The classifier PRINTS the hung test lines to stdout before returning a
+      // verdict (the ubuntu leg redirects that to its hung log; the windows leg
+      // lets it reach the console), so the verdict is the LAST line, not the
+      // whole capture.
+      return result.stdout.trim().split("\n").pop() === "RETRY";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("the windows guard is a bounded single retry, not an unbounded loop", () => {
+    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    const winCmd = 'bun test --isolate --max-concurrency=4 --timeout="$' + '{lore_per_test_ms}"';
+    // Attempt 1 (piped to the log) and attempt 2 (the retry) -- exactly two.
+    expect(testScript.split(winCmd).length - 1).toBe(2);
+    // The `if ...; then` framing (no redirect) is specific to the windows leg:
+    // the ubuntu leg's identical classifier call is `elif ... > "${lore_hung_log}"`.
+    expect(testScript).toContain(
+      'if bash scripts/ci-flake-classify.sh "$' + '{lore_bun_log}" "$' + '{lore_per_test_ms}"; then',
+    );
+  });
+
+  test("retries when EVERY failing test hung at the 60000ms budget", () => {
+    expect(winRetryFires("(fail) a wizard test [60001.2ms]\n")).toBe(true);
+  });
+
+  test("retries a multi-test all-hang run, as the ubuntu arm does", () => {
+    expect(winRetryFires("(fail) wizard one [60000.5ms]\n(fail) wizard two [60002.0ms]\n")).toBe(true);
+  });
+
+  test("stays FATAL on a sub-budget assertion failure", () => {
+    expect(winRetryFires("(fail) a real assertion [12.3ms]\n")).toBe(false);
+  });
+
+  test("stays FATAL on a mix of a hang and an assertion failure", () => {
+    expect(winRetryFires("(fail) a hang [60000.9ms]\n(fail) an assertion [8.1ms]\n")).toBe(false);
+  });
+
+  test("stays FATAL on a log that records no failures at all", () => {
+    expect(winRetryFires("3056 pass, 0 fail\n")).toBe(false);
+  });
+});
+
+describe("ci.yml docs gate (LCLI-504)", () => {
+  test("a job actually runs `lore check`, and runs it from source", () => {
+    // The fleet rule is "`lore check` exiting 0 is the definition of done for a docs
+    // change". Before LCLI-504 no job in this workflow ran it at all, so the rule gated
+    // nothing and `lore check` had been exiting 6 on dev unnoticed. This asserts the job
+    // cannot be silently gutted back to that state. LCLI-661 routed the invocation through
+    // scripts/ci-quiet-gate.sh (findings quote document text, and the runner parses a
+    // step's output as workflow commands); the assertion still pins that the gate really
+    // runs `bun run lore check` from source, now behind the guard.
+    const job = loadWorkflow().jobs["docs-gate"];
+    expect(job?.steps?.find((step) => step.name === "lore check")?.run).toBe(
+      "scripts/ci-quiet-gate.sh bun run lore check",
+    );
+  });
+
+  test("the docs gate installs the Quest CLI, which `lore check` cannot run without", () => {
+    // Not a convenience: this repository's tracker backend is quest, so reconciliation
+    // shells out to the quest binary. With it off PATH, `lore check` exits 3. A job that
+    // dropped this step would fail for a reason that has nothing to do with the docs.
+    //
+    // DEC-55 moved the resolution into .github/actions/setup-quest, so this asserts the
+    // CALL (with the derived version and, while LCLI-775's pin stands, the pinned source ref) and the action file
+    // itself carries the npm-then-source behaviour, asserted below.
+    const job = loadWorkflow().jobs["docs-gate"];
+    const steps = job?.steps ?? [];
+    const setup = steps.find((step) => step.uses === "./.github/actions/setup-quest");
+    expect(setup).toBeDefined();
+    expect(setup?.with?.version).toBe("${{ steps.quest.outputs.version }}");
+    // LCLI-775: while quest 0.15.1 is off npm the call carries the pinned source ref.
+    expect(setup?.with?.["source-ref"]).toBe("${{ env.QUEST_SOURCE_REF }}");
+    // Derived from CLAUDE.md's managed block rather than pinned a second time here —
+    // the same rule the tracker job states, and the reason the two must stay in step.
+    // DEC-240 item 3: the read lives in scripts/read-declared-quest-version.sh (inside the managed
+    // block's markers, exact X.Y.Z), which test/ci-hardening.test.ts exercises both ways.
+    expect(steps.some((step) => (step.run ?? "").includes("scripts/read-declared-quest-version.sh"))).toBe(true);
+  });
+
+  test("compile smoke runs the README quickstart against the binary it just built", () => {
+    // LCLI-571: the quickstart ships in the npm tarball and sat broken through three
+    // releases because nothing ran it. The script needs the quest binary, so assert both.
+    const steps = loadWorkflow().jobs["build"]?.steps ?? [];
+    expect(steps.some((step) => step.run === "scripts/readme-quickstart.sh dist/lore")).toBe(true);
+    expect(steps.some((step) => step.uses === "./.github/actions/setup-quest")).toBe(true);
+  });
+
+  test("every quest-consuming required job resolves quest the same way (DEC-55)", () => {
+    // Tracker integrity, the docs gate and compile smoke all drive the quest binary.
+    // The resolution lives in one action so the three cannot drift; a fourth job that
+    // installs quest inline would bypass the source fallback and red the window again.
+    const jobs = loadWorkflow().jobs;
+    for (const jobId of ["tracker", "docs-gate", "build"]) {
+      expect(jobs[jobId]?.steps?.some((step) => step.uses === "./.github/actions/setup-quest")).toBe(true);
+    }
+    // The pin is only as good as its pattern: it must see the hardened shape and the old one, and not a pinned reader.
+    expect(INLINE_QUEST_INSTALL.test('npm install -g --ignore-scripts "@opum-ai/quest@$V"')).toBe(true);
+    expect(INLINE_QUEST_INSTALL.test('npm install -g "@opum-ai/quest@$V"')).toBe(true);
+    expect(INLINE_QUEST_INSTALL.test("scripts/read-declared-quest-version.sh")).toBe(false);
+    const inline = Object.entries(jobs).flatMap(([id, job]) =>
+      (job.steps ?? []).filter((step) => INLINE_QUEST_INSTALL.test(step.run ?? "")).map(() => id),
+    );
+    expect(inline).toEqual([]);
+  });
+
+  /**
+   * The action's OWN structure, parsed rather than grepped.
+   *
+   * An earlier revision of these tests did `readFileSync(action).toContain(...)` on
+   * five substrings, and an adversarial review measured ELEVEN of fourteen mutations
+   * surviving it — including the fallback disarmed outright (the npm step's failing
+   * branch replaced by `exit 1`), both `if:` lines deleted, the mismatch guard's
+   * `exit 1` dropped, and the shim written into a directory that is never appended to
+   * `GITHUB_PATH`. The window this action covers is the one nobody watches, which is
+   * exactly why the wiring, not the vocabulary, is what has to be pinned here.
+   */
+  const SETUP_QUEST_FALLBACK_IF = "steps.npm.outputs.method == 'source'";
+
+  interface ActionStep {
+    id?: string;
+    if?: string;
+    run?: string;
+    uses?: string;
+    "continue-on-error"?: boolean;
+  }
+
+  function loadSetupQuest(): {
+    inputs: Record<string, { required?: boolean; default?: string } | undefined>;
+    runs: { steps: ActionStep[] };
+  } {
+    return yaml.load(readFileSync(SETUP_QUEST_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as {
+      inputs: Record<string, { required?: boolean; default?: string } | undefined>;
+      runs: { steps: ActionStep[] };
+    };
+  }
+
+  test("setup-quest requires only the version, keeps source-ref as an optional escape hatch, and reaches the build only from the failed install", () => {
+    const action = loadSetupQuest();
+    expect(Object.keys(action.inputs).sort()).toEqual(["source-ref", "version"]);
+    expect(action.inputs.version?.required).toBe(true);
+    // LCLI-750: the input stays so a future interim crossing can opt in, but it is no longer
+    // required and defaults to empty, so a caller that passes nothing gets the published binary.
+    expect(action.inputs["source-ref"]?.required).toBe(false);
+    expect(action.inputs["source-ref"]?.default).toBe("");
+
+    const steps = action.runs.steps;
+    expect(steps).toHaveLength(4);
+    const npm = steps[0];
+    expect(npm?.id).toBe("npm");
+    // Today's exact install, unchanged.
+    // DEC-240: the same install, now without lifecycle scripts and with the input reached through env:.
+    expect(npm?.run).toContain('npm install -g --ignore-scripts "@opum-ai/quest@${VERSION}"');
+    // The fallback is entered by the FAILED INSTALL, not by aborting the job, and a
+    // plain `toContain` cannot tell those two apart: it passes for a branch that is
+    // present but unreachable (measured — an `else` turned into `elif true` left the
+    // line in place and every assertion green). So this pins the SHAPE: one
+    // if/then/else/fi whose failing branch is the one that records `method=source`.
+    expect(npm?.run).toMatch(
+      /if npm install -g --ignore-scripts "@opum-ai\/quest@\$\{VERSION\}"; then[\s\S]*?method=npm[\s\S]*?else[\s\S]*?method=source[\s\S]*?fi/,
+    );
+    // The only `exit 1` is DEC-240 item 3's refusal of a non-exact version, BEFORE the install; the
+    // failed-install branch itself never aborts the job.
+    const installAt = (npm?.run ?? "").indexOf("if npm install");
+    expect(installAt).toBeGreaterThan(-1);
+    expect((npm?.run ?? "").slice(installAt)).not.toContain("exit 1");
+  });
+
+  test("exactly the two build steps are gated on the fallback, the assertion is unconditional, and none can be neutralised", () => {
+    const steps = loadSetupQuest().runs.steps;
+    const gated = steps.slice(1, 3);
+    expect(gated.map((step) => step.if)).toEqual([SETUP_QUEST_FALLBACK_IF, SETUP_QUEST_FALLBACK_IF]);
+    // ...in that order: the toolchain, then the clone-and-build.
+    expect(gated[0]?.uses).toBe("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
+    expect(gated[1]?.uses).toBeUndefined();
+    // LCLI-750: the version assertion now runs on EVERY path. It used to be gated on the
+    // source fallback, which would leave the npm path (the only one left in steady state)
+    // unchecked; an `if:` here reintroduces that.
+    expect(steps[3]?.if).toBeUndefined();
+    // A `continue-on-error` anywhere in this action would let a broken fallback pass
+    // while the gates ran against no quest at all.
+    expect(steps.every((step) => step["continue-on-error"] === undefined)).toBe(true);
+  });
+
+  test("the build step puts the shim it writes onto PATH, and installs frozen", () => {
+    const run = loadSetupQuest().runs.steps[2]?.run ?? "";
+    expect(run).toContain(
+      'git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/quest-cli.git "$dest"',
+    );
+    expect(run).toContain('cat-file -e "$QUEST_SOURCE_REF^{commit}"');
+    expect(run).toContain("sparse-checkout set src package.json bun.lock tsconfig.json");
+    expect(run).toContain('checkout --quiet "$QUEST_SOURCE_REF"');
+    // The `.bun-version` pin matters: quest-cli's lockfile was written by that runtime.
+    expect(run).toContain("bun install --frozen-lockfile");
+    // ONE directory, captured once and used for both the write and the PATH entry.
+    // A shim written to a directory that is not the one appended to `GITHUB_PATH`
+    // leaves every gate running without a quest, and reads as a lore defect.
+    expect(run).toContain('bin="$RUNNER_TEMP/quest-bin"');
+    expect(run).toContain('> "$bin/quest"');
+    expect(run).toContain('chmod +x "$bin/quest"');
+    expect(run).toContain('echo "$bin" >> "$GITHUB_PATH"');
+    // The one runner whose lookup cannot resolve that shim must be refused there,
+    // and only there — a wider guard would refuse a runner the shim works on.
+    expect(run).toContain('if [ "$RUNNER_OS" = "Windows" ]');
+  });
+
+  test("the build step refuses to run with no source-ref instead of failing obscurely", () => {
+    const run = loadSetupQuest().runs.steps[2]?.run ?? "";
+    expect(run).toMatch(/if \[ -z "\$QUEST_SOURCE_REF" \]; then[\s\S]*?exit 1[\s\S]*?fi/);
+    // ...and the check precedes the clone, so an empty ref never reaches git.
+    expect(run.indexOf('[ -z "$QUEST_SOURCE_REF" ]')).toBeLessThan(run.indexOf("git clone"));
+  });
+
+  test("the assertion step refuses an install that does not report the declared version, and can fail the job", () => {
+    const run = loadSetupQuest().runs.steps[3]?.run ?? "";
+    expect(run).toContain('reported="$(quest --version)"');
+    // Shape again, not vocabulary: the exit must live INSIDE the mismatch branch.
+    // Without it the guard prints its refusal and passes, and three required contexts
+    // run against the wrong peer while every log line looks right — and a bare
+    // `toContain("exit 1")` would pass for an exit anywhere else in the step.
+    expect(run).toMatch(/if \[ "\$reported" != "\$DECLARED" \]; then[\s\S]*?exit 1[\s\S]*?fi/);
+    // The success line claims provenance, so the step has to have resolved it.
+    expect(run).toContain("command -v quest");
+  });
+
+  test("ci.yml pins one quest-cli source ref, it is a full commit SHA, and each caller is bound to its job (LCLI-775, LCLI-784)", () => {
+    // The pin exists only while the paired quest version is not on npm; LCLI-781 removes it.
+    // release.yml carries its own, below. A pin that is
+    // not a full 40-hex commit is a branch or an abbreviation, and the action's cat-file
+    // check would only reject it at run time, inside a release window.
+    const doc = loadWorkflow();
+    expect(doc.env?.QUEST_SOURCE_REF).toMatch(/^[0-9a-f]{40}$/);
+    // The parsed tree names the callers by job; the text read catches a definition at any
+    // indent (a job-level or step-level override of the pin would sit deeper than two spaces).
+    const text = readFileSync(WORKFLOW_PATH, "utf8");
+    expect(Object.keys(doc.env ?? {})).toEqual(["QUEST_SOURCE_REF"]);
+    expect([...text.matchAll(/QUEST_SOURCE_REF\s*:/g)]).toHaveLength(1);
+    const callers = Object.entries(doc.jobs).flatMap(([id, job]) =>
+      (job.steps ?? [])
+        .filter((step) => step.uses === "./.github/actions/setup-quest")
+        .map((step) => ({ id, job, step })),
+    );
+    // Exactly the three quest-consuming jobs call it, once each, and each passes the pin.
+    expect(callers.map((c) => c.id).sort()).toEqual(["build", "docs-gate", "tracker"]);
+    for (const { job, step } of callers) {
+      expect(step.with?.["source-ref"]).toBe("${{ env.QUEST_SOURCE_REF }}");
+      expect(job.env?.QUEST_SOURCE_REF).toBeUndefined();
+      expect(step.env?.QUEST_SOURCE_REF).toBeUndefined();
+    }
+    // release.yml carries its OWN single pin for the release-gate probe (LCLI-784, asserted in
+    // test/release-workflow.test.ts); a dispatch runs that file from its own tree, so the two
+    // files cannot share one value and are not required to name the same commit.
+    const release = readFileSync(join(WORKFLOWS_DIR, "release.yml"), "utf8");
+    expect([...release.matchAll(/QUEST_SOURCE_REF\s*:/g)]).toHaveLength(1);
+  });
+
+  test("the docs gate never depends on another job, so a required context cannot go absent", () => {
+    // A `needs:` would make this context SKIP when its dependency fails, and a skipped
+    // context is absent rather than green — which blocks dev until an admin notices.
+    // Same trap as an `if:` that evaluates false, reached through a dependency instead.
+    expect(loadWorkflow().jobs["docs-gate"]?.needs).toBeUndefined();
+  });
+});
+
+/**
+ * LCLI-714, from the blocking finding in opum-doc's DEC-182 review of opum-ai/lore-cli#620.
+ *
+ * `setup-quest` now runs from release.yml's probe matrix, which includes two WINDOWS runners,
+ * and its source fallback refuses Windows BY DESIGN. Before a version is promoted, its exact
+ * launcher is not on npm — quest stages `X-rc.N` under `release-candidate` — so the npm step must
+ * be able to install the staged candidate or the probe can never go green on Windows, while the
+ * promotion it waits for cannot happen until lore is staged. These execute the action's real
+ * `run:` block under bash against a stub `npm`, rather than reading its text, because both of the
+ * behaviours that matter are decisions the script makes at runtime.
+ *
+ * POSIX-ONLY, for the reason version-parity.test.ts records: the stub is an extensionless bash
+ * script, and on Windows a bare-name `npm` lookup walks PATH for `npm.exe`/`npm.cmd` and cannot
+ * resolve it. The decision the script makes is platform-independent — the same `shell: bash`
+ * block runs on every runner — so the Windows-specific half (the fallback's refusal) is covered
+ * structurally by the assertion-step test above.
+ */
+const describePosixSetupQuest = process.platform === "win32" ? describe.skip : describe;
+
+describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI-714)", () => {
+  interface StubBehaviour {
+    /** The version `npm install -g "@opum-ai/quest@<only this one>"` accepts; omit for none. */
+    exactAvailable?: string;
+    /** What `npm view @opum-ai/quest@release-candidate version` prints; omit to fail the read. */
+    staged?: string;
+    /** Whether `npm install -g "@opum-ai/quest@release-candidate"` succeeds. */
+    stagedInstallable?: boolean;
+  }
+
+  interface Outcome {
+    method: string;
+    installs: string[];
+    log: string;
+  }
+
+  /** The npm step's script. Its inputs arrive through env: (DEC-240 item 4), set by runNpmStep. */
+  function npmStepScript(): string {
+    const action = yaml.load(readFileSync(SETUP_QUEST_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as {
+      runs: { steps: Array<{ id?: string; run?: string }> };
+    };
+    const run = action.runs.steps.find((step) => step.id === "npm")?.run;
+    if (run === undefined) throw new Error("setup-quest's npm step has no run block");
+    return run;
+  }
+
+  function runNpmStep(declared: string, behaviour: StubBehaviour): Outcome {
+    const dir = mkdtempSync(join(tmpdir(), "lore-setup-quest-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      const logPath = join(dir, "npm.log");
+      const outputPath = join(dir, "github-output");
+      writeFileSync(outputPath, "");
+      // `install -g <spec>` is argv[1..3]; `view <spec> version` is argv[1..3] too.
+      writeFileSync(
+        join(bin, "npm"),
+        [
+          "#!/usr/bin/env bash",
+          'printf "%s\\n" "$*" >> "$NPM_LOG"',
+          'if [ "$1" = "install" ]; then',
+          // The spec is the LAST argument: `install -g --ignore-scripts <spec>` (DEC-240 item 1).
+          '  last="${!#}"',
+          '  if [ -n "$EXACT_AVAILABLE" ] && [ "$last" = "@opum-ai/quest@$EXACT_AVAILABLE" ]; then exit 0; fi',
+          '  if [ "$STAGED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/quest@$STAGED" ]; then exit 0; fi',
+          '  echo "npm error code E404 no such version" >&2',
+          "  exit 1",
+          "fi",
+          'if [ "$1" = "view" ]; then',
+          '  if [ -n "$STAGED" ]; then printf "%s\\n" "$STAGED"; exit 0; fi',
+          '  echo "npm error code E404 no such dist-tag" >&2',
+          "  exit 1",
+          "fi",
+          "exit 1",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const result = spawnSync("bash", ["-c", npmStepScript()], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          VERSION: declared,
+          SOURCE_REF: "0123456789abcdef0123456789abcdef01234567",
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          GITHUB_OUTPUT: outputPath,
+          NPM_LOG: logPath,
+          EXACT_AVAILABLE: behaviour.exactAvailable ?? "",
+          STAGED: behaviour.staged ?? "",
+          STAGED_INSTALLABLE: behaviour.stagedInstallable === true ? "1" : "",
+          RUNNER_OS: "Linux",
+          RUNNER_TEMP: dir,
+        },
+      });
+      const log = readFileSync(logPath, "utf8");
+      const method =
+        readFileSync(outputPath, "utf8")
+          .split("\n")
+          .find((line) => line.startsWith("method="))
+          ?.slice("method=".length) ?? "";
+      return {
+        method,
+        installs: log
+          .split("\n")
+          .filter((line) => line.startsWith("install "))
+          .map((line) => line.slice("install -g --ignore-scripts ".length)),
+        log: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("the exact declared version still wins when npm has it", () => {
+    const outcome = runNpmStep("0.14.1", { exactAvailable: "0.14.1" });
+    expect(outcome.method).toBe("npm");
+    expect(outcome.installs).toEqual(["@opum-ai/quest@0.14.1"]);
+  });
+
+  test("a declared version with only its rc staged installs the staged launcher", () => {
+    // The release window this exists for: quest has staged 0.14.1-rc.1 and published no 0.14.1.
+    // The install names the EXACT version the tag read returned, never the tag itself: naming
+    // the tag twice would resolve it twice, and it can move between the read and the install
+    // (opum-doc, DEC-182 delta on #620).
+    const outcome = runNpmStep("0.14.1", { staged: "0.14.1-rc.1", stagedInstallable: true });
+    expect(outcome.method).toBe("npm");
+    expect(outcome.installs).toEqual(["@opum-ai/quest@0.14.1", "@opum-ai/quest@0.14.1-rc.1"]);
+    expect(outcome.installs).not.toContain("@opum-ai/quest@release-candidate");
+  });
+
+  test("an rc of a DIFFERENT base is refused, and the job falls back to the source build", () => {
+    // The anti-float half: a release-candidate left over from the previous release names a
+    // different base, so installing it would run the gates against the wrong peer.
+    const outcome = runNpmStep("0.14.1", { staged: "0.13.0-rc.1", stagedInstallable: true });
+    expect(outcome.method).toBe("source");
+    expect(outcome.installs).toEqual(["@opum-ai/quest@0.14.1"]);
+    expect(outcome.installs).not.toContain("@opum-ai/quest@0.13.0-rc.1");
+  });
+
+  test("an unreadable release-candidate falls back to the source build and says what it read", () => {
+    const outcome = runNpmStep("0.14.1", {});
+    expect(outcome.method).toBe("source");
+    // The read is reported, including its stderr: silence is what routes the job to the
+    // source build, so a failed read must not be indistinguishable from an absent candidate.
+    expect(outcome.log).toContain("npm view @opum-ai/quest@release-candidate version => '<none>'");
+    expect(outcome.log).toContain("E404");
+  });
+});
+
+describe("tracker and docs reads stay out of the workflow-command parser (LCLI-661)", () => {
+  // The defect, measured 2026-09-30 on this repository: the tracker job ran
+  // `quest task list --json` bare, the runner parses a step's stdout as workflow commands,
+  // and a record quoting a CI log line — "##[error]Process completed with exit code 1."
+  // lives in .quest/completed/LCLI-507.json — forged a real failure annotation on the job
+  // while it was green (check-run 110060733763). The read is now redirected and counted,
+  // and the sibling quest/lore steps in these two jobs run through
+  // scripts/ci-quiet-gate.sh, which replays captured output inside ::stop-commands:: markers.
+
+  function stepRun(jobId: string, stepName: string): string {
+    return loadWorkflow().jobs[jobId]?.steps?.find((step) => step.name === stepName)?.run ?? "";
+  }
+
+  test("the tracker read is redirected to a file, not streamed", () => {
+    const run = stepRun("tracker", "Tracker reads cleanly");
+    expect(run).toContain('quest task list --json >"${out}"');
+    // The old shape — the command standing alone as the whole step — is the defect itself.
+    expect(run).not.toMatch(/^\s*quest task list --json\s*$/m);
+  });
+
+  test("the tracker read reports how much it read and fails on zero", () => {
+    const run = stepRun("tracker", "Tracker reads cleanly");
+    expect(run).toContain("jq -er");
+    expect(run).toContain('"${count}" -eq 0');
+    expect(run).toContain("read ${count} task record(s)");
+  });
+
+  test("a failed tracker read replays the tracker's own error text inside stop-commands", () => {
+    const run = stepRun("tracker", "Tracker reads cleanly");
+    expect(run).toContain("::stop-commands::");
+    expect(run).toContain('exit "${status}"');
+  });
+
+  test("every quest/lore step in every workflow is guarded or explicitly redirected", () => {
+    // A tripwire over every job of every workflow, not just the two jobs this change
+    // touched: a future bare `quest`/`lore` read anywhere reintroduces the forgery. It is a
+    // tripwire and not a proof — `env FOO=1 quest …` or an `if quest …` would evade it —
+    // which is why the behavioural tests below and review carry the real weight.
+    const runsQuestOrLore = /(^|&&|;|\|)\s*(quest|lore|bunx lore|bun run lore)\b/;
+    const offenders: string[] = [];
+    for (const file of ["ci.yml", "main-fast-forward-guard.yml", "release.yml"]) {
+      const workflow = loadWorkflow(join(WORKFLOWS_DIR, file));
+      for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
+        for (const step of job?.steps ?? []) {
+          const unguarded = (step.run ?? "")
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => runsQuestOrLore.test(line))
+            // The guard invocation itself is the sanctioned wrapper.
+            .filter((line) => !line.startsWith("scripts/ci-quiet-gate.sh "))
+            // The tracker read is the one deliberate exception, and only as the WHOLE line:
+            // matching the command as a substring would discard the rest of a line carrying
+            // a second, bare command behind the redirect (review F4, measured).
+            .filter(
+              (line) => !/^quest task list --json >"\$\{out\}" 2>"\$\{out\}\.stderr" \|\| status=\$\?$/.test(line),
+            );
+          if (unguarded.length > 0) {
+            offenders.push(`${file}/${jobId}/${step.name}: ${unguarded.join("; ")}`);
+          }
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test("the sibling steps run through scripts/ci-quiet-gate.sh", () => {
+    expect(stepRun("tracker", "Managed instructions are current")).toBe(
+      "scripts/ci-quiet-gate.sh quest agents --check --require-installed --target claude",
+    );
+    expect(stepRun("docs-gate", "lore agents --check (bridge currency)")).toBe(
+      "scripts/ci-quiet-gate.sh bun run lore agents --check",
+    );
+  });
+});
+
+describe("scripts/ci-quiet-gate.sh (LCLI-661)", () => {
+  const SCRIPT = join(import.meta.dir, "..", "scripts", "ci-quiet-gate.sh");
+
+  test("replays forged workflow commands between stop markers, and keeps the child's exit status", () => {
+    const result = spawnSync(
+      "bash",
+      [
+        SCRIPT,
+        "bash",
+        "-c",
+        'echo "##[error]forged annotation"; echo "::warning::forged too"; echo to-stderr >&2; exit 3',
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(3);
+    const token = result.stdout.match(/::stop-commands::([0-9a-f]{32})/)?.[1];
+    expect(token).toBeDefined();
+    const open = result.stdout.indexOf(`::stop-commands::${token}`);
+    const close = result.stdout.indexOf(`::${token}::`);
+    expect(close).toBeGreaterThan(open);
+    for (const forged of ["##[error]forged annotation", "::warning::forged too", "to-stderr"]) {
+      const at = result.stdout.indexOf(forged);
+      expect(at).toBeGreaterThan(open);
+      expect(at).toBeLessThan(close);
+    }
+    // The guard's own failure line is outside the block and is its own text, not the child's.
+    expect(result.stdout).toContain("::error::bash exited 3");
+  });
+
+  test("a clean run keeps status 0, keeps the output inside the markers, and raises no error annotation", () => {
+    const result = spawnSync("bash", [SCRIPT, "bash", "-c", "echo all-clear"], { encoding: "utf8" });
+    expect(result.status).toBe(0);
+    const token = result.stdout.match(/::stop-commands::([0-9a-f]{32})/)?.[1];
+    expect(token).toBeDefined();
+    const open = result.stdout.indexOf(`::stop-commands::${token}`);
+    const close = result.stdout.indexOf(`::${token}::`);
+    const at = result.stdout.indexOf("all-clear");
+    expect(at).toBeGreaterThan(open);
+    expect(at).toBeLessThan(close);
+    // A guard that raised a failure annotation on a clean run would be this change's own
+    // defect class wearing the guard's name (review F5: measured, unpinned before this).
+    expect(result.stdout).not.toContain("::error::");
+  });
+
+  test("a child whose output does not end in a newline still leaves the resume marker on its own line", () => {
+    // Review F2, measured byte-level: with a bare `cat`, a stream not ending in a newline
+    // glues to the marker (`no-trailing-newline::<token>::`), the runner never sees the
+    // resume command, and the stop block stays open for the rest of the step — swallowing
+    // any later annotation the step raises.
+    const result = spawnSync("bash", [SCRIPT, "bash", "-c", 'printf "no-trailing-newline"'], { encoding: "utf8" });
+    expect(result.status).toBe(0);
+    const token = result.stdout.match(/::stop-commands::([0-9a-f]{32})/)?.[1];
+    expect(token).toBeDefined();
+    expect(result.stdout.split("\n")).toContain(`::${token}::`);
+  });
+
+  test("two runs use different resume tokens", () => {
+    const a = spawnSync("bash", [SCRIPT, "true"], { encoding: "utf8" });
+    const b = spawnSync("bash", [SCRIPT, "true"], { encoding: "utf8" });
+    const tokenOf = (stdout: string) => stdout.match(/::stop-commands::([0-9a-f]{32})/)?.[1];
+    expect(tokenOf(a.stdout)).toBeDefined();
+    expect(tokenOf(a.stdout)).not.toBe(tokenOf(b.stdout));
+  });
+
+  test("is a usage error when handed no command", () => {
+    const result = spawnSync("bash", [SCRIPT], { encoding: "utf8" });
+    expect(result.status).toBe(2);
+  });
+});
+
+describe("scripts a workflow invokes by path are committed executable (LCLI-661 review F1)", () => {
+  // The guard was committed 100644 while every routed step invoked it by path, so CI failed
+  // with "Permission denied" (exit 126) in three required contexts — while every local gate
+  // stayed green, because the tests spawn `bash <script>` (which needs no exec bit) and
+  // shellcheck, biome and tsc all read text. The bit is read from the GIT INDEX, not the
+  // working file: the working file's mode is not what a fresh checkout materialises.
+  function directlyInvokedScripts(): string[] {
+    const found = new Set<string>();
+    for (const file of ["ci.yml", "main-fast-forward-guard.yml", "release.yml"]) {
+      const workflow = loadWorkflow(join(WORKFLOWS_DIR, file));
+      for (const job of Object.values(workflow.jobs ?? {})) {
+        for (const step of job?.steps ?? []) {
+          for (const line of (step.run ?? "").split("\n")) {
+            const match = line.trim().match(/^(?:\.\/)?(scripts\/[\w-]+\.sh)(?:\s|$)/);
+            const script = match?.[1];
+            if (script) found.add(script);
+          }
+        }
+      }
+    }
+    return [...found].sort();
+  }
+
+  test("the walk finds the direct invocations it exists to check (positive control)", () => {
+    // Without this, a walk that matched nothing would pass the suite and gate nothing.
+    expect(directlyInvokedScripts()).toContain("scripts/ci-quiet-gate.sh");
+  });
+
+  test("each directly-invoked script is mode 100755 in the git index", () => {
+    const repoRoot = join(import.meta.dir, "..");
+    for (const script of directlyInvokedScripts()) {
+      const result = spawnSync("git", ["ls-files", "-s", "--", script], { cwd: repoRoot, encoding: "utf8" });
+      expect({ script, mode: result.stdout.trim().split(/\s+/)[0] }).toEqual({ script, mode: "100755" });
+    }
+  });
+});
+
+describe("ci.yml push paths-ignore keeps CLAUDE.md and README.md in scope (LCLI-602)", () => {
+  /**
+   * GitHub's path-filter semantics, from the "Filter pattern cheat sheet" in the workflow-syntax
+   * reference: patterns match the WHOLE path from the repository root, `*` matches zero or more
+   * characters but never `/`, and `**` matches zero or more of any character. The cheat sheet's
+   * own examples fix the one subtle case — `docs/**\/*.md` matches `docs/README.md` and
+   * `**\/README.md` matches `README.md` — so a `**` followed by `/` also matches ZERO directories.
+   *
+   * Only the subset this workflow's push filter uses is implemented. Anything else (`?`, `+`, `[]`,
+   * a leading `!`) throws instead of guessing, so a future pattern that needs those semantics fails
+   * this suite loudly rather than being scored by a matcher that does not implement it.
+   */
+  function githubPathPattern(pattern: string): RegExp {
+    if (/[?+[\]]/.test(pattern) || pattern.startsWith("!")) {
+      throw new Error(`pattern ${JSON.stringify(pattern)} uses filter syntax this matcher does not implement`);
+    }
+    let source = "";
+    for (let i = 0; i < pattern.length; ) {
+      if (pattern.startsWith("**/", i)) {
+        source += "(?:.*/)?";
+        i += 3;
+      } else if (pattern.startsWith("**", i)) {
+        source += ".*";
+        i += 2;
+      } else if (pattern[i] === "*") {
+        source += "[^/]*";
+        i += 1;
+      } else {
+        source += (pattern[i] as string).replace(/[.^$|(){}\\/]/g, "\\$&");
+        i += 1;
+      }
+    }
+    return new RegExp(`^${source}$`);
+  }
+
+  function ignoredBy(patterns: readonly string[], path: string): boolean {
+    return patterns.some((pattern) => githubPathPattern(pattern).test(path));
+  }
+
+  function pushPathsIgnore(): string[] {
+    const patterns = loadWorkflow().on.push?.["paths-ignore"];
+    if (!patterns) throw new Error("ci.yml's push trigger has no paths-ignore list");
+    return patterns;
+  }
+
+  // The list this task replaced, kept as the "before" half of the measurement so the suite
+  // states what changed and not only what is true now.
+  const BEFORE = ["**/*.md", "docs/**", "backlog/**", ".claude/**"];
+
+  test("the matcher reproduces the cheat sheet's own documented examples (positive control)", () => {
+    // Every row is taken from GitHub's cheat sheet. If the matcher disagreed with any of them,
+    // the assertions below would be measuring a different glob dialect from GitHub's.
+    const documented: Array<[string, string, boolean]> = [
+      ["*", "README.md", true],
+      ["*", "docs/README.md", false],
+      ["*.js", "app.js", true],
+      ["*.js", "src/app.js", false],
+      ["**.js", "index.js", true],
+      ["**.js", "src/js/app.js", true],
+      ["docs/*", "docs/README.md", true],
+      ["docs/*", "docs/mona/octocat.txt", false],
+      ["docs/**", "docs/mona/octocat.txt", true],
+      ["docs/**/*.md", "docs/README.md", true],
+      ["docs/**/*.md", "docs/a/markdown/file.md", true],
+      ["**/docs/**", "space/docs/plan/space.doc", true],
+      ["**/README.md", "README.md", true],
+      ["**/README.md", "js/README.md", true],
+      ["**/*-post.md", "my-post.md", true],
+      ["**/*-post.md", "path/their-post.md", true],
+      ["**/migrate-*.sql", "db/sept/migrate-v1.sql", true],
+    ];
+    for (const [pattern, path, expected] of documented) {
+      expect([pattern, path, githubPathPattern(pattern).test(path)]).toEqual([pattern, path, expected]);
+    }
+  });
+
+  test("a push touching only CLAUDE.md or README.md is not filtered out", () => {
+    const patterns = pushPathsIgnore();
+    // Tracker integrity, the docs gate and compile smoke all read CLAUDE.md's declared Quest
+    // version; compile smoke runs README.md's quickstart.
+    expect(ignoredBy(patterns, "CLAUDE.md")).toBe(false);
+    expect(ignoredBy(patterns, "README.md")).toBe(false);
+    // The defect this replaces, measured with the same matcher: both used to be ignored.
+    expect(ignoredBy(BEFORE, "CLAUDE.md")).toBe(true);
+    expect(ignoredBy(BEFORE, "README.md")).toBe(true);
+  });
+
+  test("every other path the old filter ignored is still ignored", () => {
+    const patterns = pushPathsIgnore();
+    for (const path of [
+      "docs/x.md",
+      "docs/reference/cli-contract.md",
+      "docs/assets/diagram.svg",
+      "backlog/tasks/task-1.md",
+      ".claude/settings.json",
+      "skills/lore/SKILL.md",
+      "test/fixtures/nested/page.md",
+      "CHANGELOG.md",
+      "CODE_OF_CONDUCT.md",
+      "CONTRIBUTING.md",
+      "DEVELOPMENT.md",
+      "ECK-ALIGNMENT.md",
+      "SECURITY.md",
+      "lore-spec.md",
+    ]) {
+      expect([path, ignoredBy(BEFORE, path)]).toEqual([path, true]);
+      expect([path, ignoredBy(patterns, path)]).toEqual([path, true]);
+    }
+    // Code was never ignored and still is not.
+    for (const path of ["src/cli.ts", "package.json", "scripts/readme-quickstart.sh", "test/ci-workflow.test.ts"]) {
+      expect([path, ignoredBy(patterns, path)]).toEqual([path, false]);
+    }
+  });
+
+  test("the push filter's pattern list is exactly the reviewed one", () => {
+    // Pinned whole, so a widened list is a visible diff here. Root Markdown is listed by name: a
+    // NEW root .md is deliberately not ignored until someone adds it, which errs toward running CI
+    // rather than toward skipping it. `docs/**` stays: OPAG-444 ruled it cost control (LCLI-605).
+    expect(pushPathsIgnore()).toEqual([
+      "*/**/*.md",
+      "CHANGELOG.md",
+      "CODE_OF_CONDUCT.md",
+      "CONTRIBUTING.md",
+      "DEVELOPMENT.md",
+      "ECK-ALIGNMENT.md",
+      "SECURITY.md",
+      "lore-spec.md",
+      "docs/**",
+      "backlog/**",
+      ".claude/**",
+    ]);
+    expect(loadWorkflow().on.push?.branches).toEqual(["main"]);
+  });
+
+  test("the pull_request trigger stays unfiltered", () => {
+    // A path-filtered PR run leaves required contexts pending forever (see ci.yml's comment).
+    // Under JSON_SCHEMA a bare `pull_request:` key loads as "", not null; either way it carries
+    // no filter keys, which is the property that matters.
+    const trigger = loadWorkflow().on.pull_request;
+    const keys = trigger !== null && typeof trigger === "object" ? Object.keys(trigger) : [];
+    expect(keys.filter((key) => key.startsWith("paths") || key.startsWith("branches"))).toEqual([]);
+  });
+});
+
+describe("the main fast-forward guard has its own unfiltered workflow (LCLI-605)", () => {
+  // opum-doc's ADR "Keep push path filters off main-guard, release, publish and federation jobs":
+  // a path filter applies to a WHOLE workflow, so a job that runs only on the push to main must
+  // live where no filter can reach it. In ci.yml, a Markdown-only push to main skipped it.
+
+  /** Every trigger's path-filter keys, across every event the workflow declares. */
+  function pathFilterKeys(doc: WorkflowDoc): string[] {
+    return Object.entries(doc.on).flatMap(([event, trigger]) =>
+      trigger !== null && typeof trigger === "object"
+        ? Object.keys(trigger)
+            .filter((key) => key === "paths" || key === "paths-ignore")
+            .map((key) => `${event}.${key}`)
+        : [],
+    );
+  }
+
+  test("the guard workflow carries no path filter and fires on push to main, and nothing else", () => {
+    const guard = loadWorkflow(GUARD_WORKFLOW_PATH);
+    expect(pathFilterKeys(guard)).toEqual([]);
+    expect(Object.keys(guard.on)).toEqual(["push"]);
+    expect(Object.keys(guard.on.push ?? {})).toEqual(["branches"]);
+    expect(guard.on.push?.branches).toEqual(["main"]);
+  });
+
+  test("the job keeps its key and its exact rendered name, with no condition that could skip it", () => {
+    const job = loadWorkflow(GUARD_WORKFLOW_PATH).jobs["main-is-fast-forward-of-dev"] as WorkflowJob & {
+      name?: string;
+    };
+    expect(job?.name).toBe("main is fast-forward of dev");
+    expect(job?.if).toBeUndefined();
+    expect(job?.needs).toBeUndefined();
+    // A guard that cannot fail the run, or that a later push can cancel, guards nothing.
+    expect((job as { "continue-on-error"?: unknown })["continue-on-error"]).toBeUndefined();
+    const concurrency = (loadWorkflow(GUARD_WORKFLOW_PATH) as { concurrency?: Record<string, unknown> }).concurrency;
+    expect(concurrency?.["cancel-in-progress"]).toBe(false);
+    expect(String(concurrency?.group)).toContain("github.run_id");
+  });
+
+  test("ci.yml no longer carries the guard, while its own push filter still ignores docs and skills Markdown", () => {
+    const ci = loadWorkflow();
+    expect(Object.keys(ci.jobs)).not.toContain("main-is-fast-forward-of-dev");
+    // skills/ holds Markdown only, which `*/**/*.md` already covers; docs/** is listed outright.
+    expect(ci.on.push?.["paths-ignore"]).toContain("docs/**");
+    expect(ci.on.push?.["paths-ignore"]).toContain("*/**/*.md");
+  });
+
+  test("ci.yml is the only path-filtered workflow, so a new filtered one is a visible diff (audit)", () => {
+    // Audited 2026-09-26: release.yml is workflow_dispatch only and upstream-backlog-watch.yml is
+    // schedule + workflow_dispatch, neither filtered. A new workflow with a path filter has to be
+    // added here, which is the moment to ask whether it holds a push-only, release, publish or
+    // federation job.
+    const filtered = readdirSync(WORKFLOWS_DIR)
+      .filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"))
+      .sort()
+      .filter((file) => pathFilterKeys(loadWorkflow(join(WORKFLOWS_DIR, file))).length > 0);
+    expect(filtered).toEqual(["ci.yml"]);
+  });
+});

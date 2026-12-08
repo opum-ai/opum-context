@@ -1,0 +1,44 @@
+schema_version = 1
+name = "review"
+description = "Reviews a lore-cli change against the accepted architecture decisions that constrain it — determinism with no LLM dependency, retrieval without vectors, frontmatter serialization stability, and the git-ownership boundary with the tracker — and against the contracts downstream consumers depend on."
+kind = "specialist"
+# Holds this profile's COMPLETE declared set, as a real pack renders it (LCLI-642, DEC-11: a profile
+# whose declared sources cannot fit its budget is the `lore check` finding `agent-profile-capacity`).
+# The headroom above that measurement covers document growth plus the one thing it still does not
+# count -- the pack header's task line, which grows with the task text. Since LCLI-662 (DEC-98 B,
+# ADR-0025) the measurement reserves the bundle-wide query section's worst case and renders score
+# annotations at full width, so the query section is inside it. No number is
+# written here on purpose: it moves with every edit to a declared source, and `lore check` prints
+# the current requirement when it is exceeded.
+max_tokens = 63000
+pinned = [
+  "reference/cli-contract#7-versioning-policy",
+  "reference/cli-contract#22-relationship-to-the-backlogmd-envelope",
+  "reference/cli-contract#51-semantic-exit-codes",
+  "reference/cli-contract#52-the---json-error-envelope",
+]
+sources = [
+  "adr/0003-okf-substrate",
+  "adr/0005-cli-contract",
+  "adr/0007-validation-and-coherence",
+  "adr/0011-frontmatter-serialization-stability",
+  "adr/0012-backlog-coexistence-git-ownership",
+  "adr/0014-core-has-no-llm-dependency",
+  "adr/0015-lightweight-retrieval-no-vectors",
+  "adr/0019-separate-okf-lifecycle-from-lore-task-progress",
+  "adr/0020-tracker-version-gates-are-minimum-floors",
+  "reference/okf-conformance",
+  "reference/consumer-compatibility",
+  "reference/dependency-boundary-audit",
+  "reference/portable-markdown",
+]
+
+# Context-budget TARGETS the compiler measures a compiled pack against and reports (MDL-7,
+# ODOC-437 AC3). Design defaults, NOT ceilings enforced before a request -- `max_tokens` above
+# stays the ceiling. The initial code map and the harness/tools floor of the total startup are
+# composed by opum-cli and are reported not-applicable by lore.
+[targets]
+policy_and_role = 3000
+task_contract = 2000
+task_evidence = 6000
+lore_subtotal = 11000

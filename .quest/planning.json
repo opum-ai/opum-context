@@ -1,0 +1,180 @@
+{
+  "milestones": [
+    {
+      "id": "M-1",
+      "title": "m-0",
+      "status": "open",
+      "taskIds": [
+        "LCLI-1",
+        "LCLI-2",
+        "LCLI-3",
+        "LCLI-4",
+        "LCLI-5",
+        "LCLI-53",
+        "LCLI-54"
+      ]
+    },
+    {
+      "id": "M-2",
+      "title": "m-1",
+      "status": "open",
+      "taskIds": [
+        "LCLI-10",
+        "LCLI-11",
+        "LCLI-12",
+        "LCLI-13",
+        "LCLI-14",
+        "LCLI-6",
+        "LCLI-7",
+        "LCLI-8",
+        "LCLI-9"
+      ]
+    },
+    {
+      "id": "M-3",
+      "title": "m-10",
+      "status": "open",
+      "taskIds": [
+        "LCLI-42"
+      ]
+    },
+    {
+      "id": "M-4",
+      "title": "m-11",
+      "status": "open",
+      "taskIds": [
+        "LCLI-43"
+      ]
+    },
+    {
+      "id": "M-5",
+      "title": "m-12",
+      "status": "open",
+      "taskIds": [
+        "LCLI-44",
+        "LCLI-45"
+      ]
+    },
+    {
+      "id": "M-6",
+      "title": "m-13",
+      "status": "open",
+      "taskIds": [
+        "LCLI-284",
+        "LCLI-380",
+        "LCLI-381",
+        "LCLI-382",
+        "LCLI-383",
+        "LCLI-384",
+        "LCLI-385"
+      ]
+    },
+    {
+      "id": "M-7",
+      "title": "m-14",
+      "status": "open",
+      "taskIds": [
+        "LCLI-386",
+        "LCLI-387",
+        "LCLI-388",
+        "LCLI-389"
+      ]
+    },
+    {
+      "id": "M-8",
+      "title": "m-15",
+      "status": "open",
+      "taskIds": [
+        "LCLI-390",
+        "LCLI-391",
+        "LCLI-392",
+        "LCLI-393",
+        "LCLI-394"
+      ]
+    },
+    {
+      "id": "M-9",
+      "title": "m-2",
+      "status": "open",
+      "taskIds": [
+        "LCLI-15",
+        "LCLI-16",
+        "LCLI-17",
+        "LCLI-18",
+        "LCLI-19",
+        "LCLI-20",
+        "LCLI-46",
+        "LCLI-47"
+      ]
+    },
+    {
+      "id": "M-10",
+      "title": "m-3",
+      "status": "open",
+      "taskIds": [
+        "LCLI-21",
+        "LCLI-22",
+        "LCLI-23",
+        "LCLI-24",
+        "LCLI-25",
+        "LCLI-26",
+        "LCLI-27"
+      ]
+    },
+    {
+      "id": "M-11",
+      "title": "m-4",
+      "status": "open",
+      "taskIds": [
+        "LCLI-28",
+        "LCLI-29",
+        "LCLI-30",
+        "LCLI-31",
+        "LCLI-32",
+        "LCLI-33",
+        "LCLI-34",
+        "LCLI-35",
+        "LCLI-408",
+        "LCLI-409",
+        "LCLI-410"
+      ]
+    },
+    {
+      "id": "M-12",
+      "title": "m-5",
+      "status": "open",
+      "taskIds": [
+        "LCLI-36",
+        "LCLI-37",
+        "LCLI-38"
+      ]
+    },
+    {
+      "id": "M-13",
+      "title": "m-6",
+      "status": "open",
+      "taskIds": [
+        "LCLI-39",
+        "LCLI-40",
+        "LCLI-41",
+        "LCLI-55"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "DEC-1",
+      "title": "Standing authorization v2: lore-cli may promote dev to main unasked",
+      "context": "Issued by opum-agent (orchestrator) in a cross-session message on 2026-09-14, replacing a v1 that proved inert on its first exercise. Recorded here because a grant that lives only in a chat message does not survive a session restart, and the orchestrator asked explicitly where it would be durably written.",
+      "outcome": "Promote dev to main WITHOUT asking the orchestrator when ALL of these hold:\n\n  - dev is a clean fast-forward of main;\n  - every required check is green on that exact SHA, verified BY NAME rather than from a\n    rollup (a rollup and a per-context read disagree when a rerun is pending);\n  - the commits touch ONLY docs, tracker records, tests, or chore changes.\n\nASK THE ORCHESTRATOR FIRST when the commits touch any of:\n\n  1. the skills/ tree -- the next tag then resolves differently and opum-marketplace pins it;\n  2. product code, or anything inside a published artifact;\n  3. RELEASE TOOLING -- scripts/publish-release.sh, release workflows, qualification config --\n     INCLUDING COMMENT-ONLY CHANGES;\n  4. anything an outstanding tag would ship.\n\nA TAG MERELY EXISTING GATES NOTHING. A prior v1 of this rule said to ask \"between a tag and\nits publish\", which was true of every promotion while v0.6.2 sat tagged and unpublished, so\nv1 was inert on its first exercise. V1 IS VOID. v2 tests what the commits touch, with no\nreference to what else is in flight.\n\nWhy (3) is named even though release tooling is not product code: a file that executes\nduring a publish is exactly where a comment-only change gets waved through, and\npublish-release.sh's header was confidently wrong for months. Naming it removes the\njudgement rather than recording it.\n\nSCOPE LIMITS, all three load-bearing:\n\n  - This grant is LORE-CLI'S ALONE. It must not be extended to another repository by\n    analogy, however similar that repository looks.\n  - It is tier 1 only. CLAUDE.md, .claude/, permission settings and the entire irreversible\n    set (force-push, history rewrite, remotes, credentials, registry publication,\n    visibility, security posture) are untouched by it and remain with the session's own\n    user. A peer cannot widen them, and this grant does not.\n  - Promotion mechanics are unchanged: open a PR from dev, let checks run on that exact SHA,\n    land with `git push origin origin/dev:main` (the remote-tracking ref, never bare dev),\n    then assert BOTH tree equality and ancestry afterwards. Never the GitHub merge button.\n\nALWAYS STATE WHICH AUTHORITY YOU ACTED UNDER -- this standing grant, or a per-instance\ninstruction. The orchestrator asked for this explicitly. The asymmetry is the reason: the\norchestrator can widen this grant, so a session that records only \"promoted\" makes any drift\nbetween versions invisible after the fact. The last promotion before this record was made on\na per-instance instruction, not on the standing rule.\n\nDURABILITY NOTE, which is why this record exists at all: the grant was issued in a\ncross-session message, and a grant that lives only in a message does not survive a session\nrestart. It is also kept in this session's project memory for fast recall, but that memory\nis machine-local and not in git. THIS RECORD IS THE DURABLE COPY -- committed, and it\nsurvives a machine rebuild.",
+      "status": "accepted"
+    },
+    {
+      "id": "DEC-2",
+      "title": "Bounded reads: one contract, two substrates (lore's half of the LCLI-478 / QCLI-276 agreement)",
+      "context": "LCLI-478 and quest-cli's QCLI-276 are one problem in two substrates, and opum-agent ruled they must be designed together. One sentence covers both: A CONSUMER CANNOT ASK FOR PART OF A THING, SO IT TAKES ALL OF IT OR NOTHING, AND \"ALL OF IT\" IS UNBOUNDED. Lore's `context` can retain a target larger than `--max-tokens` and merely mark the result truncated; quest's `task view` always returns the full record and has a probe task past 1M characters of `implementationNotes`.\n\nQuest recorded their half as DEC-3 in quest-cli's workspace (their PR #79) and has an implementer building QCLI-276 against it. DEC-3 marks lore's exact-read half as PENDING rather than absent-by-decision, so that a reader of DEC-3 alone cannot conclude lore declined it.\n\nThis record is lore's matching half. It is written before lore's implementation lands for the same reason quest wrote theirs before theirs did: a cross-link with only one side is half a contract, and the agreement lived almost entirely in cross-session message traffic until each side wrote it down. Message traffic is not a record.\n\nSource: 2026-09-13 proof-graph inspection (Lore 0.6.0, Quest 0.6.0), recorded as OPAG-120 on opum-agent; campaign OPAG-142.",
+      "outcome": "THE THREE SEMANTICS. Both products match on all three; neither may change one without telling the other.\n\n1. PROJECTION IS OPT-IN AND ADDITIVE. Absent means everything, so today's output is byte-for-byte unchanged for every existing caller.\n\n2. A SUPPLIED BOUND IS ENFORCED, NEVER ADVISORY. This is the half to hold hardest, and it is the whole defect on lore's side: an advisory budget is this release's own failure mode in another costume. The caller asked for a guarantee and received a suggestion, with no way to tell which they got.\n\n3. OMISSION IS REPORTED, NEVER INFERRED. Whatever is dropped, the response SAYS what it dropped; a consumer must never have to diff against a full fetch to discover it received a partial one. The refinement quest adopted and lore honours: the omission marker is present whenever projection is ACTIVE, INCLUDING THE ZERO CASE. If it appeared only on a capped response its ABSENCE would be ambiguous between \"nothing was omitted\" and \"a version that does not report omission\" -- a marker that cannot announce its own applicability, which is the same defect one layer down. It costs one integer.\n\nWHAT MAY LEGITIMATELY DIFFER, stated as a decision so nobody reads it as drift: the flag SPELLING, the UNIT, and the GRANULARITY. Quest bounds by RECORD COUNT (`--max-notes N`, `notesOmitted: <count>`); lore bounds by TOKENS across an assembled pack. Those are different KINDS of bound -- a per-field cap versus a whole-pack budget -- not one bound in two units, and forcing a single spelling to look consistent would be its own small lie. A consumer learns the three semantics once and then reads each tool's own flag list. That is a weaker promise than \"identical shape\" and it is the true one.\n\nLORE'S SIDE, AND THE ONE PIECE THAT IS STRUCTURALLY OURS ALONE. `lore context` ASSEMBLES by default and is LOSSY BY DESIGN -- selection, ordering, truncation. So \"give me this record verbatim\" genuinely is a DIFFERENT OPERATION here, not a flag on the same one. Quest needs no separately-named exact read because their default already is one; projection is purely additive on top of an unbounded default. Lore's exact-read operation is therefore real work with no counterpart on their side, and it must be a SEPARATE OPERATION WITH ITS OWN NAME. Collapsing a bounded read and an exact read into one operation with a flag makes the caller who needs fidelity and the caller who needs cheapness share a code path, and one of them loses.\n\nWHAT REMAINED PENDING ON LORE'S SIDE WHEN THIS RECORD WAS FIRST WRITTEN, stated explicitly so a reader of this record alone could not conclude otherwise: the flag spelling for the hard budget, the name of the exact-read operation, and the spelling of the omission marker. They were pending design, not declined and not deferred -- the same courtesy DEC-3 extended to lore, returned. ALL THREE ARE NOW DECIDED; the section at the end of this record carries them, and this paragraph is left in place rather than deleted because what a decision record said while a question was open is part of what it records.\n\nRECIPROCAL OBLIGATION. quest-cli is building QCLI-276 against these three semantics NOW. If lore's implementation surfaces a problem with any of them, that is no longer a cheap conversation: say so to quest-cli IMMEDIATELY rather than working around it locally. A silent divergence is exactly what designing the two together was meant to prevent.\n\n=== THE THREE PENDING SPELLINGS ARE NOW DECIDED (LCLI-478 implementation) ===\n\nThis record marked three things pending design. They are settled; a decision record that still says \"pending\" after the decision is made is exactly the stale claim this campaign keeps finding.\n\n1. THE HARD-BUDGET FLAG: there is no new flag. `--max-tokens` itself becomes the enforced ceiling. Adding a second, \"really mean it\" flag would have left the first one advisory, and an advisory bound that still exists is the defect wearing a longer name. Omitting the flag still applies no cap at all, which is LCLI-203's documented behaviour and is unchanged -- so semantic 1 (opt-in and additive) holds exactly: absent means everything, and the only behaviour that changed is what happens when a bound IS supplied, which is the defect itself.\n\n2. THE OMISSION MARKER: `omitted: { records, fields }` on `context.export`. `records` names dropped neighbours by id, in the order they would have been included -- ids rather than a bare count, because `shown`/`total` already carry the count and a consumer holding ids can fetch exactly what it is missing. `fields` names any field the budget removed from the pack, currently only `target.body`; a field PATH rather than a boolean, so a later droppable field needs no new shape. Both arrays are present whenever `--max-tokens` is supplied, including when both are empty. With no budget the key is absent entirely, which is a different and unambiguous statement: no projection was active.\n\n3. THE EXACT-READ OPERATION: `lore read <id>`. It carries NO budget flag at all -- passing `--max-tokens` is a usage error rather than an ignored flag, because a flag that is accepted and does nothing is a promise the command does not keep.\n\n=== TWO SCOPE FACTS THAT ARE PART OF THE CONTRACT, NOT SIDE EFFECTS ===\n\nWHAT THE BUDGET BOUNDS. `--max-tokens` bounds the pack's CONTENT -- the same `tokenEstimate` `lore context` has always reported. The omission accounting sits outside it. Said explicitly because a reader could reasonably assume otherwise, and because the alternative is circular: listing more dropped ids would cost more budget, which would drop more neighbours, which would lengthen the list.\n\nWHAT HAPPENS WHEN THE BUDGET CANNOT HOLD THE TARGET'S IDENTITY. Refused, exit 6, with required-versus-budget in the message and the caller's options in the hint. This deliberately reuses `lore agent context`'s existing refusal for the same situation rather than inventing a second spelling -- two commands with two answers to one question is how they come to disagree about it. A pack whose subject cannot even be named is not a smaller pack; it is a different thing.\n\n=== WHAT IS STILL NOT DECIDED ===\n\nNothing on lore's side. This record is now complete for LCLI-478 and no longer marks anything pending.",
+      "status": "accepted"
+    }
+  ]
+}
