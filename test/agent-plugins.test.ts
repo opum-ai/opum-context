@@ -46,12 +46,14 @@ import {
   type AgentPluginPort,
   type AgentPluginUpdateOutcome,
   type AgentRuntime,
+  CONTEXT_PLUGIN_ID,
   detectLorePlugins,
   LORE_PLUGIN_ID,
   lorePluginUpdateSteps,
-  MANAGED_SCOPE_REMEDY,
   MANAGED_SCOPE_UPDATE_DETAIL,
-  UNNAMABLE_SCOPE_REMEDY,
+  managedScopeRemedy,
+  PLUGIN_IDS,
+  unnameableScopeRemedy,
 } from "../src/core/agent-plugins";
 import { EXIT_CODES, EXIT_OK } from "../src/errors";
 import type { OutputContext } from "../src/output";
@@ -166,19 +168,22 @@ function fakePort(
   listings: Partial<Record<AgentRuntime, AgentPluginListing>>,
   onList?: (runtime: AgentRuntime) => void,
   updateOutcome: AgentPluginUpdateOutcome = { ok: true, detail: "updated", completed: 2 },
-): AgentPluginPort & { calls: AgentRuntime[]; updates: string[] } {
+): AgentPluginPort & { calls: AgentRuntime[]; updates: string[]; updateIds: string[] } {
   const calls: AgentRuntime[] = [];
   const updates: string[] = [];
+  const updateIds: string[] = [];
   return {
     calls,
     updates,
+    updateIds,
     list: async (runtime) => {
       calls.push(runtime);
       onList?.(runtime);
       return listings[runtime] ?? { kind: "listed", plugins: [] };
     },
-    update: async (runtime, scope) => {
+    update: async (runtime, scope, id) => {
       updates.push(scope === undefined ? runtime : `${runtime}@${scope}`);
+      updateIds.push(id);
       return updateOutcome;
     },
   };
@@ -208,8 +213,11 @@ describe("claude: detection over recorded `claude plugin list --json`", () => {
   test("not-installed: a listing without the plugin names the marketplace add and install", async () => {
     const check = await detect("claude", listed(CLAUDE_NEIGHBOURS));
     expect(check.state).toBe("not-installed");
+    // No recognised id is installed, so the report names the id a fresh install should use
+    // (OCTX-843: the rebranded one; its marketplace entry lands paired with this support).
+    expect(check.id).toBe(CONTEXT_PLUGIN_ID);
     expect(check.remedy).toBe(
-      "claude plugin marketplace add opum-ai/opum-marketplace && claude plugin install opum-lore@opum",
+      "claude plugin marketplace add opum-ai/opum-marketplace && claude plugin install opum-context@opum",
     );
   });
 
@@ -348,7 +356,7 @@ const managedRow = (enabled: boolean, projectPath?: string): ClaudeRow =>
 describe("ruling 28: a managed row decides over every scope (LCLI-604)", () => {
   test("the agreed remedy and update detail are exported byte-for-byte, and lore's plugin id renders opum-lore@opum", () => {
     expect(LORE_PLUGIN_ID).toBe("opum-lore@opum");
-    expect(MANAGED_SCOPE_REMEDY).toBe(MANAGED_REMEDY_LITERAL);
+    expect(managedScopeRemedy(LORE_PLUGIN_ID)).toBe(MANAGED_REMEDY_LITERAL);
     expect(MANAGED_SCOPE_UPDATE_DETAIL).toBe(MANAGED_DETAIL_LITERAL);
   });
 
@@ -492,9 +500,9 @@ describe("ruling 28: a managed row decides over every scope (LCLI-604)", () => {
   });
 
   test("--scope managed is never built: no update argv, and the adapter runs nothing if reached directly", async () => {
-    expect(lorePluginUpdateSteps("claude", "managed")).toEqual([]);
+    expect(lorePluginUpdateSteps("claude", "managed", LORE_PLUGIN_ID)).toEqual([]);
     const runner = recordedRunner({ claude: listed([]) });
-    const outcome = await new CliAgentPluginPort(root, { runner }).update("claude", "managed");
+    const outcome = await new CliAgentPluginPort(root, { runner }).update("claude", "managed", LORE_PLUGIN_ID);
     expect(runner.calls).toEqual([]);
     expect(outcome).toEqual({ ok: false, detail: MANAGED_DETAIL_LITERAL, completed: 0 });
   });
@@ -523,8 +531,9 @@ describe("codex: detection over recorded `codex plugin list --json`", () => {
   test("not-installed: a plugin only in available[] is not installed", async () => {
     const check = await detect("codex", listed({ installed: [CODEX_NEIGHBOUR], available: [codexRow({})] }));
     expect(check.state).toBe("not-installed");
+    expect(check.id).toBe(CONTEXT_PLUGIN_ID);
     expect(check.remedy).toBe(
-      "codex plugin marketplace add opum-ai/opum-marketplace && codex plugin add opum-lore@opum",
+      "codex plugin marketplace add opum-ai/opum-marketplace && codex plugin add opum-context@opum",
     );
   });
 
@@ -543,7 +552,7 @@ describe("not-detectable: the runtime could not be asked, which is never not-ins
       const check = await detect(runtime, { failure: `${runtime} was not found on PATH.` });
       expect(check).toEqual({
         runtime,
-        id: "opum-lore@opum",
+        id: CONTEXT_PLUGIN_ID,
         state: "not-detectable",
         reason: `${runtime} was not found on PATH.`,
       });
@@ -593,7 +602,7 @@ describe("OPUM_CONTEXT_AGENT_PLUGINS=off", () => {
     for (const runtime of ["claude", "codex"] as const) {
       expect(resolved[runtime]).toEqual({
         runtime,
-        id: "opum-lore@opum",
+        id: CONTEXT_PLUGIN_ID,
         state: "not-detectable",
         reason: "plugin detection is off (OPUM_CONTEXT_AGENT_PLUGINS=off).",
       });
@@ -779,13 +788,13 @@ describe("lore agents --check reports data.plugins.<runtime>, never a bare data.
 
 // ---- lore agents --target and the update (LCLI-593, ADR Amendment 5 ruling 27) ------------------
 
-const installedAt = (scope?: string): AgentPluginListing => ({
+const installedAt = (scope?: string, id: string = LORE_PLUGIN_ID): AgentPluginListing => ({
   kind: "listed",
-  plugins: [{ id: LORE_PLUGIN_ID, enabled: true, version: "0.9.0", ...(scope ? { scope } : {}) }],
+  plugins: [{ id, enabled: true, version: "0.9.0", ...(scope ? { scope } : {}) }],
 });
-const disabledAt = (scope?: string): AgentPluginListing => ({
+const disabledAt = (scope?: string, id: string = LORE_PLUGIN_ID): AgentPluginListing => ({
   kind: "listed",
-  plugins: [{ id: LORE_PLUGIN_ID, enabled: false, ...(scope ? { scope } : {}) }],
+  plugins: [{ id, enabled: false, ...(scope ? { scope } : {}) }],
 });
 
 async function agents(
@@ -989,8 +998,97 @@ describe("lore agents --target <runtime> --force runs that runtime's plugin upda
     expect(data.plugin).toMatchObject({
       update: "not-run",
       updateDetail: "the deciding scope could not be named in a command",
-      remedy: UNNAMABLE_SCOPE_REMEDY,
+      remedy: unnameableScopeRemedy(LORE_PLUGIN_ID),
     });
+  });
+});
+
+// ---- OCTX-843: both plugin ids, new before legacy, ENABLED before present ---------------------
+
+describe("OCTX-843: opum-context@opum and opum-lore@opum", () => {
+  const contextRow = (overrides: ClaudeRow = {}): ClaudeRow =>
+    claudeRow({ id: CONTEXT_PLUGIN_ID, version: "0.16.0", ...overrides });
+
+  test("the precedence list is new-before-legacy; the selection rule reads it in that order", () => {
+    expect(PLUGIN_IDS).toEqual([CONTEXT_PLUGIN_ID, LORE_PLUGIN_ID]);
+  });
+
+  test("claude: only the rebranded id installed is detected, and the update names it", async () => {
+    const check = await detect("claude", listed([...CLAUDE_NEIGHBOURS, contextRow()]));
+    expect(check).toEqual({
+      runtime: "claude",
+      id: CONTEXT_PLUGIN_ID,
+      state: "installed",
+      version: "0.16.0",
+      scope: "user",
+      remedy: "claude plugin update opum-context@opum --scope user",
+    });
+  });
+
+  test("claude: both enabled — the rebranded id wins the report", async () => {
+    const check = await detect("claude", listed([...CLAUDE_NEIGHBOURS, claudeRow({}), contextRow()]));
+    expect(check.id).toBe(CONTEXT_PLUGIN_ID);
+    expect(check.state).toBe("installed");
+    expect(check.version).toBe("0.16.0");
+  });
+
+  test("claude: rebranded DISABLED but legacy ENABLED — the working legacy plugin is the report", async () => {
+    // Leader's refinement (2026-12-08): first-id-with-a-row would report "disabled opum-context@opum"
+    // and point the update at the dead id while the enabled legacy plugin is the one serving the skill.
+    const check = await detect("claude", listed([...CLAUDE_NEIGHBOURS, claudeRow({}), contextRow({ enabled: false })]));
+    expect(check).toEqual({
+      runtime: "claude",
+      id: LORE_PLUGIN_ID,
+      state: "installed",
+      version: "0.9.0",
+      scope: "user",
+      remedy: "claude plugin update opum-lore@opum --scope user",
+    });
+  });
+
+  test("claude: both disabled — the rebranded id is reported, with its own enable command", async () => {
+    const check = await detect("claude", listed([claudeRow({ enabled: false }), contextRow({ enabled: false })]));
+    expect(check.id).toBe(CONTEXT_PLUGIN_ID);
+    expect(check.state).toBe("disabled");
+    expect(check.remedy).toBe("claude plugin enable opum-context@opum --scope user");
+  });
+
+  test("codex: only the rebranded id installed is detected and updated by that id", async () => {
+    const only = await detect(
+      "codex",
+      listed({ installed: [codexRow({ pluginId: CONTEXT_PLUGIN_ID, name: "opum-context" })] }),
+    );
+    expect(only.id).toBe(CONTEXT_PLUGIN_ID);
+    expect(only.remedy).toBe("codex plugin marketplace upgrade opum && codex plugin add opum-context@opum");
+  });
+
+  test("codex: rebranded DISABLED but legacy ENABLED — the working legacy plugin is the report", async () => {
+    const both = await detect(
+      "codex",
+      listed({ installed: [codexRow({ pluginId: CONTEXT_PLUGIN_ID, enabled: false }), codexRow({})] }),
+    );
+    expect(both.id).toBe(LORE_PLUGIN_ID);
+    expect(both.state).toBe("installed");
+    expect(both.remedy).toBe("codex plugin marketplace upgrade opum && codex plugin add opum-lore@opum");
+  });
+
+  test("--force updates the CHOSEN id; a legacy-only install still updates the legacy id (surviving control)", async () => {
+    const contextPort = fakePort({ claude: installedAt("user", CONTEXT_PLUGIN_ID) });
+    const context = await agents(["--target", "claude", "--force"], contextPort);
+    expect(contextPort.updateIds).toEqual([CONTEXT_PLUGIN_ID]);
+    expect(context.data.plugin).toMatchObject({ id: CONTEXT_PLUGIN_ID, update: "ran" });
+
+    const legacyPort = fakePort({ claude: installedAt("user") });
+    const legacy = await agents(["--target", "claude", "--force"], legacyPort);
+    expect(legacyPort.updateIds).toEqual([LORE_PLUGIN_ID]);
+    expect(legacy.data.plugin).toMatchObject({ id: LORE_PLUGIN_ID, update: "ran" });
+  });
+
+  test("the adapter runs the chosen id's own update command", async () => {
+    const runner = recordedRunner({ claude: listed([]) });
+    const outcome = await new CliAgentPluginPort(root, { runner }).update("claude", "user", CONTEXT_PLUGIN_ID);
+    expect(runner.calls).toEqual(["claude plugin update opum-context@opum --scope user"]);
+    expect(outcome.detail).toBe("claude plugin update opum-context@opum --scope user");
   });
 });
 
@@ -1002,15 +1100,19 @@ describe("LCLI-593 review findings a and b: a scope is named only when it is a p
         const { code, data } = await agents(["--target", "claude", "--force"], port);
         expect(code).toBe(EXIT_OK);
         expect(port.updates).toEqual([]);
-        expect(data.plugin).toMatchObject({ update: "not-run", remedy: UNNAMABLE_SCOPE_REMEDY });
+        expect(data.plugin).toMatchObject({ update: "not-run", remedy: unnameableScopeRemedy(LORE_PLUGIN_ID) });
         expect(JSON.stringify(data.plugin)).not.toContain(`--scope ${scope}`);
       }
     }
   });
 
   test("a: the update argv never carries a dash-prefixed scope, even if the adapter is reached directly", () => {
-    expect(lorePluginUpdateSteps("claude", "--help")).toEqual([["claude", "plugin", "update", LORE_PLUGIN_ID]]);
-    expect(lorePluginUpdateSteps("claude", "-x")).toEqual([["claude", "plugin", "update", LORE_PLUGIN_ID]]);
+    expect(lorePluginUpdateSteps("claude", "--help", LORE_PLUGIN_ID)).toEqual([
+      ["claude", "plugin", "update", LORE_PLUGIN_ID],
+    ]);
+    expect(lorePluginUpdateSteps("claude", "-x", LORE_PLUGIN_ID)).toEqual([
+      ["claude", "plugin", "update", LORE_PLUGIN_ID],
+    ]);
   });
 
   test("a: every scope Claude actually reports is still named, including a digit-led token", async () => {
@@ -1026,7 +1128,7 @@ describe("LCLI-593 review findings a and b: a scope is named only when it is a p
   test("b: under --check, an unnamable scope's remedy is prose for installed and disabled alike, never an unscoped command", async () => {
     for (const listing of [installedAt("user; rm -rf ~"), disabledAt("--help"), installedAt()]) {
       const { data } = await agents(["--target", "claude", "--check"], fakePort({ claude: listing }));
-      expect(data.plugin?.remedy).toBe(UNNAMABLE_SCOPE_REMEDY);
+      expect(data.plugin?.remedy).toBe(unnameableScopeRemedy(LORE_PLUGIN_ID));
       expect(data.plugin?.remedy).not.toMatch(/^claude plugin (update|enable)/);
     }
   });
@@ -1048,9 +1150,9 @@ function loggingPort(listing: unknown): AgentPluginPort & { log: string[]; argv:
       log.push(`list ${runtime}`);
       return real.list(runtime);
     },
-    update: (runtime, scope) => {
+    update: (runtime, scope, id) => {
       log.push(`update ${runtime}@${scope}`);
-      return real.update(runtime, scope);
+      return real.update(runtime, scope, id);
     },
   };
 }
@@ -1282,14 +1384,14 @@ describe("the update adapter: one argv source, a separate budget, stop at the fi
 
   test("claude runs one step naming the scope, on the update budget rather than the listing's", async () => {
     const runner = timedRunner();
-    const outcome = await new CliAgentPluginPort(root, { runner }).update("claude", "local");
+    const outcome = await new CliAgentPluginPort(root, { runner }).update("claude", "local", LORE_PLUGIN_ID);
     expect(outcome).toEqual({ ok: true, detail: "claude plugin update opum-lore@opum --scope local", completed: 1 });
     expect(runner.calls).toEqual([{ argv: "claude plugin update opum-lore@opum --scope local", timeoutMs: 600_000 }]);
   });
 
   test("codex runs the marketplace upgrade then the add, in that order", async () => {
     const runner = timedRunner();
-    const outcome = await new CliAgentPluginPort(root, { runner }).update("codex", undefined);
+    const outcome = await new CliAgentPluginPort(root, { runner }).update("codex", undefined, LORE_PLUGIN_ID);
     expect(outcome.ok).toBe(true);
     expect(runner.calls.map((call) => call.argv)).toEqual([
       "codex plugin marketplace upgrade opum",
@@ -1299,7 +1401,7 @@ describe("the update adapter: one argv source, a separate budget, stop at the fi
 
   test("a failing first step stops the run and reports the step, its exit code and one line of its stderr", async () => {
     const runner = timedRunner([{ exitCode: 3, stdout: "", stderr: "fatal: could not fetch\n\u001b[31mred\u001b[0m" }]);
-    const outcome = await new CliAgentPluginPort(root, { runner }).update("codex", undefined);
+    const outcome = await new CliAgentPluginPort(root, { runner }).update("codex", undefined, LORE_PLUGIN_ID);
     expect(runner.calls).toHaveLength(1);
     expect(outcome.ok).toBe(false);
     expect(outcome.detail).toStartWith("codex plugin marketplace upgrade opum exited 3: fatal: could not fetch");
@@ -1314,14 +1416,14 @@ describe("the update adapter: one argv source, a separate budget, stop at the fi
       runner,
     });
     await port.list("claude");
-    await port.update("claude", "user");
+    await port.update("claude", "user", LORE_PLUGIN_ID);
     expect(runner.calls.map((call) => call.timeoutMs)).toEqual([700, 90_000]);
   });
 
   test("the disabled port's update runs nothing", async () => {
     const runner = timedRunner();
     const port = createAgentPluginPort(root, { env: { OPUM_CONTEXT_AGENT_PLUGINS: "off" }, runner });
-    expect(await port.update("claude", "user")).toEqual({
+    expect(await port.update("claude", "user", LORE_PLUGIN_ID)).toEqual({
       ok: false,
       detail: "plugin detection is off (OPUM_CONTEXT_AGENT_PLUGINS=off).",
       completed: 0,
@@ -1367,7 +1469,7 @@ describe("runtime-supplied text cannot inject ANSI or forge a --plain record", (
     expect(plugin).toBe("plugin-claude installed opum-lore@opum scope=user ; rm -rf ~");
     // LCLI-593 review finding b: not even an UNSCOPED command, which would act at Claude's default
     // scope rather than on the row this state came from (ruling 26 iii). The remedy is prose.
-    expect(text.split("\n")).toContain(`plugin-claude-remedy ${UNNAMABLE_SCOPE_REMEDY}`);
+    expect(text.split("\n")).toContain(`plugin-claude-remedy ${unnameableScopeRemedy(LORE_PLUGIN_ID)}`);
     expect(text).not.toContain("claude plugin update");
   });
 
@@ -1472,8 +1574,8 @@ describe("lore init reports data.plugins.<runtime>", () => {
     });
     const lines = stdout.text().split("\n");
     expect(lines.filter((line) => line.startsWith("plugin-"))).toEqual([
-      "plugin-claude not-installed opum-lore@opum",
-      "plugin-claude-remedy claude plugin marketplace add opum-ai/opum-marketplace && claude plugin install opum-lore@opum",
+      "plugin-claude not-installed opum-context@opum",
+      "plugin-claude-remedy claude plugin marketplace add opum-ai/opum-marketplace && claude plugin install opum-context@opum",
     ]);
     expect(lines.findIndex((line) => line.startsWith("plugin-"))).toBeGreaterThan(
       lines.findIndex((line) => line.startsWith("agents-")),
@@ -1689,7 +1791,7 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
     const run = await lore(["agents", "--target", "claude", "--force", "--json"], false);
     expect(run.code).toBe(EXIT_OK);
     expect(calls()).toEqual([LIST_CLAUDE]);
-    expect(run.data.plugin).toMatchObject({ update: "not-run", remedy: UNNAMABLE_SCOPE_REMEDY });
+    expect(run.data.plugin).toMatchObject({ update: "not-run", remedy: unnameableScopeRemedy(LORE_PLUGIN_ID) });
   });
 
   test("OPUM_CONTEXT_AGENT_PLUGINS=off: --target <runtime> --force starts no runtime process at all", async () => {
@@ -1843,7 +1945,7 @@ describe("LCLI-765: the file that actually disables the plugin is named, and the
     const managed = await agentsCheck(
       fakePort({ claude: { kind: "listed", plugins: [{ id: LORE_PLUGIN_ID, enabled: false, scope: "managed" }] } }),
     );
-    expect(managed.data?.plugins?.claude?.remedy).toBe(MANAGED_SCOPE_REMEDY);
+    expect(managed.data?.plugins?.claude?.remedy).toBe(managedScopeRemedy(LORE_PLUGIN_ID));
     expect(managed.data?.plugins?.claude).not.toHaveProperty("override");
   });
 
