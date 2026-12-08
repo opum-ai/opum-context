@@ -2,7 +2,7 @@
  * LCLI-659: the Linux epoll race's THIRD presentation, and the classifier that recognises it.
  *
  * The race (LCLI-507) was guarded on two signals -- the `EEXIST ... epoll_ctl` line, or a run
- * killed by the `timeout --kill-after=10s 6m` wrapper with exit 124. On 2026-09-30 five
+ * killed by the `timeout --kill-after=10s 6m` wrapper (10m since OCTX-844) with exit 124. On 2026-09-30 five
  * consecutive runs of opum-ai/lore-cli#446 failed without either signal: the race hung a few
  * tests, each died at its own per-test budget, and the suite COMPLETED with those as failures.
  * `scripts/ci-flake-classify.sh` is the recognition step for that shape, and these tests drive
@@ -162,7 +162,7 @@ describe("LCLI-659 CI flake classifier", () => {
     );
     expect(testScript).toContain("lore_per_test_ms=10000");
     // The retry count stays at ONE: a test that hangs every time must still fail the job.
-    expect(testScript.match(/timeout --kill-after=10s 6m bun test --isolate/g)?.length).toBe(2);
+    expect(testScript.match(/timeout --kill-after=10s 10m bun test --isolate/g)?.length).toBe(2);
     // A retry-green must be legible as one, in the log, rather than looking like a clean run.
     expect(testScript).toContain("RETRY-GREEN");
   });
