@@ -463,9 +463,9 @@ describe("Constitution — the Principles line budget (AC#1)", () => {
 describe("Constitution — rules attach only to lore's BUILT-IN declaration (review finding 2, ruling A)", () => {
   /** A custom profile that declares its OWN Constitution: alias Charter, one section, and only the extra fields its fixture carries (declared so LCLI-691's unknown-key lint stays off). */
   function customCharterProfile(): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "custom"',
@@ -487,7 +487,7 @@ describe("Constitution — rules attach only to lore's BUILT-IN declaration (rev
         "",
       ].join("\n"),
     );
-    rmSync(join(root, ".lore", "schemas"), { recursive: true, force: true });
+    rmSync(join(root, ".opum/context", "schemas"), { recursive: true, force: true });
   }
 
   /** A document that satisfies the CUSTOM declaration and breaks every built-in rule. */
@@ -558,12 +558,12 @@ Nothing here is a P-numbered principle, and there is no Amendment log.
 
 describe("Constitution — only where the active profile declares it", () => {
   test("a custom profile without Constitution treats it as an unknown type, not a shape failure", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       '[profile]\nname = "custom"\nokf_version = "0.2"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Reference"\n',
     );
-    rmSync(join(root, ".lore", "schemas"), { recursive: true, force: true });
+    rmSync(join(root, ".opum/context", "schemas"), { recursive: true, force: true });
     writeDoc("constitution/project.md", mutate("Check: review only.", ""));
     writeDoc("governance/second.md", VALID);
     const { findings } = check();

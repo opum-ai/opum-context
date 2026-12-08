@@ -55,6 +55,7 @@ import {
   type TrackerMigrationResult,
 } from "../src/tracker-migration";
 import { capture, expectError, fakeAdapter, gitRun } from "./helpers";
+import { materializeDataDirectory, writeDataFile } from "./helpers/data-directory";
 
 const JSON_CTX: OutputContext = { mode: "json", color: false };
 const FIXED_CLOCK = (): Date => new Date("2026-06-25T12:00:00Z");
@@ -134,7 +135,7 @@ function detectedEnvironment(
  * content-level snapshot, for the assertions that claim a refused run wrote NOTHING.
  *
  * A bare `readdirSync(root)` cannot carry that claim: it sees one level, so a regression that wrote
- * `.lore/profile.toml` or a schema before an offer would still pass, and in a `legacyBundle()` root
+ * `.opum/context/profile.toml` or a schema before an offer would still pass, and in a `legacyBundle()` root
  * (where `.lore/` and `backlog/` already exist) an empty first level was never assertable at all
  * (LCLI-656 review D6). Non-regular entries are recorded by kind rather than read.
  */
@@ -316,9 +317,11 @@ function forbiddenPrompter(): InitPrompter {
   };
 }
 
+// Deliberately the LEGACY `.lore/` layout: this fixture exists so tests can exercise `lore init`
+// against a repository that has not migrated yet, which is the behaviour they are about.
 function legacyBundle(): void {
-  mkdirSync(join(root, ".lore"), { recursive: true });
-  writeFileSync(join(root, ".lore", "config.toml"), "[validate]\nexternal_links = false\n");
+  materializeDataDirectory(root, "legacy");
+  writeDataFile(root, "config.toml", "[validate]\nexternal_links = false\n", "legacy");
   mkdirSync(join(root, "backlog", "tasks"), { recursive: true });
   writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - To Do\n  - In Progress\n  - Done\n");
 }
@@ -332,21 +335,21 @@ describe("lore init — fresh bundle (AC#1)", () => {
     expect(result.scaffolds).toEqual([]);
     expect(result.skipped).toEqual([]);
     expect(result.created).toEqual([
-      ".lore/config.toml",
-      ".lore/profile.toml",
-      ".lore/.gitignore",
-      ".lore/schemas/epic.schema.json",
-      ".lore/schemas/arc.schema.json",
-      ".lore/schemas/story.schema.json",
-      ".lore/schemas/spec.schema.json",
-      ".lore/schemas/adr.schema.json",
-      ".lore/schemas/runbook.schema.json",
-      ".lore/schemas/reference.schema.json",
-      ".lore/schemas/constitution.schema.json",
-      ".lore/schemas/constants.schema.json",
-      ".lore/schemas/standard.schema.json",
-      ".lore/schemas/attested-computation.schema.json",
-      ".lore/templates/.gitkeep",
+      ".opum/context/config.toml",
+      ".opum/context/profile.toml",
+      ".opum/context/.gitignore",
+      ".opum/context/schemas/epic.schema.json",
+      ".opum/context/schemas/arc.schema.json",
+      ".opum/context/schemas/story.schema.json",
+      ".opum/context/schemas/spec.schema.json",
+      ".opum/context/schemas/adr.schema.json",
+      ".opum/context/schemas/runbook.schema.json",
+      ".opum/context/schemas/reference.schema.json",
+      ".opum/context/schemas/constitution.schema.json",
+      ".opum/context/schemas/constants.schema.json",
+      ".opum/context/schemas/standard.schema.json",
+      ".opum/context/schemas/attested-computation.schema.json",
+      ".opum/context/templates/.gitkeep",
       "docs/index.md",
       ".gitattributes",
     ]);
@@ -362,7 +365,7 @@ describe("lore init — fresh bundle (AC#1)", () => {
     expect(concept.type).toBe("Reference");
     expect(concept.frontmatter.okf_version).toBe("0.2");
     // No other emitted doc carries okf_version (reserved-root discipline).
-    for (const path of [".lore/schemas/reference.schema.json", ".lore/config.toml"]) {
+    for (const path of [".opum/context/schemas/reference.schema.json", ".opum/context/config.toml"]) {
       expect(readFileSync(join(root, path), "utf8")).not.toContain("okf_version");
     }
   });
@@ -384,16 +387,16 @@ describe("lore init — fresh bundle (AC#1)", () => {
 
   test("creates the gitignored cache directory", async () => {
     await init();
-    expect(existsSync(join(root, ".lore/cache"))).toBe(true);
+    expect(existsSync(join(root, ".opum/context/cache"))).toBe(true);
   });
 
   test("a pre-existing custom profile that retypes Reference does not crash init", async () => {
     // Regression: the reserved root index is lore's own structural file; it must serialize against
     // the built-in default, so a custom `Reference` adding a required field cannot abort init while
     // writing docs/index.md. The custom type's schema is still emitted under its slug.
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -409,7 +412,7 @@ describe("lore init — fresh bundle (AC#1)", () => {
     const { code } = await init();
     expect(code).toBe(0);
     expect(existsSync(join(root, "docs/index.md"))).toBe(true);
-    expect(existsSync(join(root, ".lore/schemas/reference.schema.json"))).toBe(true);
+    expect(existsSync(join(root, ".opum/context/schemas/reference.schema.json"))).toBe(true);
   });
 });
 
@@ -442,13 +445,13 @@ describe("lore init — idempotent re-run (AC#2)", () => {
 
   test("fills in only the missing pieces after a partial delete", async () => {
     await init();
-    rmSync(join(root, ".lore/schemas/adr.schema.json"));
+    rmSync(join(root, ".opum/context/schemas/adr.schema.json"));
 
     const { code, result } = await init();
     expect(code).toBe(0);
-    expect(result.created).toEqual([".lore/schemas/adr.schema.json"]);
+    expect(result.created).toEqual([".opum/context/schemas/adr.schema.json"]);
     expect(result.skipped).toContain("docs/index.md");
-    expect(existsSync(join(root, ".lore/schemas/adr.schema.json"))).toBe(true);
+    expect(existsSync(join(root, ".opum/context/schemas/adr.schema.json"))).toBe(true);
   });
 });
 
@@ -514,7 +517,7 @@ describe("lore init — output rendering", () => {
     await runInit({ root, git: gitStub(), output: { mode: "plain", color: false }, stdout, clock: FIXED_CLOCK });
     const lines = stdout.lines();
     expect(lines).toContain("created docs/index.md");
-    expect(lines).toContain("created .lore/schemas/adr.schema.json");
+    expect(lines).toContain("created .opum/context/schemas/adr.schema.json");
   });
 
   test("plain mode marks already-present paths as exists on re-run", async () => {
@@ -691,10 +694,11 @@ describe("lore init — filesystem conflicts (a non-regular entry blocks the sca
     throw new Error("expected a conflict LoreError, but init returned");
   }
 
-  test("a regular file where the `.lore` directory must go is a conflict, not an uncaught crash", async () => {
+  test("a regular file where the `.opum/context` directory must go is a conflict, not an uncaught crash", async () => {
     // `mkdir -p` over a regular file fails with EEXIST — a user-fixable structural
     // conflict (exit 5 with a hint), not a mislabeled permission error or a raw crash.
-    writeFileSync(join(root, ".lore"), "not a directory");
+    mkdirSync(join(root, ".opum"), { recursive: true }); // the data directory is nested under `.opum`
+    writeFileSync(join(root, ".opum/context"), "not a directory");
     const err = await expectConflict();
     expect(err.hint).toContain("remove or rename");
   });
@@ -717,8 +721,8 @@ describe("lore init — filesystem conflicts (a non-regular entry blocks the sca
       // A symlink (here dangling) occupying a scaffold file path also yields EEXIST on
       // the `wx` write; lstat sees the link itself, so it is treated as the non-regular
       // conflict it is rather than silently honored via its target.
-      mkdirSync(join(root, ".lore"), { recursive: true });
-      symlinkSync("nowhere", join(root, ".lore", ".gitignore"));
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      symlinkSync("nowhere", join(root, ".opum/context", ".gitignore"));
       await expectConflict();
     },
   );
@@ -760,26 +764,27 @@ describe("lore init — refuses to write through a pre-existing symlinked scaffo
   );
 
   test.skipIf(process.platform === "win32")(
-    ".lore already existing as a symlink is refused, not followed — nothing is written outside the repo",
+    ".opum/context already existing as a symlink is refused, not followed — nothing is written outside the repo",
     async () => {
-      symlinkSync(outside, join(root, ".lore"));
+      mkdirSync(join(root, ".opum"), { recursive: true }); // `.opum/context` is nested under `.opum`
+      symlinkSync(outside, join(root, ".opum/context"));
       const err = await expectConflict();
-      expect(err.message).toContain(".lore");
+      expect(err.message).toContain(".opum/context");
       expect(err.message.toLowerCase()).toContain("symlink");
       expect(existsSync(join(outside, "config.toml"))).toBe(false);
     },
   );
 
   test.skipIf(process.platform === "win32")(
-    ".lore/schemas already existing as a symlink (a NESTED scaffold dir) is refused, not followed",
+    ".opum/context/schemas already existing as a symlink (a NESTED scaffold dir) is refused, not followed",
     async () => {
       // Confirms the guard walks every ancestor segment, not just the top-level names the task's
-      // own description happens to list — `.lore/schemas` is itself one of `buildScaffold`'s planned
-      // directories, nested one level under `.lore`.
-      mkdirSync(join(root, ".lore"), { recursive: true });
-      symlinkSync(outside, join(root, ".lore", "schemas"));
+      // own description happens to list — `.opum/context/schemas` is itself one of `buildScaffold`'s planned
+      // directories, nested one level under `.opum/context`.
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      symlinkSync(outside, join(root, ".opum/context", "schemas"));
       const err = await expectConflict();
-      expect(err.message).toContain(".lore/schemas");
+      expect(err.message).toContain(".opum/context/schemas");
       expect(err.message.toLowerCase()).toContain("symlink");
       expect(existsSync(join(outside, "epic.schema.json"))).toBe(false);
     },
@@ -792,7 +797,7 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
     expect(result.agents).toBeUndefined();
     expect(result.scaffolds).toEqual([]);
     expect(result.tracker).toBeUndefined();
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).toEndWith('[tracker]\nbackend = "quest"\n');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toEndWith('[tracker]\nbackend = "quest"\n');
     expect(loadConfig({ root, env: {} }).tracker.backend).toBe("quest");
     expect(stderr).toBe(wizardSkippedNotice(false, false));
   });
@@ -878,13 +883,15 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
     expect(code).toBe(0);
     expect(result.interactive).toBe(false);
     expect(loadConfig({ root, env: {} }).agents.skillSource).toBe("plugin");
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).toContain('[agents]\nskill_source = "plugin"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toContain(
+      '[agents]\nskill_source = "plugin"',
+    );
   });
 
   test("with no --skill-source, a fresh bundle defaults to the repo-owned skill (LCLI-442)", async () => {
     await init();
     expect(loadConfig({ root, env: {} }).agents.skillSource).toBe("repo");
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).not.toContain("skill_source");
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).not.toContain("skill_source");
   });
 
   test("--skill-source rejects unavailable and missing values", () => {
@@ -900,7 +907,7 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
 
   test("--tracker preserves future tables, nested dotted keys, and unrelated backend fields", async () => {
     await init();
-    const configPath = join(root, ".lore/config.toml");
+    const configPath = join(root, ".opum/context/config.toml");
     writeFileSync(
       configPath,
       [
@@ -1081,7 +1088,7 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
       list: async (runtime: "claude" | "codex") => {
         // Nothing of this run is on disk yet: not the bundle, and not either bridge.
         asked.push(
-          `${runtime}:${existsSync(join(root, ".lore")) || existsSync(join(root, "CLAUDE.md")) ? "late" : "early"}`,
+          `${runtime}:${existsSync(join(root, ".opum/context")) || existsSync(join(root, "CLAUDE.md")) ? "late" : "early"}`,
         );
         return runtime === "claude"
           ? { kind: "listed" as const, plugins: [{ id: "opum-lore@opum", enabled: false, scope: "user" }] }
@@ -1710,7 +1717,7 @@ describe("lore init — legacy zero-config tracker boundary", () => {
     // repository with no quest — ADR-0024's own principle is that a "yes" hands over commands that
     // work. So the readiness gate is evaluated BEFORE the Backlog-project guard.
     legacyBundle();
-    const before = treeDigest(root); // `.lore/` and `backlog/` are already there — the point
+    const before = treeDigest(root); // `.opum/context/` and `backlog/` are already there — the point
     const err = expectError("not_found", () =>
       runInit({
         root,
@@ -1900,7 +1907,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
 
   test("wizard and --tracker write the identical tracker configuration", async () => {
     await init({ args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"] });
-    const fromFlag = readFileSync(join(root, ".lore/config.toml"), "utf8");
+    const fromFlag = readFileSync(join(root, ".opum/context/config.toml"), "utf8");
     rmSync(root, { recursive: true, force: true });
     mkdirSync(root, { recursive: true });
 
@@ -1918,7 +1925,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
       agentAvailability: () => ({ claude: false, codex: false }),
       adapter: fakeAdapter([], { probe: "ok" }),
     });
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).toBe(fromFlag);
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toBe(fromFlag);
   });
 
   test.each([
@@ -2123,7 +2130,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
 
   test("a bare non-interactive init writes no Claude bridge, and `lore instructions agents` says so (LCLI-594)", async () => {
     // The code and the agent guidance once disagreed: the guidance said a bare `lore init` still
-    // bootstrapped Claude, while this path has only ever scaffolded docs/ and .lore/. Pinned as a
+    // bootstrapped Claude, while this path has only ever scaffolded docs/ and .opum/context/. Pinned as a
     // pair so neither half can drift back on its own.
     const { code, result } = await init({ stdinIsTTY: false, prompter: forbiddenPrompter() });
     expect(code).toBe(0);
@@ -2510,7 +2517,8 @@ describe("lore init — review follow-ups: no write survives a refusal, and git 
   test("a structurally blocked bundle is refused before the wizard asks anything", async () => {
     // Answering five questions — and having `git init` run for you — before being told the bundle
     // cannot be written at all is the wrong order.
-    writeFileSync(join(root, ".lore"), "not a directory");
+    mkdirSync(join(root, ".opum"), { recursive: true }); // the data directory is nested under `.opum`
+    writeFileSync(join(root, ".opum/context"), "not a directory");
     const git = gitStub(false);
     const asked: string[] = [];
     const prompter: InitPrompter = {
@@ -2732,7 +2740,7 @@ describe("lore init — an unsupported tracker version is rejected at selection 
     expect(err?.type).toBe("validation");
     expect(err?.message).toContain("pair version requirement is not met");
     // The scaffold is idempotent and harmless; the SELECTION is the commitment that is withheld.
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).not.toContain('backend = "quest"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).not.toContain('backend = "quest"');
   });
 
   /** A tracker adapter whose probe fails exactly the way an under-the-floor Backlog.md does (LCLI-370). */
@@ -2776,7 +2784,7 @@ describe("lore init — an unsupported tracker version is rejected at selection 
     expect(err).toBeInstanceOf(LoreError);
     expect(err?.type).toBe("validation");
     expect(err?.message).toContain("below the 1.49.0 floor");
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).not.toContain('backend = "backlog"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).not.toContain('backend = "backlog"');
   });
 
   test("--tracker quest against an uninitialized Quest workspace fails and does NOT persist the backend (LCLI-376)", async () => {
@@ -2811,7 +2819,7 @@ describe("lore init — an unsupported tracker version is rejected at selection 
     expect(err?.type).toBe("validation");
     expect(err?.message).toBe("Quest workspace is not initialized");
     expect(err?.hint).toBe("run `quest init`");
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).not.toContain('backend = "quest"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).not.toContain('backend = "quest"');
   });
 
   test("every other probe failure stays advisory, so LORE-319's decision is untouched", async () => {
@@ -2824,7 +2832,7 @@ describe("lore init — an unsupported tracker version is rejected at selection 
     expect(result.trackerCheck?.capable).toBe(false);
     expect(stderr).toContain(warning);
     // One setup step away in this same directory — so the selection is still written.
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).toContain('backend = "backlog"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toContain('backend = "backlog"');
   });
 
   test("--no-tracker opts out of the gate for a repository configured before its tooling", async () => {
@@ -2833,7 +2841,7 @@ describe("lore init — an unsupported tracker version is rejected at selection 
       adapter: mismatchedPairAdapter(),
     });
     expect(code).toBe(0);
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).toContain('backend = "quest"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toContain('backend = "quest"');
   });
 
   test("a supported tracker is probed once, and its verification is what the result reports", async () => {
@@ -2935,7 +2943,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     // O1. The offer is a STOP, not an install: nothing is executed, and the directory the run
     // started with is the directory it leaves behind — the wizard's every-prompt-precedes-the-first
     // -write invariant, which is what makes "nothing written" checkable rather than aspirational.
-    // Snapshot at content level: a `.lore/` written before the offer would be invisible to a
+    // Snapshot at content level: a `.opum/context/` written before the offer would be invisible to a
     // top-level listing (D6).
     const before = treeDigest(root);
     const asked: string[] = [];
@@ -3261,7 +3269,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(result.installed).toBeUndefined(); // nothing is ever installed any more
     expect(stderr).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
     expect(stderr).toContain("will be removed in the next release");
-    expect(readFileSync(join(root, ".lore/config.toml"), "utf8")).toContain('backend = "backlog"');
+    expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toContain('backend = "backlog"');
   });
 
   test("--no-install-tracker is accepted as a no-op with the same note (N9, ADR-0024 AC#5)", async () => {
@@ -3372,7 +3380,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
    * template satisfies on its own.
    */
   function configText(): string {
-    const path = join(root, ".lore/config.toml");
+    const path = join(root, ".opum/context/config.toml");
     if (!existsSync(path)) return "";
     return readFileSync(path, "utf8")
       .split("\n")
@@ -3731,9 +3739,9 @@ describe("lore init — removing backlog/ after a plain --migrate-backlog (LCLI-
 
   /** Seed the pending migration record a real completed migration leaves on disk. */
   function seedPendingMigration(): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore", "quest-backlog-migration.pending.json"),
+      join(root, ".opum/context", "quest-backlog-migration.pending.json"),
       JSON.stringify({
         sourceFingerprint: migrationResult.sourceFingerprint,
         digest: migrationResult.digest,
@@ -3778,7 +3786,7 @@ describe("lore init — removing backlog/ after a plain --migrate-backlog (LCLI-
     expect(result.backlogRemoval?.removed).toBe(true);
     expect(existsSync(join(root, "backlog"))).toBe(false);
     // The verified archive is what the archive -> verify -> remove order leaves behind...
-    expect(readdirSync(join(root, ".lore", "archive")).some((f) => f.endsWith(".zip"))).toBe(true);
+    expect(readdirSync(join(root, ".opum/context", "archive")).some((f) => f.endsWith(".zip"))).toBe(true);
     // ...and only a COMPLETED removal clears the record.
     expect(hasPendingQuestMigration(root)).toBe(false);
   });
@@ -3814,7 +3822,7 @@ describe("lore init — removing backlog/ after a plain --migrate-backlog (LCLI-
     });
     expect(result.backlogRemoval?.removed).toBe(true);
     expect(existsSync(join(root, "backlog"))).toBe(false);
-    expect(readdirSync(join(root, ".lore", "archive")).some((f) => f.endsWith(".zip"))).toBe(true);
+    expect(readdirSync(join(root, ".opum/context", "archive")).some((f) => f.endsWith(".zip"))).toBe(true);
   });
 });
 

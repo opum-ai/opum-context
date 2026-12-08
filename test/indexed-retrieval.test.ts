@@ -14,6 +14,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogAdapter } from "../src/adapters/backlog";
+import { dataPath } from "../src/adapters/data-directory";
 import { run } from "../src/cli";
 import type { LadybugNativeDriver, LadybugNativeLoader } from "../src/core/ladybug-native";
 import { canonicalJson, INDEXED_VERIFICATION_FAILURE, LADYBUG_CACHE_REL_ROOT } from "../src/core/ladybug-source";
@@ -442,7 +443,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     });
     expect(code).toBe(0);
     expect(JSON.parse(stdout.text())).toMatchObject({ kind: "graph.export" });
-    expect(existsSync(join(root, LADYBUG_CACHE_REL_ROOT, "generations"))).toBe(true);
+    expect(existsSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT), "generations"))).toBe(true);
   });
 
   test("missing and stale indexes build immutable content-addressed generations without writing repository sources", async () => {
@@ -455,7 +456,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     });
     expect(first.backend).toBe("indexed");
     expect(sourceBytes()).toEqual(before);
-    const generationRoot = join(root, LADYBUG_CACHE_REL_ROOT, "generations");
+    const generationRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT), "generations");
     expect(readdirSync(generationRoot)).toHaveLength(1);
 
     writeFileSync(
@@ -491,7 +492,9 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     const expected = await invoke(referenceLoader, ["query", "archive", "--json"]);
     const recovered = await invoke(automaticLoader, ["query", "archive", "--json"]);
     expectSameResult(recovered, expected);
-    expect(readdirSync(join(root, LADYBUG_CACHE_REL_ROOT)).some((name) => name.startsWith(".corrupt-"))).toBe(true);
+    expect(
+      readdirSync(join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT))).some((name) => name.startsWith(".corrupt-")),
+    ).toBe(true);
   });
 
   test("a verification failure is classified from a declared marker, not from its message (LCLI-498)", async () => {
@@ -613,7 +616,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
   test("active writer contention with no matching generation falls back before native loading", async () => {
     await loadRetrievalGraph({ root, adapter, policy: "indexed", resolveGitCommit: () => null });
     writeFileSync(join(root, "docs/reference/empty.md"), "---\ntype: Reference\ntitle: New source\n---\n");
-    const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+    const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
     writeFileSync(
       join(cacheRoot, "writer.lock"),
       `${JSON.stringify({
@@ -657,7 +660,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
       resolveGitCommit: () => null,
     });
     expect(built.backend).toBe("indexed");
-    const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+    const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
     writeFileSync(
       join(cacheRoot, "writer.lock"),
       `${JSON.stringify({
@@ -711,7 +714,7 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     expect(actual.stderr).toContain(referenceFallbackMessage("driver-unavailable"));
     expect(actual.stderr).not.toContain("private native read detail");
 
-    const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+    const cacheRoot = join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT));
     const generationRoot = join(cacheRoot, "generations");
     const generations = readdirSync(generationRoot);
     const unavailable = await invoke(
@@ -845,7 +848,7 @@ describe("native lazy-loading and fallback boundary", () => {
 
 function generationFor(fingerprint: string | undefined): string {
   if (fingerprint === undefined) throw new Error("missing indexed provenance");
-  return join(root, LADYBUG_CACHE_REL_ROOT, "generations", fingerprint.replace(/^sha256:/, ""));
+  return join(root, dataPath(root, LADYBUG_CACHE_REL_ROOT), "generations", fingerprint.replace(/^sha256:/, ""));
 }
 
 function mutateControl(generation: string, patch: Record<string, unknown>): void {

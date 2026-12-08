@@ -26,8 +26,9 @@
 
 import { CONFIG_REL_PATH } from "../config";
 import { type Concept, idFromPath, serializeConcept, serializeConceptWithModeline } from "./concept";
+import { activeDataDirectory, type DataDirectoryKind, LEGACY_DATA_DIRECTORY, rebaseDataPath } from "./data-directory";
 import { defaultProfile, PROFILE_REL_PATH, type Profile } from "./profile";
-import { emitSchemaFiles, schemaModeline } from "./schema";
+import { emitSchemaFiles, SCHEMAS_DIR, schemaModeline } from "./schema";
 import { versionedProvenance } from "./template";
 
 /**
@@ -89,6 +90,11 @@ export interface ScaffoldOptions {
    * scaffolds the built-in story-convention and OKF 0.2 schemas.
    */
   readonly profile?: Profile;
+  /**
+   * The data directory the plan is written into (OCTX-833). Defaults to `legacy`, which keeps the
+   * plan byte-identical to what it was before the rename; `lore init` passes the repository's.
+   */
+  readonly dataDirectory?: DataDirectoryKind;
 }
 
 /**
@@ -98,20 +104,42 @@ export interface ScaffoldOptions {
  */
 export function buildScaffold(options: ScaffoldOptions): ScaffoldPlan {
   const profile = options.profile ?? defaultProfile();
-  return {
-    dirs: [".lore", ".lore/schemas", ".lore/templates", ".lore/cache", DOCS_DIR],
-    files: [
-      { path: CONFIG_REL_PATH, contents: DEFAULT_CONFIG_TOML },
-      { path: PROFILE_REL_PATH, contents: DEFAULT_PROFILE_TOML },
-      { path: ".lore/.gitignore", contents: LORE_GITIGNORE },
-      ...schemaFiles(profile),
-      // Materialize the templates directory without committing to per-type content:
-      // `lore new` (LORE-18) owns the template bodies and their override-if-present
-      // logic, so init only keeps the directory tracked.
-      { path: ".lore/templates/.gitkeep", contents: "" },
-      { path: ROOT_INDEX_PATH, contents: rootIndexDocument(options.timestamp, profile) },
-    ],
-  };
+  const kind = options.dataDirectory ?? "legacy";
+  return rebaseScaffoldPlan(
+    {
+      dirs: [".lore", ".lore/schemas", ".lore/templates", ".lore/cache", DOCS_DIR],
+      files: [
+        { path: CONFIG_REL_PATH, contents: DEFAULT_CONFIG_TOML },
+        { path: PROFILE_REL_PATH, contents: DEFAULT_PROFILE_TOML },
+        { path: ".lore/.gitignore", contents: LORE_GITIGNORE },
+        ...schemaFiles(profile),
+        // Materialize the templates directory without committing to per-type content:
+        // `lore new` (LORE-18) owns the template bodies and their override-if-present
+        // logic, so init only keeps the directory tracked.
+        { path: ".lore/templates/.gitkeep", contents: "" },
+        {
+          path: ROOT_INDEX_PATH,
+          contents: rootIndexDocument(options.timestamp, profile, rebaseDataPath(kind, SCHEMAS_DIR)),
+        },
+      ],
+    },
+    kind,
+  );
+}
+
+/**
+ * The plan with every `.lore/...` path moved onto the directory `kind` names (OCTX-833). The plan
+ * itself stays legacy-relative and pure; init rebases it for the repository it is writing to, so a
+ * fresh repository starts the new layout and a legacy-only one is never given a second directory.
+ */
+function rebaseScaffoldPlan(plan: ScaffoldPlan, kind: DataDirectoryKind): ScaffoldPlan {
+  const active = activeDataDirectory(kind);
+  const parents = active === LEGACY_DATA_DIRECTORY ? [] : [active.slice(0, active.lastIndexOf("/"))];
+  const dirs = plan.dirs.flatMap((dir) => {
+    const moved = rebaseDataPath(kind, dir);
+    return moved === active ? [...parents, moved] : [moved];
+  });
+  return { dirs, files: plan.files.map((file) => ({ ...file, path: rebaseDataPath(kind, file.path) })) };
 }
 
 /**
@@ -137,7 +165,7 @@ function schemaFiles(profile: Profile): ScaffoldFile[] {
  * bundle. (It also survives a later rewrite: concept.ts captures the comment block that
  * opens the fence and re-emits it on every serialize, LCLI-601.)
  */
-function rootIndexDocument(timestamp: string, profile: Profile): string {
+function rootIndexDocument(timestamp: string, profile: Profile, schemasDir: string): string {
   const concept: Concept = {
     id: idFromPath(ROOT_INDEX_PATH),
     path: ROOT_INDEX_PATH,
@@ -154,7 +182,7 @@ function rootIndexDocument(timestamp: string, profile: Profile): string {
   // Versioned provenance and `okf_version` above are profile-derived; serialization itself (structural
   // profile, conditional modeline) is shared with every other reserved structural file — see
   // {@link serializeStructuralConcept}.
-  return serializeStructuralConcept(concept, profile);
+  return serializeStructuralConcept(concept, profile, schemasDir);
 }
 
 /**
@@ -167,10 +195,16 @@ function rootIndexDocument(timestamp: string, profile: Profile): string {
  * it points at was actually emitted under `.lore/schemas/` — via {@link serializeConceptWithModeline};
  * otherwise a plain {@link serializeConcept} against the structural profile.
  */
-export function serializeStructuralConcept(concept: Concept, profile: Profile): string {
+export function serializeStructuralConcept(
+  concept: Concept,
+  profile: Profile,
+  schemasDir: string = SCHEMAS_DIR,
+): string {
   const structural = defaultProfile();
   return profile.types.has(concept.type)
-    ? serializeConceptWithModeline(concept, schemaModeline(concept.path, concept.type), { profile: structural })
+    ? serializeConceptWithModeline(concept, schemaModeline(concept.path, concept.type, schemasDir), {
+        profile: structural,
+      })
     : serializeConcept(concept, { profile: structural });
 }
 

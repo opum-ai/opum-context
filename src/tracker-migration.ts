@@ -2,6 +2,7 @@
 
 import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { dataPath } from "./adapters/data-directory";
 import type {
   QuestBacklogMigration,
   QuestBacklogMigrationOptions,
@@ -81,8 +82,8 @@ export interface PendingMigrationStore {
 
 const diskPendingMigrationStore: PendingMigrationStore = {
   read(root) {
-    const path = join(root, PENDING_MIGRATION_REL_PATH);
-    assertNoSymlinkInPath(root, PENDING_MIGRATION_REL_PATH);
+    const path = join(root, dataPath(root, PENDING_MIGRATION_REL_PATH));
+    assertNoSymlinkInPath(root, dataPath(root, PENDING_MIGRATION_REL_PATH));
     let raw: string;
     try {
       raw = readFileSync(path, "utf8");
@@ -103,13 +104,17 @@ const diskPendingMigrationStore: PendingMigrationStore = {
     return pendingPreview(value);
   },
   write(root, preview) {
-    ensureDir(root, ".lore");
-    assertNoSymlinkInPath(root, PENDING_MIGRATION_REL_PATH);
-    writeFileAtomic(join(root, PENDING_MIGRATION_REL_PATH), `${JSON.stringify(preview)}\n`, PENDING_MIGRATION_REL_PATH);
+    ensureDir(root, dataPath(root, ".lore"));
+    assertNoSymlinkInPath(root, dataPath(root, PENDING_MIGRATION_REL_PATH));
+    writeFileAtomic(
+      join(root, dataPath(root, PENDING_MIGRATION_REL_PATH)),
+      `${JSON.stringify(preview)}\n`,
+      dataPath(root, PENDING_MIGRATION_REL_PATH),
+    );
   },
   clear(root) {
-    const path = join(root, PENDING_MIGRATION_REL_PATH);
-    assertNoSymlinkInPath(root, PENDING_MIGRATION_REL_PATH);
+    const path = join(root, dataPath(root, PENDING_MIGRATION_REL_PATH));
+    assertNoSymlinkInPath(root, dataPath(root, PENDING_MIGRATION_REL_PATH));
     try {
       unlinkSync(path);
     } catch (cause) {
@@ -117,8 +122,8 @@ const diskPendingMigrationStore: PendingMigrationStore = {
     }
   },
   readApplied(root) {
-    const path = join(root, APPLIED_MIGRATION_REL_PATH);
-    assertNoSymlinkInPath(root, APPLIED_MIGRATION_REL_PATH);
+    const path = join(root, dataPath(root, APPLIED_MIGRATION_REL_PATH));
+    assertNoSymlinkInPath(root, dataPath(root, APPLIED_MIGRATION_REL_PATH));
     let raw: string;
     try {
       raw = readFileSync(path, "utf8");
@@ -139,12 +144,12 @@ const diskPendingMigrationStore: PendingMigrationStore = {
     return appliedHint(value);
   },
   writeApplied(root, digest) {
-    ensureDir(root, ".lore");
-    assertNoSymlinkInPath(root, APPLIED_MIGRATION_REL_PATH);
+    ensureDir(root, dataPath(root, ".lore"));
+    assertNoSymlinkInPath(root, dataPath(root, APPLIED_MIGRATION_REL_PATH));
     writeFileAtomic(
-      join(root, APPLIED_MIGRATION_REL_PATH),
+      join(root, dataPath(root, APPLIED_MIGRATION_REL_PATH)),
       `${JSON.stringify({ digest })}\n`,
-      APPLIED_MIGRATION_REL_PATH,
+      dataPath(root, APPLIED_MIGRATION_REL_PATH),
     );
   },
 };

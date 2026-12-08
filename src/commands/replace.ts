@@ -26,6 +26,7 @@
 
 import { lstatSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { walkMarkdown } from "../core/bundle";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
@@ -116,6 +117,10 @@ export function runReplace(options: ReplaceOptions): number {
   // Compile (and validate) the pattern ONCE, before discovery — so an invalid/empty/zero-width pattern
   // fails fast even when no file matches, instead of slipping through a per-file loop that never runs.
   const replacer: Replacer = compileReplacer(parsed.find, parsed.replace, { regex: parsed.regex });
+  // OCTX-833: the first workspace access, after the pattern has been validated, so a bad pattern
+  // exits 2 (usage) even on a repository the guard would refuse. `--dry-run` reads (see
+  // isWriteCommand), so it is not refused here.
+  assertWorkspaceWritable(options.root, "replace", options.args);
 
   const advisories = new WarningCollector();
   const targets = discoverFiles(options.root, parsed.in, advisories);

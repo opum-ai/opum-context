@@ -158,7 +158,7 @@ describe("the rollup read is one task list, not a view per task", () => {
   test("spawn count is constant in the number of tasks, with zero views", async () => {
     const totals: number[] = [];
     for (const n of [3, 30, 300]) {
-      rmSync(join(root, ".lore"), { recursive: true, force: true }); // each size starts with a cold cache
+      rmSync(join(root, ".opum/context"), { recursive: true, force: true }); // each size starts with a cold cache
       const counts: Counts = { list: 0, view: 0, total: 0 };
       const resolved = await resolveRollupDetails(adapterFor(n, counts), ids(n));
       expect(counts.view).toBe(0);
@@ -353,7 +353,7 @@ describe("the list is cached by the .quest tree hash", () => {
     writeTask("T-1", '{"id":"T-1"}');
     const warm: Counts = { list: 0, view: 0, total: 0 };
     await resolveRollupDetails(adapterFor(1, warm), ["T-1"]);
-    const cacheDir = join(root, ".lore", "cache", "quest");
+    const cacheDir = join(root, ".opum/context", "cache", "quest");
     for (const f of new Bun.Glob("*").scanSync(cacheDir)) writeFileSync(join(cacheDir, f), "{not json");
     const again: Counts = { list: 0, view: 0, total: 0 };
     const resolved = await resolveRollupDetails(adapterFor(1, again), ["T-1"]);
@@ -385,7 +385,7 @@ describe("the CALL SITE uses the full cache key, not a bare or constant-keyed di
   const emptyTreeDigest = () => createHash("sha256").digest("hex");
   const fullKey = () =>
     questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: emptyTreeDigest() });
-  const cacheFile = () => join(root, ".lore", "cache", "quest", "task-list.json");
+  const cacheFile = () => join(root, ".opum/context", "cache", "quest", "task-list.json");
   const cachedItems = (n: number) =>
     ids(n).map((id, k) => ({
       id,
@@ -399,7 +399,7 @@ describe("the CALL SITE uses the full cache key, not a bare or constant-keyed di
   // (treeKey returning the bare tree digest, and treeKey passing constant versions) key on something
   // else, so this seeded entry is a MISS for them and the list runs (counts.list === 1).
   test("a cache entry keyed by the full key is served with NO list read", async () => {
-    mkdirSync(join(root, ".lore", "cache", "quest"), { recursive: true });
+    mkdirSync(join(root, ".opum/context", "cache", "quest"), { recursive: true });
     writeFileSync(cacheFile(), JSON.stringify({ key: fullKey(), items: cachedItems(2) }));
     const counts: Counts = { list: 0, view: 0, total: 0 };
     const resolved = await resolveRollupDetails(adapterFor(2, counts), ["T-1"]);
@@ -623,7 +623,7 @@ describe("the reference key folds exactly as Quest's findTask does (review F2, F
     expect(bad.error.message).toContain('"T-3"'); // names the record with no comparable alias content
 
     // Cap: 12 unparseable records name the first 8 and summarise the rest, so the message stays bounded.
-    rmSync(join(root, ".lore"), { recursive: true, force: true }); // a cold cache: the prior read is unrelated
+    rmSync(join(root, ".opum/context"), { recursive: true, force: true }); // a cold cache: the prior read is unrelated
     const many = Array.from({ length: 12 }, (_, k) => task(`T-${k + 1}`, 5));
     const capped = await resolveRollupDetails(adapterFor(12, { list: 0, view: 0, total: 0 }, { records: many }), [
       "T-99",

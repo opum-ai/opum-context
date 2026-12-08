@@ -40,7 +40,7 @@ const V01: BundleState = { okfVersion: "0.1", source: "legacy-missing" };
 const V02: BundleState = { okfVersion: "0.2", source: "declared" };
 
 /** Every unit call takes the scanned bundle STATES — the gate is the bundle's version, not the producer profile's. */
-const PROFILE_FILE = ".lore/profile.toml";
+const PROFILE_FILE = ".opum/context/profile.toml";
 function findingsFor(
   profile: Profile,
   states: readonly BundleState[],
@@ -118,7 +118,7 @@ describe("task-status-enum-inherited (LCLI-730, DEC-192 (8), (10))", () => {
     const finding = findings[0] as { rule: string; severity: string; file: string; message: string };
     expect(finding.rule).toBe("task-status-enum-inherited");
     expect(finding.severity).toBe("warning");
-    expect(finding.file).toBe(".lore/profile.toml");
+    expect(finding.file).toBe(".opum/context/profile.toml");
     expect(finding.message).toContain('"Story"'); // the type
     expect(finding.message).toContain('"draft"'); // the inherited enum, value by value
     expect(finding.message).toContain('"approved"');
@@ -232,16 +232,16 @@ describe("task-status-enum-inherited — the gate (LCLI-730 exit-code proofs, DE
   }
 
   /**
-   * Write the offending profile (closed base `status`, task-coupled `Story`) to `.lore/profile.toml`.
+   * Write the offending profile (closed base `status`, task-coupled `Story`) to `.opum/context/profile.toml`.
    * `okfVersion` is the PRODUCER target in the profile file, and is deliberately independent of the
    * bundle's own version — the pairs below vary it against the bundle on purpose, because the gate
    * must read the bundle. `Reference` is declared so a frontmattered `docs/index.md` (which is how a
    * bundle DECLARES 0.2) is a known type and does not add an `unknown-type` warning of its own.
    */
   function writeOffendingProfile(okfVersion = "0.1"): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore", "profile.toml"),
+      join(root, ".opum/context", "profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -297,7 +297,7 @@ describe("task-status-enum-inherited — the gate (LCLI-730 exit-code proofs, DE
       expect.objectContaining({
         severity: "warning",
         rule: "task-status-enum-inherited",
-        file: ".lore/profile.toml",
+        file: ".opum/context/profile.toml",
         message: expect.stringContaining('"Story"'),
       }),
     );
@@ -309,11 +309,11 @@ describe("task-status-enum-inherited — the gate (LCLI-730 exit-code proofs, DE
     expect(runCheck(options)).toBe(EXIT_CODES.validation);
     const report = JSON.parse((options.stdout as ReturnType<typeof capture>).text());
     expect(report.data.findings).toContainEqual(
-      expect.objectContaining({ rule: "task-status-enum-inherited", file: ".lore/profile.toml" }),
+      expect.objectContaining({ rule: "task-status-enum-inherited", file: ".opum/context/profile.toml" }),
     );
   });
 
-  test("WITH --strict: the BUILT-IN profile (no `.lore/profile.toml`) PASSES", () => {
+  test("WITH --strict: the BUILT-IN profile (no `.opum/context/profile.toml`) PASSES", () => {
     // No profile file: the built-in story-convention profile loads, whose task-coupled `Arc`
     // inherits an OPEN `status`. Its own repo producer version is 0.2, so nothing here warns.
     // NOTE: with no profile file the detector is never reached at all (`activeProfilePath` yields
@@ -344,7 +344,11 @@ describe("task-status-enum-inherited — the gate (LCLI-730 exit-code proofs, DE
     const options = opts([]);
     expect(runCheck(options)).toBe(EXIT_OK);
     expect(JSON.parse((options.stdout as ReturnType<typeof capture>).text()).data.findings).toContainEqual(
-      expect.objectContaining({ severity: "warning", rule: "task-status-enum-inherited", file: ".lore/profile.toml" }),
+      expect.objectContaining({
+        severity: "warning",
+        rule: "task-status-enum-inherited",
+        file: ".opum/context/profile.toml",
+      }),
     );
   });
 

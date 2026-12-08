@@ -7,7 +7,7 @@ import { type GraphOptions, runGraph } from "../src/commands/graph";
 import { runInit } from "../src/commands/init";
 import { loadBundle } from "../src/core/bundle";
 import { buildGraphExport, type GraphExport, toDot } from "../src/core/graph";
-import { compileProfile, PROFILE_REL_PATH, parseProfile } from "../src/core/profile";
+import { compileProfile, parseProfile } from "../src/core/profile";
 import { subgraph } from "../src/core/query";
 import type { OutputContext } from "../src/output";
 import { capture, expectError } from "./helpers";
@@ -74,7 +74,7 @@ describe("loadBundle — LORE-192 reserved root index under a custom profile", (
   const FIXED_CLOCK = (): Date => new Date("2026-06-25T12:00:00Z");
 
   /**
-   * A custom `.lore/profile.toml` that redefines `Reference` with an `owner` field required —
+   * A custom `.opum/context/profile.toml` that redefines `Reference` with an `owner` field required —
    * mirrors `validate.test.ts`'s LORE-144 fixture: the scaffolded root index (whose frontmatter
    * carries only lore's own fixed fields) never sets `owner`, so this is the AC's "active profile
    * adds a required field to the Reference type".
@@ -95,8 +95,8 @@ describe("loadBundle — LORE-192 reserved root index under a custom profile", (
   test("AC#1: `lore init` then `lore graph` succeeds under a profile requiring an extra Reference field", () => {
     // The custom profile is already active (as it would be for a real project) *before* `lore
     // init` scaffolds the root index — mirroring `runInit`'s own `loadProfile({ root })` read.
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, PROFILE_REL_PATH), CUSTOM_PROFILE_TOML);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "profile.toml"), CUSTOM_PROFILE_TOML);
     runInit({ root, args: ["--allow-no-git"], output: JSON_CTX, stdout: capture(), clock: FIXED_CLOCK });
 
     // Before LORE-192 this threw a `validation` LoreError (exit 6) — "invalid Reference

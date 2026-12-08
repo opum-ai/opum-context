@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dataFilePath, materializeDataDirectory, writeDataFile } from "./helpers/data-directory";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
@@ -37,10 +38,11 @@ beforeEach(() => {
       "",
     ].join("\n"),
   );
-  mkdirSync(join(root, ".lore", "agents"), { recursive: true });
-  writeFileSync(join(root, ".lore", "profile.toml"), "# Built-in Lore profile; fixture bytes are intentional.\n");
-  writeFileSync(
-    join(root, ".lore", "agents", "pair.toml"),
+  materializeDataDirectory(root, "new");
+  writeDataFile(root, "profile.toml", "# Built-in Lore profile; fixture bytes are intentional.\n", "new");
+  writeDataFile(
+    root,
+    "agents/pair.toml",
     [
       "schema_version = 1",
       'name = "pair"',
@@ -50,6 +52,7 @@ beforeEach(() => {
       'sources = ["index"]',
       "",
     ].join("\n"),
+    "new",
   );
 });
 
@@ -84,7 +87,7 @@ function bindingFor(profileId: string, overrides: Record<string, unknown> = {}):
 
 function profileRevisionHex(): string {
   return createHash("sha256")
-    .update(readFileSync(join(root, ".lore", "agents", "pair.toml")))
+    .update(readFileSync(dataFilePath(root, "agents/pair.toml", "new")))
     .digest("hex");
 }
 

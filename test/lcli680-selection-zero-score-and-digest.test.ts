@@ -18,7 +18,7 @@
  * It measures the repository's own bundle, never a synthetic one: both task texts are read verbatim
  * from fixtures of the two records' exact frozen bytes (LCLI-289 and LCLI-380; the records themselves
  * stay in opum-ai/lore-cli with the other Done records), and both packs compile the real
- * `.lore/agents/implementation.toml` profile against the real `docs/` bundle. The two tasks are
+ * `.opum/context/agents/implementation.toml` profile against the real `docs/` bundle. The two tasks are
  * unrelated — one is about the agent-context subsystem, the other about the LadybugDB indexing
  * subsystem — yet share that profile's required policy (LCLI-722 reshaped implementation's pin from
  * `reference/cli-contract` whole to five of its sections by anchor), which is exactly the CTX-01
@@ -123,7 +123,7 @@ function compileSynthetic(): AgentContextExport {
   try {
     mkdirSync(join(root, "docs", "reference"), { recursive: true });
     mkdirSync(join(root, "docs", "guides"), { recursive: true });
-    mkdirSync(join(root, ".lore", "agents"), { recursive: true });
+    mkdirSync(join(root, ".opum/context", "agents"), { recursive: true });
     writeFileSync(
       join(root, "docs", "constitution.md"),
       '---\ntype: Constitution\ntitle: Project constitution\nsummary: The principles this project holds.\nversion: 1.0.0\nratified: "2026-01-01"\nlast_amended: "2026-01-01"\namendment_authority: project maintainers\n---\n\n# Project constitution\n\n## Principles\n\nGovernance text with no task term.\n',
@@ -137,7 +137,7 @@ function compileSynthetic(): AgentContextExport {
       "---\ntype: Reference\ntitle: Unrelated guide\nsummary: Storage engines.\n---\n\n# Unrelated\n\nStorage engines and caching.\n",
     );
     writeFileSync(
-      join(root, ".lore", "agents", "synthetic.toml"),
+      join(root, ".opum/context", "agents", "synthetic.toml"),
       'schema_version = 1\nname = "synthetic"\ndescription = "Synthetic profile."\nkind = "specialist"\nmax_tokens = 4000\nsources = ["reference/rules", "guides/unrelated", "constitution"]\n',
     );
     const syntheticSnapshot = loadAgentProfiles(root);

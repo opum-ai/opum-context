@@ -41,10 +41,13 @@ beforeEach(() => {
       "",
     ].join("\n"),
   );
-  mkdirSync(join(root, ".lore", "agents"), { recursive: true });
-  writeFileSync(join(root, ".lore", "profile.toml"), "# Built-in Lore profile; fixture bytes are intentional.\n");
+  mkdirSync(join(root, ".opum/context", "agents"), { recursive: true });
   writeFileSync(
-    join(root, ".lore", "agents", "pair.toml"),
+    join(root, ".opum/context", "profile.toml"),
+    "# Built-in Lore profile; fixture bytes are intentional.\n",
+  );
+  writeFileSync(
+    join(root, ".opum/context", "agents", "pair.toml"),
     [
       "schema_version = 1",
       'name = "pair"',

@@ -775,8 +775,8 @@ export function schemaFileName(type: string): string {
  * so it resolves identically on every consumer regardless of how deep the doc sits. Pure and
  * filesystem-free.
  */
-export function schemaModeline(docPath: string, type: string): string {
-  const relDir = posix.relative(posix.dirname(docPath), SCHEMAS_DIR);
+export function schemaModeline(docPath: string, type: string, schemasDir: string = SCHEMAS_DIR): string {
+  const relDir = posix.relative(posix.dirname(docPath), schemasDir);
   return `# yaml-language-server: $schema=${posix.join(relDir, schemaFileName(type))}`;
 }
 

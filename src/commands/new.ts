@@ -17,6 +17,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { loadBundleState } from "../core/bundle";
 import { idFromPath } from "../core/concept";
 import { loadProfile, type Profile, profileForBundle, templateConfinementViolation } from "../core/profile";
@@ -106,6 +107,9 @@ interface NewArgs {
 export function runNew(options: NewOptions): number {
   const clock = options.clock ?? (() => new Date());
   const parsed = parseNewArgs(options.args);
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore new` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "new", options.args);
   const configuredProfile = loadProfile({ root: options.root });
   const versionWarnings = new WarningCollector();
   const bundleState = loadBundleState(join(options.root, DOCS_DIR), versionWarnings);
@@ -191,10 +195,11 @@ function resolveModeline(type: string, docPath: string, root: string, profile: P
   if (!isKnownType(type, profile)) {
     return undefined;
   }
-  if (!existsSync(join(root, SCHEMAS_DIR, schemaFileName(type)))) {
+  const schemasDir = dataPath(root, SCHEMAS_DIR);
+  if (!existsSync(join(root, schemasDir, schemaFileName(type)))) {
     return undefined;
   }
-  return schemaModeline(docPath, type);
+  return schemaModeline(docPath, type, schemasDir);
 }
 
 // ── Argument parsing ───────────────────────────────────────────────────────────
@@ -394,8 +399,9 @@ function resolveTemplate(parsed: NewArgs, type: string, root: string, profile: P
   // it resolves through a symlink (LORE-91, widened to `declared` by LORE-185's AC#2); the bare
   // type-name convention lookup below carries no such refusal, matching the pre-LORE-185 scope.
   const checkSymlink = explicitTemplate || declared !== undefined;
+  const templatesDir = dataPath(root, TEMPLATES_DIR);
   for (const candidate of templateCandidates(base)) {
-    const relPath = `${TEMPLATES_DIR}/${candidate}.md`;
+    const relPath = `${templatesDir}/${candidate}.md`;
     const text = readTemplateFile(join(root, relPath), relPath, root, checkSymlink);
     if (text !== undefined) {
       return text;
@@ -405,10 +411,10 @@ function resolveTemplate(parsed: NewArgs, type: string, root: string, profile: P
     // The message echoes what the user TYPED; the hint and `input.path` name the file lore
     // actually looked for. Before LCLI-536 both used the raw value, so `--template feature.md`
     // told the user to create `feature.md.md` — advice that would have made the error permanent.
-    const missing = `${TEMPLATES_DIR}/${templateStem(parsed.template)}.md`;
+    const missing = `${templatesDir}/${templateStem(parsed.template)}.md`;
     throw new LoreError(
       "not_found",
-      `template "${parsed.template}" not found in ${TEMPLATES_DIR}/`,
+      `template "${parsed.template}" not found in ${templatesDir}/`,
       `create ${missing}, or omit --template to use the built-in`,
       { path: missing },
     );

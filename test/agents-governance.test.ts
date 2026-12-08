@@ -433,9 +433,9 @@ describe("with neither document, the managed block is byte-identical to the pre-
 
 describe("discovery resolves types the way `lore check` does", () => {
   test("a profile's OWN Constitution declaration renders nothing (OPAG-425 Amendment 3, R12)", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "custom"',

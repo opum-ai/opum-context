@@ -65,7 +65,7 @@ function fixture(targets?: string, opts: { maxTokens?: number; pinPad?: number }
     "# Checkout form\n\nCheckout validation checkout validation in the form.\n",
     "Checkout validation UI",
   );
-  const path = join(root, ".lore/agents/frontend-dev.toml");
+  const path = join(root, ".opum/context/agents/frontend-dev.toml");
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(
     path,
@@ -246,7 +246,7 @@ describe("agent context — the declared `task_evidence` cap (DEC-194 (4), LCLI-
 
   /** The profile, with `sources` defaulting to the whole corpus, over an optional `[targets]` tail. */
   function profile(targets: string, sources: readonly string[], extra = ""): void {
-    const path = join(root, ".lore/agents/frontend-dev.toml");
+    const path = join(root, ".opum/context/agents/frontend-dev.toml");
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(
       path,
@@ -308,7 +308,7 @@ describe("agent context — the declared `task_evidence` cap (DEC-194 (4), LCLI-
     profile("[targets]\ntask_evidence = 200\n", allSources(20));
     const capped = compile();
     const tight = capped.shown;
-    rmSync(join(root, ".lore"), { recursive: true, force: true });
+    rmSync(join(root, ".opum/context"), { recursive: true, force: true });
     profile("[targets]\ntask_evidence = 1000\n", allSources(20));
     const looser = compile().shown;
     expect(looser).toBeGreaterThan(tight);
@@ -469,7 +469,7 @@ describe("agent context — the declared `task_evidence` cap (DEC-194 (4), LCLI-
     // without ever reaching the path it names.
     doc("reference/rules.md", "# Rules\n\nCheckout validation rules.\n", "Checkout validation rules");
     constitutionDoc(300);
-    const path = join(root, ".lore/agents/frontend-dev.toml");
+    const path = join(root, ".opum/context/agents/frontend-dev.toml");
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(
       path,
@@ -523,7 +523,7 @@ describe("agent context — the declared `task_evidence` cap (DEC-194 (4), LCLI-
     // profile reshape (DEC-194 (1)) introduces — where the same defect existed: a whole-document
     // reference tells a reader nothing about which part required the budget.
     doc("reference/rules.md", "# Rules\n\nIntro.\n\n## Alpha\n\nCheckout validation alpha.\n", "Rules");
-    const profilePath = join(root, ".lore/agents/frontend-dev.toml");
+    const profilePath = join(root, ".opum/context/agents/frontend-dev.toml");
     mkdirSync(join(profilePath, ".."), { recursive: true });
     writeFileSync(
       profilePath,
@@ -644,7 +644,7 @@ describe("agent context — selection skips a misfit rather than stopping (DEC-1
     doc("specs/big.md", `# Big\n\n${"checkout validation ".repeat(60)}\n`, "Big");
     doc("specs/small.md", `# Small\n\n${"checkout validation ".repeat(6)}\n`, "Small");
     doc("specs/tiny.md", `# Tiny\n\n${"checkout validation ".repeat(3)}\n`, "Tiny");
-    const path = join(root, ".lore/agents/skipper.toml");
+    const path = join(root, ".opum/context/agents/skipper.toml");
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(
       path,
@@ -755,7 +755,7 @@ describe("agent context — the budget report attributes each omitted section (L
       ].join("\n"),
       "Ranked evidence",
     );
-    const path = join(root, ".lore/agents/section-attribution.toml");
+    const path = join(root, ".opum/context/agents/section-attribution.toml");
     mkdirSync(join(path, ".."), { recursive: true });
     const targets =
       opts.cap === undefined
@@ -908,7 +908,7 @@ describe("agent context — required content follows the reference shape (LCLI-7
   }
 
   function rankedProfile(sources: readonly string[], cap: number): void {
-    const path = join(root, ".lore/agents/frontend-dev.toml");
+    const path = join(root, ".opum/context/agents/frontend-dev.toml");
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(
       path,
@@ -932,7 +932,7 @@ describe("agent context — required content follows the reference shape (LCLI-7
 
   /** Swap the profile for a second case without rebuilding the bundle. */
   function rerank(sources: readonly string[], cap: number): void {
-    rmSync(join(root, ".lore/agents"), { recursive: true, force: true });
+    rmSync(join(root, ".opum/context/agents"), { recursive: true, force: true });
     rankedProfile(sources, cap);
   }
 

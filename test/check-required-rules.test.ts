@@ -79,8 +79,8 @@ describe("lore check enforces validate's required sections and fields for every 
   }
 
   function useOwnerProfile(): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "profile.toml"), OWNER_PROFILE);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "profile.toml"), OWNER_PROFILE);
   }
 
   /** `lore check --json`: exit code and findings. Synchronous, since no fixture here links a task. */

@@ -250,7 +250,7 @@ describe("lore sync — AC#1: idempotent", () => {
 // ── log.md full-history projection (LCLI-326) ──────────────────────────────────
 
 describe("lore sync — keeps the in-fence yaml-language-server modeline (LCLI-601)", () => {
-  const MODELINE = "# yaml-language-server: $schema=../../.lore/schemas/story.schema.json";
+  const MODELINE = "# yaml-language-server: $schema=../../.opum/context/schemas/story.schema.json";
 
   test("a status rewrite keeps the modeline as line 2, and a second sync is a byte-level no-op", async () => {
     const raw = storyDoc("X", ["lore-1"], "todo").replace(/^---\n/, `---\n${MODELINE}\n`);
@@ -633,7 +633,7 @@ describe("lore sync — LCLI-492: --fail-on-drop refuses before any write", () =
 
     await expectSyncError(["--fail-on-drop"], adapter, { gitAdapter: dropAdapter(), gitSpawn });
 
-    // docs/ AND backlog/ AND .lore/ — the assertion is byte-identity of the tree, not an exit code.
+    // docs/ AND backlog/ AND .opum/context/ — the assertion is byte-identity of the tree, not an exit code.
     expect(snapshotTree()).toEqual(before);
     // sweepTrackerStorage is reached only past the refusal; nothing ever touched the git seam.
     expect(gitSpawn.calls).toEqual([]);
@@ -796,8 +796,8 @@ describe("lore sync — config is validated before spending any tracker task rou
     expect(updated).toContain("Blocked");
   });
 
-  test("an ALSO-malformed .lore/profile.toml is now reported before a malformed backlog/config.yml (LORE-84 precedence change)", async () => {
-    // Was: "a malformed backlog/config.yml is reported before an ALSO-malformed .lore/profile.toml
+  test("an ALSO-malformed .opum/context/profile.toml is now reported before a malformed backlog/config.yml (LORE-84 precedence change)", async () => {
+    // Was: "a malformed backlog/config.yml is reported before an ALSO-malformed .opum/context/profile.toml
     // (LORE-27 regression)" — config.yml won when both were broken, because profile only loaded
     // (eligibility-gated) AFTER config.yml's own syntax check. LORE-84 makes loadBundle itself
     // validate every concept's frontmatter against the profile, and loadBundle runs unconditionally
@@ -807,8 +807,8 @@ describe("lore sync — config is validated before spending any tracker task rou
     // loading first is now correct regardless of reconciliation eligibility.
     mkdirSync(join(root, "backlog"), { recursive: true });
     writeFileSync(join(root, "backlog", "config.yml"), "statuses: not-a-list\n");
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "profile.toml"), "not valid toml {{{\n");
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "profile.toml"), "not valid toml {{{\n");
     writeDoc("stories/x.md", storyDoc("X", ["lore-1"], "todo"));
     const adapter = fakeAdapter([makeTask("LORE-1")]);
 
@@ -816,7 +816,7 @@ describe("lore sync — config is validated before spending any tracker task rou
     expect(err.message).toContain("profile.toml");
   });
 
-  test("a SEMANTICALLY-invalid backlog/config.yml is reported AFTER an also-malformed .lore/profile.toml (LORE-27 regression, round 4)", async () => {
+  test("a SEMANTICALLY-invalid backlog/config.yml is reported AFTER an also-malformed .opum/context/profile.toml (LORE-27 regression, round 4)", async () => {
     // Unlike a config.yml SYNTAX error (the test above; caught by readStatusFlow's own parse, which
     // runs before profile is loaded either way), a semantic-only problem -- a duplicate flow entry,
     // valid YAML -- is caught only by validateReconcileInputs, which this command's ORIGINAL
@@ -824,8 +824,8 @@ describe("lore sync — config is validated before spending any tracker task rou
     // profile is ALSO malformed, profile's error must win here, the mirror image of the test above.
     mkdirSync(join(root, "backlog"), { recursive: true });
     writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - Todo\n  - Todo\n  - Done\n");
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "profile.toml"), "not valid toml {{{\n");
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "profile.toml"), "not valid toml {{{\n");
     writeDoc("stories/x.md", storyDoc("X", ["lore-1"], "todo"));
     const adapter = fakeAdapter([makeTask("LORE-1")]);
 
@@ -1032,8 +1032,8 @@ describe("lore sync — orphaned index detection (LORE-150)", () => {
 
 describe("lore sync — [reconcile.overrides] (LORE-26, ADR-0009 §3)", () => {
   test("a status outside the default flow reconciles via a configured override instead of failing loud", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[reconcile.overrides]\nCancelled = "done"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[reconcile.overrides]\nCancelled = "done"\n');
     writeDoc("stories/x.md", storyDoc("X", ["lore-1"], "todo"));
     const adapter = fakeAdapter([makeTask("LORE-1", { status: "Cancelled" })]);
 

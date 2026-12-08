@@ -82,6 +82,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { realGitAdapter, resolveHeadSha } from "../adapters/git";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, loadBundle } from "../core/bundle";
@@ -251,6 +252,10 @@ export interface SyncReport {
  */
 export async function runSync(options: SyncOptions): Promise<number> {
   const parsed = parseSyncArgs(options.args);
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore sync` exits 2 (usage) even on a repository the guard would refuse. `--dry-run`
+  // reads (see isWriteCommand), so it is not refused here.
+  assertWorkspaceWritable(options.root, "sync", options.args);
   const docsRoot = join(options.root, DOCS_DIR);
   const advisories = new WarningCollector();
   // Loaded unconditionally, before the bundle: loadBundle validates every concept's frontmatter

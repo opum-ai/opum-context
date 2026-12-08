@@ -19,8 +19,8 @@ let root: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "lore-new-"));
-  // `new` is run inside an initialized bundle: `init` creates `.lore/schemas/` (so a known
-  // type gets its editor modeline) and `.lore/templates/` (where user-template tests drop files).
+  // `new` is run inside an initialized bundle: `init` creates `.opum/context/schemas/` (so a known
+  // type gets its editor modeline) and `.opum/context/templates/` (where user-template tests drop files).
   runInit({ root, args: ["--allow-no-git"], output: JSON_CTX, stdout: capture(), clock: FIXED_CLOCK });
 });
 afterEach(() => {
@@ -98,7 +98,9 @@ describe("lore new — scaffolding a known type", () => {
       type: "Attested Computation",
     });
     const raw = readFileSync(join(root, result.path), "utf8");
-    expect(raw).toContain("# yaml-language-server: $schema=../../.lore/schemas/attested-computation.schema.json");
+    expect(raw).toContain(
+      "# yaml-language-server: $schema=../../.opum/context/schemas/attested-computation.schema.json",
+    );
     expect(raw).toContain("runtime: TODO\n");
     expect(raw).toContain("# Computation\n");
   });
@@ -160,7 +162,7 @@ describe("lore new — scaffolding a known type", () => {
     // Regression: VALID_TYPE forbids spaces, but a profile-declared multi-word type must scaffold —
     // landing under docs/<slug>/ and rendering its declared template (LORE-46 AC#7).
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -175,7 +177,7 @@ describe("lore new — scaffolding a known type", () => {
         'template = "qa-plan.md"',
       ].join("\n"),
     );
-    writeFileSync(join(root, ".lore/templates/qa-plan.md"), "\n# {{title}}\n\n## Coverage\n");
+    writeFileSync(join(root, ".opum/context/templates/qa-plan.md"), "\n# {{title}}\n\n## Coverage\n");
     const { code, result } = newCmd(["QA Plan", "Checkout suite"]);
     expect(code).toBe(0);
     expect(result.type).toBe("QA Plan");
@@ -189,7 +191,7 @@ describe("lore new — scaffolding a known type", () => {
     // The tool's own scaffold emitted a file the tool's own validator immediately rejected:
     // `sections` are enforced by `lore validate` but were never written by `lore new`.
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -215,7 +217,7 @@ describe("lore new — scaffolding a known type", () => {
     // match: a fix that emitted headings at the wrong depth would satisfy the test above and
     // still fail here, because required sections are matched at `##` only.
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -242,7 +244,7 @@ describe("lore new — scaffolding a known type", () => {
     // Guards the other side of the branch: section scaffolding must not swallow the generic
     // fallback for a type that declares none.
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -311,7 +313,7 @@ describe("lore new — stamps the OKF `resource` from the profile's resource_bas
   /** Overwrite the scaffolded profile with one declaring a resource_base and the story types under test. */
   function writeResourceProfile(resourceBase: string): void {
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -377,8 +379,8 @@ describe("lore new adr — auto-numbers to the existing NNNN- convention (LCLI-3
 });
 
 describe("lore new — user templates override built-ins (AC#2)", () => {
-  test("a .lore/templates/<type>.md body is used instead of the built-in", () => {
-    writeFileSync(join(root, ".lore/templates/reference.md"), "\n# {{title}}\n\nOwner: {{owner}}\n");
+  test("a .opum/context/templates/<type>.md body is used instead of the built-in", () => {
+    writeFileSync(join(root, ".opum/context/templates/reference.md"), "\n# {{title}}\n\nOwner: {{owner}}\n");
     const { result } = newCmd(["reference", "Orders table", "--var", "owner=payments"]);
     const raw = readFileSync(join(root, result.path), "utf8");
     expect(raw).toContain("Owner: payments");
@@ -389,7 +391,7 @@ describe("lore new — user templates override built-ins (AC#2)", () => {
   });
 
   test("--template <name> selects a differently-named template file", () => {
-    writeFileSync(join(root, ".lore/templates/rich.md"), "\n# {{title}}\n\nfrom rich template\n");
+    writeFileSync(join(root, ".opum/context/templates/rich.md"), "\n# {{title}}\n\nfrom rich template\n");
     const { result } = newCmd(["reference", "Orders table", "--template", "rich"]);
     expect(readFileSync(join(root, result.path), "utf8")).toContain("from rich template");
   });
@@ -397,7 +399,7 @@ describe("lore new — user templates override built-ins (AC#2)", () => {
   test("--template <name> and <name>.md resolve the SAME file (LCLI-536 AC#1)", () => {
     // Both spellings against ONE fixture, in one test, because the criterion is their EQUALITY --
     // two separate tests each passing would not prove they agree.
-    writeFileSync(join(root, ".lore/templates/rich.md"), "\n# {{title}}\n\nfrom rich template\n");
+    writeFileSync(join(root, ".opum/context/templates/rich.md"), "\n# {{title}}\n\nfrom rich template\n");
     // Identical title, different --out: the rendered body interpolates {{title}}, so differing
     // titles would make the two files differ for a reason that has nothing to do with the flag.
     const bare = newCmd(["reference", "Same title", "--template", "rich", "--out", "docs/reference/a"]);
@@ -411,7 +413,7 @@ describe("lore new — user templates override built-ins (AC#2)", () => {
     for (const spelling of ["missing", "missing.md"]) {
       const err = expectError(["reference", "Orders table", "--template", spelling]);
       expect(err.type).toBe("not_found");
-      expect(err.hint).toContain(".lore/templates/missing.md");
+      expect(err.hint).toContain(".opum/context/templates/missing.md");
       expect(err.hint).not.toContain("missing.md.md");
     }
   });
@@ -420,41 +422,41 @@ describe("lore new — user templates override built-ins (AC#2)", () => {
     // The regression: `--template` never stripped a trailing `.md` (the profile-declared
     // `template` has since LORE-185), so `.md` was appended to a name that already had one and
     // lore looked for `rich.md.md` — failing even though the exact file the user named exists.
-    writeFileSync(join(root, ".lore/templates/rich.md"), "\n# {{title}}\n\nfrom rich template\n");
+    writeFileSync(join(root, ".opum/context/templates/rich.md"), "\n# {{title}}\n\nfrom rich template\n");
     const { result } = newCmd(["reference", "Orders table", "--template", "rich.md"]);
     expect(readFileSync(join(root, result.path), "utf8")).toContain("from rich template");
   });
 
   test("a missing --template's hint names the real file, not a doubled one (LCLI-536)", () => {
     // Asserted separately from resolution above: the hint told the user to create
-    // `.lore/templates/missing.md.md`, which would have made the error PERMANENT for anyone who
+    // `.opum/context/templates/missing.md.md`, which would have made the error PERMANENT for anyone who
     // followed it. A fix that resolved correctly but left the hint doubled reddens only this test.
     const err = expectError(["reference", "Orders table", "--template", "missing.md"]);
     expect(err.type).toBe("not_found");
-    expect(err.hint).toContain(".lore/templates/missing.md");
+    expect(err.hint).toContain(".opum/context/templates/missing.md");
     expect(err.hint).not.toContain("missing.md.md");
-    expect(err.input).toMatchObject({ path: ".lore/templates/missing.md" });
+    expect(err.input).toMatchObject({ path: ".opum/context/templates/missing.md" });
     // The message still echoes what the user actually typed.
     expect(err.message).toContain('"missing.md"');
   });
 
   test("--template '.md' is left intact rather than reduced to an empty stem (LCLI-536)", () => {
-    // Stripping unconditionally would turn `.md` into "" and resolve `.lore/templates/.md`.
+    // Stripping unconditionally would turn `.md` into "" and resolve `.opum/context/templates/.md`.
     const err = expectError(["reference", "Orders table", "--template", ".md"]);
     expect(err.type).toBe("not_found");
-    expect(err.hint).toContain(".lore/templates/.md.md");
+    expect(err.hint).toContain(".opum/context/templates/.md.md");
   });
 
   test("a canonical-case template file (Reference.md) is honored on case-sensitive filesystems", () => {
     // The default lookup tries the type's canonical case before lowercasing, so a user template
     // named with the documented `<type>` spelling overrides the built-in even on Linux/CI.
-    writeFileSync(join(root, ".lore/templates/Reference.md"), "\n# {{title}}\n\ncanonical-case template\n");
+    writeFileSync(join(root, ".opum/context/templates/Reference.md"), "\n# {{title}}\n\ncanonical-case template\n");
     const { result } = newCmd(["reference", "Orders table"]);
     expect(readFileSync(join(root, result.path), "utf8")).toContain("canonical-case template");
   });
 
   test("an explicit mixed-case --template resolves its mixed-case file", () => {
-    writeFileSync(join(root, ".lore/templates/Rich.md"), "\n# {{title}}\n\nfrom Rich\n");
+    writeFileSync(join(root, ".opum/context/templates/Rich.md"), "\n# {{title}}\n\nfrom Rich\n");
     const { result } = newCmd(["reference", "Orders table", "--template", "Rich"]);
     expect(readFileSync(join(root, result.path), "utf8")).toContain("from Rich");
   });
@@ -466,7 +468,7 @@ describe("lore new — user templates override built-ins (AC#2)", () => {
   });
 
   test("an unfilled {{var}} in a user template fails loud (validation, exit 6)", () => {
-    writeFileSync(join(root, ".lore/templates/reference.md"), "\n# {{title}}\n\nOwner: {{owner}}\n");
+    writeFileSync(join(root, ".opum/context/templates/reference.md"), "\n# {{title}}\n\nOwner: {{owner}}\n");
     const err = expectError(["reference", "Orders table"]);
     expect(err.type).toBe("validation");
     expect(err.message).toContain("{{owner}}");
@@ -474,26 +476,26 @@ describe("lore new — user templates override built-ins (AC#2)", () => {
 
   test("a template beginning with its own frontmatter fence fails loud (LCLI-372, validation, exit 6), not silently written as a double-frontmatter file", () => {
     writeFileSync(
-      join(root, ".lore/templates/reference.md"),
+      join(root, ".opum/context/templates/reference.md"),
       "---\ntype: Reference\ntitle: PLACEHOLDER\nsummary: PLACEHOLDER\ntags: []\n---\n# {{title}}\n\nbody\n",
     );
     const err = expectError(["reference", "Orders table"]);
     expect(err.type).toBe("validation");
-    expect(err.message).toMatch(/\.lore\/templates\/reference\.md/i);
+    expect(err.message).toMatch(/\.opum\/context\/templates\/reference\.md/i);
     expect(err.message).toContain("---");
     // Confirm nothing was written -- the check happens before renderBody, not after.
     expect(existsSync(join(root, "docs/reference/orders-table.md"))).toBe(false);
   });
 });
 
-describe("lore new — --template is confined to .lore/templates/ (LORE-72)", () => {
+describe("lore new — --template is confined to .opum/context/templates/ (LORE-72)", () => {
   test("regression: a `..`-traversal --template value is refused, never reads or embeds the outside file", () => {
     // Reproduces the task's own live repro shape (`--template ../../../../../../tmp/outside_secret`):
-    // a relative path climbing out of .lore/templates/ to an arbitrary file elsewhere on disk.
+    // a relative path climbing out of .opum/context/templates/ to an arbitrary file elsewhere on disk.
     const outsideDir = mkdtempSync(join(tmpdir(), "lore-new-outside-"));
     const secretPath = join(outsideDir, "outside_secret.md");
     writeFileSync(secretPath, "SUPER SECRET DATA — must never leak into a generated concept\n");
-    const traversal = relative(join(root, ".lore/templates"), secretPath).replace(/\.md$/, "");
+    const traversal = relative(join(root, ".opum/context/templates"), secretPath).replace(/\.md$/, "");
 
     const err = expectError(["adr", "Test", "--template", traversal, "--out", "docs/adr/test.md"]);
     expect(err.type).toBe("usage");
@@ -518,7 +520,10 @@ describe("lore new — --template is confined to .lore/templates/ (LORE-72)", ()
   test("a name merely starting with `..` (not a real `..` segment) is a legitimate template, not a false escape", () => {
     // Mirrors the same distinction --out's own confinement guard already makes: `..custom` is one
     // real path segment, not a parent-directory escape.
-    writeFileSync(join(root, ".lore/templates/..custom.md"), "\n# {{title}}\n\nfrom dotdot-prefixed template\n");
+    writeFileSync(
+      join(root, ".opum/context/templates/..custom.md"),
+      "\n# {{title}}\n\nfrom dotdot-prefixed template\n",
+    );
     const { result } = newCmd(["adr", "Title", "--template", "..custom"]);
     expect(readFileSync(join(root, result.path), "utf8")).toContain("from dotdot-prefixed template");
   });
@@ -558,7 +563,7 @@ describe("lore new — --template refuses to read through a symlink (LORE-91)", 
   test.skipIf(process.platform === "win32")(
     "regression: a symlinked template at the top level is refused, never reads or embeds the outside file (AC#1)",
     () => {
-      symlinkSync(secretPath, join(root, ".lore/templates/evil.md"));
+      symlinkSync(secretPath, join(root, ".opum/context/templates/evil.md"));
       const err = expectError(["adr", "Test", "--template", "evil", "--out", "docs/adr/test-evil.md"]);
       expect(err.type).toBe("conflict");
       expect(err.message.toLowerCase()).toContain("symlink");
@@ -570,8 +575,8 @@ describe("lore new — --template refuses to read through a symlink (LORE-91)", 
   test.skipIf(process.platform === "win32")(
     "regression: a symlinked template nested in a subdirectory is refused the same way (AC#2)",
     () => {
-      mkdirSync(join(root, ".lore/templates/sub"), { recursive: true });
-      symlinkSync(secretPath, join(root, ".lore/templates/sub/evil.md"));
+      mkdirSync(join(root, ".opum/context/templates/sub"), { recursive: true });
+      symlinkSync(secretPath, join(root, ".opum/context/templates/sub/evil.md"));
       const err = expectError(["adr", "Test", "--template", "sub/evil", "--out", "docs/adr/test-evil.md"]);
       expect(err.type).toBe("conflict");
       expect(err.message.toLowerCase()).toContain("symlink");
@@ -582,7 +587,7 @@ describe("lore new — --template refuses to read through a symlink (LORE-91)", 
   test.skipIf(process.platform === "win32")(
     "a symlinked template directory ancestor is refused too, not just the final file (AC#1/AC#2)",
     () => {
-      symlinkSync(outsideDir, join(root, ".lore/templates/sub"));
+      symlinkSync(outsideDir, join(root, ".opum/context/templates/sub"));
       const err = expectError(["adr", "Test", "--template", "sub/evil", "--out", "docs/adr/test-evil.md"]);
       expect(err.type).toBe("conflict");
       expect(err.message.toLowerCase()).toContain("symlink");
@@ -594,10 +599,13 @@ describe("lore new — --template refuses to read through a symlink (LORE-91)", 
     // A non-symlinked declared template is unaffected by LORE-185's AC#2 widening — the check only
     // ever refuses an actual symlink, never a real file.
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       '[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "ADR"\ntemplate = "declared"\n',
     );
-    writeFileSync(join(root, ".lore/templates/declared.md"), "\n# {{title}}\n\nfrom a real declared template\n");
+    writeFileSync(
+      join(root, ".opum/context/templates/declared.md"),
+      "\n# {{title}}\n\nfrom a real declared template\n",
+    );
     const { result } = newCmd(["adr", "Title"]);
     expect(readFileSync(join(root, result.path), "utf8")).toContain("from a real declared template");
   });
@@ -609,10 +617,10 @@ describe("lore new — --template refuses to read through a symlink (LORE-91)", 
       // AC#4) and a profile-declared template's symlink was silently followed. LORE-185 widens the
       // refusal to the declared source too, closing that asymmetry.
       writeFileSync(
-        join(root, ".lore/profile.toml"),
+        join(root, ".opum/context/profile.toml"),
         '[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "ADR"\ntemplate = "declared"\n',
       );
-      symlinkSync(secretPath, join(root, ".lore/templates/declared.md"));
+      symlinkSync(secretPath, join(root, ".opum/context/templates/declared.md"));
       const err = expectError(["adr", "Title"]);
       expect(err.type).toBe("conflict");
       expect(err.message.toLowerCase()).toContain("symlink");
@@ -622,8 +630,8 @@ describe("lore new — --template refuses to read through a symlink (LORE-91)", 
 
 describe("lore new — a profile-declared `template` traversal is rejected (LORE-139)", () => {
   test("regression: a profile type whose declared template contains `../` fails, never reads or embeds the outside file", () => {
-    // Reproduces the task's own live repro: a .lore/profile.toml type declaring a `template`
-    // that climbs out of `.lore/templates/` to an arbitrary file elsewhere on disk. Unlike the
+    // Reproduces the task's own live repro: a .opum/context/profile.toml type declaring a `template`
+    // that climbs out of `.opum/context/templates/` to an arbitrary file elsewhere on disk. Unlike the
     // explicit --template flag, this is repo config lore.ts previously trusted with no
     // confinement check at all — profile.ts now rejects it at profile PARSE time.
     const outsideDir = mkdtempSync(join(tmpdir(), "lore-new-outside-"));
@@ -636,10 +644,13 @@ describe("lore new — a profile-declared `template` traversal is rejected (LORE
     // an independent review) that would falsely mask this test's own regression coverage on CI's
     // windows-latest leg, NOT a gap in `assertTemplateConfined` itself (which already normalizes
     // `\` to `/` on the production side before checking).
-    const traversal = relative(join(root, ".lore/templates"), secretPath).replace(/\.md$/, "").split(sep).join("/");
+    const traversal = relative(join(root, ".opum/context/templates"), secretPath)
+      .replace(/\.md$/, "")
+      .split(sep)
+      .join("/");
 
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "custom"',
@@ -665,7 +676,7 @@ describe("lore new — a profile-declared `template` traversal is rejected (LORE
 
   test("regression: a profile type whose declared template is an absolute path fails the same way", () => {
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       '[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "ADR"\ntemplate = "/etc/passwd"\n',
     );
     const err = expectError(["adr", "Test"]);
@@ -688,7 +699,7 @@ describe("lore new — unknown types are accepted (OKF tolerance)", () => {
 describe("lore new — `profile.strict_types` makes an unknown type an unconditional error (LCLI-538)", () => {
   function enableStrictTypes(): void {
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -754,11 +765,11 @@ describe("lore new — usage errors (exit 2)", () => {
     expect(expectError([]).type).toBe("usage");
   });
 
-  test("regression: a missing type is still a usage error even with a syntactically invalid .lore/profile.toml (LORE-227)", () => {
+  test("regression: a missing type is still a usage error even with a syntactically invalid .opum/context/profile.toml (LORE-227)", () => {
     // Before LORE-227, `loadProfile` ran before `parseNewArgs`, so a broken profile.toml's
     // `validation` error (profile.ts's parseToml) masked this obvious usage mistake. Argument
     // parsing must win regardless of profile state — no positionals is never a config problem.
-    writeFileSync(join(root, ".lore/profile.toml"), "a = = 1");
+    writeFileSync(join(root, ".opum/context/profile.toml"), "a = = 1");
     const err = expectError([]);
     expect(err.type).toBe("usage");
     expect(err.message).toBe("`lore new` needs a type");

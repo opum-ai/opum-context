@@ -181,7 +181,7 @@ describe("cli — init dispatch", () => {
     if (manifest === undefined) throw new Error("init manifest entry is missing");
     expect(envelope.kind).toBe(manifest.kind);
     expect(envelope.data.created).toContain("docs/index.md");
-    expect(existsSync(join(cwd, ".lore/schemas/reference.schema.json"))).toBe(true);
+    expect(existsSync(join(cwd, ".opum/context/schemas/reference.schema.json"))).toBe(true);
   });
 
   test("`lore init --` honors the POSIX end-of-options terminator and still scaffolds", () => {
@@ -319,7 +319,7 @@ describe("cli — new dispatch", () => {
     // The global parser collects `--var owner=payments` as command args and `new` parses
     // it — a value-taking command flag the global parser does not itself understand.
     const c = ctx({ cwd });
-    const tmplDir = join(cwd, ".lore/templates");
+    const tmplDir = join(cwd, ".opum/context/templates");
     mkdirSync(tmplDir, { recursive: true });
     writeFileSync(join(tmplDir, "reference.md"), "\n# {{title}}\n\nOwner: {{owner}}\n");
     expect(run(argv("new", "reference", "Orders", "--var", "owner=payments", "--json"), c)).toBe(0);
@@ -328,7 +328,7 @@ describe("cli — new dispatch", () => {
 
   test("global-before-command plus repeatable equals options preserve parser compatibility", () => {
     const c = ctx({ cwd });
-    const tmplDir = join(cwd, ".lore/templates");
+    const tmplDir = join(cwd, ".opum/context/templates");
     mkdirSync(tmplDir, { recursive: true });
     writeFileSync(join(tmplDir, "reference.md"), "\n# {{title}}\n\nOwner: {{owner}}\nRegion: {{region}}\n");
     expect(run(argv("--json", "new", "reference", "Orders", "--var=owner=payments", "--var=region=us"), c)).toBe(0);
@@ -664,7 +664,7 @@ describe("cli — schema dispatch", () => {
     expect(envelope.kind).toBe("schema.result");
     // 11 files for 10 types: Arc's deprecated `Story` alias owns one of its own (LCLI-553).
     expect(envelope.data.count).toBe(11);
-    expect(existsSync(join(cwd, ".lore/schemas/reference.schema.json"))).toBe(true);
+    expect(existsSync(join(cwd, ".opum/context/schemas/reference.schema.json"))).toBe(true);
   });
 
   test("the router forwards `schema`'s value flags to the command", () => {

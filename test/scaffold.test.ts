@@ -8,6 +8,9 @@ import { VERSION } from "../src/meta";
 const TS = "2026-06-25T12:00:00.000Z";
 
 /** Built once (it runs 7 Zod→JSON-Schema conversions + a serialize) and reused across assertions. */
+// Deliberately legacy-relative: `buildScaffold`'s DEFAULT plan stays byte-identical to the pre-rename
+// one and `lore init` rebases it for the repository it writes to. These assertions pin that default,
+// not a repository fixture.
 const PLAN = buildScaffold({ timestamp: TS });
 
 /** The single file in {@link PLAN} with the given repo-relative path (fails if absent). */

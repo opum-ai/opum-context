@@ -34,8 +34,8 @@ describe("createTrackerAdapter", () => {
 
 describe("createConfiguredTrackerAdapter", () => {
   test("fails before any tracker probe when coupling is explicitly disabled", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[tracker]\nbackend = "none"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[tracker]\nbackend = "none"\n');
     expect(() => createConfiguredTrackerAdapter(root)).toThrow("issue-tracker coupling disabled");
   });
 
@@ -57,16 +57,16 @@ describe("createConfiguredTrackerAdapter", () => {
   test("routes an explicitly pinned Backlog backend unchanged", async () => {
     mkdirSync(join(root, "backlog"), { recursive: true });
     writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - Ready\n  - Done\n");
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[tracker]\nbackend = "backlog"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[tracker]\nbackend = "backlog"\n');
 
     expect(await createConfiguredTrackerAdapter(root).statusFlow()).toEqual(["Ready", "Done"]);
   });
 
   test("routes a configured Jira backend through its non-secret jira-cli settings", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore", "config.toml"),
+      join(root, ".opum/context", "config.toml"),
       [
         "[tracker]",
         'backend = "jira"',
@@ -87,8 +87,8 @@ describe("createConfiguredTrackerAdapter", () => {
 
 describe("listTasksOrEmpty (LCLI-435)", () => {
   test("an explicit tracker-none bundle returns an empty task list without ever constructing a real adapter", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[tracker]\nbackend = "none"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[tracker]\nbackend = "none"\n');
     expect(await listTasksOrEmpty(root)).toEqual([]);
   });
 
@@ -99,8 +99,8 @@ describe("listTasksOrEmpty (LCLI-435)", () => {
     // way; what must NEVER happen is one silently returning [] while the other actually lists.
     mkdirSync(join(root, "backlog"), { recursive: true });
     writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - Ready\n  - Done\n");
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[tracker]\nbackend = "backlog"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[tracker]\nbackend = "backlog"\n');
     const outcome = (p: Promise<unknown>) =>
       p.then(
         (tasks) => ({ ok: true as const, tasks }),
@@ -114,15 +114,15 @@ describe("listTasksOrEmpty (LCLI-435)", () => {
   test("an ambiguous legacy-Backlog bundle still throws — only an EXPLICIT none short-circuits", async () => {
     mkdirSync(join(root, "backlog"), { recursive: true });
     writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - Ready\n  - Done\n");
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     // No explicit [tracker] section at all — resolveTrackerSelection reports "legacy-backlog",
     // never "explicit" + "none", so this must NOT be short-circuited to an empty list.
     await expect(listTasksOrEmpty(root)).rejects.toThrow("no explicit tracker backend");
   });
 
   test("an injected adapter override always wins, regardless of the configured backend", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[tracker]\nbackend = "none"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[tracker]\nbackend = "none"\n');
     let calls = 0;
     const override = {
       ...createTrackerAdapter(root, { backend: "backlog" }),

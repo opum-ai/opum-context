@@ -192,7 +192,7 @@ describe("lore read — one section, addressed by anchor (LCLI-681 AC2)", () => 
       join(root, "docs/specs/nested.md"),
       `---\ntype: Reference\ntitle: Nested\nsummary: a heading inside a blockquote\n---\n${NESTED_BODY}`,
     );
-    mkdirSync(join(root, ".lore/agents"), { recursive: true });
+    mkdirSync(join(root, ".opum/context/agents"), { recursive: true });
   });
 
   test("returns exactly the named section, under the conceptId#anchor id the pack links emit", () => {
@@ -247,7 +247,7 @@ describe("lore read — one section, addressed by anchor (LCLI-681 AC2)", () => 
     // so a pack link passes straight through. Build a real pack, take a pinned item's `reference`,
     // feed that exact string to read, and require the two to return the SAME section body.
     writeFileSync(
-      join(root, ".lore/agents", "roundtrip.toml"),
+      join(root, ".opum/context/agents", "roundtrip.toml"),
       [
         "schema_version = 1",
         'name = "roundtrip"',

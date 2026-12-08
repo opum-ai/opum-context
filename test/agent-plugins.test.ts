@@ -1864,8 +1864,8 @@ describe("LCLI-765: `up-to-date` says what it covers, and a plugin-sourced skill
   const UNREACHABLE = "agents-skill-reachability no lore skill is reachable in this checkout";
 
   function setSkillSource(value: "plugin" | "repo"): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), `[agents]\nskill_source = "${value}"\n`);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), `[agents]\nskill_source = "${value}"\n`);
   }
 
   test("--check --plain always states the coverage; a write-mode run (no plugin report) does not", async () => {

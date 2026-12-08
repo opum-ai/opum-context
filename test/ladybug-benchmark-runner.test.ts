@@ -17,6 +17,10 @@ import {
 } from "../benchmark/ladybug/orchestrator";
 import { disposeLadybugProjection } from "../src/core/ladybug-lifecycle";
 
+// DELIBERATELY legacy `.lore/`: the benchmark fixture generator and accounting module
+// (benchmark/ladybug/fixture.ts, accounting.ts) still write and measure `.lore/...` directly, and
+// they are outside this test-fixture migration's scope, so a generated root is a legacy repository.
+
 const FIXTURES = join(import.meta.dir, "..", "benchmark", "ladybug", "fixtures", "v1");
 const roots: string[] = [];
 

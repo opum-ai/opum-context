@@ -35,6 +35,7 @@
 
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { type CompiledType, loadProfile } from "../core/profile";
 import {
   canonicalType,
@@ -175,8 +176,11 @@ export interface SchemaExportResult {
  */
 export function runSchema(options: SchemaOptions): number {
   const parsed = parseSchemaArgs(options.args);
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore schema` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "schema", options.args);
   const profile = loadProfile({ root: options.root });
-  const outArg = parsed.out ?? SCHEMAS_DIR;
+  const outArg = parsed.out ?? dataPath(options.root, SCHEMAS_DIR);
   const absOutDir = confineOutDir(outArg, options.root);
 
   let only: CompiledType | undefined;
@@ -312,7 +316,8 @@ export function confineOutDir(out: string, root: string, path: PathOps = HOST_PA
  * same as any other `--out` lore doesn't own.
  */
 function isManagedSchemasDir(absOutDir: string, root: string): boolean {
-  return absOutDir === resolve(root, SCHEMAS_DIR) && findSymlinkSegment(root, SCHEMAS_DIR) === null;
+  const schemasDir = dataPath(root, SCHEMAS_DIR);
+  return absOutDir === resolve(root, schemasDir) && findSymlinkSegment(root, schemasDir) === null;
 }
 
 /**

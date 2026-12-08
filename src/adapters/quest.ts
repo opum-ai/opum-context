@@ -18,6 +18,7 @@ import { type ErrorType, errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
 import type { BacklogComment, BacklogCriterion, BacklogTask, BacklogTaskDetail, ListTasksOptions } from "./backlog";
 import { CASE_FOLD_MAP } from "./case-fold-table";
+import { dataPath } from "./data-directory";
 import { compareSemver, parseSemver } from "./semver";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
@@ -1116,7 +1117,7 @@ export function questListCacheKey(parts: {
  * served as current if `.quest` later returns byte for byte to the old tree (a git restore).
  */
 function questListCache(root: string, questVersion: string) {
-  const file = join(root, ".lore", "cache", "quest", "task-list.json");
+  const file = join(root, dataPath(root, ".lore/cache/quest/task-list.json"));
   function treeKey(): string | undefined {
     try {
       const hash = createHash("sha256");

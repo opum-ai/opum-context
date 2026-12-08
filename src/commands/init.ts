@@ -85,6 +85,7 @@ import type { Readable, Writable } from "node:stream";
 import { isCancel as clackIsCancel, multiselect as clackMultiselect } from "@clack/prompts";
 import { createAgentPluginPort } from "../adapters/agent-plugins";
 import { type BacklogAdapter, isBacklogVersionFloorFailure, MIN_BACKLOG_VERSION } from "../adapters/backlog";
+import { dataPath, resolveDataDirectorySync } from "../adapters/data-directory";
 import {
   bunGitPreflightSpawn,
   type GitPreflight,
@@ -490,7 +491,11 @@ export function runInit(options: InitOptions): number | Promise<number> {
   // ahead of every config read and keeps the precise `conflict` (naming the blocking entry) as the
   // first diagnostic on BOTH paths, rather than the interactive path degrading to a config-read
   // failure.
-  const plan = buildScaffold({ timestamp: clock().toISOString(), profile: loadProfile({ root: options.root }) });
+  const plan = buildScaffold({
+    timestamp: clock().toISOString(),
+    profile: loadProfile({ root: options.root }),
+    dataDirectory: resolveDataDirectorySync(options.root),
+  });
   assertScaffoldPathsFree(
     options.root,
     plan.dirs,
@@ -615,7 +620,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
         return finishNonInteractive(options, parsed, base, clock, priorSelection, undefined, verified);
       });
   }
-  if (created.includes(CONFIG_REL_PATH)) {
+  if (created.includes(dataPath(options.root, CONFIG_REL_PATH))) {
     // A newly created bundle is unambiguous. Persist rather than relying on a
     // changing zero-config default, so an existing bundle is never switched.
     //
@@ -2307,11 +2312,12 @@ function withJiraTracker(current: string, config: JiraTrackerConfig): string {
 /** Persist one explicit tracker choice while preserving every unrelated config byte. */
 /** Upsert `[tracker].backend` in the bundle's config, validating the current file first. Exported for `tracker-cutover.ts`, whose final irreversible step is exactly this selection. */
 export function persistTrackerBackend(root: string, backend: TrackerBackend, jira?: JiraTrackerConfig): void {
-  assertNoSymlinkInPath(root, CONFIG_REL_PATH);
+  const configRel = dataPath(root, CONFIG_REL_PATH);
+  assertNoSymlinkInPath(root, configRel);
   // Validate the complete current file first, including credential guards and
   // unknown-value diagnostics. The base init scaffold guarantees it exists.
   loadConfig({ root });
-  const absPath = join(root, CONFIG_REL_PATH);
+  const absPath = join(root, configRel);
   const current = readFileSync(absPath, "utf8");
   // One write for both (LCLI-358.4): the selection and the configuration it needs are a single
   // commitment, so they must never be observable apart — a bundle carrying `backend = "jira"` with
@@ -2319,7 +2325,7 @@ export function persistTrackerBackend(root: string, backend: TrackerBackend, jir
   const withBackend = withTrackerBackend(current, backend);
   const next = jira === undefined ? withBackend : withJiraTracker(withBackend, jira);
   if (next !== current) {
-    writeFileAtomic(absPath, next, CONFIG_REL_PATH);
+    writeFileAtomic(absPath, next, configRel);
   }
 }
 
@@ -2365,13 +2371,14 @@ function withTrackerBackend(current: string, backend: TrackerBackend): string {
 
 /** Persist `[agents].skill_source` (LCLI-442), preserving every unrelated config byte. */
 export function persistAgentsSkillSource(root: string, skillSource: SkillSource): void {
-  assertNoSymlinkInPath(root, CONFIG_REL_PATH);
+  const configRel = dataPath(root, CONFIG_REL_PATH);
+  assertNoSymlinkInPath(root, configRel);
   loadConfig({ root });
-  const absPath = join(root, CONFIG_REL_PATH);
+  const absPath = join(root, configRel);
   const current = readFileSync(absPath, "utf8");
   const next = withAgentsSkillSource(current, skillSource);
   if (next !== current) {
-    writeFileAtomic(absPath, next, CONFIG_REL_PATH);
+    writeFileAtomic(absPath, next, configRel);
   }
 }
 

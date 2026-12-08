@@ -153,6 +153,12 @@ export interface ConsumerScaffoldOptions {
    * and {@link buildObsidianScaffold}, for the same reason as `timestamp`.
    */
   readonly profile?: Profile;
+  /**
+   * The repository-relative schemas directory the `$schema` modeline names (OCTX-833): the active
+   * data directory's `schemas/`, resolved by the command layer from the repository's layout. Omitted
+   * means the legacy `SCHEMAS_DIR`, which is what the pure-golden tests pin.
+   */
+  readonly schemasDir?: string;
 }
 
 /**
@@ -165,7 +171,7 @@ export function buildMkdocsScaffold(options: ConsumerScaffoldOptions): ConsumerS
     dirs: [DOCS_DIR],
     files: [
       { path: MKDOCS_CONFIG_REL_PATH, contents: mkdocsConfigYaml(options.siteName) },
-      { path: TAGS_INDEX_REL_PATH, contents: tagsIndexDocument(options.timestamp, profile) },
+      { path: TAGS_INDEX_REL_PATH, contents: tagsIndexDocument(options.timestamp, profile, options.schemasDir) },
     ],
   };
 }
@@ -223,7 +229,7 @@ const TAGS_INDEX_TYPE = "Reference";
  * content lore's own gate then rejected. Routing through the helper means the emitted shape
  * follows the profile's `okfVersion` and can never disagree with what the validator expects.
  */
-function tagsIndexDocument(timestamp: string, profile: Profile): string {
+function tagsIndexDocument(timestamp: string, profile: Profile, schemasDir?: string): string {
   const concept: Concept = {
     id: idFromPath(TAGS_INDEX_REL_PATH),
     path: TAGS_INDEX_REL_PATH,
@@ -236,7 +242,7 @@ function tagsIndexDocument(timestamp: string, profile: Profile): string {
     },
     body: TAGS_INDEX_BODY,
   };
-  return serializeStructuralConcept(concept, profile);
+  return serializeStructuralConcept(concept, profile, schemasDir);
 }
 
 /** The body of the scaffolded tag-index page (after the frontmatter fence). */

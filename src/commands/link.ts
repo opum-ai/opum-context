@@ -55,6 +55,7 @@
 
 import { join } from "node:path";
 import type { BacklogAdapter, BacklogTaskDetail, EditTaskPatch } from "../adapters/backlog";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { isQuestActorContextFailure, referenceKey } from "../adapters/quest";
 import { createConfiguredTrackerAdapter } from "../adapters/tracker";
 import type { TrackerBackend } from "../config";
@@ -949,6 +950,9 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
   if (sendsLabel) {
     assertNoCommaInId(id, command);
   }
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore link`/`lore unlink` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, command, options.args);
   const docsRoot = join(options.root, DOCS_DIR);
   const advisories = new WarningCollector();
   const producerProfile = loadProfile({ root: options.root });
