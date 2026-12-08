@@ -66,7 +66,7 @@ export interface AgentsOptions {
   /**
    * How `lore agents` reads, and under `--target <runtime> --force` updates, the opum-lore
    * marketplace plugin (LCLI-592, LCLI-593); defaults to each runtime's own CLI, or to nothing at all
-   * under `LORE_AGENT_PLUGINS=off`. Injected in tests so no test reaches the machine's real agent
+   * under `OPUM_CONTEXT_AGENT_PLUGINS=off`. Injected in tests so no test reaches the machine's real agent
    * install.
    */
   agentPlugins?: AgentPluginPort;
@@ -357,7 +357,7 @@ export function runAgents(options: AgentsOptions): number | Promise<number> {
   // without `--target`. Ruling 27 governs WHERE state appears when it is reported: as `data.plugin`
   // for the runtime a `--target` named, otherwise as `data.plugins.<runtime>`. Detected after the
   // bridge plan on purpose — the plan is what says which runtimes this run covered. Synchronous under
-  // LORE_AGENT_PLUGINS=off unless an update could run, so the off path returns a plain number exactly
+  // OPUM_CONTEXT_AGENT_PLUGINS=off unless an update could run, so the off path returns a plain number exactly
   // as before.
   if (!check && !force) return finish(result);
   const runtimes = target !== undefined ? [target] : coveredRuntimes(result);

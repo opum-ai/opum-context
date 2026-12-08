@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
 import { z } from "zod";
+import { readModuleEnv } from "../core/env";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
 import { compareSemver, parseSemver } from "./semver";
@@ -106,7 +107,7 @@ export const BACKLOG_PROJECT_ROOT_ENV_VAR = "BACKLOG_CWD";
  * AC #2). Exported so a test can target the exact name {@link bunBacklogSpawn} reads rather than
  * duplicating the string literal.
  */
-export const BACKLOG_TIMEOUT_ENV_VAR = "LORE_BACKLOG_TIMEOUT_MS";
+export const BACKLOG_TIMEOUT_ENV_VAR = "OPUM_CONTEXT_BACKLOG_TIMEOUT_MS";
 
 /**
  * The default wall-clock bound, in milliseconds, on one real `backlog` subprocess invocation
@@ -123,7 +124,7 @@ export const DEFAULT_BACKLOG_TIMEOUT_MS = 30_000;
  * {@link DEFAULT_BACKLOG_TIMEOUT_MS} rather than silently disabling the guard.
  */
 function resolveBacklogTimeoutMs(): number {
-  const raw = process.env[BACKLOG_TIMEOUT_ENV_VAR];
+  const raw = readModuleEnv(BACKLOG_TIMEOUT_ENV_VAR);
   if (raw === undefined || raw.trim() === "") {
     return DEFAULT_BACKLOG_TIMEOUT_MS;
   }

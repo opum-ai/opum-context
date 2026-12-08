@@ -67,7 +67,7 @@ describe("lore check enforces validate's error-tier quote-safety findings (LCLI-
   function lore(args: readonly string[]): { code: number; stdout: string; stderr: string } {
     const result = Bun.spawnSync([process.execPath, CLI, ...args], {
       cwd: root,
-      env: { ...process.env, NO_COLOR: "1", LORE_AGENT_PLUGINS: "off" },
+      env: { ...process.env, NO_COLOR: "1", OPUM_CONTEXT_AGENT_PLUGINS: "off" },
       stdout: "pipe",
       stderr: "pipe",
     });
