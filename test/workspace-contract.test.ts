@@ -218,7 +218,7 @@ describe("local workspace identity contract", () => {
 
   test("freezes disposable projection, privacy, linking, and documentation boundaries", () => {
     expect(WORKSPACE_STORAGE_CONTRACT).toEqual({
-      projectionRoot: ".lore/cache/workspaces/1/<workspaceKey>/",
+      projectionRoot: ".opum/context/cache/workspaces/1/<workspaceKey>/",
       sourceOfTruth: "explicit-manifest-and-validated-exports",
       discoversMachineRepositories: false,
       storesRepositoryLocators: false,

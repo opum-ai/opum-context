@@ -45,9 +45,9 @@ implementation as its pre-output fallback.
 - A repeated repository selector, unknown member, unqualified workspace root
   ID, symlinked control-plane path, or invalid candidate fails loud with Lore's
   existing semantic error classes.
-- The index lives below `.lore/cache/workspaces/1/<workspace-key>/`, where the
+- The index lives below `.opum/context/cache/workspaces/1/<workspace-key>/`, where the
   on-disk segment is the workspace key's portable SHA-256 hex component. A
-  successful replacement retains only the current immutable generation.
+  successful replacement retains only the current immutable generation. A not-yet-migrated workspace keeps it under `.lore/`.
 
 ## Design
 

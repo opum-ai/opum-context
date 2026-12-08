@@ -139,7 +139,7 @@ then unchanged.
 ### Projection lifecycle, privacy, and deletion
 
 Workspace databases live only below
-`.lore/cache/workspaces/1/<workspaceKey>/`. The manifest and validated exports
+`.opum/context/cache/workspaces/1/<workspaceKey>/`. A not-yet-migrated workspace keeps it under `.lore/`. The manifest and validated exports
 remain authoritative; the database is rebuild-only derived state. A candidate
 is built in isolation and becomes current only after complete validation, so a
 crash, missing member, conflict, or stale read cannot create a mixed snapshot.
