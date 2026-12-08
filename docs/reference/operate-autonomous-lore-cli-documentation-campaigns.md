@@ -35,8 +35,8 @@ configured tracker backend is Backlog; Quest and Jira keep their own storage (LC
 repository's backend is Quest (`.lore/config.toml`), so here those commands write `docs/` and Quest
 records and commit nothing themselves. Their changes land through the campaign's ordinary commit and
 pull-request delivery like any other edit. Against Quest, `lore link` and `lore unlink` refuse to
-write until `LORE_QUEST_ACTOR` and `LORE_QUEST_ACTOR_KIND` are set, plus
-`LORE_QUEST_ACCOUNTABLE_HUMAN` for a `delegated-agent` actor (`lore instructions linking`). No
+write until `OPUM_CONTEXT_QUEST_ACTOR` and `OPUM_CONTEXT_QUEST_ACTOR_KIND` are set, plus
+`OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` for a `delegated-agent` actor (`lore instructions linking`). No
 separate Lore preflight gate runs before these commands. On a Backlog-backed repository, ADR-0012's
 sole-committer contract still describes what Lore commits.
 

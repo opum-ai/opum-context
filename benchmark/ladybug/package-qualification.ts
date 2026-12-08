@@ -1263,7 +1263,7 @@ async function createFixtureBacklogEnvironment(
   return {
     ...process.env,
     PATH: [binRoot, process.env.PATH].filter((value): value is string => value !== undefined).join(delimiter),
-    LORE_INTERNAL_PACKAGE_QUALIFICATION: input.os === "win32" ? undefined : "require-indexed",
+    OPUM_CONTEXT_INTERNAL_PACKAGE_QUALIFICATION: input.os === "win32" ? undefined : "require-indexed",
   };
 }
 

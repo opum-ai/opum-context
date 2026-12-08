@@ -191,7 +191,7 @@ git init
 #    whose workspace is not initialized yet. Quest writes, including the ones
 #    lore makes for you, need an explicit actor.
 quest init --name "Orders" --task-id-prefix task --skill-source none
-export LORE_QUEST_ACTOR=jdoe LORE_QUEST_ACTOR_KIND=human
+export OPUM_CONTEXT_QUEST_ACTOR=jdoe OPUM_CONTEXT_QUEST_ACTOR_KIND=human
 quest task create "Bulk archive" --actor jdoe --actor-kind human   # -> task-1
 quest task create "Archive UI"   --actor jdoe --actor-kind human   # -> task-2
 
