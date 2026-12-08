@@ -51,7 +51,6 @@ const OPERATIONAL_DOCUMENTS = [
   "docs/reference/lore-cli-documentation-ownership.md",
   "docs/reference/lore-cli-release-truth.md",
   "docs/reference/tech-stack.md",
-  "docs/runbooks/lore-cli-handover.md",
   "docs/runbooks/release-publishing.md",
 ];
 const PACKAGE_OPERATIONAL_FILES = [
@@ -68,7 +67,6 @@ const PACKAGE_OPERATIONAL_FILES = [
   "docs/index.md",
   "docs/adr/0001-runtime-build-distribution.md",
   "docs/adr/0007-validation-and-coherence.md",
-  "docs/adr/0015-lightweight-retrieval-no-vectors.md",
   "docs/reference/lore-cli-release-truth.md",
   "docs/reference/tech-stack.md",
   "docs/runbooks/release-publishing.md",

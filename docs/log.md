@@ -295,6 +295,7 @@
 - 2026-10-13T22:38:38-05:00 5f92b35e218e51419a101cfe66761dba8feba4ea feat(LCLI-682): role profiles declare context budgets the compiler measures and reports [DRAFT: provider-usage + ADR held] (#577)
 - 2026-10-14T03:57:05-05:00 08414ef93ed6a7d650c1268863088c9f5a3264fe feat(LCLI-669): enforce the ADR lifecycle status enum on both OKF versions; supersede writes deprecated (DEC-192) (#579)
 - 2026-10-14T17:43:44-05:00 f1b775b37260afe2cd419b41a7c7fd234aa19f33 feat(LCLI-722): the budget report attributes each omitted ranked section (AC4, Piece B) (#600)
+- 2026-12-07T22:07:13-06:00 a98f3f0fc0881918b44985d0e330220bce6e7360 chore: import lore-cli at daab2eb45febe9dec511c9161ff3cccdd8e89b21 (ODOC-664, DEC-318)
 
 ## docs/adr
 

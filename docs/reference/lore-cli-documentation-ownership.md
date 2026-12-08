@@ -40,13 +40,13 @@ and compare it to the citation before trusting it.
 
 ### Local lifecycle
 
-- [Maintain Lore CLI documentation authority](../stories/maintain-lore-cli-documentation-authority.md)
+- [Maintain Lore CLI documentation authority](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/stories/maintain-lore-cli-documentation-authority.md)
   owns documentation truth and coupling work.
-- [Prepare the first Lore CLI release](../stories/prepare-the-first-lore-cli-release.md)
+- [Prepare the first Lore CLI release](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/stories/prepare-the-first-lore-cli-release.md)
   owns release readiness and unresolved owner gates.
 - [Lore CLI release truth](lore-cli-release-truth.md) is the current
   availability record.
-- [Lore CLI handover](../runbooks/lore-cli-handover.md) is the only current
+- [Lore CLI handover](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/runbooks/lore-cli-handover.md) is the only current
   handover. It routes to live evidence and does not carry a task cursor.
 - Files named `historical-*` and files under `archive/handovers/` are immutable
   provenance capsules. They are not instructions, queues, or authorization.

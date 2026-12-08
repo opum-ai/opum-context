@@ -27,8 +27,8 @@ timestamp: 2026-08-13T03:05:42.335Z
 
 This Spec answers one question: **what should Lore build to be the best tool in
 its field?** It is derived from
-[the competitive feature matrix](../reference/lore-competitive-feature-matrix.md)
-and [the landscape survey](../reference/competitive-landscape-agent-native-knowledge-tooling.md).
+[the competitive feature matrix](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/lore-competitive-feature-matrix.md)
+and [the landscape survey](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/competitive-landscape-agent-native-knowledge-tooling.md).
 
 Three findings shape everything below.
 
