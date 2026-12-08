@@ -18,7 +18,7 @@ supersedes: adr/0009-story-task-coupling-reconciliation
 
 Accepted — 2026-09-16
 
-Supersedes [ADR-0009](0009-story-task-coupling-reconciliation.md) **on one point only**: where the
+Supersedes [ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md) **on one point only**: where the
 status vocabulary used for reconciliation comes from. ADR-0009's other decisions — the `tasks:`
 frontmatter as the doc→task source of truth, the `doc:<conceptId>` label as the task→doc
 back-reference, ID case rules, and the `lore rename` back-reference move — are unaffected and
@@ -136,7 +136,7 @@ this correction, better done as its own record if the gap is judged worth closin
   sources) is substantial enough to warrant its own Context/Decision/Consequences/Alternatives
   treatment rather than a paragraph appended to ADR-0009's Status section. This mirrors the
   precedent already set by [ADR-0018](0018-persistent-local-graph-projection-with-ladybugdb.md)
-  superseding [ADR-0015](0015-lightweight-retrieval-no-vectors.md) "for persistence and indexed
+  superseding [ADR-0015](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0015-lightweight-retrieval-no-vectors.md) "for persistence and indexed
   routing" while leaving ADR-0015's still-valid boundary (no vectors, no RAG) active and its text
   untouched.
 - **Rewrite ADR-0009's Decision section directly to describe the current, backend-polymorphic
@@ -153,7 +153,7 @@ this correction, better done as its own record if the gap is judged worth closin
 
 ---
 
-See also: [ADR-0009: Story↔Task coupling & status reconciliation](0009-story-task-coupling-reconciliation.md),
+See also: [ADR-0009: Story↔Task coupling & status reconciliation](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md),
 [ADR-0020: Tracker version gates are minimum floors](0020-tracker-version-gates-are-minimum-floors.md)
 (a different tracker-polymorphism-adjacent decision — version floors, not status vocabulary),
 [backlog-cli-contract.md's Tracker adapter boundary](../reference/backlog-cli-contract.md#tracker-adapter-boundary),

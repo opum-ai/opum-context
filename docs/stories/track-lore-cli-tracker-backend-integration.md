@@ -5,9 +5,7 @@ summary: Define the scoped ownership record for Lore CLI tracker-backend work an
 timestamp: 2026-08-14T10:59:51.349Z
 status: in-progress
 tasks:
-  - lcli-315
   - lcli-333
-  - lcli-343
 ---
 
 # Track Lore CLI tracker-backend integration
@@ -36,9 +34,7 @@ Quest-backend task lineage. LCLI-315.4 delivered Lore's Quest `0.2.7` default-se
 <!-- lore:tasks:begin -->
 | Task | Title | Status |
 |---|---|---|
-| [LCLI-315](../../.quest/tasks/LCLI-315.json) | Pluggable tracker backends: choose the issue tracker instead of hardcoding Backlog.md | Done |
 | [LCLI-333](../../.quest/tasks/LCLI-333.json) | Release Lore with Quest as the default tracker backend | Paused |
-| [LCLI-343](../../.quest/tasks/LCLI-343.json) | Allow lore init without an issue tracker | Done |
 <!-- lore:tasks:end -->
 
 ## Notes

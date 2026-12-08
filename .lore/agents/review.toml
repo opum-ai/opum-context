@@ -24,7 +24,6 @@ sources = [
   "adr/0011-frontmatter-serialization-stability",
   "adr/0012-backlog-coexistence-git-ownership",
   "adr/0014-core-has-no-llm-dependency",
-  "adr/0015-lightweight-retrieval-no-vectors",
   "adr/0019-separate-okf-lifecycle-from-lore-task-progress",
   "adr/0020-tracker-version-gates-are-minimum-floors",
   "reference/okf-conformance",

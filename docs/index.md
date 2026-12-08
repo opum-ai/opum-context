@@ -51,7 +51,7 @@ sections, then follow a link.
 
 Use these records before inferring task or release state:
 
-- [Maintain Lore CLI documentation authority](stories/maintain-lore-cli-documentation-authority.md)
+- [Maintain Lore CLI documentation authority](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/stories/maintain-lore-cli-documentation-authority.md)
   — the active owner Story for release truth, handover lifecycle, and coupling.
 - [0001 — Runtime, build & distribution](adr/0001-runtime-build-distribution.md)
   — the controlling distribution decision.
@@ -69,7 +69,7 @@ Use these records before inferring task or release state:
   — the current owner route for Lore-wide strategy and cross-component contracts.
 - [Opum documentation hub](https://github.com/opum-ai/opum-doc/tree/dev/docs)
   — the current owner route for portfolio and product-family boundaries.
-- [Lore CLI handover](runbooks/lore-cli-handover.md) — the only current,
+- [Lore CLI handover](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/runbooks/lore-cli-handover.md) — the only current,
   context-free fresh-session route.
 
 ## Architecture & design
@@ -135,13 +135,13 @@ docs and tools rely on.
   boundaries.
 - [MCP tools](reference/mcp-tools.md) — the **on-hold** local MCP design:
   the tools and resources it will expose over the same core functions.
-- [Competitive landscape](reference/competitive-landscape-agent-native-knowledge-tooling.md)
+- [Competitive landscape](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/competitive-landscape-agent-native-knowledge-tooling.md)
   — the field Lore sits in as surveyed on 2026-08-12/13, including the OKF
   implementation ecosystem that makes the format bet a contested one.
-- [Lore competitive feature matrix](reference/lore-competitive-feature-matrix.md)
+- [Lore competitive feature matrix](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/lore-competitive-feature-matrix.md)
   — thirteen capability axes head-to-head, where Lore is alone, where it is
   behind, and one confirmed determinism defect in `check`.
-- [claude-obsidian teardown](reference/claude-obsidian-teardown.md) — the
+- [claude-obsidian teardown](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/claude-obsidian-teardown.md) — the
   deepest single competitor teardown, read from a clone rather than a README.
 
 ## ADRs
@@ -159,13 +159,13 @@ consequences. See the [ADR log](adr/index.md) for the full, ordered index.
 - [0006 — Schema, types & templates: Zod as source of truth](adr/0006-schema-types-templates.md)
 - [0007 — Validation & coherence checking](adr/0007-validation-and-coherence.md)
 - [0008 — Managed task block via remark/mdast AST](adr/0008-managed-block-remark-ast.md)
-- [0009 — Story ↔ Task coupling & status reconciliation](adr/0009-story-task-coupling-reconciliation.md)
+- [0009 — Story ↔ Task coupling & status reconciliation](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md)
 - [0010 — Multi-consumer docs layer & link convention](adr/0010-multi-consumer-docs-layer.md)
 - [0011 — Frontmatter serialization & diff stability](adr/0011-frontmatter-serialization-stability.md)
 - [0012 — Backlog operational coexistence & git ownership](adr/0012-backlog-coexistence-git-ownership.md)
 - [0013 — `.lore/` state directory](adr/0013-lore-state-directory.md)
 - [0014 — Core lore has no LLM dependency](adr/0014-core-has-no-llm-dependency.md)
-- [0015 — Lightweight retrieval: full-text + graph context, no vectors — superseded](adr/0015-lightweight-retrieval-no-vectors.md)
+- [0015 — Lightweight retrieval: full-text + graph context, no vectors — superseded](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0015-lightweight-retrieval-no-vectors.md)
 - [0016 — Confluence publish: one-way, Cloud/ADF, deferred](adr/0016-confluence-one-way-publish-deferred.md)
 - [0017 — Interactive init wizard, TTY-gated](adr/0017-interactive-init-wizard-tty-gated.md)
 - [0018 — Persistent local graph projection with LadybugDB](adr/0018-persistent-local-graph-projection-with-ladybugdb.md)
@@ -182,16 +182,16 @@ Operational procedures for working on and with lore.
 - [Agent onboarding](runbooks/agent-onboarding.md) — how a coding agent (e.g.
   Claude Code) discovers and uses lore: the generated `SKILL.md`, the CLAUDE.md
   nudge, and `lore instructions`.
-- [Lore CLI handover](runbooks/lore-cli-handover.md) — the only current,
+- [Lore CLI handover](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/runbooks/lore-cli-handover.md) — the only current,
   context-free route from a fresh session to live owner evidence.
-- [Historical Lore CLI development kickoff](reference/historical-lore-cli-development-kickoff.md)
+- [Historical Lore CLI development kickoff](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/historical-lore-cli-development-kickoff.md)
   — non-executable provenance for the superseded development cursor.
 - [Docker E2E testing environment](runbooks/docker-e2e-testing-environment.md) —
   build real `lore`/`backlog` binaries and exercise the full command surface
   against a real, mutating backlog project; how to run it and triage findings.
 - [Release publishing](runbooks/release-publishing.md) — how to configure npm
   trusted publishing and cut a release once the dry-run pipeline is verified.
-- [Historical upstream Backlog.md JSON tag watch](reference/historical-upstream-backlog-json-tag-watch.md)
+- [Historical upstream Backlog.md JSON tag watch](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/historical-upstream-backlog-json-tag-watch.md)
   — non-executable provenance for the completed LCLI-254/LCLI-253 dependency
   gate.
 
