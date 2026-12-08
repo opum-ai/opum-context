@@ -122,6 +122,8 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
 
   test("the explorer qualification installs and runs all pinned Playwright engines from a repo-local cache", () => {
     const job = loadWorkflow().jobs["explorer-browser-qualification"];
+    // The committed workflow still stages Playwright under `.lore/cache/ms-playwright`; this
+    // asserts the file as it ships, so the legacy path is deliberate (editing .github is out of scope).
     expect(job?.env?.PLAYWRIGHT_BROWSERS_PATH).toBe(".lore/cache/ms-playwright");
     // LCLI-753: the install is two steps. System deps run unwrapped (apt is root-owned, so a
     // runner-user kill would orphan it and hold the dpkg lock), with apt-native retries and a

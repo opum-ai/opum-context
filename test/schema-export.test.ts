@@ -58,7 +58,7 @@ function expectUsage(fn: () => unknown): LoreError {
   throw new Error("expected runSchema to throw a usage LoreError, but it returned");
 }
 
-/** A minimal, valid custom `.lore/profile.toml` declaring a `Glossary` type (for the AC#2 path). */
+/** A minimal, valid custom `.opum/context/profile.toml` declaring a `Glossary` type (for the AC#2 path). */
 const CUSTOM_PROFILE = `[profile]
 name = "custom"
 okf_version = "0.1"
@@ -75,25 +75,25 @@ fields = { term = { required = true } }
 `;
 
 describe("lore schema export — default (story-convention) profile", () => {
-  test("exports one Draft-7 schema per type to .lore/schemas/ and exits 0", () => {
+  test("exports one Draft-7 schema per type to .opum/context/schemas/ and exits 0", () => {
     const { code, result } = exportSchemas(["export"]);
     expect(code).toBe(0);
-    expect(result.out).toBe(".lore/schemas");
+    expect(result.out).toBe(".opum/context/schemas");
     // 11, not 10, for 10 types: Arc's deprecated `Story` alias owns a schema file of its own
     // (LCLI-553 ruling (c)) so a consumer referencing the old path keeps resolving.
     expect(result.count).toBe(11);
     expect(result.files.map((f) => f.path)).toEqual([
-      ".lore/schemas/epic.schema.json",
-      ".lore/schemas/arc.schema.json",
-      ".lore/schemas/story.schema.json",
-      ".lore/schemas/spec.schema.json",
-      ".lore/schemas/adr.schema.json",
-      ".lore/schemas/runbook.schema.json",
-      ".lore/schemas/reference.schema.json",
-      ".lore/schemas/constitution.schema.json",
-      ".lore/schemas/constants.schema.json",
-      ".lore/schemas/standard.schema.json",
-      ".lore/schemas/attested-computation.schema.json",
+      ".opum/context/schemas/epic.schema.json",
+      ".opum/context/schemas/arc.schema.json",
+      ".opum/context/schemas/story.schema.json",
+      ".opum/context/schemas/spec.schema.json",
+      ".opum/context/schemas/adr.schema.json",
+      ".opum/context/schemas/runbook.schema.json",
+      ".opum/context/schemas/reference.schema.json",
+      ".opum/context/schemas/constitution.schema.json",
+      ".opum/context/schemas/constants.schema.json",
+      ".opum/context/schemas/standard.schema.json",
+      ".opum/context/schemas/attested-computation.schema.json",
     ]);
     for (const file of result.files) {
       expect(existsSync(join(root, file.path))).toBe(true);
@@ -102,7 +102,7 @@ describe("lore schema export — default (story-convention) profile", () => {
 
   test("each emitted file is a valid Draft-7 schema that drives `type` autocomplete (AC#1)", () => {
     exportSchemas(["export"]);
-    const raw = readFileSync(join(root, ".lore/schemas/story.schema.json"), "utf8");
+    const raw = readFileSync(join(root, ".opum/context/schemas/story.schema.json"), "utf8");
     const schema = JSON.parse(raw) as Record<string, unknown>;
     expect(String(schema.$schema)).toContain("draft-07");
     expect((schema.properties as Record<string, unknown>).type).toBeDefined();
@@ -111,7 +111,7 @@ describe("lore schema export — default (story-convention) profile", () => {
 
   test("OKF 0.2 editor schemas keep lifecycle, task progress, staleness, and verification distinct", () => {
     exportSchemas(["export"]);
-    const schema = JSON.parse(readFileSync(join(root, ".lore/schemas/story.schema.json"), "utf8")) as {
+    const schema = JSON.parse(readFileSync(join(root, ".opum/context/schemas/story.schema.json"), "utf8")) as {
       properties: Record<string, Record<string, unknown>>;
     };
 
@@ -123,7 +123,9 @@ describe("lore schema export — default (story-convention) profile", () => {
 
   test("the Attested Computation editor schema exposes its nested contract and requires runtime", () => {
     exportSchemas(["export"]);
-    const schema = JSON.parse(readFileSync(join(root, ".lore/schemas/attested-computation.schema.json"), "utf8")) as {
+    const schema = JSON.parse(
+      readFileSync(join(root, ".opum/context/schemas/attested-computation.schema.json"), "utf8"),
+    ) as {
       required: string[];
       properties: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
     };
@@ -136,7 +138,7 @@ describe("lore schema export — default (story-convention) profile", () => {
 
   test("the byte contract is two-space pretty JSON with a single trailing newline", () => {
     exportSchemas(["export"]);
-    const raw = readFileSync(join(root, ".lore/schemas/reference.schema.json"), "utf8");
+    const raw = readFileSync(join(root, ".opum/context/schemas/reference.schema.json"), "utf8");
     expect(raw.endsWith("\n")).toBe(true);
     expect(raw.endsWith("\n\n")).toBe(false);
     // Round-trips to itself under the committed formatting.
@@ -145,7 +147,7 @@ describe("lore schema export — default (story-convention) profile", () => {
 
   test("exported bytes are identical to what `lore init` scaffolds (shared emitter)", () => {
     exportSchemas(["export"]);
-    const exported = readFileSync(join(root, ".lore/schemas/adr.schema.json"), "utf8");
+    const exported = readFileSync(join(root, ".opum/context/schemas/adr.schema.json"), "utf8");
 
     const initRoot = mkdtempSync(join(tmpdir(), "lore-schema-init-"));
     try {
@@ -156,7 +158,7 @@ describe("lore schema export — default (story-convention) profile", () => {
         stdout: capture(),
         clock: () => new Date("2026-06-28T00:00:00Z"),
       });
-      const scaffolded = readFileSync(join(initRoot, ".lore/schemas/adr.schema.json"), "utf8");
+      const scaffolded = readFileSync(join(initRoot, ".opum/context/schemas/adr.schema.json"), "utf8");
       expect(exported).toBe(scaffolded);
     } finally {
       rmSync(initRoot, { recursive: true, force: true });
@@ -164,7 +166,7 @@ describe("lore schema export — default (story-convention) profile", () => {
   });
 
   test("re-exporting overwrites a stale schema file (regenerates after a profile change)", () => {
-    const path = join(root, ".lore/schemas/spec.schema.json");
+    const path = join(root, ".opum/context/schemas/spec.schema.json");
     exportSchemas(["export"]);
     writeFileSync(path, "STALE");
     exportSchemas(["export"]);
@@ -179,17 +181,17 @@ describe("lore schema export — --type", () => {
     // One TYPE, two FILES: the canonical slug and the deprecated alias's own (LCLI-553).
     expect(result.count).toBe(2);
     expect(result.files.map((f) => f.path)).toEqual([
-      ".lore/schemas/arc.schema.json",
-      ".lore/schemas/story.schema.json",
+      ".opum/context/schemas/arc.schema.json",
+      ".opum/context/schemas/story.schema.json",
     ]);
-    expect(existsSync(join(root, ".lore/schemas/epic.schema.json"))).toBe(false);
+    expect(existsSync(join(root, ".opum/context/schemas/epic.schema.json"))).toBe(false);
   });
 
   test("resolves the type case-insensitively", () => {
     const { result } = exportSchemas(["export", "--type", "arc"]);
     expect(result.files.map((f) => f.path)).toEqual([
-      ".lore/schemas/arc.schema.json",
-      ".lore/schemas/story.schema.json",
+      ".opum/context/schemas/arc.schema.json",
+      ".opum/context/schemas/story.schema.json",
     ]);
   });
 
@@ -200,8 +202,8 @@ describe("lore schema export — --type", () => {
       const { result } = exportSchemas(["export", "--type", spelling]);
       expect(result.count).toBe(2);
       expect(result.files.map((f) => f.path)).toEqual([
-        ".lore/schemas/arc.schema.json",
-        ".lore/schemas/story.schema.json",
+        ".opum/context/schemas/arc.schema.json",
+        ".opum/context/schemas/story.schema.json",
       ]);
     }
   });
@@ -212,7 +214,7 @@ describe("lore schema export — --type", () => {
     );
     expect(err.message).toContain("Bogus");
     expect(err.hint).toContain("Arc");
-    expect(existsSync(join(root, ".lore/schemas"))).toBe(false);
+    expect(existsSync(join(root, ".opum/context/schemas"))).toBe(false);
   });
 });
 
@@ -239,14 +241,14 @@ describe("lore schema export — --out", () => {
 
 describe("lore schema export — custom profile (AC#2)", () => {
   beforeEach(() => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/profile.toml"), CUSTOM_PROFILE);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/profile.toml"), CUSTOM_PROFILE);
   });
 
   test("exports the project's custom types too", () => {
     const { result } = exportSchemas(["export"]);
-    expect(result.files.map((f) => f.path)).toEqual([".lore/schemas/glossary.schema.json"]);
-    const schema = JSON.parse(readFileSync(join(root, ".lore/schemas/glossary.schema.json"), "utf8")) as {
+    expect(result.files.map((f) => f.path)).toEqual([".opum/context/schemas/glossary.schema.json"]);
+    const schema = JSON.parse(readFileSync(join(root, ".opum/context/schemas/glossary.schema.json"), "utf8")) as {
       properties: Record<string, unknown>;
     };
     expect(schema.properties.term).toBeDefined();
@@ -261,25 +263,25 @@ describe("lore schema export — custom profile (AC#2)", () => {
 describe("lore schema export — pruning stale schemas (full export)", () => {
   test("a full export removes an orphan whose generator stamp is this binary's own (LCLI-565)", () => {
     exportSchemas(["export"]);
-    const ghost = join(root, ".lore/schemas/ghost.schema.json");
+    const ghost = join(root, ".opum/context/schemas/ghost.schema.json");
     // A copy of a file this binary just wrote, so it carries this binary's profile digest: the one
     // orphan the export can affirm it generated. (Before LCLI-565 this fixture was `{}` — an
     // unstamped file, which is now kept; see the next test.)
-    writeFileSync(ghost, readFileSync(join(root, ".lore/schemas/epic.schema.json"), "utf8"));
+    writeFileSync(ghost, readFileSync(join(root, ".opum/context/schemas/epic.schema.json"), "utf8"));
     const { result } = exportSchemas(["export"]);
-    expect(result.removed.map((f) => f.path)).toEqual([".lore/schemas/ghost.schema.json"]);
+    expect(result.removed.map((f) => f.path)).toEqual([".opum/context/schemas/ghost.schema.json"]);
     expect(result.keptUnattributable).toEqual([]);
     expect(existsSync(ghost)).toBe(false);
     // The real schemas survive.
-    expect(existsSync(join(root, ".lore/schemas/story.schema.json"))).toBe(true);
+    expect(existsSync(join(root, ".opum/context/schemas/story.schema.json"))).toBe(true);
   });
 
   test("a full export KEEPS an unattributable orphan — no stamp, or another profile's — and reports it (LCLI-565)", () => {
     // LCLI-546's shape: a binary older than the tree meets a newer type's schema. Before this guard
     // the export deleted it. It must now stay on disk, in `keptUnattributable`, not `removed`.
     exportSchemas(["export"]);
-    const unstamped = join(root, ".lore/schemas/newer-type.schema.json");
-    const foreign = join(root, ".lore/schemas/other-type.schema.json");
+    const unstamped = join(root, ".opum/context/schemas/newer-type.schema.json");
+    const foreign = join(root, ".opum/context/schemas/other-type.schema.json");
     writeFileSync(unstamped, '{\n  "type": "object"\n}\n');
     writeFileSync(
       foreign,
@@ -288,8 +290,8 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
     const { result } = exportSchemas(["export"]);
     expect(result.removed).toEqual([]);
     expect(result.keptUnattributable.map((f) => f.path)).toEqual([
-      ".lore/schemas/newer-type.schema.json",
-      ".lore/schemas/other-type.schema.json",
+      ".opum/context/schemas/newer-type.schema.json",
+      ".opum/context/schemas/other-type.schema.json",
     ]);
     expect(existsSync(unstamped)).toBe(true);
     expect(existsSync(foreign)).toBe(true);
@@ -297,10 +299,10 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
 
   test("a kept unattributable orphan is warned about on stderr outside --json, and not inside it", () => {
     exportSchemas(["export"]);
-    writeFileSync(join(root, ".lore/schemas/newer-type.schema.json"), "{}\n");
+    writeFileSync(join(root, ".opum/context/schemas/newer-type.schema.json"), "{}\n");
     const plainErr = capture();
     runSchema({ root, output: PLAIN_CTX, stdout: capture(), stderr: plainErr, args: ["export"] });
-    expect(plainErr.text()).toMatch(/warning: kept \.lore\/schemas\/newer-type\.schema\.json: .*NOT pruned/);
+    expect(plainErr.text()).toMatch(/warning: kept \.opum\/context\/schemas\/newer-type\.schema\.json: .*NOT pruned/);
     const jsonErr = capture();
     runSchema({ root, output: JSON_CTX, stdout: capture(), stderr: jsonErr, args: ["export"] });
     expect(jsonErr.text()).toBe("");
@@ -308,7 +310,7 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
 
   test("a full export leaves non-schema files in the directory untouched", () => {
     exportSchemas(["export"]);
-    const note = join(root, ".lore/schemas/README.md");
+    const note = join(root, ".opum/context/schemas/README.md");
     writeFileSync(note, "keep me");
     const { result } = exportSchemas(["export"]);
     expect(result.removed).toEqual([]);
@@ -319,7 +321,7 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
     exportSchemas(["export"]);
     const { result } = exportSchemas(["export", "--type", "Story"]);
     expect(result.removed).toEqual([]);
-    expect(existsSync(join(root, ".lore/schemas/epic.schema.json"))).toBe(true);
+    expect(existsSync(join(root, ".opum/context/schemas/epic.schema.json"))).toBe(true);
   });
 
   test("a full export to a non-default --out never prunes a pre-existing unrelated schema file (AC#1/AC#2)", () => {
@@ -340,9 +342,9 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
   });
 
   test.each([
-    [".lore/schemas-extra"],
-    [".lore/schema"],
-    [".lore/schemas/sub"],
+    [".opum/context/schemas-extra"],
+    [".opum/context/schema"],
+    [".opum/context/schemas/sub"],
   ])("a full export to %s — a lexical near-miss of the managed directory — never prunes a pre-existing unrelated schema file (AC#1)", (out) => {
     const unrelated = join(root, out, "unrelated.schema.json");
     mkdirSync(join(root, out), { recursive: true });
@@ -355,17 +357,17 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
   // POSIX-only, matching this codebase's existing symlink tests' own skip guard (e.g. init.test.ts).
   // LORE-93 supersedes the narrower LORE-94 behavior these two tests originally pinned ("skip
   // pruning but still write through the symlink"): ensureDir itself now refuses to write into ANY
-  // symlinked ancestor at all, so a symlinked .lore/schemas now refuses the whole export outright
+  // symlinked ancestor at all, so a symlinked .opum/context/schemas now refuses the whole export outright
   // — never pruning AND never writing through it — rather than silently proceeding partway.
   test.skipIf(process.platform === "win32")(
-    "a full export refuses when the default directory is a symlinked .lore/schemas, never pruning or writing through it (LORE-93)",
+    "a full export refuses when the default directory is a symlinked .opum/context/schemas, never pruning or writing through it (LORE-93)",
     () => {
       const outside = mkdtempSync(join(tmpdir(), "lore-schema-outside-"));
       try {
         const unrelated = join(outside, "unrelated.schema.json");
         writeFileSync(unrelated, "{}\n");
-        mkdirSync(join(root, ".lore"), { recursive: true });
-        symlinkSync(outside, join(root, ".lore/schemas"));
+        mkdirSync(join(root, ".opum/context"), { recursive: true });
+        symlinkSync(outside, join(root, ".opum/context/schemas"));
         let thrown: unknown;
         try {
           runSchema({ root, output: JSON_CTX, stdout: capture(), args: ["export"] });
@@ -382,11 +384,12 @@ describe("lore schema export — pruning stale schemas (full export)", () => {
   );
 
   test.skipIf(process.platform === "win32")(
-    "a full export refuses when .lore itself is a symlink, never pruning or writing through the nested schemas dir (LORE-93)",
+    "a full export refuses when .opum/context itself is a symlink, never pruning or writing through the nested schemas dir (LORE-93)",
     () => {
       const outside = mkdtempSync(join(tmpdir(), "lore-schema-outside-"));
       try {
-        symlinkSync(outside, join(root, ".lore"));
+        mkdirSync(join(root, ".opum"), { recursive: true }); // `.opum/context` is nested now
+        symlinkSync(outside, join(root, ".opum/context"));
         mkdirSync(join(outside, "schemas"), { recursive: true });
         const unrelated = join(outside, "schemas", "unrelated.schema.json");
         writeFileSync(unrelated, "{}\n");
@@ -416,10 +419,10 @@ describe("lore schema export — leaf-symlink guard on the written file itself (
         const external = join(outside, "external.txt");
         writeFileSync(external, "ORIGINAL EXTERNAL CONTENTS");
 
-        // Seed a normal export first so `.lore/schemas/` exists, then swap one of its files for a
+        // Seed a normal export first so `.opum/context/schemas/` exists, then swap one of its files for a
         // symlink pointing outside the repo — the exact reproduction from the task description.
         exportSchemas(["export"]);
-        const target = join(root, ".lore/schemas/story.schema.json");
+        const target = join(root, ".opum/context/schemas/story.schema.json");
         rmSync(target);
         symlinkSync(external, target);
 
@@ -443,9 +446,9 @@ describe("lore schema export — leaf-symlink guard on the written file itself (
 
 describe("lore schema export — slug-collision guard (load-time)", () => {
   test("a profile whose two type names share a schema slug fails loudly", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       `[profile]
 name = "collide"
 okf_version = "0.1"
@@ -472,7 +475,7 @@ sections = []
     expect((thrown as LoreError).type).toBe("validation");
     expect((thrown as LoreError).message).toContain("slug");
     // Nothing was written for the ambiguous profile.
-    expect(existsSync(join(root, ".lore/schemas"))).toBe(false);
+    expect(existsSync(join(root, ".opum/context/schemas"))).toBe(false);
   });
 });
 
@@ -540,13 +543,13 @@ describe("lore schema export — argument errors", () => {
         root,
         output: JSON_CTX,
         stdout: capture(),
-        args: ["export", "--out", join(root, ".lore/schemas")],
+        args: ["export", "--out", join(root, ".opum/context/schemas")],
       }),
     );
     expect(err.message).toContain("inside the repo");
     // Nothing was written at all: no real export, and no bogus double-prefixed directory either — the
     // freshly-created empty temp root stays completely empty.
-    expect(existsSync(join(root, ".lore/schemas"))).toBe(false);
+    expect(existsSync(join(root, ".opum/context/schemas"))).toBe(false);
     expect(readdirSync(root)).toEqual([]);
   });
 
@@ -585,8 +588,8 @@ describe("lore schema export — plain rendering", () => {
     const code = runSchema({ root, output: PLAIN_CTX, stdout, args: ["export", "--type", "ADR"] });
     expect(code).toBe(0);
     const text = stdout.text();
-    expect(text).toContain("wrote .lore/schemas/adr.schema.json");
-    expect(text).toContain("1 schema exported to .lore/schemas");
+    expect(text).toContain("wrote .opum/context/schemas/adr.schema.json");
+    expect(text).toContain("1 schema exported to .opum/context/schemas");
   });
 });
 
@@ -628,7 +631,8 @@ describe("lore schema export — the prune decision on case-insensitive filesyst
     return {
       removed,
       list: (absDir) => [...readdirSync(absDir), alias],
-      read: (absPath) => readFileSync(absPath.endsWith(alias) ? join(root, ".lore/schemas", target) : absPath, "utf8"),
+      read: (absPath) =>
+        readFileSync(absPath.endsWith(alias) ? join(root, ".opum/context/schemas", target) : absPath, "utf8"),
       remove: (absPath) => {
         removed.push(absPath);
       },
@@ -672,7 +676,7 @@ describe("lore schema export — the prune decision on case-insensitive filesyst
     // recoverable-from-git treatment a stale owned schema gets. It is the written file, not a
     // second one, so it is not reported as kept.
     exportSchemas(["export"]);
-    writeFileSync(join(root, ".lore/schemas/adr.schema.json"), "{}\n"); // the committed, unstamped file
+    writeFileSync(join(root, ".opum/context/schemas/adr.schema.json"), "{}\n"); // the committed, unstamped file
     const io = caseInsensitiveIO();
     const stdout = capture();
     runSchema({ root, output: JSON_CTX, stdout, args: ["export"], schemaDirIO: io });
@@ -680,7 +684,7 @@ describe("lore schema export — the prune decision on case-insensitive filesyst
     expect(io.removed).toEqual([]);
     expect(result.removed).toEqual([]);
     expect(result.keptUnattributable).toEqual([]);
-    expect(readGeneratorStamp(readFileSync(join(root, ".lore/schemas/adr.schema.json"), "utf8"))).toBe(
+    expect(readGeneratorStamp(readFileSync(join(root, ".opum/context/schemas/adr.schema.json"), "utf8"))).toBe(
       profileDigest(defaultProfile()),
     );
   });
@@ -692,24 +696,24 @@ describe("lore schema export — the prune decision on case-insensitive filesyst
     const stderr = capture();
     runSchema({ root, output: PLAIN_CTX, stdout, stderr, args: ["export"], schemaDirIO: io });
     expect(io.removed).toEqual([]);
-    expect(stderr.text()).toMatch(/warning: kept \.lore\/schemas\/ADR\.schema\.json/);
+    expect(stderr.text()).toMatch(/warning: kept \.opum\/context\/schemas\/ADR\.schema\.json/);
     const jsonOut = capture();
     runSchema({ root, output: JSON_CTX, stdout: jsonOut, args: ["export"], schemaDirIO: caseSensitiveIO() });
     const result = (JSON.parse(jsonOut.text()) as { data: SchemaExportResult }).data;
     expect(result.removed).toEqual([]);
-    expect(result.keptUnattributable.map((f) => f.path)).toEqual([".lore/schemas/ADR.schema.json"]);
+    expect(result.keptUnattributable.map((f) => f.path)).toEqual([".opum/context/schemas/ADR.schema.json"]);
   });
 
   test("prune decisions use the PRE-write stamp, not the bytes the export just wrote", () => {
     // Isolates the snapshot rule from the case-fold rule: `ghost` folds to no written name, so only
     // the timing of the stamp read decides. Pre-write it was unstamped, so it must be kept.
     exportSchemas(["export"]);
-    writeFileSync(join(root, ".lore/schemas/adr.schema.json"), "{}\n");
+    writeFileSync(join(root, ".opum/context/schemas/adr.schema.json"), "{}\n");
     const io = aliasingIO("ghost.schema.json", "adr.schema.json");
     const stdout = capture();
     runSchema({ root, output: JSON_CTX, stdout, args: ["export"], schemaDirIO: io });
     const result = (JSON.parse(stdout.text()) as { data: SchemaExportResult }).data;
     expect(io.removed).toEqual([]);
-    expect(result.keptUnattributable.map((f) => f.path)).toEqual([".lore/schemas/ghost.schema.json"]);
+    expect(result.keptUnattributable.map((f) => f.path)).toEqual([".opum/context/schemas/ghost.schema.json"]);
   });
 });

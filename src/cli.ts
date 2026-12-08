@@ -16,7 +16,7 @@
 
 import { Command } from "commander";
 import type { BacklogAdapter } from "./adapters/backlog";
-import { resolveDataDirectory } from "./adapters/data-directory";
+import { resolveDataDirectorySync } from "./adapters/data-directory";
 import type { TrackerEnvironment } from "./adapters/tracker-environment";
 import { runLockedCommand } from "./commands/advisory-run";
 import { runAgent } from "./commands/agent";
@@ -53,7 +53,7 @@ import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { readModuleEnv } from "./core/env";
-import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE, legacyOnlyWriteRefusal } from "./core/legacy-write-guard";
+import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
@@ -81,12 +81,6 @@ interface GlobalOptions {
 
 /** The injectable environment a {@link run} sees; every field defaults to the real process. */
 export interface RunContext {
-  /**
-   * OCTX-832: overrides the dormant legacy-write guard (core/legacy-write-guard.ts). Only tests pass
-   * it; the production entry (`main`) passes nothing, so the source constant alone decides. It is
-   * deliberately not read from the environment, configuration or a tracker field (DEC-317 (a9)).
-   */
-  legacyWriteGuard?: boolean;
   stdout?: Writer;
   stderr?: Writer;
   env?: Record<string, string | undefined>;
@@ -277,27 +271,28 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // (LORE-260 review round 2, BLOCKING-1): it was resolved above but never actually reached
     // `runInit`'s `InitOptions`, so the wizard's stdin-only gate could fire with a redirected
     // stderr — a caller sees no prompt yet the process blocks waiting for an answer.
-    if (context.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE) {
-      const { command, commandArgs } = parsed;
-      const guardContext = { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY };
-      return (async () => {
-        try {
-          // OCTX-832 / DEC-317 Q3 and (a9): a write on a legacy-only directory, or with both
-          // present, refuses (exit 6 drift); a read with both present takes the new directory and
-          // prints one stderr line, after anything the command wrote there, never to stdout.
-          const kind = await resolveDataDirectory(context.cwd || process.cwd());
-          const refusal = legacyOnlyWriteRefusal(command, commandArgs, kind);
-          if (refusal !== null) throw new LoreError("drift", refusal);
-          const code = await dispatch({ command, commandArgs }, guardContext, output);
-          const notice = bothPresentReadNotice(command, commandArgs, kind);
-          if (notice !== null) stderr.write(`${notice}\n`);
-          return code;
-        } catch (err) {
-          return reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
-        }
-      })();
-    }
+    // OCTX-832 / DEC-317 Q3 and (a9): a read with both directories present takes the new directory
+    // and prints one stderr line, AFTER anything the command wrote there, never to stdout. The WRITE
+    // refusal no longer lives here (OCTX-833): it runs inside each write handler, after that handler
+    // validates its own arguments, so a malformed invocation is a `usage` error (exit 2) even on a
+    // repository the guard refuses — see assertWorkspaceWritable (adapters/data-directory.ts).
+    //
+    // The classification is taken BEFORE dispatch — as it always was — so a command that creates a
+    // data directory (`init`) cannot change the answer for its own run. It uses the synchronous
+    // probe, so a synchronous command still returns a number: wrapping every dispatch in an async
+    // block made `run()` a Promise for every command, which is not this router's contract.
+    const notice = LEGACY_WRITE_GUARD_ACTIVE
+      ? bothPresentReadNotice(
+          parsed.command,
+          parsed.commandArgs,
+          resolveDataDirectorySync(context.cwd || process.cwd()),
+        )
+      : null;
     const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, output);
+    const withNotice = (code: number): number => {
+      if (notice !== null) stderr.write(`${notice}\n`);
+      return code;
+    };
     // Async command paths (external checks, Backlog mutations, and indexed
     // graph/query/context retrieval) return a Promise. A rejection from one
     // must funnel through the **same** error seam as a synchronous throw
@@ -305,9 +300,11 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // entrypoint's bare backstop. The sync `catch` below cannot see an async
     // rejection, so attach the seam to the promise here.
     if (result instanceof Promise) {
-      return result.catch((err: unknown) => reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr }));
+      return result
+        .then(withNotice)
+        .catch((err: unknown) => reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr }));
     }
-    return result;
+    return withNotice(result);
   } catch (err) {
     return reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
   }
@@ -609,11 +606,22 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       adapter: context.adapter,
     }),
   schema: (args, context, output) =>
-    runSchema({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout, stderr: context.stderr }),
+    runSchema({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      stdout: context.stdout,
+      stderr: context.stderr,
+    }),
   types: (args, context, output) =>
     runTypes({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout }),
   scaffold: (args, context, output) =>
-    runScaffold({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout }),
+    runScaffold({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      stdout: context.stdout,
+    }),
   graph: (args, context, output) =>
     runGraph({
       root: context.cwd || process.cwd(),

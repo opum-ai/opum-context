@@ -39,6 +39,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { tryReadFrontmatter } from "../core/concept";
 import {
   buildDocusaurusScaffold,
@@ -50,6 +51,7 @@ import {
   TAGS_INDEX_REL_PATH,
 } from "../core/consumer-scaffold";
 import { loadProfile } from "../core/profile";
+import { SCHEMAS_DIR } from "../core/schema";
 import { EXIT_OK, LoreError, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, usage } from "./args";
@@ -169,6 +171,9 @@ export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
     timestamp,
     siteName: basename(resolve(root)),
     profile,
+    // OCTX-833: docs/tags.md's `$schema` modeline must name the directory the repository actually
+    // uses; a new-layout workspace pointed at a `.lore/schemas/` that does not exist.
+    schemasDir: dataPath(root, SCHEMAS_DIR),
   });
 
   // Under --force every planned file is (re)written, exactly as before LORE-263; under a bare
@@ -214,6 +219,9 @@ export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
  */
 export function runScaffold(options: ScaffoldOptions): number {
   const parsed = parseScaffoldArgs(options.args);
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore scaffold` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "scaffold", options.args);
   const result = applyScaffold({
     root: options.root,
     target: parsed.target,

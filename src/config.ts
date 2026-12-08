@@ -31,6 +31,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { dataPath } from "./adapters/data-directory";
 import { readModuleEnv } from "./core/env";
 import { errnoCode, LoreError } from "./errors";
 
@@ -225,7 +226,7 @@ export interface LoadConfigOptions {
 export function loadConfig(options: LoadConfigOptions = {}): LoreConfig {
   const root = options.root ?? process.cwd();
   const env = options.env ?? process.env;
-  const fromFile = parseConfigFile(join(root, CONFIG_REL_PATH));
+  const fromFile = parseConfigFile(join(root, dataPath(root, CONFIG_REL_PATH)));
   return overlayEnv(fromFile, env);
 }
 

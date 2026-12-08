@@ -40,6 +40,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { dataPath } from "../adapters/data-directory";
 import { gitTrackedState, resolveHeadCommitDate } from "../adapters/git";
 import { measureAgentProfileCapacity } from "../core/agent-context";
 import { type AgentProfile, loadAgentProfiles, validateAgentProfileReferences } from "../core/agent-profile";
@@ -910,7 +911,8 @@ function tryIndexDriftForBundle(root: string, bundle: Bundle, profile: Profile, 
  * — see {@link schemaDriftFindings}.
  */
 function schemaDriftForRoot(root: string, profile: Profile): CheckFinding[] {
-  const regenerated = new Map(emitSchemaFiles(profile, { dir: SCHEMAS_DIR }).map((file) => [file.path, file.contents]));
+  const schemasDir = dataPath(root, SCHEMAS_DIR);
+  const regenerated = new Map(emitSchemaFiles(profile, { dir: schemasDir }).map((file) => [file.path, file.contents]));
   return schemaDriftFindings({
     committed: readCommittedSchemas(root),
     regenerated,
@@ -928,7 +930,8 @@ function schemaDriftForRoot(root: string, profile: Profile): CheckFinding[] {
  * the one error mapped to `null`; every other failure propagates, per {@link schemaDriftForRoot}.
  */
 function readCommittedSchemas(root: string): Map<string, string> | null {
-  const dir = join(root, SCHEMAS_DIR);
+  const schemasDir = dataPath(root, SCHEMAS_DIR);
+  const dir = join(root, schemasDir);
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -941,7 +944,7 @@ function readCommittedSchemas(root: string): Map<string, string> | null {
   const committed = new Map<string, string>();
   for (const entry of entries.sort()) {
     if (entry.endsWith(".schema.json")) {
-      committed.set(posix.join(SCHEMAS_DIR, entry), readFileSync(join(dir, entry), "utf8"));
+      committed.set(posix.join(schemasDir, entry), readFileSync(join(dir, entry), "utf8"));
     }
   }
   return committed;

@@ -16,8 +16,8 @@ afterEach(() => {
 });
 
 function writeConfig(toml: string): void {
-  mkdirSync(join(root, ".lore"), { recursive: true });
-  writeFileSync(join(root, ".lore", "config.toml"), toml);
+  mkdirSync(join(root, ".opum/context"), { recursive: true });
+  writeFileSync(join(root, ".opum/context", "config.toml"), toml);
 }
 
 /** A real Backlog.md project: the directory `backlog init` creates plus the marker it writes. */

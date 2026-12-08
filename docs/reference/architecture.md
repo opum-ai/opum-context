@@ -401,7 +401,7 @@ concept, task, edge, bundle, commit, export, and source facts. Public IDs become
 `<member-id>::<source-id>`, repository-local links remain local, and only exact
 manifest endpoints produce cross-repository relationships. The resulting
 complete source is reconciled under
-`.lore/cache/workspaces/1/<workspace-key>/`; successful replacement keeps only
+`.opum/context/cache/workspaces/1/<workspace-key>/`; a not-yet-migrated workspace keeps it under `.lore/`; successful replacement keeps only
 the current immutable generation.
 
 `workspace-retrieval.ts` returns either a verified read-only Ladybug reader or

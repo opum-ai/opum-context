@@ -104,7 +104,9 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     root = mkdtempSync(join(tmpdir(), "lore-check-capacity-"));
     mkdirSync(join(root, "docs"), { recursive: true });
     writeFileSync(join(root, "docs", "index.md"), "# Docs\n\nRoot.\n");
-    mkdirSync(join(root, ".lore", "agents"), { recursive: true });
+    mkdirSync(join(root, ".opum/context", "agents"), { recursive: true });
+    // OCTX-833: `AgentProfile.path` is rebased through the resolver, so `finding.file` names the
+    // same directory the fixture wrote — `.opum/context/agents/<name>.toml` here.
   });
 
   afterEach(() => {
@@ -118,7 +120,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
   }
 
   function writeProfile(name: string, maxTokens: number, sources: readonly string[]): void {
-    writeFileSync(join(root, ".lore", "agents", `${name}.toml`), profileToml(name, maxTokens, sources));
+    writeFileSync(join(root, ".opum/context", "agents", `${name}.toml`), profileToml(name, maxTokens, sources));
   }
 
   /** `lore check --json`: exit code and the whole report. No fixture here links a task, so it is synchronous. */
@@ -152,7 +154,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     expect(findings).toHaveLength(1);
     const finding = findings[0] as FindingJson;
     // The profile is the finding's file: the declaration that cannot fit, not a document inside it.
-    expect(finding.file).toBe(".lore/agents/over.toml");
+    expect(finding.file).toBe(".opum/context/agents/over.toml");
     expect(finding.message).toContain('"over"');
     expect(finding.message).toContain("4000-token budget");
     expect(finding.message).toContain("reference/big");
@@ -376,7 +378,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     const findings = report.findings.filter((finding) => finding.rule === "agent-profile-pin-capacity");
     expect(findings).toHaveLength(1);
     const finding = findings[0] as FindingJson;
-    expect(finding.file).toBe(".lore/agents/other.toml");
+    expect(finding.file).toBe(".opum/context/agents/other.toml");
     expect(finding.severity).toBe("error");
     expect(finding.message).toContain('"other"');
     expect(finding.message).toContain("reference/shared");
@@ -417,18 +419,18 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     // invisible and the gate stayed green — this case is the one that reddens if that regression returns.
     writeDoc("reference/shared.md", referenceDoc("Shared", 8000));
     writeFileSync(
-      join(root, ".lore", "agents", "edited.toml"),
+      join(root, ".opum/context", "agents", "edited.toml"),
       `schema_version = 1\nname = "edited"\ndescription = "pin-only"\nkind = "specialist"\nmax_tokens = 20000\npinned = ["reference/shared"]\n`,
     );
     writeFileSync(
-      join(root, ".lore", "agents", "other.toml"),
+      join(root, ".opum/context", "agents", "other.toml"),
       `schema_version = 1\nname = "other"\ndescription = "pin-only"\nkind = "specialist"\nmax_tokens = 4000\npinned = ["reference/shared"]\n`,
     );
 
     const { code, report } = check();
     const findings = report.findings.filter((finding) => finding.rule === "agent-profile-pin-capacity");
     expect(findings).toHaveLength(1);
-    expect(findings[0]?.file).toBe(".lore/agents/other.toml");
+    expect(findings[0]?.file).toBe(".opum/context/agents/other.toml");
     expect(findings[0]?.message).toContain("reference/shared");
     expect(code).toBe(EXIT_CODES.validation);
   });

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { runInit } from "../src/commands/init";
 import { runNew } from "../src/commands/new";
 import { runValidate, type ValidateOptions } from "../src/commands/validate";
-import { compileProfile, defaultProfile, PROFILE_REL_PATH, parseProfile } from "../src/core/profile";
+import { compileProfile, defaultProfile, parseProfile } from "../src/core/profile";
 import { requiredSectionsFor } from "../src/core/schema";
 import { builtinTemplateFor } from "../src/core/template";
 import { quoteSafetyFindings, type ValidateReport, validateConceptText, validateFiles } from "../src/core/validate";
@@ -639,9 +639,9 @@ describe("validate (command) — rendering", () => {
 
   test("a `resource` finding carrying an embedded newline/ANSI escape stays one line in plain-mode text output (LORE-161)", () => {
     // A `resource_base`-bearing profile so `resourceDriftFindings` actually judges the value.
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "rp"',
@@ -787,7 +787,7 @@ describe("validate (command)", () => {
 
   test("LCLI-538: `profile.strict_types` fails an unknown type at exit 6 with no `--strict` passed", () => {
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -924,7 +924,7 @@ describe("validate (command) — LORE-144 reserved root index under a custom pro
   });
 
   /**
-   * A custom `.lore/profile.toml` that redefines `Reference` with an `owner` field required —
+   * A custom `.opum/context/profile.toml` that redefines `Reference` with an `owner` field required —
    * the scaffolded root index (whose frontmatter carries only lore's own fixed fields) never sets
    * it, so this is the AC's "active profile adds a required field to Reference".
    */
@@ -944,8 +944,8 @@ describe("validate (command) — LORE-144 reserved root index under a custom pro
   test("AC#1: `lore init` then `lore validate` succeeds under a profile requiring an extra Reference field", () => {
     // The custom profile is already active (as it would be for a real project) *before* `lore
     // init` scaffolds the root index — mirroring `runInit`'s own `loadProfile({ root })` read.
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, PROFILE_REL_PATH), CUSTOM_PROFILE_TOML);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "profile.toml"), CUSTOM_PROFILE_TOML);
 
     runInit({ root, args: ["--allow-no-git"], output: JSON_CTX, stdout: capture(), clock: FIXED_CLOCK });
 

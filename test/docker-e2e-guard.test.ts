@@ -241,17 +241,17 @@ describe("docker E2E derives its expected schema set from the CLI (LCLI-688)", (
     // owns a schema file it does not name (Story -> Arc, LCLI-553), which is why the export is read.
     const dir = mkdtempSync(join(tmpdir(), "lcli-688-"));
     try {
-      mkdirSync(join(dir, ".lore"), { recursive: true });
+      mkdirSync(join(dir, ".opum/context"), { recursive: true });
       const profileText = (types: readonly string[]): string =>
         `[profile]\nname = "custom"\nokf_version = "0.2"\n\n[base.fields]\ntype = { required = true }\n\n${types
           .map((t) => `[[types]]\nname = "${t}"\nfields = { title = {} }\n`)
           .join("\n")}`;
       const exportedNames = (types: readonly string[]): string[] => {
-        writeFileSync(join(dir, ".lore", "profile.toml"), profileText(types));
-        rmSync(join(dir, ".lore", "derived-probe"), { recursive: true, force: true });
+        writeFileSync(join(dir, ".opum/context", "profile.toml"), profileText(types));
+        rmSync(join(dir, ".opum/context", "derived-probe"), { recursive: true, force: true });
         const run = spawnSync(
           "bun",
-          ["run", join(ROOT, "src", "cli.ts"), "schema", "export", "--out", ".lore/derived-probe", "--json"],
+          ["run", join(ROOT, "src", "cli.ts"), "schema", "export", "--out", ".opum/context/derived-probe", "--json"],
           { cwd: dir, encoding: "utf8" },
         );
         expect(run.status).toBe(0);

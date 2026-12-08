@@ -7,6 +7,7 @@
 
 import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { dataPath } from "./adapters/data-directory";
 import { assertNoSymlinkInPath, ensureDir, writeFileAtomic } from "./commands/fswrite";
 import { LoreError } from "./errors";
 
@@ -43,15 +44,15 @@ export interface CutoverPlanStore {
   clear(root: string): void;
 }
 
-function markerRel(): string {
+function markerRel(root: string): string {
   // One active cutover per bundle: a fixed marker path, not per-digest, so a half-finished run can
   // never be orphaned under a renamed digest directory.
-  return `${CUTOVER_DIR}/state.json`;
+  return `${dataPath(root, CUTOVER_DIR)}/state.json`;
 }
 
 export const diskCutoverPlanStore: CutoverPlanStore = {
   read(root) {
-    const rel = markerRel();
+    const rel = markerRel(root);
     assertNoSymlinkInPath(root, rel);
     let raw: string;
     try {
@@ -69,13 +70,13 @@ export const diskCutoverPlanStore: CutoverPlanStore = {
     return cutoverPlan(value);
   },
   write(root, plan) {
-    ensureDir(root, CUTOVER_DIR);
-    const rel = markerRel();
+    ensureDir(root, dataPath(root, CUTOVER_DIR));
+    const rel = markerRel(root);
     assertNoSymlinkInPath(root, rel);
     writeFileAtomic(join(root, rel), `${JSON.stringify(plan, null, 2)}\n`, rel);
   },
   clear(root) {
-    const rel = markerRel();
+    const rel = markerRel(root);
     assertNoSymlinkInPath(root, rel);
     try {
       unlinkSync(join(root, rel));

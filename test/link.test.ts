@@ -410,9 +410,9 @@ describe("lore link — wiring (AC#1)", () => {
   });
 
   test("allows a custom-profile type that explicitly declares tasks (LCLI-304)", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       `[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Runbook"\nfields = { tasks = { kind = "list" } }\n`,
     );
     writeDoc(
@@ -449,7 +449,7 @@ describe("lore link — wiring (AC#1)", () => {
 // ── AC#2: unlink removes both sides cleanly ───────────────────────────────────────
 
 describe("lore link/unlink — keeps the in-fence yaml-language-server modeline (LCLI-601)", () => {
-  const MODELINE = "# yaml-language-server: $schema=../../.lore/schemas/story.schema.json";
+  const MODELINE = "# yaml-language-server: $schema=../../.opum/context/schemas/story.schema.json";
 
   test("link and then unlink each rewrite tasks: and leave the modeline as line 2", async () => {
     writeDoc("stories/x.md", `---\n${MODELINE}\ntype: Story\ntitle: X\n---\nBody.\n`);

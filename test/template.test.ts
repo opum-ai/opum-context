@@ -139,6 +139,9 @@ describe("buildNewConcept — known types validate clean by construction (AC#1)"
   }
 
   test("a known type carries the editor modeline inside the fence", () => {
+    // `buildBuiltin` is the pure default emitter, whose default schema directory is still the
+    // legacy-relative `.lore/schemas` (the command layer rebases it per repository). Deliberately
+    // `.lore` here; this is the default's own byte contract, not a repository fixture.
     const contents = buildBuiltin("ADR").contents;
     expect(contents.startsWith("---\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\n")).toBe(
       true,

@@ -14,7 +14,9 @@ export const WORKSPACE_MANIFEST_SCHEMA_VERSION = "lore-workspace-manifest/1" as 
 export const WORKSPACE_IDENTITY_SCHEMA_VERSION = "lore-workspace-identity/1" as const;
 
 export const WORKSPACE_STORAGE_CONTRACT = Object.freeze({
-  projectionRoot: ".lore/cache/workspaces/1/<workspaceKey>/",
+  // The new layout's root (OCTX-833). A not-yet-migrated workspace keeps its projections under
+  // the legacy `.lore/cache/workspaces/1/<workspaceKey>/`; the real path is resolved at use.
+  projectionRoot: ".opum/context/cache/workspaces/1/<workspaceKey>/",
   sourceOfTruth: "explicit-manifest-and-validated-exports",
   discoversMachineRepositories: false,
   storesRepositoryLocators: false,

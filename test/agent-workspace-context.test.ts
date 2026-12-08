@@ -105,7 +105,7 @@ function concept(id: string, title: string, body: string): Concept {
 }
 
 function profile(name: string, toml: string): void {
-  const path = join(root, ".lore/agents", `${name}.toml`);
+  const path = join(root, ".opum/context/agents", `${name}.toml`);
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, toml);
 }

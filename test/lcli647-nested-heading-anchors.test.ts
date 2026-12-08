@@ -97,7 +97,7 @@ let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "lore-lcli647-"));
   mkdirSync(join(root, "docs/reference"), { recursive: true });
-  mkdirSync(join(root, ".lore/agents"), { recursive: true });
+  mkdirSync(join(root, ".opum/context/agents"), { recursive: true });
   writeFileSync(join(root, "docs/index.md"), "# Docs\n\nRoot.\n");
   writeFileSync(join(root, "docs/reference/nested.md"), `---\ntype: Reference\ntitle: Nested\n---\n\n${NESTED_BODY}`);
   writeFileSync(join(root, "docs/reference/dup.md"), `---\ntype: Reference\ntitle: Dup\n---\n\n${DUP_BODY}`);
@@ -111,7 +111,7 @@ afterEach(() => {
 function writeProfile(name: string, sources: readonly string[]): void {
   const list = sources.map((source) => `  "${source}",`).join("\n");
   writeFileSync(
-    join(root, ".lore/agents", `${name}.toml`),
+    join(root, ".opum/context/agents", `${name}.toml`),
     `schema_version = 1\nname = "${name}"\ndescription = "fixture profile ${name}"\nkind = "specialist"\nmax_tokens = 4000\nsources = [\n${list}\n]\n`,
   );
 }

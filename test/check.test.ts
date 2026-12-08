@@ -1480,9 +1480,9 @@ describe("runCheck — exit codes and discovery", () => {
   });
 
   test("LCLI-538: `profile.strict_types` makes an unknown type an unconditional error, no --strict needed", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -1509,9 +1509,9 @@ describe("runCheck — exit codes and discovery", () => {
   });
 
   test("LCLI-306: active-profile types are known while the structural root index keeps its built-in profile", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       `[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\ntitle = {}\nsummary = {}\ntimestamp = { kind = "datetime" }\n\n[[types]]\nname = "Widget"\n`,
     );
     rmSync(join(root, "docs", "reference", "orders.md"));
@@ -2875,9 +2875,9 @@ describe("runCheck — status + managed-block drift (LORE-27)", () => {
     // pass check silently (the exact false negative LORE-89 fixes) — the project's own profile
     // requires it, and lore query/validate/sync already correctly reject the identical file. Since
     // LCLI-606 it is validate's own `frontmatter` finding, not a run-aborting rejection.
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       `[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Story"\nfields = { owner = { required = true }, tasks = { kind = "list" } }\n`,
     );
     writeDoc(
@@ -2915,9 +2915,9 @@ describe("runCheck — status + managed-block drift (LORE-27)", () => {
   });
 
   test("a tasks:-linked concept satisfying the custom profile's required field passes check cleanly (LORE-89, no regression)", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       `[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Story"\nfields = { owner = { required = true }, tasks = { kind = "list" } }\n`,
     );
     const doc = regenerateTaskBlock(
@@ -3017,8 +3017,8 @@ describe("runCheck — status + managed-block drift (LORE-27)", () => {
   });
 
   test("a status-flow override resolved once applies uniformly across every bundle root (LORE-50)", async () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[reconcile.overrides]\nCancelled = "done"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[reconcile.overrides]\nCancelled = "done"\n');
     mkdirSync(join(root, "a"), { recursive: true });
     mkdirSync(join(root, "b"), { recursive: true });
     writeFileSync(join(root, "a", "index.md"), "# A\n\nClean.\n");
@@ -3052,8 +3052,8 @@ describe("runCheck — status + managed-block drift (LORE-27)", () => {
     // Before LCLI-606 root "b"'s malformed concept was a concept-SCAN error that won over root "a"'s
     // config failure by argument order. It is now an ordinary finding, so it no longer competes for
     // the run's one error: the config failure is that error, and b's defect is still reported.
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "config.toml"), '[reconcile.overrides]\nCancelled = "bogus"\n');
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[reconcile.overrides]\nCancelled = "bogus"\n');
     mkdirSync(join(root, "a"), { recursive: true });
     mkdirSync(join(root, "b"), { recursive: true });
     writeFileSync(join(root, "a", "index.md"), "# A\n\nClean.\n");
@@ -3091,8 +3091,8 @@ describe("runCheck — status + managed-block drift (LORE-27)", () => {
   const TRAP_INDEX = "---\ntype: Reference\ntitle: Docs\nsummary: Docs.\ntasks: []\n---\n# Docs\n";
 
   function plantTrap(indexDir = "docs"): void {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore", "profile.toml"), OWNER_PROFILE);
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context", "profile.toml"), OWNER_PROFILE);
     writeFileSync(join(root, indexDir, "index.md"), TRAP_INDEX);
   }
 
@@ -3181,7 +3181,7 @@ describe("runCheck — status + managed-block drift (LORE-27)", () => {
 
   test("[scan-error] a root's own scan error wins over a later root's shared config failure, in argument order (LORE-50)", async () => {
     plantTrap();
-    writeFileSync(join(root, ".lore", "config.toml"), '[reconcile.overrides]\nCancelled = "bogus"\n');
+    writeFileSync(join(root, ".opum/context", "config.toml"), '[reconcile.overrides]\nCancelled = "bogus"\n');
     mkdirSync(join(root, "a"), { recursive: true });
     writeFileSync(join(root, "a", "x.md"), storyDoc("A", ["lore-1"], "done")); // eligible: fails only on the config
     const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);

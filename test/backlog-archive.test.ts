@@ -108,9 +108,9 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
       bytes: 1,
     });
     const mkEv = (paths: string[]): ArchiveEvidence => ({
-      zipRel: ".lore/archive/z.zip",
+      zipRel: ".opum/context/archive/z.zip",
       zipSha256: "0",
-      inventoryRel: ".lore/archive/z.json",
+      inventoryRel: ".opum/context/archive/z.json",
       entries: paths.map(entry),
     });
     for (const bad of [["/abs/x.md"], ["../climb.md"], ["back\\slash.md"], ["a.md", "a.md"]]) {
@@ -136,7 +136,7 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
       );
       expect(existsSync(join(root, "backlog/tasks/a.md"))).toBe(true);
       expect(existsSync(join(root, "backlog/config.yml"))).toBe(true);
-      expect(existsSync(join(root, ".lore/archive/backlog-drift.zip"))).toBe(false); // partial zip removed (dir itself may remain)
+      expect(existsSync(join(root, ".opum/context/archive/backlog-drift.zip"))).toBe(false); // partial zip removed (dir itself may remain)
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -208,10 +208,14 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
       expect(caught).toBeInstanceOf(LoreError);
       const err = caught as LoreError;
       expect(err.message).toContain("failed mid-deletion");
-      expect((err.input as { stagingRel?: string }).stagingRel).toContain(".lore/cutover/staging-backlog-midfail");
-      expect((err.input as { zipRel?: string }).zipRel).toContain(".lore/archive/");
+      expect((err.input as { stagingRel?: string }).stagingRel).toContain(
+        ".opum/context/cutover/staging-backlog-midfail",
+      );
+      expect((err.input as { zipRel?: string }).zipRel).toContain(".opum/context/archive/");
       // The verified archive survived and still round-trips EVERY original file:
-      const ev = JSON.parse(readFileSync(join(root, ".lore/archive/backlog-midfail.inventory.json"), "utf8")) as {
+      const ev = JSON.parse(
+        readFileSync(join(root, ".opum/context/archive/backlog-midfail.inventory.json"), "utf8"),
+      ) as {
         zipRel: string;
         entries: { path: string }[];
       };
@@ -219,7 +223,7 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
       const round = exactZip.read(join(root, ev.zipRel));
       for (const e of ev.entries) expect(round.get(e.path)).toBeDefined();
       // The undeleted original remains recoverably present under staging:
-      expect(existsSync(join(root, ".lore/cutover/staging-backlog-midfail/tasks/a.md"))).toBe(true);
+      expect(existsSync(join(root, ".opum/context/cutover/staging-backlog-midfail/tasks/a.md"))).toBe(true);
       // And the deleted-in-staging file is recoverable from the archive bytes:
       expect(round.get("backlog/config.yml")).toBeDefined();
     } finally {
@@ -237,16 +241,16 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
       const entries = planBacklogSnapshot(root);
       const ev = buildArchive(root, entries, exactZip, "midfail");
       verifyArchive(root, ev, exactZip);
-      mkdirSync(join(root, ".lore/cutover"), { recursive: true });
-      renameSync(join(root, "backlog"), join(root, ".lore/cutover/staging-backlog-midfail"));
+      mkdirSync(join(root, ".opum/context/cutover"), { recursive: true });
+      renameSync(join(root, "backlog"), join(root, ".opum/context/cutover/staging-backlog-midfail"));
       // Crash simulation: one file deleted inside staging, one left recoverable.
-      rmSync(join(root, ".lore/cutover/staging-backlog-midfail/config.yml"));
+      rmSync(join(root, ".opum/context/cutover/staging-backlog-midfail/config.yml"));
       // The verified immutable archive still contains EVERY original file:
       const round = exactZip.read(join(root, ev.zipRel));
       expect(round.get("backlog/config.yml")).toBeDefined();
       expect(round.get("backlog/tasks/a.md")).toBeDefined();
       // And the undeleted original remains recoverably present under the durable staging path:
-      expect(existsSync(join(root, ".lore/cutover/staging-backlog-midfail/tasks/a.md"))).toBe(true);
+      expect(existsSync(join(root, ".opum/context/cutover/staging-backlog-midfail/tasks/a.md"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -255,8 +259,8 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
   test("retry/resume coherence: an existing conflicting staging path is a fail-loud conflict", () => {
     const root = fixture();
     try {
-      mkdirSync(join(root, ".lore/cutover"), { recursive: true });
-      mkdirSync(join(root, ".lore/cutover/staging-backlog-retry"), { recursive: true });
+      mkdirSync(join(root, ".opum/context/cutover"), { recursive: true });
+      mkdirSync(join(root, ".opum/context/cutover/staging-backlog-retry"), { recursive: true });
       expect(() => archiveAndDeleteBacklog(root, exactZip, "retry")).toThrow(/already exists/);
       expect(existsSync(join(root, "backlog/config.yml"))).toBe(true);
     } finally {
@@ -270,7 +274,7 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
       const ev = archiveAndDeleteBacklog(root, exactZip, "t3");
       expect(existsSync(join(root, "backlog"))).toBe(false);
       expect(ev.entries).toHaveLength(2);
-      // Evidence survives under .lore/archive.
+      // Evidence survives under .opum/context/archive.
       expect(existsSync(join(root, ev.zipRel))).toBe(true);
       expect(existsSync(join(root, ev.inventoryRel))).toBe(true);
       // Re-running over an absent backlog/ is a verified no-op? No: empty snapshot is refused —
@@ -305,26 +309,26 @@ describe("backlog archive-and-delete (LCLI-333.1)", () => {
  *    true for this repository rather than for the typical one.
  */
 describe("archive evidence is genuinely gitignored (LCLI-467 AC#1)", () => {
-  test("buildArchive writes .lore/archive/.gitignore ignoring the whole directory", () => {
+  test("buildArchive writes .opum/context/archive/.gitignore ignoring the whole directory", () => {
     const root = fixture();
     try {
       buildArchive(root, planBacklogSnapshot(root), exactZip, "gi");
-      const ignore = readFileSync(join(root, ".lore/archive/.gitignore"), "utf8");
+      const ignore = readFileSync(join(root, ".opum/context/archive/.gitignore"), "utf8");
       // `*` covers the zip, the inventory, and the ignore file itself — git reads an ignore file it
-      // is ignoring, so nothing under .lore/archive/ ever reaches `git status`.
+      // is ignoring, so nothing under .opum/context/archive/ ever reaches `git status`.
       expect(ignore.split("\n")).toContain("*");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test("an operator's own .lore/archive/.gitignore is never overwritten", () => {
+  test("an operator's own .opum/context/archive/.gitignore is never overwritten", () => {
     const root = fixture();
     try {
-      mkdirSync(join(root, ".lore/archive"), { recursive: true });
-      writeFileSync(join(root, ".lore/archive/.gitignore"), "mine\n");
+      mkdirSync(join(root, ".opum/context/archive"), { recursive: true });
+      writeFileSync(join(root, ".opum/context/archive/.gitignore"), "mine\n");
       buildArchive(root, planBacklogSnapshot(root), exactZip, "gi2");
-      expect(readFileSync(join(root, ".lore/archive/.gitignore"), "utf8")).toBe("mine\n");
+      expect(readFileSync(join(root, ".opum/context/archive/.gitignore"), "utf8")).toBe("mine\n");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

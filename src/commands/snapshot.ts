@@ -1,6 +1,7 @@
 /** `lore snapshot`: explicit retained projection lifecycle. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import type { RetainedSnapshot, RetainedSnapshotDescriptor } from "../core/snapshot";
 import {
   loadCurrentRetainedSnapshot,
@@ -46,6 +47,10 @@ export async function runSnapshot(options: SnapshotCommandOptions): Promise<numb
   if (action !== "retain" && action !== "list" && action !== "delete") {
     throw usage("snapshot needs retain, list, or delete", "run `lore snapshot <retain|list|delete> [snapshot-key]`");
   }
+  // OCTX-833: the first workspace access, after the verb has been validated, so a malformed
+  // `lore snapshot` exits 2 (usage) even on a repository the guard would refuse. `list` reads, so
+  // isWriteCommand leaves it unrefused.
+  assertWorkspaceWritable(options.root, "snapshot", options.args);
   const selection = runtimeSelection(parsed);
   const advisories = new WarningCollector();
   let result: SnapshotCommandResult;

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The `context` and `tasks` verbs are renamed `pack` and `rollup`** (OCTX-827, DEC-317 Q10). `lore pack <id>` compiles a token-budgeted context pack and `lore rollup <id>` shows a concept's live task rollup; behaviour, flags and output are unchanged. The output envelope kinds (`context.export`, `tasks.rollup`) and the managed `lore:tasks` block name are machine contract and are NOT renamed. `lore agent context` is a different command and is unchanged. The old verbs are no longer accepted by the module; the `lore` alias will keep them behind its legacy marker for the alias window (DEC-317 (a6) Q1, later PR).
 
+- **A workspace's projection root is now `.opum/context/cache/workspaces/1/<workspaceKey>/`** (OCTX-833, DEC-317 Q3). The frozen storage contract and the three documents that state it (the local-workspace identity spec, the indexing design note and the architecture reference) name the new layout's path; a not-yet-migrated workspace keeps its projections under `.lore/`, and the real cache path is resolved per repository at use. No command output and no machine-readable envelope carries the value, so this changes the description and the pinned docs, not the on-disk behaviour.
+
 ### Fixed
 
 - **A killed `bin/lore.cjs` no longer leaves the native binary, or what it spawned, running, on darwin and linux (OCTX-799, DEC-282 (a2) item 2, (a20), (a21))**

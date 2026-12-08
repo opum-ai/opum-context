@@ -54,13 +54,13 @@ function supersedeCmd(args: string[]): { code: number; report: SupersedeReport; 
 }
 
 /**
- * Write `.lore/profile.toml` declaring a custom `status` enum for every type, with an optional
+ * Write `.opum/context/profile.toml` declaring a custom `status` enum for every type, with an optional
  * `superseded_status` on the ADR type (DEC-192 (4)/(6), LCLI-723).
  */
 function writeProfile(statusEnum: readonly string[], supersededStatus?: string): void {
-  mkdirSync(join(root, ".lore"), { recursive: true });
+  mkdirSync(join(root, ".opum/context"), { recursive: true });
   writeFileSync(
-    join(root, ".lore/profile.toml"),
+    join(root, ".opum/context/profile.toml"),
     [
       "[profile]",
       'name = "custom"',
@@ -134,8 +134,8 @@ describe("lore supersede — frontmatter wiring (AC#1)", () => {
 });
 
 describe("lore supersede — keeps the in-fence yaml-language-server modeline (LCLI-601)", () => {
-  const ADR_MODELINE = "# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json";
-  const STORY_MODELINE = "# yaml-language-server: $schema=../../.lore/schemas/story.schema.json";
+  const ADR_MODELINE = "# yaml-language-server: $schema=../../.opum/context/schemas/adr.schema.json";
+  const STORY_MODELINE = "# yaml-language-server: $schema=../../.opum/context/schemas/story.schema.json";
 
   test("both principals and a --rewrite-links inbound file keep their modeline as line 2", () => {
     writeDoc("adr/0007-old.md", `---\n${ADR_MODELINE}\ntype: ADR\ntitle: Old\n---\nOld.\n`);
@@ -555,9 +555,9 @@ describe("lore supersede — active profile", () => {
      * `deprecated` in it, which is what makes the key reachable rather than redundant.
      */
     function writeStoryProfile(supersededStatus: string): void {
-      mkdirSync(join(root, ".lore"), { recursive: true });
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
       writeFileSync(
-        join(root, ".lore/profile.toml"),
+        join(root, ".opum/context/profile.toml"),
         [
           "[profile]",
           'name = "story-supersede"',
@@ -620,9 +620,9 @@ describe("lore supersede — active profile", () => {
     // INBOUND concept, not one of the two supersede principals) — before LORE-88, rewriteInbound's
     // internal re-serialize always fell back to the built-in default profile (tasks as a list),
     // rejecting this file even though it is fully valid per the project's own committed schema.
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       '[profile]\nname = "custom"\nokf_version = "0.1"\n\n[base.fields]\ntype = { required = true }\n\n[[types]]\nname = "Story"\nfields = { tasks = { kind = "string" } }\n',
     );
     writeDoc("adr/0007-old.md", "---\ntype: ADR\n---\nOld.\n");

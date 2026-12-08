@@ -224,6 +224,8 @@ describe("status-flow hints name the ACTIVE backend, not `backlog/config.yml` un
   // quest-backed workspace that file does not exist and would not be read — lore's own reconcile
   // config is `.lore/config.toml` and the flow comes from the backend-polymorphic
   // `adapter.statusFlow()`. Each backend now supplies its own hint via `TrackerAdapter.statusFlowHints`.
+  // The `.lore/config.toml` strings asserted below are the PRODUCT's hint text (reconcile.ts still
+  // names the legacy-relative path); they are deliberately `.lore`, not fixture paths.
   const DUP_FLOW: StatusFlow = ["To Do", "Done", "Done"];
 
   describe("Backlog — wording is unchanged, byte for byte", () => {

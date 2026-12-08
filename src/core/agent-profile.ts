@@ -10,6 +10,7 @@ import GithubSlugger from "github-slugger";
 import type { Heading, Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { z } from "zod";
+import { dataPath } from "../adapters/data-directory";
 import { errnoCode, LoreError } from "../errors";
 import { type BundleGraph, nodeText } from "./bundle";
 import { idFromPath } from "./concept";
@@ -88,7 +89,7 @@ type ProfileFile = z.infer<typeof ProfileFileSchema>;
 
 /** Load every direct `.toml` profile as one validated deterministic snapshot. */
 export function loadAgentProfiles(root: string): AgentProfileSnapshot {
-  const dir = join(root, AGENT_PROFILES_DIR);
+  const dir = join(root, dataPath(root, AGENT_PROFILES_DIR));
   const entries = readProfileDirectory(dir);
   if (entries === undefined) {
     return { profiles: new Map() };
@@ -98,7 +99,11 @@ export function loadAgentProfiles(root: string): AgentProfileSnapshot {
   const foldedNames = new Map<string, string>();
   for (const entry of entries.sort((a, b) => compareCodeUnits(a.name, b.name))) {
     if (!entry.name.endsWith(".toml")) continue;
-    const relPath = `${AGENT_PROFILES_DIR}/${entry.name}`;
+    // OCTX-833: the directory above is read through dataPath, so the repo-relative path this
+    // record carries (used to stat the file for its revision and to name it in messages) must be
+    // rebased the same way. A legacy-literal path made every agent-binding consumer ENOENT in a
+    // `.opum/context` repository.
+    const relPath = dataPath(root, `${AGENT_PROFILES_DIR}/${entry.name}`);
     if (entry.isSymbolicLink() || !entry.isFile()) {
       throw validation(
         `${relPath} must be a regular file, not a symlink or directory`,

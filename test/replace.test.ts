@@ -449,7 +449,7 @@ describe("lore replace — command-level suites (root fixture)", () => {
     test("a match in frontmatter is a raw-text splice: the in-fence modeline survives (LCLI-601)", () => {
       // replace never re-serializes frontmatter, so only the matched bytes change — asserted
       // byte-exactly so a future switch to a parse/serialize write path cannot drop the modeline.
-      const modeline = "# yaml-language-server: $schema=../../.lore/schemas/story.schema.json";
+      const modeline = "# yaml-language-server: $schema=../../.opum/context/schemas/story.schema.json";
       writeDoc("docs/stories/x.md", `---\n${modeline}\ntype: Story\ntitle: Orders\n---\nOrders body.\n`);
       const { code, report } = replaceCmd(["Orders", "Sales"]);
       expect(code).toBe(EXIT_OK);

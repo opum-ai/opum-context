@@ -284,8 +284,8 @@ describe("lore export command", () => {
   test("a tracker-none bundle exports successfully with an empty task projection, no adapter injected (LCLI-435)", async () => {
     const root = mkdtempSync(join(tmpdir(), "lore-export-tracker-none-"));
     try {
-      mkdirSync(join(root, ".lore"), { recursive: true });
-      writeFileSync(join(root, ".lore", "config.toml"), '[tracker]\nbackend = "none"\n');
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      writeFileSync(join(root, ".opum/context", "config.toml"), '[tracker]\nbackend = "none"\n');
       mkdirSync(join(root, "docs"), { recursive: true });
       writeFileSync(join(root, "docs", "index.md"), '---\ntype: Reference\ntitle: Docs\nokf_version: "0.2"\n---\n');
       const stdout = capture();

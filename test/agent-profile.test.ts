@@ -40,7 +40,7 @@ function doc(rel: string, body: string, title = rel): void {
 }
 
 function profile(name: string, toml: string): void {
-  const path = join(root, ".lore/agents", `${name}.toml`);
+  const path = join(root, ".opum/context/agents", `${name}.toml`);
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, toml);
 }
@@ -85,14 +85,14 @@ describe("agent profiles — strict snapshot validation", () => {
     );
     expectSyncError(() => loadAgentProfiles(root), "validation", "does not match agent profile schema");
 
-    rmSync(join(root, ".lore/agents/frontend-dev.toml"));
+    rmSync(join(root, ".opum/context/agents/frontend-dev.toml"));
     profile(
       "frontend-dev",
       'schema_version = 1\nname = "backend-dev"\ndescription = "ok"\nkind = "specialist"\nsources = ["specs/ui"]\n',
     );
     expectSyncError(() => loadAgentProfiles(root), "validation", "filename stem");
 
-    rmSync(join(root, ".lore/agents/frontend-dev.toml"));
+    rmSync(join(root, ".opum/context/agents/frontend-dev.toml"));
     profile(
       "frontend-dev",
       'schema_version = 1\nname = "frontend-dev"\ndescription = "bad\\nline"\nkind = "specialist"\nsources = ["specs/ui"]\n',
@@ -101,7 +101,7 @@ describe("agent profiles — strict snapshot validation", () => {
   });
 
   test("rejects a profile symlink and an uppercase filename/name mismatch", () => {
-    const dir = join(root, ".lore/agents");
+    const dir = join(root, ".opum/context/agents");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(root, "outside.toml"), "x = 1\n");
     symlinkSync(join(root, "outside.toml"), join(dir, "frontend-dev.toml"));
@@ -122,21 +122,21 @@ describe("agent profiles — strict snapshot validation", () => {
     );
     expectSyncError(() => loadAgentProfiles(root), "validation", "overlapping");
 
-    rmSync(join(root, ".lore/agents"), { recursive: true });
+    rmSync(join(root, ".opum/context/agents"), { recursive: true });
     profile(
       "lead",
       'schema_version = 1\nname = "lead"\ndescription = "lead"\nkind = "orchestrator"\ndelegates = ["missing"]\n',
     );
     expectSyncError(() => loadAgentProfiles(root), "validation", "missing profile");
 
-    rmSync(join(root, ".lore/agents"), { recursive: true });
+    rmSync(join(root, ".opum/context/agents"), { recursive: true });
     profile(
       "lead",
       'schema_version = 1\nname = "lead"\ndescription = "lead"\nkind = "orchestrator"\ndelegates = ["lead"]\n',
     );
     expectSyncError(() => loadAgentProfiles(root), "validation", "delegates to itself");
 
-    rmSync(join(root, ".lore/agents"), { recursive: true });
+    rmSync(join(root, ".opum/context/agents"), { recursive: true });
     profile(
       "one",
       'schema_version = 1\nname = "one"\ndescription = "one"\nkind = "orchestrator"\ndelegates = ["two"]\n',
@@ -152,7 +152,7 @@ describe("agent profiles — strict snapshot validation", () => {
     fixture();
     specialist();
     const graph = loadBundle(join(root, "docs"));
-    const dir = join(root, ".lore/agents");
+    const dir = join(root, ".opum/context/agents");
     expect(() => validateAgentProfileReferences(loadAgentProfiles(root), graph)).not.toThrow();
     writeFileSync(
       join(dir, "frontend-dev.toml"),
@@ -477,11 +477,11 @@ describe("lore agent command", () => {
       "--max-tokens",
       "900",
       "--out",
-      ".lore/cache/contexts/x.md",
+      ".opum/context/cache/contexts/x.md",
     ];
     const created = capture();
     expect(await runAgent({ root, output: JSON_OUTPUT, args: base, stdout: created })).toBe(0);
-    const path = join(root, ".lore/cache/contexts/x.md");
+    const path = join(root, ".opum/context/cache/contexts/x.md");
     expect(existsSync(path)).toBe(true);
     const bytes = readFileSync(path, "utf8");
     expect(JSON.parse(created.text()).data.write.action).toBe("created");
@@ -506,9 +506,9 @@ describe("lore agent command", () => {
 
     const outside = mkdtempSync(join(tmpdir(), "lore-agent-out-"));
     try {
-      rmSync(join(root, ".lore/cache"), { recursive: true, force: true });
-      mkdirSync(join(root, ".lore"), { recursive: true });
-      symlinkSync(outside, join(root, ".lore/cache"));
+      rmSync(join(root, ".opum/context/cache"), { recursive: true, force: true });
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      symlinkSync(outside, join(root, ".opum/context/cache"));
       await expectErrorAsync(() => runAgent({ root, output: JSON_OUTPUT, args: base }), "conflict", "symlink");
       expect(existsSync(join(outside, "contexts/x.md"))).toBe(false);
     } finally {

@@ -125,6 +125,23 @@ describe("core/consumer-scaffold — buildMkdocsScaffold (pure)", () => {
     }
   });
 
+  test("the $schema modeline follows the data directory it is given (OCTX-833)", () => {
+    // The pure builder's default is the legacy directory; the command layer passes the active one,
+    // so a new-layout workspace is never pointed at a `.lore/schemas/` it does not have.
+    const legacy = buildMkdocsScaffold({ timestamp: "2026-07-11T12:00:00.000Z", siteName: "lore" });
+    expect(legacy.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents).toContain(
+      "$schema=../.lore/schemas/reference.schema.json",
+    );
+    const current = buildMkdocsScaffold({
+      timestamp: "2026-07-11T12:00:00.000Z",
+      siteName: "lore",
+      schemasDir: ".opum/context/schemas",
+    });
+    expect(current.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents).toContain(
+      "$schema=../.opum/context/schemas/reference.schema.json",
+    );
+  });
+
   test("docs/tags.md is a valid OKF Reference concept carrying the Material tags marker", () => {
     const plan = buildMkdocsScaffold({ timestamp: "2026-07-11T12:00:00.000Z", siteName: "lore" });
     const raw = plan.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents ?? "";
@@ -138,6 +155,15 @@ describe("core/consumer-scaffold — buildMkdocsScaffold (pure)", () => {
     const plan = buildMkdocsScaffold({ timestamp: "2026-01-02T03:04:05.000Z", siteName: "lore" });
     const raw = plan.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents ?? "";
     expect(raw).toContain("  at: 2026-01-02T03:04:05.000Z");
+  });
+});
+
+describe("OCTX-833: the scaffolded $schema modeline follows the repository's data directory", () => {
+  test("an uninitialised repository stamps the new layout's schemas path, not a .lore directory it does not have", () => {
+    scaffold(["mkdocs"]);
+    const tags = readFileSync(join(root, TAGS_INDEX_REL_PATH), "utf8");
+    expect(tags).toContain("$schema=../.opum/context/schemas/reference.schema.json");
+    expect(tags).not.toContain(".lore/schemas");
   });
 });
 
@@ -610,12 +636,12 @@ describe("lore scaffold docusaurus — never-silent-clobber (AC: user-owned, nev
 });
 
 describe("lore scaffold docusaurus — profile independence", () => {
-  test("a malformed .lore/profile.toml does NOT block it (buildDocusaurusScaffold never reads profile)", () => {
+  test("a malformed .opum/context/profile.toml does NOT block it (buildDocusaurusScaffold never reads profile)", () => {
     // Regression: runScaffold used to call loadProfile() unconditionally for every target, so a
     // repo with a broken profile file (unrelated to Docusaurus) blocked `lore scaffold docusaurus`
     // even though ConsumerScaffoldOptions.profile is documented as unused by this builder.
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/profile.toml"), "not = [valid");
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/profile.toml"), "not = [valid");
     const { code, result } = scaffold(["docusaurus"]);
     expect(code).toBe(0);
     expect(result.target).toBe("docusaurus");
@@ -882,9 +908,9 @@ describe("lore scaffold mkdocs — output rendering", () => {
 
 describe("lore scaffold mkdocs — a pre-existing custom profile without Reference", () => {
   test("still scaffolds docs/tags.md, without a $schema modeline", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
     writeFileSync(
-      join(root, ".lore/profile.toml"),
+      join(root, ".opum/context/profile.toml"),
       [
         "[profile]",
         'name = "demo"',
@@ -903,9 +929,9 @@ describe("lore scaffold mkdocs — a pre-existing custom profile without Referen
     expect(concept.type).toBe("Reference");
   });
 
-  test("a malformed .lore/profile.toml surfaces as a validation error (exit 6), not a crash", () => {
-    mkdirSync(join(root, ".lore"), { recursive: true });
-    writeFileSync(join(root, ".lore/profile.toml"), "not = [valid");
+  test("a malformed .opum/context/profile.toml surfaces as a validation error (exit 6), not a crash", () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/profile.toml"), "not = [valid");
     const err = expectError("validation", () =>
       runScaffold({ root, output: JSON_CTX, args: ["mkdocs"], stdout: capture() }),
     );
@@ -931,7 +957,9 @@ describe("lore scaffold — a freshly scaffolded bundle still passes lore's own 
 
   /** Lay down a real, strict-clean OKF bundle (init's own plan) at `root`. */
   function initBundle(): void {
-    const plan = buildScaffold({ timestamp: "2026-07-11T12:00:00.000Z" });
+    // The new layout: `lore scaffold` is a write, so a legacy-only fixture would be refused
+    // (OCTX-833's guard) before the strict gates this block exists to exercise.
+    const plan = buildScaffold({ timestamp: "2026-07-11T12:00:00.000Z", dataDirectory: "new" });
     for (const dir of plan.dirs) mkdirSync(join(root, dir), { recursive: true });
     for (const file of plan.files) writeFileSync(join(root, file.path), file.contents);
   }
