@@ -231,7 +231,11 @@ function listSnapshotFiles(root: string, selection: SnapshotScopeSelection): Ret
 }
 
 function ensureScopeLayout(root: string, selection: SnapshotScopeSelection): void {
-  const rel = `${SNAPSHOT_CACHE_REL_ROOT}/${selection.kind}/${digestHex(selection.scopeKey)}`;
+  // Through the resolver, like `scopePath`: a literal `.lore/` here would create the legacy
+  // directory in a new-layout repository while `snapshotPath` writes to `.opum/context/`, so the
+  // first retain on a `none`/new repository failed ENOENT — and the directory it created then
+  // flipped the NEXT call's classification to `legacy`.
+  const rel = `${dataPath(root, SNAPSHOT_CACHE_REL_ROOT)}/${selection.kind}/${digestHex(selection.scopeKey)}`;
   let current = root;
   for (const segment of rel.split("/")) {
     current = join(current, segment);
