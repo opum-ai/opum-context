@@ -439,10 +439,11 @@ It is never updated: installed or disabled, \`--force\` reports \`update:
 not-run\` with a detail saying so, never an instruction to enable it.
 
 Only \`lore agents --target <runtime> --force\` changes the plugin install, and
-only an \`installed\` plugin: \`claude plugin update opum-lore@opum --scope
+only an \`installed\` plugin: \`claude plugin update <the reported id> --scope
 <scope>\`, or \`codex plugin marketplace upgrade opum\` then \`codex plugin add
-opum-lore@opum\` -- and the Codex upgrade refreshes EVERY opum plugin installed in
-Codex, not only opum-lore, which \`updateDetail\` says once that upgrade has
+<the reported id>\` -- where the id is the one the report chose, \`opum-context@opum\`
+or \`opum-lore@opum\` (OCTX-843) -- and the Codex upgrade refreshes EVERY opum plugin installed in
+Codex, not only that id, which \`updateDetail\` says once that upgrade has
 succeeded. The outcome is in \`update\` (\`ran\` or \`not-run\`), \`updateOk\` and
 \`updateDetail\`. It never enables a disabled plugin or installs a missing one
 (it prints the command instead), never updates a Claude plugin whose deciding

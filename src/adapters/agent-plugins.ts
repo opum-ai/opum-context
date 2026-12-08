@@ -339,9 +339,9 @@ export class CliAgentPluginPort implements AgentPluginPort {
    * budget, per step, never the listing's. A failure is an outcome, never a throw: the caller reports
    * it and keeps exit `0`.
    */
-  async update(runtime: AgentRuntime, scope: string | undefined): Promise<AgentPluginUpdateOutcome> {
+  async update(runtime: AgentRuntime, scope: string | undefined, id: string): Promise<AgentPluginUpdateOutcome> {
     const runner = this.options.runner ?? bunPluginCommandRunner;
-    const steps = lorePluginUpdateSteps(runtime, scope);
+    const steps = lorePluginUpdateSteps(runtime, scope, id);
     // A Claude managed row has no update command at all (ruling 28), so nothing runs even if this
     // port is reached directly rather than through core's `updateLorePlugin`, which never asks.
     if (steps.length === 0) return { ok: false, detail: MANAGED_SCOPE_UPDATE_DETAIL, completed: 0 };

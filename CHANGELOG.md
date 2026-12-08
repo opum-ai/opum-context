@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A workspace's projection root is now `.opum/context/cache/workspaces/1/<workspaceKey>/`** (OCTX-833, DEC-317 Q3). The frozen storage contract and the three documents that state it (the local-workspace identity spec, the indexing design note and the architecture reference) name the new layout's path; a not-yet-migrated workspace keeps its projections under `.lore/`, and the real cache path is resolved per repository at use. No command output and no machine-readable envelope carries the value, so this changes the description and the pinned docs, not the on-disk behaviour.
 
+- **`lore agents` detects and updates the lore marketplace plugin under either id, `opum-context@opum` or `opum-lore@opum`** (OCTX-843). The report names one id: the first ENABLED id in `[opum-context@opum, opum-lore@opum]`, falling back to the first id with any row only when none is enabled; the report's `id` and every command in its `remedy` — install, enable, update — name that id. A fresh-install remedy now names `opum-context@opum`.
+
 ### Fixed
 
 - **A killed `bin/lore.cjs` no longer leaves the native binary, or what it spawned, running, on darwin and linux (OCTX-799, DEC-282 (a2) item 2, (a20), (a21))**

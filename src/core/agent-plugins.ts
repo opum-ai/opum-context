@@ -64,11 +64,21 @@ export interface AgentPluginUpdateOutcome {
  */
 export interface AgentPluginPort {
   list(runtime: AgentRuntime): AgentPluginListing | Promise<AgentPluginListing>;
-  update(runtime: AgentRuntime, scope: string | undefined): Promise<AgentPluginUpdateOutcome>;
+  update(runtime: AgentRuntime, scope: string | undefined, id: string): Promise<AgentPluginUpdateOutcome>;
 }
 
-/** The opum-lore plugin as both runtimes name it: `plugin@marketplace`. */
+/** The pre-rebrand plugin id, as both runtimes name it: `plugin@marketplace`. Installs made before OCTX-830 carry it. */
 export const LORE_PLUGIN_ID = "opum-lore@opum";
+/** The rebranded plugin id (OCTX-830). opum-marketplace serves it as the `opum-context` entry. */
+export const CONTEXT_PLUGIN_ID = "opum-context@opum";
+/**
+ * The ids lore recognises, in precedence order (OCTX-843): the rebranded plugin before the legacy
+ * one, matching DEC-317's rename direction. Selection is enabled-first, never merely
+ * first-present — see {@link choosePluginRow}.
+ */
+export const PLUGIN_IDS: readonly string[] = [CONTEXT_PLUGIN_ID, LORE_PLUGIN_ID];
+/** The id a fresh install should name: the rebranded one, whose marketplace entry lands paired with this support. */
+export const INSTALL_PLUGIN_ID = CONTEXT_PLUGIN_ID;
 const MARKETPLACE_NAME = "opum";
 const MARKETPLACE_REPOSITORY = "opum-ai/opum-marketplace";
 
@@ -112,6 +122,33 @@ export interface AgentPluginOverride {
   readonly file: string;
 }
 
+/**
+ * The row whose state lore reports, given every row a runtime listed (OCTX-843, leader ruling):
+ *
+ * 1. the first ENABLED id in {@link PLUGIN_IDS} — an enabled row serves the skill, so it is the one
+ *    a report must describe;
+ * 2. only if no id is enabled, the first id with any row — a disabled install is still an install,
+ *    and its remedy is the enable command;
+ * 3. otherwise undefined: no recognised id is installed.
+ *
+ * A row counts as enabled unless it says `enabled: false` (ruling 22: an absent `enabled` is never
+ * a disabled plugin). Between two ENABLED ids, precedence is {@link PLUGIN_IDS} order: the
+ * rebranded id before the legacy one. The per-id lookup takes that id's own first row, which the
+ * Claude decoder has already ranked by scope and project precedence.
+ */
+export function choosePluginRow(plugins: readonly ListedAgentPlugin[]): ListedAgentPlugin | undefined {
+  const rowFor = (id: string): ListedAgentPlugin | undefined => plugins.find((plugin) => plugin.id === id);
+  for (const id of PLUGIN_IDS) {
+    const row = rowFor(id);
+    if (row !== undefined && row.enabled !== false) return row;
+  }
+  for (const id of PLUGIN_IDS) {
+    const row = rowFor(id);
+    if (row !== undefined) return row;
+  }
+  return undefined;
+}
+
 /** Per-runtime checks, keyed by runtime — the shape of `lore init`'s `data.plugins`. */
 export type AgentPluginChecks = Partial<Record<AgentRuntime, AgentPluginCheck>>;
 
@@ -153,7 +190,9 @@ function claudeScopeUnnamable(runtime: AgentRuntime, scope: string | undefined):
 }
 
 /** The remedy, as prose rather than a runnable command, for a Claude plugin whose scope cannot be named. */
-export const UNNAMABLE_SCOPE_REMEDY = `the Claude scope that decided this state cannot be named safely in a command, so lore prints none: run \`claude plugin list --json\`, find the ${LORE_PLUGIN_ID} row that applies to this project, and act on it with that row's own --scope`;
+export function unnameableScopeRemedy(id: string): string {
+  return `the Claude scope that decided this state cannot be named safely in a command, so lore prints none: run \`claude plugin list --json\`, find the ${id} row that applies to this project, and act on it with that row's own --scope`;
+}
 
 /**
  * The Claude scope an administrator sets through Claude Code's managed settings (`policySettings`).
@@ -170,7 +209,9 @@ export const CLAUDE_MANAGED_SCOPE = "managed";
  * both states (a per-state variant invites a runnable-looking one) and NO filesystem path (the
  * managed-settings location differs by OS and is unmeasured).
  */
-export const MANAGED_SCOPE_REMEDY = `managed by your Claude Code administrator: ${LORE_PLUGIN_ID} is set in the managed settings, which only an administrator can change`;
+export function managedScopeRemedy(id: string): string {
+  return `managed by your Claude Code administrator: ${id} is set in the managed settings, which only an administrator can change`;
+}
 
 /**
  * `updateDetail` when an installed plugin's deciding Claude row is `managed`: nothing ran, because a
@@ -198,19 +239,19 @@ function scopeFlag(scope: string | undefined): string {
  * and that refresh covers EVERY plugin the `opum` marketplace serves (ruling 25). A Claude `managed`
  * row has NO steps: it is never updated (ruling 28), so `--scope managed` is never built into argv.
  */
-export function lorePluginUpdateSteps(runtime: AgentRuntime, scope?: string): string[][] {
+export function lorePluginUpdateSteps(runtime: AgentRuntime, scope: string | undefined, id: string): string[][] {
   if (claudeScopeManaged(runtime, scope)) return [];
   return runtime === "claude"
-    ? [["claude", "plugin", "update", LORE_PLUGIN_ID, ...(isPlainScope(scope) ? ["--scope", scope] : [])]]
+    ? [["claude", "plugin", "update", id, ...(isPlainScope(scope) ? ["--scope", scope] : [])]]
     : [
         ["codex", "plugin", "marketplace", "upgrade", MARKETPLACE_NAME],
-        ["codex", "plugin", "add", LORE_PLUGIN_ID],
+        ["codex", "plugin", "add", id],
       ];
 }
 
 /** The command that updates an installed plugin, naming its deciding scope (ruling 26 iii). */
-export function lorePluginUpdateCommand(runtime: AgentRuntime, scope?: string): string {
-  return lorePluginUpdateSteps(runtime, scope)
+export function lorePluginUpdateCommand(runtime: AgentRuntime, scope: string | undefined, id: string): string {
+  return lorePluginUpdateSteps(runtime, scope, id)
     .map((argv) => argv.join(" "))
     .join(" && ");
 }
@@ -219,7 +260,9 @@ export function lorePluginUpdateCommand(runtime: AgentRuntime, scope?: string): 
  * Ruling 25: the Codex upgrade's marketplace-wide side effect is said where it happens, in the
  * command's own output, not only in documentation.
  */
-export const CODEX_MARKETPLACE_NOTICE = `\`codex plugin marketplace upgrade ${MARKETPLACE_NAME}\` refreshes every ${MARKETPLACE_NAME} plugin installed in Codex (opum-quest included), not only ${LORE_PLUGIN_ID}`;
+export function codexMarketplaceNotice(id: string): string {
+  return `\`codex plugin marketplace upgrade ${MARKETPLACE_NAME}\` refreshes every ${MARKETPLACE_NAME} plugin installed in Codex (opum-quest included), not only ${id}`;
+}
 
 /**
  * The Codex update's detail, worded by how far it got (LCLI-593 review finding c). The all-plugins
@@ -228,10 +271,10 @@ export const CODEX_MARKETPLACE_NOTICE = `\`codex plugin marketplace upgrade ${MA
  * the refresh of every opum plugin has ALREADY happened, and the detail says so rather than reading as
  * though nothing changed.
  */
-function codexUpdateDetail(detail: string, outcome: AgentPluginUpdateOutcome): string {
+function codexUpdateDetail(detail: string, outcome: AgentPluginUpdateOutcome, id: string): string {
   if (outcome.completed < 1) return detail;
-  if (outcome.ok) return `${detail}; note: ${CODEX_MARKETPLACE_NOTICE}`;
-  return `${detail}; note: \`codex plugin marketplace upgrade ${MARKETPLACE_NAME}\` had already succeeded, so every ${MARKETPLACE_NAME} plugin installed in Codex (opum-quest included) was refreshed; only re-adding ${LORE_PLUGIN_ID} failed`;
+  if (outcome.ok) return `${detail}; note: ${codexMarketplaceNotice(id)}`;
+  return `${detail}; note: \`codex plugin marketplace upgrade ${MARKETPLACE_NAME}\` had already succeeded, so every ${MARKETPLACE_NAME} plugin installed in Codex (opum-quest included) was refreshed; only re-adding ${id} failed`;
 }
 
 /**
@@ -250,49 +293,62 @@ export function printable(text: string): string {
 }
 
 /** The next step for a state, or `undefined` for `not-detectable` (whose `reason` is the next step). */
-function remedyFor(runtime: AgentRuntime, state: AgentPluginState, scope?: string): string | undefined {
+function remedyFor(
+  runtime: AgentRuntime,
+  state: AgentPluginState,
+  scope: string | undefined,
+  id: string,
+): string | undefined {
   if (state === "not-installed") {
     return runtime === "claude"
-      ? `claude plugin marketplace add ${MARKETPLACE_REPOSITORY} && claude plugin install ${LORE_PLUGIN_ID}`
-      : `codex plugin marketplace add ${MARKETPLACE_REPOSITORY} && codex plugin add ${LORE_PLUGIN_ID}`;
+      ? `claude plugin marketplace add ${MARKETPLACE_REPOSITORY} && claude plugin install ${id}`
+      : `codex plugin marketplace add ${MARKETPLACE_REPOSITORY} && codex plugin add ${id}`;
   }
   // Ruling 28: a managed row is the administrator's to change, so the user is told that, in prose,
   // ahead of every enable/update command — none of which may name `--scope managed`.
   if ((state === "disabled" || state === "installed") && claudeScopeManaged(runtime, scope)) {
-    return MANAGED_SCOPE_REMEDY;
+    return managedScopeRemedy(id);
   }
   // An unscoped `claude plugin enable`/`update` would act at Claude's default scope, which may not be
   // the row this state came from (ruling 26 iii), so no command is offered at all.
   if ((state === "disabled" || state === "installed") && claudeScopeUnnamable(runtime, scope)) {
-    return UNNAMABLE_SCOPE_REMEDY;
+    return unnameableScopeRemedy(id);
   }
   if (state === "disabled") {
     // Codex has no plugin enable command (codex-cli 0.155.1; its --enable/--disable toggle
     // features, not plugins): enablement is this config key, which its own list command reads.
     return runtime === "claude"
-      ? `claude plugin enable ${LORE_PLUGIN_ID}${scopeFlag(scope)}`
-      : `set enabled = true under [plugins."${LORE_PLUGIN_ID}"] in $CODEX_HOME/config.toml (default ~/.codex/config.toml)`;
+      ? `claude plugin enable ${id}${scopeFlag(scope)}`
+      : `set enabled = true under [plugins."${id}"] in $CODEX_HOME/config.toml (default ~/.codex/config.toml)`;
   }
   if (state === "installed") {
-    return lorePluginUpdateCommand(runtime, scope);
+    return lorePluginUpdateCommand(runtime, scope, id);
   }
   return undefined;
 }
 
-/** Classify one runtime's listing. The single place a listing becomes a state. */
+/**
+ * Classify one runtime's listing. The single place a listing becomes a state.
+ *
+ * With both plugin ids installed, the report describes the ENABLED one (new before legacy), so an
+ * installed-but-disabled `opum-context@opum` never masks a working `opum-lore@opum`; see
+ * {@link choosePluginRow}. When no recognised id is installed, the report names the id a fresh
+ * install should use, which is also the id its remedy names.
+ */
 export function checkFromListing(runtime: AgentRuntime, listing: AgentPluginListing): AgentPluginCheck {
   if (listing.kind === "unavailable") {
-    return { runtime, id: LORE_PLUGIN_ID, state: "not-detectable", reason: printable(listing.reason) };
+    return { runtime, id: INSTALL_PLUGIN_ID, state: "not-detectable", reason: printable(listing.reason) };
   }
-  const row = listing.plugins.find((plugin) => plugin.id === LORE_PLUGIN_ID);
+  const row = choosePluginRow(listing.plugins);
+  const id = row?.id ?? INSTALL_PLUGIN_ID;
   const state: AgentPluginState =
     row === undefined ? "not-installed" : row.enabled === false ? "disabled" : "installed";
   const version = row?.version !== undefined ? printable(row.version) : undefined;
   const scope = row?.scope !== undefined ? printable(row.scope) : undefined;
-  const remedy = remedyFor(runtime, state, scope);
+  const remedy = remedyFor(runtime, state, scope, id);
   return {
     runtime,
-    id: LORE_PLUGIN_ID,
+    id,
     state,
     ...(version ? { version } : {}),
     ...(scope ? { scope } : {}),
@@ -307,11 +363,11 @@ const CLAUDE_OVERRIDE_FILES: readonly AgentPluginOverride[] = [
 ];
 
 /** Whether `root`'s settings file sets this plugin to `false`. Unreadable, unparseable or any other value is "no". */
-function disablesPlugin(root: string, file: string): boolean {
+function disablesPlugin(root: string, file: string, id: string): boolean {
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(root, file), "utf8"));
     const enabled = (parsed as { enabledPlugins?: Record<string, unknown> } | null)?.enabledPlugins;
-    return enabled !== null && typeof enabled === "object" && enabled[LORE_PLUGIN_ID] === false;
+    return enabled !== null && typeof enabled === "object" && enabled[id] === false;
   } catch {
     return false;
   }
@@ -322,8 +378,8 @@ function disablesPlugin(root: string, file: string): boolean {
  * 2.1.309 reports a local or project override as ONE row at the install scope with `enabled: false`,
  * so the file is read here. The first of local, project that disables it wins, as Claude's precedence has it.
  */
-export function claudeSettingsOverride(root: string): AgentPluginOverride | undefined {
-  return CLAUDE_OVERRIDE_FILES.find((candidate) => disablesPlugin(root, candidate.file));
+export function claudeSettingsOverride(root: string, id: string): AgentPluginOverride | undefined {
+  return CLAUDE_OVERRIDE_FILES.find((candidate) => disablesPlugin(root, candidate.file, id));
 }
 
 /**
@@ -336,9 +392,9 @@ export function withClaudeSettingsOverride(check: AgentPluginCheck, root: string
   if (check.runtime !== "claude" || check.state !== "disabled") return check;
   if (claudeScopeManaged(check.runtime, check.scope) || claudeScopeUnnamable(check.runtime, check.scope)) return check;
   if (check.scope !== "user" && check.scope !== "synced") return check;
-  const override = claudeSettingsOverride(root);
+  const override = claudeSettingsOverride(root, check.id);
   if (override === undefined) return check;
-  return { ...check, override, remedy: `claude plugin enable ${LORE_PLUGIN_ID} --scope ${override.scope}` };
+  return { ...check, override, remedy: `claude plugin enable ${check.id} --scope ${override.scope}` };
 }
 
 /**
@@ -425,16 +481,16 @@ export function updateLorePlugin(
     // and the check's remedy is already prose rather than an unscoped command (see remedyFor).
     return { ...check, update: "not-run", updateDetail: "the deciding scope could not be named in a command" };
   }
-  return port.update(check.runtime, check.scope).then((outcome): AgentPluginUpdateReport => {
+  return port.update(check.runtime, check.scope, check.id).then((outcome): AgentPluginUpdateReport => {
     const { remedy: _remedy, ...rest } = check;
     const detail = printable(outcome.detail);
     return {
       ...rest,
       update: "ran",
       updateOk: outcome.ok,
-      updateDetail: check.runtime === "codex" ? codexUpdateDetail(detail, outcome) : detail,
+      updateDetail: check.runtime === "codex" ? codexUpdateDetail(detail, outcome, check.id) : detail,
       // A failed update keeps its command visible so it can be run by hand.
-      ...(outcome.ok ? {} : { remedy: lorePluginUpdateCommand(check.runtime, check.scope) }),
+      ...(outcome.ok ? {} : { remedy: lorePluginUpdateCommand(check.runtime, check.scope, check.id) }),
     };
   });
 }
@@ -456,8 +512,8 @@ function updateToken(report: AgentPluginUpdateReport): string {
 }
 
 /** What an override file says, once, for `--plain` and the human view alike. */
-function overrideSentence(override: AgentPluginOverride): string {
-  return `${override.file} (${override.scope} scope) sets ${LORE_PLUGIN_ID} to disabled, and wins over the user-scope row`;
+function overrideSentence(override: AgentPluginOverride, id: string): string {
+  return `${override.file} (${override.scope} scope) sets ${id} to disabled, and wins over the user-scope row`;
 }
 
 /**
@@ -467,7 +523,8 @@ function overrideSentence(override: AgentPluginOverride): string {
  */
 export function renderPluginPlain(check: AgentPluginCheck | AgentPluginUpdateReport): string[] {
   const lines = [`plugin-${check.runtime} ${check.state} ${check.id}${check.scope ? ` scope=${check.scope}` : ""}`];
-  if (check.override !== undefined) lines.push(`plugin-${check.runtime}-override ${overrideSentence(check.override)}`);
+  if (check.override !== undefined)
+    lines.push(`plugin-${check.runtime}-override ${overrideSentence(check.override, check.id)}`);
   if (check.remedy !== undefined) lines.push(`plugin-${check.runtime}-remedy ${check.remedy}`);
   if (check.reason !== undefined) lines.push(`plugin-${check.runtime}-reason ${check.reason}`);
   if (isUpdateReport(check)) {
@@ -484,7 +541,7 @@ export function renderPluginPretty(check: AgentPluginCheck | AgentPluginUpdateRe
   const scope = check.scope !== undefined ? ` (${check.scope} scope)` : "";
   const lines = [`${runtimeName} plugin ${check.id}: ${check.state}${version}${scope}`];
   if (check.reason !== undefined) lines.push(`  ${check.reason}`);
-  if (check.override !== undefined) lines.push(`  ${overrideSentence(check.override)}`);
+  if (check.override !== undefined) lines.push(`  ${overrideSentence(check.override, check.id)}`);
   // Ruling 19: init/--check print the command that would update an installed plugin, too. A managed
   // row's remedy is not a command at all (ruling 28), so it is not introduced as one.
   if (check.remedy !== undefined) {
