@@ -127,7 +127,7 @@ jobs:
     # no upstream job can fail/skip and silently drop these (soon-to-be-required,
     # LCLI-196) legs.
     name: "lint · typecheck · test (${{ matrix.os }})"
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -300,22 +300,30 @@ jobs:
             # retry, not just the noisy one. It can print
             # "error: EEXIST: file already exists, epoll_ctl" and exit non-zero
             # quickly (the original guard), OR it can hang before ever printing
-            # that line, in which case the `timeout --kill-after=10s 6m` wrapper
-            # below is what actually kills it, six minutes later, with exit 124.
+            # that line, in which case the `timeout --kill-after=10s 10m` wrapper
+            # below is what actually kills it, ten minutes later, with exit 124.
             # Job 104458113048 on PR #107 (2026-09-15) hit exactly that: grep
             # found nothing because the process never got far enough to log the
             # EEXIST, the job failed outright, and a re-run with no code change
             # went green. Retrying on EITHER signal is the fix; do not narrow
             # this back to the grep alone, and do not raise either timeout
-            # instead — a longer wait models the wrong theory of the failure
+            # to wait out the race — a longer wait models the wrong theory of the failure
             # (see the diff-reachability note on the step above for why this
             # was judged a flake and not a regression).
+            # OCTX-844: the bound was 6m while a clean suite took 358.98s (run
+            # 48114789156), about 1 s under it. Run 48135056021 (PR #17) was then cut
+            # at 6m twice: attempt 1 hit the race (an EEXIST line, then 5m22s of
+            # silence), and attempt 2, which printed continuously, was still cut at
+            # the bound a few seconds short of where the clean run finished. The bound
+            # is 10m now because the SUITE outgrew 6m, not to wait out the race: the
+            # sentence above stands for the race, where a longer wait still models the
+            # wrong theory. The retry stays, and a hang is still killed, ten minutes later.
             lore_per_test_ms=10000
             lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
             lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
             : > "${lore_hung_log}"
             set +e
-            timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
+            timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
             lore_bun_status=${PIPESTATUS[0]}
             set -e
             if [[ "${lore_bun_status}" -eq 0 ]]; then
@@ -340,7 +348,7 @@ jobs:
               exit "${lore_bun_status}"
             fi
             if [[ "${lore_race_retry}" == "true" ]]; then
-              if ! timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}"; then
+              if ! timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}"; then
                 echo "::error::attempt 2 ALSO failed after the race retry. The retry count stays at one by design -- a test that hangs every time must still fail this job -- so this run is red and belongs to whoever can measure the race."
                 exit 1
               fi
@@ -348,7 +356,7 @@ jobs:
             fi
           elif [[ "${{ matrix.os }}" == "macos-15" ]]; then
             # LCLI-760 / DEC-236. This leg wedges: the last `(pass)` prints 2-18 s into the step,
-            # then nothing for ~19.5 minutes until the 20-minute JOB timeout cancels it (13 of the
+            # then nothing for ~19.5 minutes until the then 20-minute JOB timeout (25 since OCTX-844) cancels it (13 of the
             # last 43 main-push attempts, 9 of 20 since 2026-10-06; every one a cancel, never a test
             # failure). macOS has no GNU `timeout`, and a wall-clock cap alone cannot bound it: the
             # slowest healthy Test step is 579 s (28 passing runs, 283-579 s, median 428 s), so two
@@ -365,7 +373,7 @@ jobs:
             # and each one on main is to be noted on LCLI-760 with its sample (DEC-236), so the
             # retry cannot hide a rising wedge rate.
             #
-            # Budget, so the red lands at this step and not at the job's 20-minute cancel: pre-Test
+            # Budget (derived from the job's former 20-minute limit; the job limit is 25 minutes since OCTX-844, which only makes it more conservative), so the red lands at this step and not at the job's cancel: pre-Test
             # steps took 11-36 s; hang-then-pass is ~36 s + <=150 s (detect + sample + kill) + the
             # slowest healthy run 579 s = ~765 s; hang-twice is red after ~2 x 150 s.
             # Attempt 2's wall backstop is clipped to what is left of the job, so even the
