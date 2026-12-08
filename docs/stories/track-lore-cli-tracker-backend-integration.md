@@ -34,7 +34,7 @@ Quest-backend task lineage. LCLI-315.4 delivered Lore's Quest `0.2.7` default-se
 <!-- lore:tasks:begin -->
 | Task | Title | Status |
 |---|---|---|
-| [LCLI-333](../../.quest/tasks/LCLI-333.json) | Release Lore with Quest as the default tracker backend | Paused |
+| [OCTX-333](../../.quest/tasks/OCTX-333.json) | Release Lore with Quest as the default tracker backend | Paused |
 <!-- lore:tasks:end -->
 
 ## Notes

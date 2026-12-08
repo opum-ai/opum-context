@@ -1,6 +1,6 @@
 schemaVersion = 1
-name = "lore-cli"
-taskIdPrefix = "LCLI"
+name = "opum-context"
+taskIdPrefix = "OCTX"
 
 [agents]
 skill_source = "plugin"
