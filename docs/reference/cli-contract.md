@@ -40,10 +40,10 @@ which plugins they hold at which scope, and whether they answer at all, so
 those fields can differ between two machines with byte-identical repositories.
 It never moves an exit code. Set `OPUM_CONTEXT_AGENT_PLUGINS=off` to make the output
 deterministic again: every runtime then reports `not-detectable` and no runtime
-process is started. Every `OPUM_CONTEXT_*` variable the module reads
-also answers to its pre-rebrand `LORE_*` name until at least 2027-04-01: the
-primary wins when both are set, and a legacy-only read prints one deprecation
-line on stderr and nothing on stdout (DEC-317 Q5). This is not the only host read, and the list here is not
+process is started. The module reads `OPUM_CONTEXT_*`, and the legacy `LORE_*` names are honoured
+until at least 2027-04-01 (the alias window). If both are set, the new name wins.
+Using only a legacy name prints a one-line deprecation notice on stderr, never on
+stdout (DEC-317 Q5). This is not the only host read, and the list here is not
 exhaustive: `lore init`'s `trackerEnvironment` also reports `PATH` state.
 
 **A second exception, and the one place lore changes the host rather than only

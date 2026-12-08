@@ -36,7 +36,7 @@
 // running without it would let the control quietly stop being a control.
 //
 // NO SHELL, NO PLUGIN DETECTION. Binaries are spawned as argv arrays with no shell string, so a
-// path with spaces is one argument. `LORE_AGENT_PLUGINS=off` keeps `agents --check` from invoking
+// path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy `LORE_AGENT_PLUGINS=off`, for the pre-rebrand binaries this probe also reads) keeps `agents --check` from invoking
 // a runtime's `plugin list` (a 15s wait on a runner that has none). The scratch directory is
 // created under the OS temp dir and removed afterwards; nothing is written to the checkout.
 //
@@ -127,7 +127,7 @@ const SPAWN_OPTIONS = (cwd) => ({
   cwd,
   encoding: /** @type {"utf8"} */ ("utf8"),
   windowsHide: true,
-  env: { ...process.env, LORE_AGENT_PLUGINS: "off" },
+  env: { ...process.env, OPUM_CONTEXT_AGENT_PLUGINS: "off", LORE_AGENT_PLUGINS: "off" },
 });
 
 /**

@@ -79,6 +79,7 @@ done
 # a developer with them already exported must not pass where a reader would fail.
 in_repo() {
   env -u LORE_QUEST_ACTOR -u LORE_QUEST_ACTOR_KIND -u LORE_QUEST_ACCOUNTABLE_HUMAN \
+    -u OPUM_CONTEXT_QUEST_ACTOR -u OPUM_CONTEXT_QUEST_ACTOR_KIND -u OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN \
     PATH="$work/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null \
     GIT_AUTHOR_NAME=quickstart GIT_AUTHOR_EMAIL=quickstart@example.invalid \
     GIT_COMMITTER_NAME=quickstart GIT_COMMITTER_EMAIL=quickstart@example.invalid \
