@@ -512,7 +512,15 @@ export function clearCheckoutCache(pathInput: string, fs: ClearCheckoutCacheFs =
       ? resolve(resolved, "..", "..", "..")
       : resolved;
   const root = canonicalCheckoutRoot(checkout, fs);
-  const loreDir = join(root, dataPath(root, ".lore"));
+  let loreDir: string;
+  try {
+    loreDir = join(root, dataPath(root, ".lore"));
+  } catch (cause) {
+    // OCTX-833: resolving the data directory probes the checkout first, so an unsearchable
+    // checkout fails here rather than at the lstat below. DEC-208 owns the classification: this
+    // is the command's `denied` (exit 4), never an uncaught errno.
+    throw resolutionError(cause, root);
+  }
   const cacheDir = join(loreDir, "cache");
   const parentDirs = dirname(loreDir) === root ? [] : [dirname(loreDir)];
   for (const dir of [...parentDirs, loreDir, cacheDir]) {

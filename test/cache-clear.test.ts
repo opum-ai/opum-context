@@ -440,20 +440,25 @@ describe("clearCheckoutCache errno phases (DEC-208 (a2)): nothing reaches exit 1
   });
 });
 
-describe("a stray non-directory .lore (DEC-208 (a3) Q2)", () => {
-  test("a regular file at <path>/.lore is exit 0 absent, the reason names it, and the file is untouched", () => {
+describe("a stray non-directory data directory (DEC-208 (a3) Q2)", () => {
+  // OCTX-833: the cache lives under the checkout's ACTIVE data directory, so this guarantee
+  // attaches to that directory — `.opum/context` for a new-layout checkout. A stray legacy
+  // `.lore` is not the data directory there and is deliberately not inspected.
+  test("a regular file at <path>/.opum/context is exit 0 absent, the reason names it, and the file is untouched", () => {
     const checkout = tempDir();
-    writeFileSync(join(checkout, ".lore"), "stray");
+    mkdirSync(join(checkout, ".opum"));
+    writeFileSync(join(checkout, ".opum", "context"), "stray");
     const result = clearCheckoutCache(checkout);
     expect(result.action).toBe("absent");
-    expect(result.reason).toContain(join(realpathSync(checkout), ".lore"));
+    expect(result.reason).toContain(join(realpathSync(checkout), ".opum", "context"));
     expect(result.reason).toContain("is not a directory");
-    expect(existsSync(join(checkout, ".lore"))).toBe(true);
+    expect(existsSync(join(checkout, ".opum", "context"))).toBe(true);
   });
 
-  test("through run() it exits 0 and the output names <path>/.lore as not a directory", async () => {
+  test("through run() it exits 0 and the output names <path>/.opum/context as not a directory", async () => {
     const checkout = tempDir();
-    writeFileSync(join(checkout, ".lore"), "stray");
+    mkdirSync(join(checkout, ".opum"));
+    writeFileSync(join(checkout, ".opum", "context"), "stray");
     const stdout = capture();
     const code = await run(["bun", "lore", "cache", "clear", checkout, "--json"], {
       cwd: tempDir(),
@@ -473,20 +478,22 @@ describe("a stray non-directory .lore (DEC-208 (a3) Q2)", () => {
     expectDenied(() => clearCheckoutCache(checkout));
   });
 
-  test("DEC-208 (a4): a symlinked .lore is refused (exit 4) in every case: dangling, to a directory, to a file", () => {
+  test("DEC-208 (a4): a symlinked data directory is refused (exit 4) in every case: dangling, to a directory, to a file", () => {
+    const makeDataDir = (checkout: string) => mkdirSync(join(checkout, ".opum"));
     for (const make of [
-      (checkout: string) => symlinkSync(join(checkout, "missing-target"), join(checkout, ".lore")), // dangling
+      (checkout: string) => symlinkSync(join(checkout, ".opum", "missing-target"), join(checkout, ".opum", "context")), // dangling
       (checkout: string) => {
         const target = tempDir();
-        symlinkSync(target, join(checkout, ".lore")); // to a directory
+        symlinkSync(target, join(checkout, ".opum", "context")); // to a directory
       },
       (checkout: string) => {
         const target = join(tempDir(), "a-file");
         writeFileSync(target, "x");
-        symlinkSync(target, join(checkout, ".lore")); // to a non-directory
+        symlinkSync(target, join(checkout, ".opum", "context")); // to a non-directory
       },
     ]) {
       const checkout = tempDir();
+      makeDataDir(checkout);
       make(checkout);
       const err = expectDenied(() => clearCheckoutCache(checkout));
       expect(exitCodeFor(err)).toBe(EXIT_CODES.denied);
