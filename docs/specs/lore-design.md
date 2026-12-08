@@ -176,7 +176,7 @@ copied logic.
 on `backlog/`. The `config.ts` loader is deterministic and side-effect-free: it
 takes injectable `root`/`env` seams, returns a typed `LoreConfig` (a missing
 file is the zero-config default), reads the Confluence token **only** from
-`$LORE_CONFLUENCE_TOKEN` (a committed token fails loud), and throws a
+`$OPUM_CONTEXT_CONFLUENCE_TOKEN` (a committed token fails loud), and throws a
 `validation` `LoreError` on malformed TOML or an out-of-contract value. lore is the **sole committer** of `backlog/`:
 after any task write, `state.ts` runs `git add` / `git commit` on the changed
 task files itself (§7). It configures Backlog with `auto_commit=false`,

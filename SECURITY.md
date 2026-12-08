@@ -15,7 +15,7 @@ We will acknowledge your report and work with you on a fix and coordinated discl
 lore never stores credentials in the repository.
 
 - The Confluence publish adapter reads its token **only** from the environment variable
-  `LORE_CONFLUENCE_TOKEN`. Do not commit tokens or place them in `.lore/config.toml`.
+  `OPUM_CONTEXT_CONFLUENCE_TOKEN`. Do not commit tokens or place them in `.lore/config.toml`.
 - `.lore/config.toml` and `.lore/sync-state.json` are committed and must contain **no
   secrets** — only non-sensitive configuration and publish bookkeeping.
 

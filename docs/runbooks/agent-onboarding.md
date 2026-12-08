@@ -197,9 +197,9 @@ Story with `lore link` so the frontmatter `tasks:` list and the task's
 `doc:<conceptId>` label both reflect the relationship. What happens next
 depends on the backend:
 
-- **Quest:** set `LORE_QUEST_ACTOR` and `LORE_QUEST_ACTOR_KIND` (`human` or
+- **Quest:** set `OPUM_CONTEXT_QUEST_ACTOR` and `OPUM_CONTEXT_QUEST_ACTOR_KIND` (`human` or
   `delegated-agent`) before `lore link` or `lore unlink`, plus
-  `LORE_QUEST_ACCOUNTABLE_HUMAN` for a `delegated-agent`. Without them the
+  `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` for a `delegated-agent`. Without them the
   command fails closed with exit `6`. Quest writes its own records under
   `.quest/`, and lore commits nothing. Commit the resulting changes with the
   rest of your work.
@@ -487,7 +487,7 @@ non-destructive.
 |---|---|---|
 | Find a doc | `lore query "<words>" --limit 5`, then `lore read <id>` | search before browsing; don't start from docs/index.md or grep `docs/` |
 | See a Story's live tasks | `lore rollup <story> --json` | `kind: tasks.rollup`; reads each task through the configured tracker's CLI (Quest by default) |
-| Couple a task to a Story | `lore link <story> <task-id>` | sets frontmatter + `doc:` label; lore commits only on Backlog.md; Quest needs `LORE_QUEST_ACTOR*` set |
+| Couple a task to a Story | `lore link <story> <task-id>` | sets frontmatter + `doc:` label; lore commits only on Backlog.md; Quest needs `OPUM_CONTEXT_QUEST_ACTOR*` set |
 | Make the bundle coherent | `lore sync --json` | recompute status, rewrite managed blocks, regen index |
 | Gate the bundle | `lore check` | read-only; exit `6` on drift (`lore:tasks` block drift: warning, error under `--strict`)/broken-link/anchor/portability, `7` when it cannot judge a committed schema |
 | Pull guidance on demand | `lore instructions [<topic>]` | just-in-time, mirrors `backlog instructions` |

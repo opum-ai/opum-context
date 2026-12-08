@@ -1263,6 +1263,9 @@ async function createFixtureBacklogEnvironment(
   return {
     ...process.env,
     PATH: [binRoot, process.env.PATH].filter((value): value is string => value !== undefined).join(delimiter),
+    // Both names: until the OPUM_CONTEXT_ reader lands on dev (OCTX-828) a tree's binary reads only the
+    // legacy name, and the switch must not silently go unset (DEC-317 Q5, honoured to 2027-04-01).
+    OPUM_CONTEXT_INTERNAL_PACKAGE_QUALIFICATION: input.os === "win32" ? undefined : "require-indexed",
     LORE_INTERNAL_PACKAGE_QUALIFICATION: input.os === "win32" ? undefined : "require-indexed",
   };
 }
