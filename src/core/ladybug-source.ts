@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { BacklogAdapter, BacklogTask } from "../adapters/backlog";
+import { dataPath } from "../adapters/data-directory";
 import { resolveHeadSha } from "../adapters/git";
 import { listTasksWithSource } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
@@ -517,7 +518,11 @@ function hashFileSync(path: string, buffer: Buffer): { byteLength: number; byteH
 
 export function readProfileInventory(root: string): ProfileInventoryEntry[] {
   const entries: ProfileInventoryEntry[] = [];
-  for (const path of [PROFILE_REL_PATH, PROFILE_JSON_REL_PATH]) {
+  // OCTX-833: through the resolver, like `loadProfile`. A raw legacy literal here fingerprinted
+  // nothing in a `.opum/context` repository, so a profile edit never invalidated the indexed
+  // cache — the same defect class as `AgentProfile.path` and the snapshot scope layout.
+  for (const legacyPath of [PROFILE_REL_PATH, PROFILE_JSON_REL_PATH]) {
+    const path = dataPath(root, legacyPath);
     const absolute = join(root, path);
     try {
       const stat = lstatSync(absolute);

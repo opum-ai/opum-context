@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readProfileInventory } from "../src/core/ladybug-source";
 import {
   compileProfile,
   defaultProfile,
@@ -1081,5 +1082,31 @@ describe("parseProfile — superseded_status is validated against the type's eff
     const adr = compiled.types.get("ADR");
     expect(adr?.declaredFields.has("superseded_status")).toBe(false);
     expect((adr?.jsonSchema.properties as Record<string, unknown> | undefined)?.superseded_status).toBeUndefined();
+  });
+});
+
+describe("readProfileInventory (OCTX-833)", () => {
+  test("fingerprints the profile in the ACTIVE data directory, never a legacy literal", () => {
+    const roots: string[] = [];
+    const fixture = (layout: "new" | "legacy"): string => {
+      const root = mkdtempSync(join(tmpdir(), "lore-profile-inventory-"));
+      roots.push(root);
+      const dir = layout === "new" ? join(root, ".opum", "context") : join(root, ".lore");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "profile.toml"), "# active profile bytes\n");
+      return root;
+    };
+    try {
+      expect(readProfileInventory(fixture("new"))).toEqual([
+        { path: ".opum/context/profile.toml", bytes: "# active profile bytes\n" },
+      ]);
+      // The control: a legacy-only repository keeps the legacy identity, so the assertion above
+      // is about the resolver picking the active directory, not about a hard-coded new path.
+      expect(readProfileInventory(fixture("legacy"))).toEqual([
+        { path: ".lore/profile.toml", bytes: "# active profile bytes\n" },
+      ]);
+    } finally {
+      for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+    }
   });
 });
