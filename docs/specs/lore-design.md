@@ -175,8 +175,10 @@ copied logic.
 [ADR-0013](../adr/0013-lore-state-directory.md), and performs all git operations
 on `backlog/`. The `config.ts` loader is deterministic and side-effect-free: it
 takes injectable `root`/`env` seams, returns a typed `LoreConfig` (a missing
-file is the zero-config default), reads the Confluence token **only** from
-`$OPUM_CONTEXT_CONFLUENCE_TOKEN` (a committed token fails loud), and throws a
+file is the zero-config default), reads the Confluence token from the environment
+only: `$OPUM_CONTEXT_CONFLUENCE_TOKEN`, with the legacy `$LORE_CONFLUENCE_TOKEN` honoured until at
+least 2027-04-01 (both set: the new name wins; legacy only: a stderr notice, never stdout). A
+committed token fails loud. It throws a
 `validation` `LoreError` on malformed TOML or an out-of-contract value. lore is the **sole committer** of `backlog/`:
 after any task write, `state.ts` runs `git add` / `git commit` on the changed
 task files itself (§7). It configures Backlog with `auto_commit=false`,

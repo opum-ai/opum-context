@@ -24,7 +24,8 @@
 # unchanged either way -- which was the point of choosing "in-progress" for it.
 #
 # The Confluence API token is NEVER stored here — it is read only from
-# $LORE_CONFLUENCE_TOKEN, and a token committed under [confluence] is rejected
+# $OPUM_CONTEXT_CONFLUENCE_TOKEN (legacy $LORE_CONFLUENCE_TOKEN is honoured until at least
+# 2027-04-01; both set: the new name wins), and a token committed under [confluence] is rejected
 # with a fail-loud validation error.
 
 [tracker]
@@ -41,7 +42,7 @@ promote_portability = false # the portability lint stays a warning, not an error
 
 # [confluence] — omitted: lore does not publish to Confluence (the one-way
 # publish adapter is deferred, LCLI-43). When enabled, set base_url / space /
-# parent_page_id / format here and provide the token via $LORE_CONFLUENCE_TOKEN.
+# parent_page_id / format here and provide the token via $OPUM_CONTEXT_CONFLUENCE_TOKEN (legacy $LORE_CONFLUENCE_TOKEN until 2027-04-01).
 
 # [tracker.jira] — omitted: this repository explicitly uses Quest. When
 # enabled, set profile / project / board / issue_type /
