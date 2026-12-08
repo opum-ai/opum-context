@@ -1396,7 +1396,7 @@ governs SKILL.md under `--target claude`, because this is still `lore agents`
 keeping a bridge current. A runtime other than `claude` or `codex`, or
 `--target` given twice, is a usage error (exit `2`).
 
-**`--check` and `--force` also report the `opum-lore` marketplace plugin**
+**`--check` and `--force` also report the lore marketplace plugin, under either of its ids — `opum-context@opum` (the rebranded entry) or `opum-lore@opum` (the pre-rebrand one)**
 (LCLI-592) for each runtime whose bridge the call covered: Claude when the Claude
 bridge is in scope, Codex when the Codex bridge is, or the one runtime `--target`
 named. **A plain write-mode `lore agents`, with or without `--target`, reports no
@@ -1420,18 +1420,21 @@ whatever the list order. Each entry is
 `{runtime, id, state, version?, scope?, reason?, remedy?, override?}`, the same shape
 `quest agents --check` reports for `opum-quest` plus `override` (LCLI-765).
 
+**Which id is reported (OCTX-843).** lore recognises both ids, `opum-context@opum` and `opum-lore@opum`, in that order, and reports one row: (1) the first ENABLED id with a row — a disabled rebranded install never masks an enabled legacy one; (2) only when no id is enabled, the first id with any row; (3) when neither is installed, `not-installed` names `opum-context@opum`, the id a fresh install should use. The entry's `id` field names the id chosen, and every command in its `remedy` — install, enable or update — names that same id.
+
 **A checkout-local override is named, not hidden behind the install scope.**
 `claude plugin list --json` reports a `.claude/settings.local.json` or
-`.claude/settings.json` that sets `enabledPlugins["opum-lore@opum"]` to `false`
+`.claude/settings.json` that sets `enabledPlugins["<the reported id>"]` (`opum-context@opum` or `opum-lore@opum`) to `false`
 as one row at the install scope (`user`) with `enabled: false`, so the row's own
-scope is not the one that disables it, and `claude plugin enable opum-lore@opum
+scope is not the one that disables it, and `claude plugin enable <the reported id>
 --scope user` fails against it ("already enabled at user scope", measured on
 Claude Code 2.1.309). For a disabled, non-managed `user` or `synced` row, `lore
 agents --check` reads those two files itself (local before project) and, where
 one disables the plugin, reports `override: {scope: "local" | "project", file}`,
 prints it as a `plugin-claude-override` record in `--plain`, and gives the enable
-command for that scope: `claude plugin enable opum-lore@opum --scope local`
-(measured to flip the effective state and rewrite that file). `scope` keeps the
+command for that scope, naming the reported id (measured with `opum-lore@opum`):
+`claude plugin enable opum-lore@opum --scope local` flips the effective state and
+rewrites that file. `scope` keeps the
 install row's value. No file, an enabling one, another plugin's entry or
 unparseable JSON leaves the report unchanged.
 
@@ -1462,7 +1465,7 @@ on every `--target` call, a plain write included.
 `remedy` is the command to run next — install, enable, or update. Two
 exceptions. Where the deciding Claude row is `managed`, installed or disabled
 alike, the remedy is exactly `managed by your Claude Code administrator:
-opum-lore@opum is set in the managed settings, which only an administrator can
+<the reported id> is set in the managed settings, which only an administrator can
 change` — prose, never a `claude plugin` command and never `--scope managed`,
 because the plugin user cannot change a managed setting (ruling 28; the string
 is quest-cli's with the plugin id swapped). And, keeping ruling 26(iii) intact:
@@ -1481,11 +1484,11 @@ and lore kills its process group rather than waiting on anything it started.
 **`--target <runtime> --force` runs that runtime's plugin update** (rulings 19,
 21, 25 and 26(iii)) — the one case in which `lore agents` changes the machine's
 agent install rather than only reading it. Only an `installed` plugin is
-updated: Claude with `claude plugin update opum-lore@opum --scope <scope>`,
+updated: Claude with `claude plugin update <the reported id> --scope <scope>`,
 naming the scope whose row decided the state; Codex, which has no per-plugin
 update, with `codex plugin marketplace upgrade opum` then `codex plugin add
-opum-lore@opum`. **The Codex upgrade refreshes every `opum` plugin installed in
-Codex, `opum-quest` included, not only `opum-lore`**, and `updateDetail` says so
+<the reported id>`. **The Codex upgrade refreshes every `opum` plugin installed in
+Codex, `opum-quest` included, not only the reported id**, and `updateDetail` says so
 by outcome: after a successful upgrade and add, it gives that notice; when the
 upgrade succeeded and the add then failed, it says every `opum` plugin was
 already refreshed; when the upgrade itself failed or timed out, it gives no

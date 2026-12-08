@@ -34,7 +34,7 @@ so callers may treat lore as a pure function of repo state plus command inputs.
 **Exception: marketplace-plugin detection reads the host, not the repository**
 (LCLI-592). `lore init --claude`/`--agents`/`--codex` (and the wizard's
 equivalent selections) and `lore agents --check` or `--force` report the
-`opum-lore` plugin state by running `claude plugin list --json` and `codex plugin list --json`
+lore marketplace plugin state, under either id (`opum-context@opum` or `opum-lore@opum`), by running `claude plugin list --json` and `codex plugin list --json`
 from `PATH`. That state depends on which runtimes are installed on this machine,
 which plugins they hold at which scope, and whether they answer at all, so
 those fields can differ between two machines with byte-identical repositories.
@@ -48,10 +48,10 @@ exhaustive: `lore init`'s `trackerEnvironment` also reports `PATH` state.
 
 **A second exception, and the one place lore changes the host rather than only
 reading it: `lore agents --target <runtime> --force` updates that runtime's
-installed `opum-lore` plugin** (LCLI-593; opum-doc ADR Amendment 5, ruling 27,
+installed lore plugin, under whichever id the report chose** (LCLI-593; opum-doc ADR Amendment 5, ruling 27,
 with rulings 19, 21, 25 and 26(iii)). It runs `claude plugin update
-opum-lore@opum --scope <deciding scope>`, or `codex plugin marketplace upgrade
-opum` then `codex plugin add opum-lore@opum`, and reports the outcome in
+<the reported id> --scope <deciding scope>`, or `codex plugin marketplace upgrade
+opum` then `codex plugin add <the reported id>`, and reports the outcome in
 `data.plugin.update` (`ran` or `not-run`), `updateOk` and `updateDetail` — the
 field names `quest agents --update-instructions` uses. It runs nothing for a
 disabled, not-installed or not-detectable plugin, nothing for a Claude plugin
@@ -59,6 +59,8 @@ whose deciding scope cannot be named in a command (and then prints prose, not an
 unscoped command, as the remedy), nothing for a Claude plugin whose deciding row
 is `managed`, nothing under `--check`, nothing for a call that names no runtime,
 and nothing under `OPUM_CONTEXT_AGENT_PLUGINS=off`. A failed update still exits `0`.
+
+**Which id is reported (OCTX-843).** lore recognises both ids, `opum-context@opum` and `opum-lore@opum`, in that order, and reports one row: (1) the first ENABLED id with a row — a disabled rebranded install never masks an enabled legacy one; (2) only when no id is enabled, the first id with any row; (3) when neither is installed, `not-installed` names `opum-context@opum`, the id a fresh install should use. The entry's `id` field names the id chosen, and every command in its `remedy` — install, enable or update — names that same id.
 
 **The Claude row that decides the state is chosen by scope, in the order
 managed > local > project > user > synced, then, within one scope, by the
