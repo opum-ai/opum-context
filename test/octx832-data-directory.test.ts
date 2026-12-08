@@ -267,6 +267,48 @@ describe("run() with the guard on", () => {
   });
 });
 
+describe("writer coverage: every declared writer is guarded (OCTX-833)", () => {
+  // The minimal WELL-FORMED argv for each write command. Well-formed on purpose: a usage error
+  // would exit 2 and prove nothing about the guard. A writer with no row here fails the coverage
+  // assertion below, so a newly declared write command cannot ship without being exercised.
+  const WRITE_ARGV: Readonly<Record<string, readonly string[]>> = {
+    new: ["adr", "A title"],
+    replace: ["old", "new"],
+    rename: ["adr/0001-a", "adr/0002-b"],
+    supersede: ["adr/0001-a", "adr/0002-b"],
+    link: ["adr/0001-a", "TASK-1"],
+    unlink: ["adr/0001-a", "TASK-1"],
+    sync: [],
+    schema: ["export"],
+    scaffold: ["mkdocs"],
+    snapshot: ["retain"],
+  };
+
+  const writers = Object.entries(COMMAND_CLASSES)
+    .filter(([, entry]) => entry.class === "write")
+    .map(([name]) => name)
+    .sort();
+
+  test("every declared writer has an argv row, and every row is a declared writer", () => {
+    expect(writers.length).toBeGreaterThanOrEqual(10); // positive control: the table was read
+    expect(writers.filter((name) => !(name in WRITE_ARGV))).toEqual([]);
+    expect(Object.keys(WRITE_ARGV).filter((name) => !writers.includes(name))).toEqual([]);
+  });
+
+  test("each declared writer refuses with exit 6 drift on a legacy-only and a both-present repository", async () => {
+    for (const name of writers) {
+      const argv = WRITE_ARGV[name];
+      if (argv === undefined) throw new Error(`no argv row for write command "${name}"`);
+      for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
+        const result = await invoke(repo(layout), [name, ...argv, "--json"], true);
+        // One assertion object per command/layout, so a failure names the writer that escaped.
+        expect({ command: name, layout, code: result.code }).toMatchObject({ code: 6 });
+        expect(JSON.parse(result.stderr)).toMatchObject({ error_type: "drift" });
+      }
+    }
+  });
+});
+
 describe("the guard is dormant", () => {
   test("the source constant is off until OCTX-833 converts the writers", () => {
     expect(LEGACY_WRITE_GUARD_ACTIVE).toBe(false);
