@@ -236,7 +236,7 @@ step_json "LCLI-356: an explicitly selected tracker is verified before it is per
   '.kind == "init.result" and .data.trackerCheck.backend == "backlog" and .data.trackerCheck.capable == true' \
   -- bash -c 'cd /tmp/floor-probe && backlog init "floor-probe" --defaults >/dev/null 2>&1 && lore init --tracker backlog --json'
 check "LCLI-356: the verified selection is the one written to config" \
-  'grep -q '"'"'backend = "backlog"'"'"' /tmp/floor-probe/.lore/config.toml'
+  'grep -q '"'"'backend = "backlog"'"'"' /tmp/floor-probe/.opum/context/config.toml'
 rm -rf /tmp/floor-probe
 
 # LCLI-358.3: the environment detection must be in the --json result. The assertion is on the SHAPE
@@ -280,10 +280,10 @@ backlog config set autoCommit false >/dev/null
 backlog config set remoteOperations false >/dev/null
 backlog config set checkActiveBranches false >/dev/null
 critical "lore init" 0 -- lore init --tracker backlog
-# `lore init` itself creates the (empty) .lore/cache/ directory as part of
+# `lore init` itself creates the (empty) .opum/context/cache/ directory as part of
 # scaffolding — its mere existence isn't evidence of a cached probe result.
-check "no stale probe result in .lore/cache/ before the first real probe" \
-  '[ -z "$(ls -A .lore/cache 2>/dev/null)" ]'
+check "no stale probe result in .opum/context/cache/ before the first real probe" \
+  '[ -z "$(ls -A .opum/context/cache 2>/dev/null)" ]'
 
 # LORE-66 AC4: `lore init`'s idempotent re-run (init.ts's own load-bearing AC#2) was never
 # exercised E2E — a second run with no intervening change must create nothing and still exit 0,
@@ -395,12 +395,12 @@ check "lore new Story resolved to a real directory via its deprecated alias" '[ 
 
 
 # ── Phase 3d: lore new flag long-tail -- --var/--template/--summary/--tags/--out (LORE-66 AC4) ──
-# A custom .lore/templates/spec.md exercises --var (body placeholder fill) via the DEFAULT
+# A custom .opum/context/templates/spec.md exercises --var (body placeholder fill) via the DEFAULT
 # type-name template-resolution path; a second, explicitly-named template file exercises
 # --template overriding that default resolution. Spec is never `lore new`'d again anywhere else
 # in this script, so a stray custom template has no effect on any later phase; both are removed
 # immediately after anyway.
-cat > .lore/templates/spec.md <<'TPLEOF'
+cat > .opum/context/templates/spec.md <<'TPLEOF'
 # {{title}}
 
 Owner: {{owner}}
@@ -409,10 +409,10 @@ VAR_PROBE_OUT="$(lore new Spec "E2E var template probe" --var owner=jeremy --jso
 VAR_PROBE_RC=$?
 check "AC4: lore new --var succeeds against the default type-name template resolution" '[ "$VAR_PROBE_RC" -eq 0 ]'
 VAR_PROBE_PATH="$(echo "$VAR_PROBE_OUT" | jq -r '.data.path')"
-check "AC4: --var filled the body placeholder from the resolved .lore/templates/spec.md" \
+check "AC4: --var filled the body placeholder from the resolved .opum/context/templates/spec.md" \
   'grep -q "Owner: jeremy" "$VAR_PROBE_PATH"'
 
-cat > .lore/templates/e2e-explicit-template.md <<'TPLEOF'
+cat > .opum/context/templates/e2e-explicit-template.md <<'TPLEOF'
 # {{title}}
 
 EXPLICIT-TEMPLATE-MARKER: {{owner}}
@@ -423,7 +423,7 @@ check "AC4: lore new --template succeeds, overriding the default type-name resol
 TEMPLATE_PROBE_PATH="$(echo "$TEMPLATE_PROBE_OUT" | jq -r '.data.path')"
 check "AC4: --template used the EXPLICITLY named file, not the default spec.md" \
   'grep -q "EXPLICIT-TEMPLATE-MARKER: explicit" "$TEMPLATE_PROBE_PATH" && ! grep -q "^Owner:" "$TEMPLATE_PROBE_PATH"'
-rm -f .lore/templates/spec.md .lore/templates/e2e-explicit-template.md
+rm -f .opum/context/templates/spec.md .opum/context/templates/e2e-explicit-template.md
 
 step_json "AC4: lore new --summary/--tags/--out together" \
   '.data.path == "docs/specs/e2e-custom-out-path.md"' \
@@ -895,7 +895,7 @@ check "AC4: log.md regenerated -- the bogus corruption is gone" \
 # ── Phase 7: idempotency ─────────────────────────────────────────────────────
 step_json "lore sync --json idempotent rerun (no-op)" \
   '.data.filesChanged == 0 and .data.backlogCommit.committed == false' -- lore sync --json
-# lore only ever commits backlog/ (ADR-0012) — docs/, .lore/, and AGENTS.md
+# lore only ever commits backlog/ (ADR-0012) — docs/, .opum/context/, and AGENTS.md
 # stay untracked forever unless a human/CI stages them separately, so scope
 # the "clean" check to the tree lore actually owns.
 check "git status clean under backlog/ after an idempotent sync" \
@@ -1253,7 +1253,7 @@ STORY_ID="$NEW_STORY_ID_2"
 STORY_PATH="docs/stories/e2e-renamed-story-f1.md"
 rm -f /tmp/rename-f1-out /tmp/rename-f1-err
 
-# ── Phase 15c: custom status flows + .lore/config.toml overrides (LORE-63 AC3/AC4) ──────────
+# ── Phase 15c: custom status flows + .opum/context/config.toml overrides (LORE-63 AC3/AC4) ──────────
 # Every reconciliation test above only ever runs against the three DEFAULT statuses seeded by
 # `backlog init` (the hardcoded-defaults trap LORE-26 exists to prevent). Backlog.md has no CLI to
 # set `statuses:` directly -- `backlog config set statuses '[...]'` refuses on the real binary,
@@ -1311,13 +1311,13 @@ step_fail "exit 6: malformed backlog/config.yml statuses: (not a list of strings
 cp /tmp/config-yml-good-flow.yml backlog/config.yml
 rm -f /tmp/config-yml-good-flow.yml
 
-# LORE-63 AC4: the .lore/config.toml [reconcile.overrides] surface -- documented as the recovery
+# LORE-63 AC4: the .opum/context/config.toml [reconcile.overrides] surface -- documented as the recovery
 # path for a status an ordered flow cannot classify unambiguously -- has never run either. This
 # Story links only TASK6, so overriding Review -> done flips the WHOLE rollup from in-progress
 # (flow position, just asserted above) to done (override) -- a passing check can only mean the
 # override was actually read and honored, not coincidence.
-cp .lore/config.toml /tmp/lore-config-original.toml
-cat > .lore/config.toml <<'TOMLEOF'
+cp .opum/context/config.toml /tmp/lore-config-original.toml
+cat > .opum/context/config.toml <<'TOMLEOF'
 [tracker]
 backend = "backlog"
 
@@ -1331,7 +1331,7 @@ check "Story status flips to done via the override (proves overrides win over fl
 
 # A malformed override target (not one of todo/in-progress/done) is core/reconcile.ts's OWN
 # validation (validateOverrides), distinct from a bare TOML syntax error -- fails loud the same way.
-cat > .lore/config.toml <<'TOMLEOF'
+cat > .opum/context/config.toml <<'TOMLEOF'
 [tracker]
 backend = "backlog"
 
@@ -1341,7 +1341,7 @@ TOMLEOF
 step_fail "exit 6: [reconcile.overrides] target must be a valid rollup status (validation)" 6 \
   '.error_type == "validation"' \
   -- lore sync "$CUSTOM_STORY_ID" --json
-cp /tmp/lore-config-original.toml .lore/config.toml
+cp /tmp/lore-config-original.toml .opum/context/config.toml
 rm -f /tmp/lore-config-original.toml
 
 # Leave no induced state behind: the probe Story's on-disk `lore_task_status` still reads "done"
@@ -1446,13 +1446,13 @@ SCHEMA_COUNT="${#SCHEMA_SLUGS[@]}"
 check "the schema set was derived from the CLI (non-empty)" "[ \"$SCHEMA_COUNT\" -gt 0 ]"
 step_json "lore schema export" '.kind == "schema.result"' -- lore schema export --json
 for T in "${SCHEMA_SLUGS[@]}"; do
-  check "schema export produced valid JSON for $T" "jq -e . .lore/schemas/${T}.schema.json >/dev/null 2>&1"
+  check "schema export produced valid JSON for $T" "jq -e . .opum/context/schemas/${T}.schema.json >/dev/null 2>&1"
 done
 
 # LCLI-299 AC2/AC3: isolate both scoping probes from the managed default schema directory. The
 # structured file lists prove where lore says it wrote; the filesystem assertions independently
 # prove the exact files exist and contain valid JSON. Teardown names every created file explicitly.
-LCLI299_TYPE_OUT=".lore/lcli-299-type-schemas"
+LCLI299_TYPE_OUT=".opum/context/lcli-299-type-schemas"
 check "LCLI-299 AC2: single-type schema probe starts from an absent directory" \
   '[ ! -e "$LCLI299_TYPE_OUT" ]'
 # Deliberately LITERAL, and not the defect LCLI-688 fixes: this probe's two files are the ALIAS PAIR
@@ -1478,7 +1478,7 @@ check "LCLI-299 AC2: single-type output contains exactly the Arc schema and its 
    && jq -e . "$LCLI299_TYPE_OUT/story.schema.json" >/dev/null 2>&1 \
    && diff -q "$LCLI299_TYPE_OUT/arc.schema.json" "$LCLI299_TYPE_OUT/story.schema.json" >/dev/null 2>&1'
 
-LCLI299_CUSTOM_OUT=".lore/lcli-299-custom-schemas"
+LCLI299_CUSTOM_OUT=".opum/context/lcli-299-custom-schemas"
 check "LCLI-299 AC3: custom-output schema probe starts from an absent directory" \
   '[ ! -e "$LCLI299_CUSTOM_OUT" ]'
 # Both the count and every expected path come from the set derived above, not a literal (LCLI-688):
@@ -1492,7 +1492,7 @@ step_json "LCLI-299 AC3: schema export --out writes the full profile outside the
    and .data.count == '"$SCHEMA_COUNT"'
    and (.data.removed | length) == 0
    and (([.data.files[].path] | sort) == '"$LCLI299_EXPECTED_PATHS"')
-   and all(.data.files[]; (.path | startswith(".lore/schemas/") | not))' \
+   and all(.data.files[]; (.path | startswith(".opum/context/schemas/") | not))' \
   -- lore schema export --out "$LCLI299_CUSTOM_OUT" --json
 for T in "${SCHEMA_SLUGS[@]}"; do
   check "LCLI-299 AC3: custom output produced valid JSON for $T" \
@@ -1525,7 +1525,7 @@ step_json "full unscoped lore check is clean (Phase 15b's linked rename included
   -- lore check --json
 
 # ── Phase 17b: declarative profile subsystem (LORE-64) ──────────────────────────
-# LORE-46's populated-profile path (a real .lore/profile.toml declaring a custom type) has
+# LORE-46's populated-profile path (a real .opum/context/profile.toml declaring a custom type) has
 # never run in this harness -- only the zero-config default (Phase 3/17's six built-in types).
 # Grammar re-derived directly from src/core/profile.ts + scaffold.ts's own DEFAULT_PROFILE_TOML
 # scaffold comment (not the filing task's description), confirmed by test/profile.test.ts's
@@ -1536,11 +1536,11 @@ step_json "full unscoped lore check is clean (Phase 15b's linked rename included
 # type/title/summary/timestamp/tags(+stamped resource); `--var` only fills BODY placeholders,
 # there is no `--field key=value` flag. So AC1 (lore new succeeds + custom template) and AC2 (a
 # required field fails validate) reuse ONE custom type across a MUTATED profile file, exactly
-# like Phase 15c/16 mutated backlog/config.yml / .lore/config.toml in place: declare the type
+# like Phase 15c/16 mutated backlog/config.yml / .opum/context/config.toml in place: declare the type
 # with no required fields first (AC1 succeeds), then add a required field to the same
 # already-written doc and validate it directly (AC2) rather than via `lore new`.
-mkdir -p .lore/templates
-cat > .lore/templates/e2e-custom-type.md <<'TPLEOF'
+mkdir -p .opum/context/templates
+cat > .opum/context/templates/e2e-custom-type.md <<'TPLEOF'
 # {{title}}
 
 LORE64-CUSTOM-TEMPLATE-MARKER
@@ -1548,7 +1548,7 @@ LORE64-CUSTOM-TEMPLATE-MARKER
 ## Rationale
 TPLEOF
 
-cat > .lore/profile.toml <<'TOMLEOF'
+cat > .opum/context/profile.toml <<'TOMLEOF'
 [profile]
 name = "e2e-custom-profile"
 okf_version = "0.1"
@@ -1574,14 +1574,14 @@ if [ "$CUSTOM_RC" -eq 0 ]; then
 fi
 check "AC1: custom type's file landed under its LOWER-KEBAB slug directory" \
   '[ -f "docs/e2e-custom-type/e2e-custom-type-doc.md" ] && [ "$CUSTOM_PATH" = "docs/e2e-custom-type/e2e-custom-type-doc.md" ]'
-check "AC1: body rendered from the custom .lore/templates/ file, not the generic fallback" \
+check "AC1: body rendered from the custom .opum/context/templates/ file, not the generic fallback" \
   'grep -q "LORE64-CUSTOM-TEMPLATE-MARKER" "$CUSTOM_PATH" && ! grep -q "Describe this" "$CUSTOM_PATH"'
 
 # AC2: add a profile-declared REQUIRED field to the same type -- the existing doc (created
 # before the field existed) now fails `lore validate`; adding the field makes it pass. This is
 # the realistic workflow (a team adds a required field to an existing type), and the only way to
 # exercise a required custom field at all, since `lore new` can never stamp one (see above).
-cat > .lore/profile.toml <<'TOMLEOF'
+cat > .opum/context/profile.toml <<'TOMLEOF'
 [profile]
 name = "e2e-custom-profile"
 okf_version = "0.1"
@@ -1608,9 +1608,9 @@ step "AC2: lore validate passes once the required custom field is present" 0 \
 step_json "AC3: lore schema export (populated profile)" '.kind == "schema.result"' \
   -- lore schema export --json
 check "AC3: schema export produced the custom type's schema (slug e2e-custom-type)" \
-  'jq -e . .lore/schemas/e2e-custom-type.schema.json >/dev/null 2>&1'
+  'jq -e . .opum/context/schemas/e2e-custom-type.schema.json >/dev/null 2>&1'
 check "AC3: the custom schema's required list includes the declared field" \
-  'jq -e ".required | index(\"owner\")" .lore/schemas/e2e-custom-type.schema.json >/dev/null 2>&1'
+  'jq -e ".required | index(\"owner\")" .opum/context/schemas/e2e-custom-type.schema.json >/dev/null 2>&1'
 
 # AC4: a malformed profile (here: [profile]/[base.fields] populated but zero [[types]] --
 # profile.ts's own documented fail-loud case, "the common cause is uncommenting [profile]/
@@ -1624,8 +1624,8 @@ check "AC3: the custom schema's required list includes the declared field" \
 # way via step_fail so the assertion genuinely fails if this fail-loud contract ever regresses
 # to profile-blind.
 
-cp .lore/profile.toml /tmp/profile-toml-good.toml
-cat > .lore/profile.toml <<'TOMLEOF'
+cp .opum/context/profile.toml /tmp/profile-toml-good.toml
+cat > .opum/context/profile.toml <<'TOMLEOF'
 [profile]
 name = "e2e-custom-profile"
 okf_version = "0.1"
@@ -1647,7 +1647,7 @@ step_fail "AC4: exit 6 malformed profile (zero [[types]]) via lore check" 6 \
   '.error_type == "validation"' \
   -- lore check --json
 
-cp /tmp/profile-toml-good.toml .lore/profile.toml
+cp /tmp/profile-toml-good.toml .opum/context/profile.toml
 rm -f /tmp/profile-toml-good.toml /tmp/custom-new-err
 step_json "profile restored: lore schema export succeeds again (loadProfile recovers)" \
   '.kind == "schema.result"' -- lore schema export --json
@@ -1666,20 +1666,20 @@ step_json "profile restored: lore schema export succeeds again (loadProfile reco
 # removal costs a deliberate rm" (docs/specs/committed-schema-generator-stamp.md), exercised
 # end to end; the hand rm below is that deliberate step, which leaves Phase 18+ the bundle
 # state they already expect.
-rm -f .lore/profile.toml .lore/templates/e2e-custom-type.md
+rm -f .opum/context/profile.toml .opum/context/templates/e2e-custom-type.md
 step_json "profile removed: lore schema export regenerates the default schemas and KEEPS the foreign-stamped custom schema (LCLI-565)" \
   '.kind == "schema.result" and ((.data.keptUnattributable // []) | map(.path) | any(endswith("e2e-custom-type.schema.json")))' \
   -- lore schema export --json
 check "the orphaned custom schema, stamped by another profile, was NOT pruned by export (LCLI-565)" \
-  '[ -f .lore/schemas/e2e-custom-type.schema.json ]'
+  '[ -f .opum/context/schemas/e2e-custom-type.schema.json ]'
 step "lore check exits 7 (indeterminate) on the kept foreign-stamped schema, never 6 (LCLI-565)" 7 \
   -- lore check --json
-rm -f .lore/schemas/e2e-custom-type.schema.json
+rm -f .opum/context/schemas/e2e-custom-type.schema.json
 step "after the deliberate hand rm, lore check no longer exits 7" 0 \
   -- bash -c 'lore check --json >/dev/null 2>&1; [ $? -ne 7 ]'
 for T in "${SCHEMA_SLUGS[@]}"; do
   check "default schema for $T restored after the profile subsystem probe" \
-    "jq -e . .lore/schemas/${T}.schema.json >/dev/null 2>&1"
+    "jq -e . .opum/context/schemas/${T}.schema.json >/dev/null 2>&1"
 done
 
 # The custom-type doc itself (docs/e2e-custom-type/e2e-custom-type-doc.md) is deliberately NOT
@@ -1822,13 +1822,13 @@ step_json "AC4: lore agents --check is clean again after healing the nudge block
 # ── Phase 22b: agent-context pack through the COMPILED binary (ODOC-63.1) ────────
 # Consumer-surface regression guard for `lore agent context`. Unit tests cover the
 # compileAgentContext source seam; a stale or mis-packaged platform binary can still
-# accept .lore/agents/*.toml while emitting EMPTY section bodies (contentDigest =
+# accept .opum/context/agents/*.toml while emitting EMPTY section bodies (contentDigest =
 # sha256 of "" = e3b0c442...) or dropping existing heading anchors. The `lore` on PATH
 # here is the real compiled artifact this image built (Dockerfile: bun build --compile),
 # so these steps fail in CI if the packaging path ever regresses to that behavior.
 # Throwaway fixture concepts/profiles are torn down at the end of the phase, leaving
 # the bundle pristine for later phases (LORE-63's leave-no-induced-state convention).
-mkdir -p .lore/agents docs/e2e-agent-profile
+mkdir -p .opum/context/agents docs/e2e-agent-profile
 cat > docs/e2e-agent-profile/e2e-agent-arch.md <<'ODOCDOCFENCE'
 ---
 type: Reference
@@ -1855,7 +1855,7 @@ tags: [e2e]
 
 Ranked source content about checkout form validation errors.
 ODOCDOCFENCE
-cat > .lore/agents/e2e-pack-surface.toml <<'ODOCDOCFENCE'
+cat > .opum/context/agents/e2e-pack-surface.toml <<'ODOCDOCFENCE'
 schema_version = 1
 name = "e2e-pack-surface"
 description = "Packed-surface e2e profile; throwaway fixture."
@@ -1888,7 +1888,7 @@ step_json "ODOC-63.1: lore agent context (compiled binary) compiles a non-empty 
 
 # Negative: a bogus heading anchor must fail loud (exit 6, validation) through the
 # packed binary, not be silently dropped from the pack.
-cat > .lore/agents/e2e-pack-bad.toml <<'ODOCDOCFENCE'
+cat > .opum/context/agents/e2e-pack-bad.toml <<'ODOCDOCFENCE'
 schema_version = 1
 name = "e2e-pack-bad"
 description = "Deliberately bad heading anchor for the packed-surface check."
@@ -1898,7 +1898,7 @@ ODOCDOCFENCE
 step_fail "ODOC-63.1: bogus heading anchor is rejected (exit 6, validation) by the compiled binary" 6 \
   '.error_type == "validation"' \
   -- lore agent show e2e-pack-bad --json
-rm -f .lore/agents/e2e-pack-bad.toml .lore/agents/e2e-pack-surface.toml
+rm -f .opum/context/agents/e2e-pack-bad.toml .opum/context/agents/e2e-pack-surface.toml
 rm -f docs/e2e-agent-profile/e2e-agent-arch.md docs/e2e-agent-profile/e2e-agent-notes.md
 rmdir docs/e2e-agent-profile 2>/dev/null || true
 
@@ -1948,15 +1948,15 @@ check "exit 6: lore validate gate reports the finding as report data on stdout, 
 rm -f docs/reference/e2e-exit6-check.md /tmp/validate-gate-out /tmp/validate-gate-err
 
 # A genuine error_type=validation ErrorEnvelope (cli-contract.md S5.3) needs a failure thrown
-# BEFORE any gate report is built: a malformed .lore/config.toml, which `lore sync` reads and
+# BEFORE any gate report is built: a malformed .opum/context/config.toml, which `lore sync` reads and
 # validates up front and fails loud on (src/config.ts loadConfig) -- unlike validate/check,
 # which fold a config problem into their own report instead of throwing.
-cp .lore/config.toml /tmp/lore-config-good.toml
-printf 'key = "unterminated\n' > .lore/config.toml
+cp .opum/context/config.toml /tmp/lore-config-good.toml
+printf 'key = "unterminated\n' > .opum/context/config.toml
 step_fail "exit 6: validation (error_type=validation ErrorEnvelope, distinct from drift)" 6 \
   '.error_type == "validation"' \
   -- lore sync "$STORY_ID" --json
-cp /tmp/lore-config-good.toml .lore/config.toml
+cp /tmp/lore-config-good.toml .opum/context/config.toml
 rm -f /tmp/lore-config-good.toml
 
 # exit 6: drift half of the distinction above (LORE-58 induced back-ref write failure,
