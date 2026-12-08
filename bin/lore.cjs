@@ -141,9 +141,17 @@ function spawnWindowsBinary(binaryPath) {
  * "grandchildren die with it" does not hold for quest. The lifeline (native quest exits when its
  * wrapper's pipe closes) closes it.
  *
- * Not covered: SIGKILL of the wrapper, which no handler can intercept (a lifeline pipe is the
- * follow-up, DEC-282 (a2) item 2), and, off a terminal, a caller's group-wide SIGKILL, because the
- * child has left that group. The group sweep names a process group id that could in principle be
+ * Lifeline (OCTX-799, DEC-282 (a2) item 2, (a20), (a21)), darwin and linux: the child's fd 3 is the
+ * read end of a pipe whose write end this wrapper holds and never closes. When the wrapper dies by
+ * ANY signal, SIGKILL included, and when a caller's group-wide SIGKILL reaches only the wrapper,
+ * the native reads EOF and freezes then kills its own descendants (in both modes, so a detached
+ * child is reached), its group in own mode, and itself (src/core/lifeline.ts). It is armed only
+ * through OPUM_CONTEXT_LIFELINE="<wrapper pid>:<own|shared>" matched against the native's launch
+ * parent. Residual on win32 (a separate path, below): the lifeline is not armed, since win32 has
+ * no process groups and no killpg, so a native process can outlive a wrapper that is killed.
+ *
+ * Not covered: the residuals stated in src/core/lifeline.ts (pid reuse, a double-forked daemon in
+ * shared mode, a spawn at import time). The group sweep names a process group id that could in principle be
  * reused once every member is gone; the window is the time between the child's exit and the sweep.
  */
 function spawnPosixBinary(binaryPath) {
@@ -219,10 +227,23 @@ function spawnPosixBinary(binaryPath) {
   try {
     // Node throws from spawn() itself for errors outside EACCES/EAGAIN/EMFILE/ENFILE/ENOENT (E2BIG
     // on a very long argv is the realistic one); the old spawnSync path reported all of them cleanly.
-    child = spawn(binaryPath, process.argv.slice(2), { stdio: "inherit", detached: ownGroup });
+    child = spawn(binaryPath, process.argv.slice(2), {
+      stdio: ["inherit", "inherit", "inherit", "pipe"],
+      detached: ownGroup,
+      env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` },
+    });
   } catch (/** @type {any} */ err) {
     failed(err);
     return;
+  }
+  // Held for this wrapper's lifetime and never closed by it: the native reads EOF on fd 3 only when
+  // this process dies, by any signal including SIGKILL (OCTX-799).
+  const lifeline = child.stdio[3];
+  if (lifeline) {
+    lifeline.on("error", () => {});
+    // 'close' waits for every stdio stream, and a grandchild that inherited fd 3 holds the pipe
+    // open; end our side once the child itself has exited.
+    child.on("exit", () => lifeline.destroy());
   }
   child.once("error", failed);
 
