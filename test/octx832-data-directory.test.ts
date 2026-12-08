@@ -59,6 +59,15 @@ async function invoke(root: string, args: readonly string[]) {
 
 const KINDS: DataDirectoryKind[] = ["new", "legacy", "both", "none"];
 
+/** The two layouts the guard refuses, with the classification it reads for each. */
+const REFUSED_LAYOUTS: ReadonlyArray<{
+  layout: { legacy?: boolean; next?: boolean };
+  kind: DataDirectoryKind;
+}> = [
+  { layout: { legacy: true }, kind: "legacy" },
+  { layout: { legacy: true, next: true }, kind: "both" },
+];
+
 describe("classification", () => {
   test("covers new, legacy, both and none", () => {
     expect(classifyDataDirectory({ hasNew: true, hasLegacy: false })).toBe("new");
@@ -221,7 +230,7 @@ describe("run() with the guard on", () => {
   });
 
   test("a malformed write exits 2 (usage) on both layouts the guard refuses, and a valid one still exits 6 (OCTX-833)", async () => {
-    for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
+    for (const { layout, kind } of REFUSED_LAYOUTS) {
       const root = repo(layout);
       // `lore new` with no type is the opum-tasks#19 shape: the usage error must win over the
       // repository-state refusal, or a caller whose command line is wrong is told to migrate.
@@ -229,8 +238,15 @@ describe("run() with the guard on", () => {
       expect(malformed.code).toBe(2);
       expect(JSON.parse(malformed.stderr)).toMatchObject({ error_type: "usage" });
       // The control, in the SAME repository: a well-formed write is still refused, so the exit 2
-      // above is the argument check winning, not the guard being absent.
+      // above is the argument check winning, not the guard being absent. Assert the guard's own
+      // message, not just exit 6: an unrelated drift error also exits 6, so a code-only control
+      // would pass without the guard ever running.
+      const expected = legacyOnlyWriteRefusal("link", ["a", "t", "--json"], kind);
+      if (expected === null) throw new Error(`positive control: link on "${kind}" must be a refused write`);
       const valid = await invoke(root, ["link", "a", "t", "--json"]);
+      expect({ layout: kind, stderr: valid.stderr }).toMatchObject({
+        stderr: expect.stringContaining(expected),
+      });
       expect(valid.code).toBe(6);
       expect(JSON.parse(valid.stderr)).toMatchObject({ error_type: "drift" });
     }
@@ -290,18 +306,28 @@ describe("writer coverage: every declared writer is guarded (OCTX-833)", () => {
     expect(Object.keys(WRITE_ARGV).filter((name) => !writers.includes(name))).toEqual([]);
   });
 
-  test("each declared writer refuses with exit 6 drift on a legacy-only and a both-present repository", async () => {
-    for (const name of writers) {
+  // One test per writer, so a row that escapes the guard fails alone and the others stay green.
+  for (const name of writers) {
+    test(`${name} refuses with the guard's own message, on a legacy-only and a both-present repository`, async () => {
       const argv = WRITE_ARGV[name];
       if (argv === undefined) throw new Error(`no argv row for write command "${name}"`);
-      for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
+      for (const { layout, kind } of REFUSED_LAYOUTS) {
+        const expected = legacyOnlyWriteRefusal(name, [...argv, "--json"], kind);
+        // Positive control: the row must be a write the guard refuses, or the row asserts nothing.
+        if (expected === null) throw new Error(`positive control: "${name}" must be a refused write on "${kind}"`);
         const result = await invoke(repo(layout), [name, ...argv, "--json"]);
-        // One assertion object per command/layout, so a failure names the writer that escaped.
-        expect({ command: name, layout, code: result.code }).toMatchObject({ code: 6 });
-        expect(JSON.parse(result.stderr)).toMatchObject({ error_type: "drift" });
+        // The TEXT is the assertion, not the exit code alone: any unrelated drift error in the
+        // fixture (a missing tracker, a sync drift) also exits 6, so a row asserting only
+        // `code: 6` can pass without ever reaching the guard — certifying the failure it exists
+        // to catch. Assert the message `legacyOnlyWriteRefusal` returns for this layout first,
+        // whatever code the writer exits with.
+        expect({ command: name, layout: kind, stderr: result.stderr }).toMatchObject({
+          stderr: expect.stringContaining(expected),
+        });
+        expect({ command: name, layout: kind, code: result.code }).toMatchObject({ code: 6 });
       }
-    }
-  });
+    });
+  }
 });
 
 describe("the guard is live (OCTX-833 6/6)", () => {
