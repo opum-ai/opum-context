@@ -32,11 +32,12 @@ export function classifyDataDirectory(presence: {
 
 /**
  * The directory to read for a classification (a write on `both` refuses). `legacy` and `none`
- * resolve to the legacy directory until the writers convert (OCTX-833): `none` keeps today's
- * behaviour for a repository nothing has initialised.
+ * resolves to the legacy directory, so a legacy-only repository keeps reading what it has. `none`
+ * resolves to the NEW directory (OCTX-833): with the write guard live, a first write that created
+ * `.lore/` would make the next command refuse.
  */
 export function activeDataDirectory(kind: DataDirectoryKind): string {
-  return kind === "new" || kind === "both" ? NEW_DATA_DIRECTORY : LEGACY_DATA_DIRECTORY;
+  return kind === "legacy" ? LEGACY_DATA_DIRECTORY : NEW_DATA_DIRECTORY;
 }
 
 /** What a write prints on a legacy-only directory, naming the one command to run. Exit 6, `drift`. */
@@ -50,3 +51,17 @@ export const BOTH_PRESENT_WRITE_MESSAGE =
 /** DEC-317 (a9): what a read prints on stderr, never stdout, when both directories exist. */
 export const BOTH_PRESENT_READ_NOTICE =
   "Warning: both the legacy .lore/ directory and the new .opum/context/ directory exist; reading .opum/context/. Reconcile the two by hand.";
+
+/**
+ * Rebase a legacy-relative path (`.lore/<rest>`) onto the directory `kind` names (OCTX-833,
+ * DEC-317 Q3: the layout inside the directory is unchanged by construction, so every entry is a
+ * 1:1 prefix swap). A path that does not start with the legacy directory is returned as it is, so
+ * a caller can pass any repository-relative path without checking.
+ */
+export function rebaseDataPath(kind: DataDirectoryKind, legacyRel: string): string {
+  const active = activeDataDirectory(kind);
+  if (active === LEGACY_DATA_DIRECTORY) return legacyRel;
+  if (legacyRel === LEGACY_DATA_DIRECTORY) return active;
+  if (!legacyRel.startsWith(`${LEGACY_DATA_DIRECTORY}/`)) return legacyRel;
+  return `${active}${legacyRel.slice(LEGACY_DATA_DIRECTORY.length)}`;
+}

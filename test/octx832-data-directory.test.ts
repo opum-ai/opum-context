@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveDataDirectory } from "../src/adapters/data-directory";
+import { dataPath, resolveDataDirectory, resolveDataDirectorySync } from "../src/adapters/data-directory";
 import { run } from "../src/cli";
 import {
   activeDataDirectory,
@@ -16,6 +16,7 @@ import {
   classifyDataDirectory,
   type DataDirectoryKind,
   LEGACY_ONLY_WRITE_MESSAGE,
+  rebaseDataPath,
 } from "../src/core/data-directory";
 import {
   bothPresentReadNotice,
@@ -72,11 +73,35 @@ describe("classification", () => {
     expect(classifyDataDirectory({ hasNew: false, hasLegacy: false })).toBe("none");
   });
 
-  test("the active directory is the new one only when it exists", () => {
+  test("the active directory is the legacy one only for a legacy-only repository (OCTX-833)", () => {
     expect(activeDataDirectory("new")).toBe(".opum/context");
     expect(activeDataDirectory("both")).toBe(".opum/context");
     expect(activeDataDirectory("legacy")).toBe(".lore");
-    expect(activeDataDirectory("none")).toBe(".lore");
+    // `none` starts the new layout: with the guard live a first write that made `.lore/` would make
+    // the very next command refuse.
+    expect(activeDataDirectory("none")).toBe(".opum/context");
+  });
+
+  test("rebaseDataPath is a 1:1 prefix swap and leaves other paths alone (OCTX-833)", () => {
+    expect(rebaseDataPath("new", ".lore/config.toml")).toBe(".opum/context/config.toml");
+    expect(rebaseDataPath("none", ".lore/cache/graph/ladybug/1")).toBe(".opum/context/cache/graph/ladybug/1");
+    expect(rebaseDataPath("both", ".lore")).toBe(".opum/context");
+    expect(rebaseDataPath("legacy", ".lore/config.toml")).toBe(".lore/config.toml");
+    expect(rebaseDataPath("new", "docs/.lore-note.md")).toBe("docs/.lore-note.md");
+    expect(rebaseDataPath("new", ".lore-sync-tmp-1")).toBe(".lore-sync-tmp-1");
+  });
+});
+
+describe("the synchronous probe (OCTX-833)", () => {
+  test("agrees with the async probe on all four layouts and is never cached", async () => {
+    for (const layout of [{ next: true }, { legacy: true }, { legacy: true, next: true }, {}]) {
+      const root = repo(layout);
+      expect(resolveDataDirectorySync(root)).toBe(await resolveDataDirectory(root));
+    }
+    const root = repo({});
+    expect(dataPath(root, ".lore/config.toml")).toBe(".opum/context/config.toml");
+    mkdirSync(join(root, ".lore"));
+    expect(dataPath(root, ".lore/config.toml")).toBe(".lore/config.toml");
   });
 });
 

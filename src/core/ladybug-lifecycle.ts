@@ -28,8 +28,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { dataPath } from "../adapters/data-directory";
 import { LoreError, type WarningCollector } from "../errors";
 import {
   EXPECTED_LADYBUG_STORAGE_VERSION,
@@ -175,7 +176,7 @@ export async function reconcileLadybugProjection(
   options: ReconcileLadybugProjectionOptions,
 ): Promise<LadybugProjectionLifecycleResult> {
   const root = canonicalRepositoryRoot(options.root);
-  const cacheRelRoot = validateCacheRelRoot(options.cacheRelRoot ?? LADYBUG_CACHE_REL_ROOT);
+  const cacheRelRoot = validateCacheRelRoot(dataPath(root, options.cacheRelRoot ?? LADYBUG_CACHE_REL_ROOT));
   const loadNative = onceNativeDriver(options.loadNativeDriver ?? loadLadybugNativeDriver);
   const loadSource =
     options.loadSource ??
@@ -416,9 +417,10 @@ export async function reconcileLadybugProjection(
  */
 export function disposeLadybugProjection(rootInput: string): boolean {
   const root = canonicalRepositoryRoot(rootInput);
-  const cacheRoot = join(root, LADYBUG_CACHE_REL_ROOT);
+  const cacheRelRoot = dataPath(root, LADYBUG_CACHE_REL_ROOT);
+  const cacheRoot = join(root, cacheRelRoot);
   if (!existsSync(cacheRoot)) return false;
-  ensureCacheLayout(root, cacheRoot, LADYBUG_CACHE_REL_ROOT);
+  ensureCacheLayout(root, cacheRoot, cacheRelRoot);
   const lock = acquireWriterLock(cacheRoot);
   if (lock === null) {
     throw new LoreError(
@@ -500,12 +502,20 @@ export function clearCheckoutCache(pathInput: string, fs: ClearCheckoutCacheFs =
   };
   const resolved = resolve(pathInput);
   const parts = resolved.split(sep);
-  const namesCache = parts.at(-1) === "cache" && parts.at(-2) === ".lore";
-  const checkout = namesCache ? resolve(resolved, "..", "..") : resolved;
+  // The cache lives under whichever data directory the checkout has (OCTX-833): `.lore/cache` for a
+  // legacy-only checkout, `.opum/context/cache` otherwise. A path naming either is a cache path.
+  const namesLegacyCache = parts.at(-1) === "cache" && parts.at(-2) === ".lore";
+  const namesNewCache = parts.at(-1) === "cache" && parts.at(-2) === "context" && parts.at(-3) === ".opum";
+  const checkout = namesLegacyCache
+    ? resolve(resolved, "..", "..")
+    : namesNewCache
+      ? resolve(resolved, "..", "..", "..")
+      : resolved;
   const root = canonicalCheckoutRoot(checkout, fs);
-  const loreDir = join(root, ".lore");
+  const loreDir = join(root, dataPath(root, ".lore"));
   const cacheDir = join(loreDir, "cache");
-  for (const dir of [loreDir, cacheDir]) {
+  const parentDirs = dirname(loreDir) === root ? [] : [dirname(loreDir)];
+  for (const dir of [...parentDirs, loreDir, cacheDir]) {
     let stat: Stats;
     try {
       stat = lstat(dir);
@@ -513,7 +523,7 @@ export function clearCheckoutCache(pathInput: string, fs: ClearCheckoutCacheFs =
       if (isErrno(cause, "ENOENT")) return { action: "absent", path: cacheDir };
       throw resolutionError(cause, dir);
     }
-    if (dir === loreDir && !stat.isSymbolicLink() && !stat.isDirectory()) {
+    if ((dir === loreDir || parentDirs.includes(dir)) && !stat.isSymbolicLink() && !stat.isDirectory()) {
       // DEC-208 (a3) Q2: a stray non-directory `.lore` under a usable checkout directory means there
       // is no cache, so the postcondition holds and nothing was refused: exit 0, absent, with the reason.
       return {
@@ -1068,10 +1078,13 @@ function validateCacheRelRoot(value: string): string {
   if (
     value === "" ||
     isAbsolute(value) ||
-    !value.startsWith(".lore/cache/") ||
+    !(value.startsWith(".lore/cache/") || value.startsWith(".opum/context/cache/")) ||
     segments.some((segment) => segment === "" || segment === "." || segment === ".." || segment.includes("\\"))
   ) {
-    throw new LoreError("denied", "Ladybug cache root must be a contained repository-relative .lore/cache path");
+    throw new LoreError(
+      "denied",
+      "Ladybug cache root must be a contained repository-relative .lore/cache or .opum/context/cache path",
+    );
   }
   return value;
 }

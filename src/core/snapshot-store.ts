@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { dataPath } from "../adapters/data-directory";
 import { LoreError } from "../errors";
 import { digestHex } from "./ladybug-source";
 import {
@@ -241,7 +242,7 @@ function ensureScopeLayout(root: string, selection: SnapshotScopeSelection): voi
 }
 
 function scopePath(root: string, selection: SnapshotScopeSelection): string {
-  const path = join(root, SNAPSHOT_CACHE_REL_ROOT, selection.kind, digestHex(selection.scopeKey));
+  const path = join(root, dataPath(root, SNAPSHOT_CACHE_REL_ROOT), selection.kind, digestHex(selection.scopeKey));
   assertContained(root, path);
   return path;
 }

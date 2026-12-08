@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join, posix } from "node:path";
+import { dataPath } from "../adapters/data-directory";
 import { idFromPath, serializeConcept } from "../core/concept";
 import { typeDirectory } from "../core/schema";
 import { slugify } from "../core/template";
@@ -204,7 +205,7 @@ export function applyKnowledgeAdoption(
       "remove unsupported source records or supply a supported source type",
       { fidelityGaps: plan.records.filter((r) => r.path === null).map((r) => r.source.id) },
     );
-  assertNoSymlinkInAnyPath(root, [...writable.map((r) => r.path), ledgerRel(plan.migration)]);
+  assertNoSymlinkInAnyPath(root, [...writable.map((r) => r.path), ledgerRel(root, plan.migration)]);
   for (const r of writable)
     if (existsSync(join(root, r.path)))
       throw new LoreError("conflict", `${r.path} already exists`, "resolve the collision and run preview again", {
@@ -416,11 +417,11 @@ function receipt(plan: ReturnType<typeof planFor>, root: string, ownedPaths: Rea
     },
   };
 }
-function ledgerRel(migration: string) {
-  return `${LEDGER_ROOT}/${hash(migration).slice(7)}.json`;
+function ledgerRel(root: string, migration: string) {
+  return `${dataPath(root, LEDGER_ROOT)}/${hash(migration).slice(7)}.json`;
 }
 function ledgerPath(root: string, migration: string) {
-  return join(root, ledgerRel(migration));
+  return join(root, ledgerRel(root, migration));
 }
 function readLedger(file: string): Ledger | undefined {
   return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Ledger) : undefined;
@@ -434,8 +435,8 @@ function mustLedger(root: string, migration: string) {
   return l;
 }
 function saveLedger(root: string, l: Ledger) {
-  ensureDir(root, LEDGER_ROOT);
-  writeFileAtomic(ledgerPath(root, l.migration), `${canonical(l)}\n`, ledgerRel(l.migration));
+  ensureDir(root, dataPath(root, LEDGER_ROOT));
+  writeFileAtomic(ledgerPath(root, l.migration), `${canonical(l)}\n`, ledgerRel(root, l.migration));
 }
 function canonical(v: unknown): string {
   return JSON.stringify(v, (_k, x) =>

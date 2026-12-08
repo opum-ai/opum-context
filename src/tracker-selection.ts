@@ -9,6 +9,7 @@
 
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { dataPath } from "./adapters/data-directory";
 import { CONFIG_REL_PATH, loadConfig, type TrackerBackend } from "./config";
 import { errnoCode, LoreError, readFileIfPresent } from "./errors";
 
@@ -67,7 +68,7 @@ export function resolveTrackerSelection(root: string): TrackerSelection {
  * file before this function parses it, so no validation policy is duplicated.
  */
 function hasExplicitTrackerBackend(root: string): boolean {
-  const raw = readFileIfPresent(join(root, CONFIG_REL_PATH), CONFIG_REL_PATH);
+  const raw = readFileIfPresent(join(root, dataPath(root, CONFIG_REL_PATH)), dataPath(root, CONFIG_REL_PATH));
   if (raw === undefined) {
     return false;
   }

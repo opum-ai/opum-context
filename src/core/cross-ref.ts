@@ -383,9 +383,14 @@ function readOneRef(
   // BOTH profile forms are archived — `profile.json` is the lower-precedence sibling
   // (`loadProfile`'s PROFILE_REL_PATH pair), and a repository that only ships the JSON form would
   // otherwise be read with the built-in default profile on every ref, dev included.
-  const profileArchives = [".lore/profile.toml", ".lore/profile.json"].map((path) =>
-    git.archive(options.root, sha.value, path),
-  );
+  // The ref may predate the data-directory rename or follow it (OCTX-833), so both locations are
+  // asked for; an absent one is skipped below, and `loadProfile` reads whichever one landed.
+  const profileArchives = [
+    ".lore/profile.toml",
+    ".lore/profile.json",
+    ".opum/context/profile.toml",
+    ".opum/context/profile.json",
+  ].map((path) => git.archive(options.root, sha.value, path));
 
   let tempRoot: string;
   try {

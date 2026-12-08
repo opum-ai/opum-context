@@ -10,6 +10,7 @@ import GithubSlugger from "github-slugger";
 import type { Heading, Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { z } from "zod";
+import { dataPath } from "../adapters/data-directory";
 import { errnoCode, LoreError } from "../errors";
 import { type BundleGraph, nodeText } from "./bundle";
 import { idFromPath } from "./concept";
@@ -88,7 +89,7 @@ type ProfileFile = z.infer<typeof ProfileFileSchema>;
 
 /** Load every direct `.toml` profile as one validated deterministic snapshot. */
 export function loadAgentProfiles(root: string): AgentProfileSnapshot {
-  const dir = join(root, AGENT_PROFILES_DIR);
+  const dir = join(root, dataPath(root, AGENT_PROFILES_DIR));
   const entries = readProfileDirectory(dir);
   if (entries === undefined) {
     return { profiles: new Map() };

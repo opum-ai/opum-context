@@ -2,6 +2,7 @@
 
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { dataPath } from "../adapters/data-directory";
 import {
   buildExplorerChangeSnapshot,
   buildExplorerSnapshot,
@@ -65,7 +66,7 @@ interface ExplorerArgs {
 
 export async function runExplorer(options: ExplorerCommandOptions): Promise<number> {
   const parsed = parseExplorerArgs(options.args);
-  const target = confineArtifactPath(parsed.out, options.root);
+  const target = confineArtifactPath(parsed.customOut ? parsed.out : dataPath(options.root, parsed.out), options.root);
   const warnings = new WarningCollector();
   let html: string;
   let schemaVersion: string;

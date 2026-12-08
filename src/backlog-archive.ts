@@ -39,6 +39,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, posix } from "node:path";
+import { dataPath } from "./adapters/data-directory";
 import { bunGitPreflightSpawn, type GitPreflightSpawn } from "./adapters/git-preflight";
 import { ensureDir } from "./commands/fswrite";
 import { LoreError } from "./errors";
@@ -118,9 +119,9 @@ export function buildArchive(
 ): ArchiveEvidence {
   if (entries.length === 0)
     throw new LoreError("validation", "refusing to archive an empty backlog snapshot", "nothing to preserve");
-  mkdirSync(join(root, ARCHIVE_DIR), { recursive: true });
+  mkdirSync(join(root, dataPath(root, ARCHIVE_DIR)), { recursive: true });
   writeArchiveGitignore(root);
-  const zipRel = `${ARCHIVE_DIR}/backlog-${sanitizeId(id)}.zip`;
+  const zipRel = `${dataPath(root, ARCHIVE_DIR)}/backlog-${sanitizeId(id)}.zip`;
   const files = new Map<string, Uint8Array>();
   for (const e of entries) files.set(e.path, readFileSync(join(root, e.path)));
   zip.write(join(root, zipRel), files);
@@ -128,7 +129,7 @@ export function buildArchive(
   const evidence: ArchiveEvidence = {
     zipRel,
     zipSha256: sha256(zipBytes),
-    inventoryRel: `${ARCHIVE_DIR}/backlog-${id}.inventory.json`,
+    inventoryRel: `${dataPath(root, ARCHIVE_DIR)}/backlog-${id}.inventory.json`,
     entries,
   };
   writeFileSync(
@@ -220,8 +221,8 @@ export function archiveAndDeleteBacklog(
     }
 
     // ── Phase 2: the atomic commit boundary. ──────────────────────────────────────
-    ensureDir(root, STAGING_PARENT);
-    const stagingRel = `${STAGING_PARENT}/staging-backlog-${sanitizeId(id)}`;
+    ensureDir(root, dataPath(root, STAGING_PARENT));
+    const stagingRel = `${dataPath(root, STAGING_PARENT)}/staging-backlog-${sanitizeId(id)}`;
     const stagingAbs = join(root, stagingRel);
     if (existsSync(stagingAbs))
       throw new LoreError(
@@ -303,7 +304,7 @@ export function archiveAndDeleteBacklog(
     // consume the archive as recovery evidence.
     try {
       if (evidence === undefined || !isRecoveryFailure(error)) {
-        const candidate = `${ARCHIVE_DIR}/backlog-${sanitizeId(id)}.zip`;
+        const candidate = `${dataPath(root, ARCHIVE_DIR)}/backlog-${sanitizeId(id)}.zip`;
         if (existsSync(join(root, candidate))) unlinkSync(join(root, candidate));
         else if (evidence !== undefined && existsSync(join(root, evidence.zipRel)))
           unlinkSync(join(root, evidence.zipRel));
@@ -437,7 +438,7 @@ const ARCHIVE_GITIGNORE = `# lore backlog archive — machine-local recovery evi
  * Idempotent and non-destructive: an existing file is left exactly as found.
  */
 function writeArchiveGitignore(root: string): void {
-  const abs = join(root, ARCHIVE_DIR, ".gitignore");
+  const abs = join(root, dataPath(root, ARCHIVE_DIR), ".gitignore");
   if (existsSync(abs)) return;
   writeFileSync(abs, ARCHIVE_GITIGNORE);
 }

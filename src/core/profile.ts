@@ -42,6 +42,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import { z } from "zod";
+import { dataPath } from "../adapters/data-directory";
 import { errnoCode, LoreError } from "../errors";
 import {
   type BundleState,
@@ -434,18 +435,20 @@ export function activeProfilePath(root: string): string | undefined {
  * would. Only a non-empty profile (either form) is returned; otherwise the default.
  */
 function resolveProfileDoc(root: string): { path: string; doc: Record<string, unknown> } | null {
-  const tomlText = readProfileText(join(root, PROFILE_REL_PATH), PROFILE_REL_PATH);
+  const tomlRel = dataPath(root, PROFILE_REL_PATH);
+  const jsonRel = dataPath(root, PROFILE_JSON_REL_PATH);
+  const tomlText = readProfileText(join(root, tomlRel), tomlRel);
   if (tomlText !== undefined) {
     const doc = parseToml(tomlText);
     if (!isEmptyDoc(doc)) {
-      return { path: PROFILE_REL_PATH, doc };
+      return { path: tomlRel, doc };
     }
   }
-  const jsonText = readProfileText(join(root, PROFILE_JSON_REL_PATH), PROFILE_JSON_REL_PATH);
+  const jsonText = readProfileText(join(root, jsonRel), jsonRel);
   if (jsonText !== undefined) {
     const doc = parseJson(jsonText);
     if (!isEmptyDoc(doc)) {
-      return { path: PROFILE_JSON_REL_PATH, doc };
+      return { path: jsonRel, doc };
     }
   }
   return null;
