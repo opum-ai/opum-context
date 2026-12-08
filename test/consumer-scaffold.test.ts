@@ -125,6 +125,23 @@ describe("core/consumer-scaffold — buildMkdocsScaffold (pure)", () => {
     }
   });
 
+  test("the $schema modeline follows the data directory it is given (OCTX-833)", () => {
+    // The pure builder's default is the legacy directory; the command layer passes the active one,
+    // so a new-layout workspace is never pointed at a `.lore/schemas/` it does not have.
+    const legacy = buildMkdocsScaffold({ timestamp: "2026-07-11T12:00:00.000Z", siteName: "lore" });
+    expect(legacy.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents).toContain(
+      "$schema=../.lore/schemas/reference.schema.json",
+    );
+    const current = buildMkdocsScaffold({
+      timestamp: "2026-07-11T12:00:00.000Z",
+      siteName: "lore",
+      schemasDir: ".opum/context/schemas",
+    });
+    expect(current.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents).toContain(
+      "$schema=../.opum/context/schemas/reference.schema.json",
+    );
+  });
+
   test("docs/tags.md is a valid OKF Reference concept carrying the Material tags marker", () => {
     const plan = buildMkdocsScaffold({ timestamp: "2026-07-11T12:00:00.000Z", siteName: "lore" });
     const raw = plan.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents ?? "";
@@ -138,6 +155,15 @@ describe("core/consumer-scaffold — buildMkdocsScaffold (pure)", () => {
     const plan = buildMkdocsScaffold({ timestamp: "2026-01-02T03:04:05.000Z", siteName: "lore" });
     const raw = plan.files.find((f) => f.path === TAGS_INDEX_REL_PATH)?.contents ?? "";
     expect(raw).toContain("  at: 2026-01-02T03:04:05.000Z");
+  });
+});
+
+describe("OCTX-833: the scaffolded $schema modeline follows the repository's data directory", () => {
+  test("an uninitialised repository stamps the new layout's schemas path, not a .lore directory it does not have", () => {
+    scaffold(["mkdocs"]);
+    const tags = readFileSync(join(root, TAGS_INDEX_REL_PATH), "utf8");
+    expect(tags).toContain("$schema=../.opum/context/schemas/reference.schema.json");
+    expect(tags).not.toContain(".lore/schemas");
   });
 });
 
