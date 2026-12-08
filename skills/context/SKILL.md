@@ -1,5 +1,5 @@
 ---
-name: lore
+name: context
 description: "Author, retrieve, and maintain OKF documentation with the lore CLI, including explicit multi-repository workspaces. Use whenever reading, writing, linking, moving, querying, or checking docs, so Story/Task coupling, managed blocks, provenance, and cross-links stay coherent. Run `lore instructions` for the canonical agent loop and `lore instructions <topic>` for just-in-time detail."
 ---
 
@@ -21,18 +21,18 @@ instructions (its CLAUDE.md or AGENTS.md) for any commit-authority rule before r
 
 ## Show the pane
 
-The `opum-lore` plugin ships a pane that browses, reads, searches and creates this repository's
-docs, opened through the `mcp__opum-lore__dashboard` tool — the pane's only entry point. This skill
-routes the `dashboard` verb to it, in plain words too ("lore dashboard", "open this doc in the
-pane"): `/lore dashboard` opens the pane as it stands, `/lore dashboard full` is the tool's
-`full: true`, `/lore dashboard <doc-id>` is its `doc`, and `/lore dashboard search <text>` is
+The `opum-context` plugin ships a pane that browses, reads, searches and creates this repository's
+docs, opened through the `mcp__opum-context__dashboard` tool — the pane's only entry point. This skill
+routes the `dashboard` verb to it, in plain words too ("context dashboard", "open this doc in the
+pane"): `/opum-context:context dashboard` opens the pane as it stands, `/opum-context:context dashboard full` is the tool's
+`full: true`, `/opum-context:context dashboard <doc-id>` is its `doc`, and `/opum-context:context dashboard search <text>` is
 its `query`. No other argument opens the pane — anything that does not start with `dashboard` goes
 to the `lore` CLI. The tool never takes the keyboard, so the person presses Tab or clicks to use the
 pane.
 
 Where the pane waits undrawn — a terminal below the engine's width floor, which is where an open
 nobody asked for by hand waits, and a tool call is one of those — a band above the prompt offers it:
-`Lore pane ready · [Open] (ctrl+x tab, o)`. Tell the person to click **Open**, or to reach the `o`
+`Context pane ready · [Open] (ctrl+x tab, o)`. Tell the person to click **Open**, or to reach the `o`
 hotkey by giving the band the keys first (ctrl+x tab): a bare `o` in the composer only types into it.
 A click needs no focus. The band is gone once the pane is up.
 

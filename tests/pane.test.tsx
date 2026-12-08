@@ -2,7 +2,7 @@ import type { On, UiOpenResult } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
 
 const PANE = {
-  title: "Lore",
+  title: "Context",
   isFocused: true,
   bodyColumns: 80,
   placement: "dock" as const,
@@ -137,10 +137,10 @@ test("browse lists concepts, opens one, navigates back, and toggles raw", async 
   for (const surface of ["terminal", "desktop"] as const) {
     seen.length = 0;
     const ui = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: PANE,
     });
     // Session state outlives a mount; normalize the tab before the flow.
@@ -177,10 +177,10 @@ test("search submits text and the refs toggle reads across refs", async ($, on) 
   const seen: string[][] = [];
   mockLore(on, seen);
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "tab-search" });
@@ -209,10 +209,10 @@ test("the fields form saves through lore validate, and a failed validation resto
     return { value: undefined };
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -248,10 +248,10 @@ test("a validation failure keeps the previous file and shows lore's message", as
     return { value: undefined };
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -274,10 +274,10 @@ test("new creates through lore new and opens the result", async ($, on) => {
   const seen: string[][] = [];
   mockLore(on, seen);
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "tab-new" });
@@ -301,10 +301,10 @@ test("new creates with the type the picker already shows, untouched", async ($, 
   const seen: string[][] = [];
   mockLore(on, seen);
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "tab-new" });
@@ -322,10 +322,10 @@ test("a type filter and a rename reach lore with the right argv", async ($, on) 
   const seen: string[][] = [];
   mockLore(on, seen);
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "tab-search" });
@@ -355,10 +355,10 @@ test("the inline body editor keys, draws the document and saves through lore val
     return { value: undefined };
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -402,10 +402,10 @@ test("a rejected body keeps the file and shows lore's message", async ($, on) =>
     return { value: undefined };
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -428,10 +428,10 @@ test("a link press in the body opens the linked concept", async ($, on) => {
   const seen: string[][] = [];
   mockLore(on, seen, false, "See [other](../reference/notes.md).");
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -461,10 +461,10 @@ test("opening another document closes the body editor rather than writing across
     return { value: undefined };
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -496,10 +496,10 @@ test("a body too large to hand the editor is refused, and the pane keeps drawing
   const seen: string[][] = [];
   mockLore(on, seen, false, "x".repeat(108_718));
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -532,10 +532,10 @@ test("a body that GROWS past what the editor can hand back closes the editor ins
     return { value: undefined };
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -566,10 +566,10 @@ test("the editor's region has an explicit height, so it is not sized by what it 
   const seen: string[][] = [];
   mockLore(on, seen);
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -615,10 +615,10 @@ test("a run killed at the timeout budget says so, in the shape that rejects", as
     throw new Error("the run was killed");
   });
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -638,10 +638,10 @@ test("a run that reads as exit 1 past the budget is still the timeout it was", a
   mock.store(on);
   const release = holdRuns(on, () => ok("", 1));
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -662,10 +662,10 @@ test("a run that fails fast keeps its own message, not the timeout's", async ($,
   mock.store(on);
   on("process.run", async (_$, e) => (e.argv[0] === "git" ? ok("/repo\n") : ok("", 1)));
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -727,7 +727,7 @@ function mockSession(
 
     // What the engine answers with: the full name the model calls the tool by
     // (`ToolSpec` spells a declared name `mcp__<plugin>__<name>`).
-    return { value: { tool: `mcp__opum-lore__${e.name}` } };
+    return { value: { tool: `mcp__opum-context__${e.name}` } };
   });
   // `session.start` is one of the engine's own events: its hook answers the result
   // itself, where a plugin-noun event answers `{ value }`.
@@ -803,10 +803,10 @@ test("z asks for the largest docked width, and a second press asks for the norma
   for (const surface of ["terminal", "desktop"] as const) {
     opens.length = 0;
     const ui = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: docked(79),
       viewport: { columns: 80, rows: 50, isFullscreen: true },
     });
@@ -821,7 +821,7 @@ test("z asks for the largest docked width, and a second press asks for the norma
     // frame edge where it meets the transcript (LCLI-674: 79 body cells under an 80-wide
     // pane) = 160 -- less the engine's 24-column floor: 136. Asserted as the WHOLE list,
     // so a second ask for the one toggle cannot pass (review F4).
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore", focus: true, columns: 136 }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context", focus: true, columns: 136 }]);
 
     // A redraw raises no ask of its own: the person's toggle asked once (review F4).
     await ui.press({ key: "refresh" });
@@ -833,8 +833,8 @@ test("z asks for the largest docked width, and a second press asks for the norma
     // Back to the normal size: no `columns` at all, which is the request for the
     // surface's own share (`PaneOpenArgs`: left out, the share).
     expect(opens).toEqual([
-      { id: "lore-pane", title: "Lore", focus: true, columns: 136 },
-      { id: "lore-pane", title: "Lore", focus: true },
+      { id: "context-pane", title: "Context", focus: true, columns: 136 },
+      { id: "context-pane", title: "Context", focus: true },
     ]);
     await ui.unmount();
   }
@@ -852,10 +852,10 @@ test("an inline pane asks for rows, the viewport less the prompt area", async ($
   for (const surface of ["terminal", "desktop"] as const) {
     opens.length = 0;
     const ui = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: inlinePane(40, 12),
       viewport: { columns: 100, rows: 40, isFullscreen: false },
     });
@@ -863,14 +863,14 @@ test("an inline pane asks for rows, the viewport less the prompt area", async ($
     await clock.settle();
     // 40 rows of surface less the engine's 11 (PROMPT_FLOOR_ROWS 8 plus
     // TRANSCRIPT_PEEK_ROWS 3, DEC-154 rule 1): the ceiling the engine actually grants.
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", focus: true, rows: 29 });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", focus: true, rows: 29 });
     // An inline pane short of its ask says NOTHING about it: the shortfall is the
     // content-sized pane being honest (rule 1), and the generic held hint is gone.
     expect(await ui.find({ type: "Text", text: /Width kept at/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /Drag the pane edge to resize/ })).toBeUndefined();
     await ui.press({ key: "full" });
     await clock.settle();
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", focus: true });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", focus: true });
     await ui.unmount();
   }
 });
@@ -889,10 +889,10 @@ test("a stored full mode and a tool call raise the same inline ask as the person
   for (const surface of ["terminal", "desktop"] as const) {
     const at = async () => {
       const ui = await $.ui.mount({
-        plugin: "opum-lore",
+        plugin: "opum-context",
         surface,
         component: "Pane",
-        requestId: "lore-pane",
+        requestId: "context-pane",
         props: inlinePane(40, 12),
         viewport: { columns: 100, rows: 40, isFullscreen: false },
       });
@@ -906,7 +906,7 @@ test("a stored full mode and a tool call raise the same inline ask as the person
     await clock.settle();
     opens.length = 0;
     const stored = await at();
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore", rows: 29 }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context", rows: 29 }]);
     await stored.unmount();
 
     // The tool's ask, on the same surface: the mode does not change (it is already
@@ -914,7 +914,7 @@ test("a stored full mode and a tool call raise the same inline ask as the person
     await $.tool.call({ tool: DASHBOARD, full: true });
     opens.length = 0;
     const byTool = await at();
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore", rows: 29 }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context", rows: 29 }]);
     await byTool.unmount();
   }
 });
@@ -939,10 +939,10 @@ test("an open never lowers the ask a person's toggle left standing", async ($, o
   opens.length = 0;
   // A draw with no viewport at all: the full ask has nothing to build from, and stays.
   const blind = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: docked(79),
   });
   await clock.settle();
@@ -952,20 +952,20 @@ test("an open never lowers the ask a person's toggle left standing", async ($, o
   // The concurrent call: its open must leave the standing ask -- and the person's
   // keyboard intent with it -- exactly where it found it.
   const raced = await $.tool.call({ tool: DASHBOARD, full: true });
-  expect(raced.result).toBe("Opened the Lore pane, full requested.");
+  expect(raced.result).toBe("Opened the Context pane, full requested.");
   await blind.unmount();
   // The next measured draw spends the person's ask, with the focus their press carries.
   opens.length = 0;
   const sized = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: docked(79),
     viewport: { columns: 80, rows: 50, isFullscreen: true },
   });
   await clock.settle();
-  expect(opens).toEqual([{ id: "lore-pane", title: "Lore", focus: true, columns: 136 }]);
+  expect(opens).toEqual([{ id: "context-pane", title: "Context", focus: true, columns: 136 }]);
   await sized.unmount();
 });
 
@@ -987,10 +987,10 @@ test("a full pane asks once, on its first draw; a resize asks for nothing", asyn
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     const at = async (columns: number) => {
       const ui = await $.ui.mount({
-        plugin: "opum-lore",
+        plugin: "opum-context",
         surface,
         component: "Pane",
-        requestId: "lore-pane",
+        requestId: "context-pane",
         props: docked(79),
         viewport: { columns, rows: 50, isFullscreen: true },
       });
@@ -1005,7 +1005,7 @@ test("a full pane asks once, on its first draw; a resize asks for nothing", asyn
     // opens WITHOUT `focus` rather than taking the keyboard at startup. The one ask: the
     // 80-column transcript plus the 79 drawn plus 1, less the floor -- asserted as the
     // WHOLE list, so "exactly one ask on its first render" cannot pass on a second.
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore", columns: 136 }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context", columns: 136 }]);
     await first.unmount();
 
     opens.length = 0;
@@ -1040,13 +1040,13 @@ test("a session opens the pane unsized, registers no command, and asks for no si
   const opens = captureOpens(on);
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   expect(commands).toEqual([]);
-  expect(opens).toEqual([{ id: "lore-pane", title: "Lore" }]);
+  expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
   opens.length = 0;
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: docked(79),
     viewport: { columns: 80, rows: 50, isFullscreen: true },
   });
@@ -1074,17 +1074,17 @@ test("the full-or-normal choice is written to the plugin's store, and a session 
     await start();
     opens.length = 0;
     const restored = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: docked(79),
       viewport: { columns: 80, rows: 50, isFullscreen: true },
     });
     await clock.settle();
     // Restored, not asked for: the request carries no `focus`, and carries the ask the
     // amended rule builds -- 80 transcript + 79 drawn + 1, less the 24-column floor.
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", columns: 136 });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", columns: 136 });
     // The draw that asked says so too: the toggle now shows the CURRENT mode as state
     // with the key as the hint (seq 243), not the action it used to name.
     expect((await restored.find({ key: "full" }))?.props.label).toBe("Full · z for normal");
@@ -1095,10 +1095,10 @@ test("the full-or-normal choice is written to the plugin's store, and a session 
     await start();
     opens.length = 0;
     const reopened = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: docked(79),
       viewport: { columns: 80, rows: 50, isFullscreen: true },
     });
@@ -1125,10 +1125,10 @@ test("a session starting with no remembered choice opens at the normal size", as
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   opens.length = 0;
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: docked(79),
     viewport: { columns: 80, rows: 50, isFullscreen: true },
   });
@@ -1162,10 +1162,10 @@ test("a full docked pane names a held width in one line, and only when one holds
   for (const surface of ["terminal", "desktop"] as const) {
     const at = async (transcript: number, body: number) => {
       const ui = await $.ui.mount({
-        plugin: "opum-lore",
+        plugin: "opum-context",
         surface,
         component: "Pane",
-        requestId: "lore-pane",
+        requestId: "context-pane",
         props: docked(body),
         viewport: { columns: transcript, rows: 50, isFullscreen: true },
       });
@@ -1225,10 +1225,10 @@ test("a pane at its normal size says nothing about its size", async ($, on) => {
   mockLore(on, seen);
   captureOpens(on);
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: docked(60),
     viewport: { columns: 80, rows: 50, isFullscreen: true },
   });
@@ -1247,9 +1247,9 @@ test("a pane at its normal size says nothing about its size", async ($, on) => {
  * within the slack of what drew -- and the kept-width line stays out of these drawings.
  */
 const splitPane = (bodyColumns: number) => ({
-  plugin: "opum-lore" as const,
+  plugin: "opum-context" as const,
   component: "Pane" as const,
-  requestId: "lore-pane",
+  requestId: "context-pane",
   props: docked(bodyColumns, 50),
   viewport: { columns: 24, rows: 50, isFullscreen: true },
 });
@@ -1383,12 +1383,12 @@ test("the split is full mode's, not a wide pane's on its own", async ($, on) => 
 
 /**
  * The tool the model calls, as `ToolSpec` spells a declared name: `mcp__<plugin>__<name>`,
- * with the plugin's name `opum-lore` from `.claude-plugin/plugin.json`. Spelled out here
+ * with the plugin's name `opum-context` from `.claude-plugin/plugin.json`. Spelled out here
  * rather than imported, because this is the model's side of the contract: a module whose
  * matcher disagreed with its registration would leave every call unanswered, which is
  * what the misspelled-name control below measures.
  */
-const DASHBOARD = "mcp__opum-lore__dashboard";
+const DASHBOARD = "mcp__opum-context__dashboard";
 
 test("the dashboard tool answers with the drawn size and why, and pins the slack at 4", async ($, on) => {
   // DEC-154 rule 4's middle arm -- the LCLI-674 photographed defect, "the full size"
@@ -1407,10 +1407,10 @@ test("the dashboard tool answers with the drawn size and why, and pins the slack
   for (const surface of ["terminal", "desktop"] as const) {
     const at = async (transcript: number, body: number) => {
       const ui = await $.ui.mount({
-        plugin: "opum-lore",
+        plugin: "opum-context",
         surface,
         component: "Pane",
-        requestId: "lore-pane",
+        requestId: "context-pane",
         props: docked(body),
         viewport: { columns: transcript, rows: 50, isFullscreen: true },
       });
@@ -1424,11 +1424,11 @@ test("the dashboard tool answers with the drawn size and why, and pins the slack
     // that it was asked for -- no number, no claim.
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.settle();
-    expect(await answer()).toBe("Opened the Lore pane, full requested.");
+    expect(await answer()).toBe("Opened the Context pane, full requested.");
 
     // The granted shape: ask 136, drawn body 135 -- within the slack.
     const granted = await at(24, 135);
-    expect(await answer()).toBe("Opened the Lore pane, the full size.");
+    expect(await answer()).toBe("Opened the Context pane, the full size.");
     await granted.unmount();
 
     // The dock short shape, with no ask in flight this session: a docked full pane more
@@ -1438,16 +1438,16 @@ test("the dashboard tool answers with the drawn size and why, and pins the slack
     // this shape name no owner; the LCLI-676 re-test (seq 243) ruled the two panes word
     // it alike, so the kept wording stands wherever the shortfall does.
     const resized = await at(80, 79);
-    expect(await answer()).toBe("Opened the Lore pane at 80 columns; the width is kept.");
+    expect(await answer()).toBe("Opened the Context pane at 80 columns; the width is kept.");
     await resized.unmount();
 
     // The slack boundary, from the same identity: 27 lands exactly on
     // `drawn >= asked - 4` and 28 is the first miss.
     const edge = await at(27, 100);
-    expect(await answer()).toBe("Opened the Lore pane, the full size.");
+    expect(await answer()).toBe("Opened the Context pane, the full size.");
     await edge.unmount();
     const past = await at(28, 100);
-    expect(await answer()).toBe("Opened the Lore pane at 101 columns; the width is kept.");
+    expect(await answer()).toBe("Opened the Context pane at 101 columns; the width is kept.");
     await past.unmount();
 
     // Held: a fresh ask is spent and never granted (the pane keeps its 79-cell body), so
@@ -1457,21 +1457,21 @@ test("the dashboard tool answers with the drawn size and why, and pins the slack
     const held = await at(80, 79);
     await held.press({ key: "refresh" });
     await clock.settle();
-    expect(await answer()).toBe("Opened the Lore pane at 80 columns; the width is kept.");
+    expect(await answer()).toBe("Opened the Context pane at 80 columns; the width is kept.");
     await held.unmount();
 
     // Inline: the drawn size and the prompt's own reason, on the other axis -- joined the
     // same way, with no second "opened" (seq 243).
     const inline = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: inlinePane(40, 12),
       viewport: { columns: 100, rows: 40, isFullscreen: false },
     });
     await clock.settle();
-    expect(await answer()).toBe("Opened the Lore pane at 12 rows; the screen keeps room for the prompt.");
+    expect(await answer()).toBe("Opened the Context pane at 12 rows; the screen keeps room for the prompt.");
     await inline.unmount();
   }
 });
@@ -1513,18 +1513,18 @@ test("the dashboard tool registers at session start, and a bare call opens the p
     expect(Object.keys(schema.properties)).toEqual(["doc", "query", "full"]);
 
     const answer = await $.tool.call({ tool: DASHBOARD });
-    expect(answer.result).toBe("Opened the Lore pane.");
+    expect(answer.result).toBe("Opened the Context pane.");
     // The open is what the pane was TOLD, not what a surface did with it: no `focus`,
     // because Claude may call this while the person is typing, and no `closeOnEscape` --
     // with `focus`, that pair is what would make the pane a dialog rather than a pane.
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore" }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
 
     // And the pane it opened draws on the surface that session is on.
     const ui = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: PANE,
     });
     expect(await ui.find({ key: "tab-browse" })).toBeDefined();
@@ -1537,7 +1537,7 @@ test("the dashboard tool registers at session start, and a bare call opens the p
   opens.length = 0;
   let refused: unknown = null;
   try {
-    await $.tool.call({ tool: "mcp__opum-lore__dashboards" });
+    await $.tool.call({ tool: "mcp__opum-context__dashboards" });
   } catch (error) {
     refused = error;
   }
@@ -1563,14 +1563,14 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     opens.length = 0;
     seen.length = 0;
     const opened = await $.tool.call({ tool: DASHBOARD, doc: "adr/0001-x" });
-    expect(opened.result).toBe("Opened the Lore pane, adr/0001-x on Read.");
+    expect(opened.result).toBe("Opened the Context pane, adr/0001-x on Read.");
     expect(seen).toContainEqual(["lore", "read", "adr/0001-x", "--json"]);
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore" }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
     const reading = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: PANE,
     });
     expect((await reading.find({ key: "tab-read" }))?.props.variant).toBe("primary");
@@ -1584,14 +1584,14 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     opens.length = 0;
     seen.length = 0;
     const searched = await $.tool.call({ tool: DASHBOARD, query: "retention" });
-    expect(searched.result).toBe('Opened the Lore pane, Search for "retention".');
+    expect(searched.result).toBe('Opened the Context pane, Search for "retention".');
     expect(seen).toContainEqual(["lore", "query", "--json", "--", "retention"]);
-    expect(opens).toEqual([{ id: "lore-pane", title: "Lore" }]);
+    expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
     const searching = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: PANE,
     });
     expect((await searching.find({ key: "tab-search" }))?.props.variant).toBe("primary");
@@ -1607,12 +1607,12 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     // DEC-154 rule 4: the answer reports the DRAWN size, never the asked one. No draw of
     // a full pane has completed at this point -- the pane is not even mounted -- so the
     // answer says only that the size was asked for, never what it will be.
-    expect(sized.result).toBe("Opened the Lore pane, full requested.");
+    expect(sized.result).toBe("Opened the Context pane, full requested.");
     const full = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: docked(79),
       viewport: { columns: 80, rows: 50, isFullscreen: true },
     });
@@ -1620,7 +1620,7 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     // Two opens, and both are the tool's: the immediate one that shows the pane, then the
     // draw's sized request -- which is where the full size is actually asked for, because
     // a draw is the only place that knows the viewport. Neither carries `focus`.
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", columns: 136 });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", columns: 136 });
     expect(opens.every((one) => one.focus === undefined)).toBe(true);
     expect((await full.find({ key: "full" }))?.props.label).toBe("Full · z for normal");
     await full.unmount();
@@ -1628,7 +1628,7 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     // `full: false` asks for the normal size back, and leaves the store where the next
     // round's session start reads it: the size is remembered, as the toggle's is.
     const back = await $.tool.call({ tool: DASHBOARD, full: false });
-    expect(back.result).toBe("Opened the Lore pane, its normal size.");
+    expect(back.result).toBe("Opened the Context pane, its normal size.");
     // The call refreshed the pane, and that read is still in flight; it is waited out so
     // nothing a test started outlives the test.
     await clock.settle();
@@ -1661,7 +1661,7 @@ test("a dashboard call on a pane that is already up restores the size its mode i
     await clock.settle();
     // The pane is up and full before the call, which is the premise: 24 transcript +
     // 140 drawn + 1, less the 24-column floor.
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", columns: 141 });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", columns: 141 });
 
     // A call that asks for the size the pane is ALREADY at: the mode does not change, so
     // the restoration ask is the only thing that can put the size back. And the answer
@@ -1669,12 +1669,12 @@ test("a dashboard call on a pane that is already up restores the size its mode i
     // (DEC-154 rule 4).
     opens.length = 0;
     const same = await $.tool.call({ tool: DASHBOARD, full: true });
-    expect(same.result).toBe("Opened the Lore pane, the full size.");
+    expect(same.result).toBe("Opened the Context pane, the full size.");
     // The engine redraws a state change itself ("the sites that read it while drawing are
     // drawn again"); the harness draws on an act, so this press stands in for that redraw.
     // What is under test is the DRAW it causes, not the press.
     await ui.press({ key: "refresh" });
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", columns: 141 });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", columns: 141 });
     // Nobody asked the person's keyboard for it, then or now.
     expect(opens.every((one) => one.focus === undefined)).toBe(true);
 
@@ -1688,9 +1688,9 @@ test("a dashboard call on a pane that is already up restores the size its mode i
     // size its mode implies rather than at the surface's share.
     opens.length = 0;
     const bare = await $.tool.call({ tool: DASHBOARD });
-    expect(bare.result).toBe("Opened the Lore pane.");
+    expect(bare.result).toBe("Opened the Context pane.");
     await ui.press({ key: "refresh" });
-    expect(opens[opens.length - 1]).toEqual({ id: "lore-pane", title: "Lore", columns: 141 });
+    expect(opens[opens.length - 1]).toEqual({ id: "context-pane", title: "Context", columns: 141 });
     await ui.unmount();
   }
 });
@@ -1718,10 +1718,10 @@ test("an unknown doc id is refused by name, and opens nothing else in its place"
     // Nothing in the document's place: the pane draws lore's own message and no document
     // at all, rather than the last one that happened to be open.
     const ui = await $.ui.mount({
-      plugin: "opum-lore",
+      plugin: "opum-context",
       surface,
       component: "Pane",
-      requestId: "lore-pane",
+      requestId: "context-pane",
       props: PANE,
     });
     expect(await ui.find({ type: "Markdown", text: /The body of the notes\./ })).toBeUndefined();
@@ -1768,10 +1768,10 @@ test("the landing strip belongs to an open document, not to an empty Read tab", 
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount({
-    plugin: "opum-lore",
+    plugin: "opum-context",
     surface: "terminal",
     component: "Pane",
-    requestId: "lore-pane",
+    requestId: "context-pane",
     props: PANE,
   });
   await ui.press({ key: "refresh" });
@@ -1862,23 +1862,23 @@ test("the dashboard tool answers for the pane it found, not the pane it asked fo
   await clock.settle();
 
   const waiting = await $.tool.call({ tool: DASHBOARD, doc: "adr/0001-x" });
-  expect(waiting.result).toBe(`The Lore pane is open but not drawn, adr/0001-x on Read: ${REFUSED}`);
+  expect(waiting.result).toBe(`The Context pane is open but not drawn, adr/0001-x on Read: ${REFUSED}`);
   // The answer is the ENGINE'S sentence, not one composed here: the floor inside it is 144
   // columns or 110, depending on whether the person has opened this pane before, so a
   // number written into the module would be wrong exactly where it mattered.
   expect(String(waiting.result)).toContain("144");
-  expect(String(waiting.result)).not.toContain("Opened the Lore pane");
+  expect(String(waiting.result)).not.toContain("Opened the Context pane");
   // The work the call asked for still happened: only the DRAWING waits.
   expect(seen).toContainEqual(["lore", "read", "adr/0001-x", "--json"]);
   // The refused open is still an open: it names the pane and its title, and asks for no
   // keyboard (`focus`) and no size -- the same shape every other open here has.
-  expect(refused.at(-1)).toEqual({ id: "lore-pane", title: "Lore" });
+  expect(refused.at(-1)).toEqual({ id: "context-pane", title: "Context" });
 
   // The control: the same call and the same test, with the engine placing the pane. What
   // changes the answer is what the engine answered, not something the module decided.
   answer = { isPlaced: true };
   const shown = await $.tool.call({ tool: DASHBOARD, doc: "adr/0001-x" });
-  expect(shown.result).toBe("Opened the Lore pane, adr/0001-x on Read.");
+  expect(shown.result).toBe("Opened the Context pane, adr/0001-x on Read.");
   // The calls above each start a refresh, and one left in flight when the environment goes
   // rejects with nothing to handle it -- a file-level failure rooted in no case at all.
   await clock.settle();
@@ -1909,7 +1909,7 @@ test("the band draws the line that offers the pane, and its Button seats what th
     scroll: { offset: 0, bodyRows: 10 },
     view: {},
   };
-  const band = await $.ui.mount({ plugin: "opum-lore", surface: "terminal", component: "AbovePrompt", props });
+  const band = await $.ui.mount({ plugin: "opum-context", surface: "terminal", component: "AbovePrompt", props });
   // The line is read by its text and the Button by its key, because that is how a band mount
   // addresses them: the engine keeps an element's `key` for the ones it dispatches to (a
   // Button), and draws a plain Text with the key dropped -- measured on the kit, where
@@ -1932,7 +1932,7 @@ test("the band draws the line that offers the pane, and its Button seats what th
   // the keyboard from a person who may be typing, and this press is no exception.
   answer = { isPlaced: true };
   await band.press({ key: "open" });
-  expect(opens).toEqual([{ id: "lore-pane", title: "Lore" }]);
+  expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
   await band.unmount();
   await clock.settle();
 });
@@ -1974,7 +1974,7 @@ test("the band yields where a survey holds it, and where the pane is drawn", asy
     scroll: { offset: 0, bodyRows: 10 },
     view: {},
   };
-  const band = await $.ui.mount({ plugin: "opum-lore", surface: "terminal", component: "AbovePrompt", props });
+  const band = await $.ui.mount({ plugin: "opum-context", surface: "terminal", component: "AbovePrompt", props });
   // Waiting: the module draws, and the stand-in is not reached. This is the control for the
   // yield counted below -- an absence there means the survey took the band, not that the
   // band was never drawn at all.

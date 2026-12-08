@@ -1,4 +1,4 @@
-// LCLI-664. The Lore pane: a Claude Code pane over the repository's
+// LCLI-664. The Context pane: a Claude Code pane over the repository's
 // documentation bundle, driven entirely by the lore CLI (stdout only;
 // warnings on stderr are read solely to explain a failure). Browse, Read
 // (rendered and raw), Search and New mirror the design brief in opum-doc,
@@ -45,11 +45,11 @@ import {
 } from "./lore";
 
 // The pane's ID, which is not what opens it: the pane has no slash command (LCLI-667 --
-// the engine's `lore` skill owns that name, so a command of the same name is refused), and
-// `mcp__opum-lore__dashboard` below is its entry point. The id keeps its older spelling
-// because it is what `$.ui.open`, the store and `$.state` are keyed by: renaming it would
-// lose an open pane and a preference saved before the rename.
-const PANE = "lore-pane";
+// the engine's `context` skill owns that name, so a command of the same name is refused), and
+// `mcp__opum-context__dashboard` below is its entry point. The id is what `$.ui.open`, the
+// store and `$.state` are keyed by. DEC-317 Q9 renamed it from "lore-pane", and the atoms' plugin
+// from "opum-lore", with the plugin: state saved under the old names is not carried over.
+const PANE = "context-pane";
 const REFRESH_MS = 30_000;
 const TIMEOUT_MS = 30_000;
 const ROW_CAP = 120;
@@ -142,7 +142,7 @@ async function openPane($: EngineInterface): Promise<UiOpenResult> {
   if (pendingAsk === null && mode === "full") {
     pendingAsk = { mode: "full", byPerson: false };
   }
-  const asked = await $.ui.open({ id: PANE, title: "Lore" });
+  const asked = await $.ui.open({ id: PANE, title: "Context" });
   await update($, pane, (state) => ({ ...state, isWaiting: asked.isPlaced === false }));
 
   return asked;
@@ -203,12 +203,12 @@ const TOOL_NAME = "dashboard";
 
 /**
  * The tool as the engine lists it to the model: `ToolSpec` spells a declared name
- * `mcp__<plugin>__<name>`, and the plugin's name is `opum-lore` in
+ * `mcp__<plugin>__<name>`, and the plugin's name is `opum-context` in
  * `.claude-plugin/plugin.json`. The hook that serves the tool is matched at register
  * time, before any registration has returned a name, so the spelling lives here and
  * both sides are built from the one pair of constants.
  */
-const TOOL = `mcp__opum-lore__${TOOL_NAME}` as const;
+const TOOL = `mcp__opum-context__${TOOL_NAME}` as const;
 
 /**
  * The tool's listed description.
@@ -218,7 +218,7 @@ const TOOL = `mcp__opum-lore__${TOOL_NAME}` as const;
  * record, opum-doc `docs/reference/pane-dashboard-tool-design.md` at dfde45e).
  */
 const TOOL_DESCRIPTION =
-  "Open the Lore pane in this session: browse, read, search and create this repository’s documentation. " +
+  "Open the Context pane in this session: browse, read, search and create this repository’s documentation. " +
   "`doc` opens a concept on the Read tab, `query` searches on the Search tab, `full` asks for the full size, " +
   "and the pane never takes the keyboard.";
 
@@ -260,7 +260,7 @@ const SIDE_BY_SIDE_COLUMNS = 120;
  * collide with other bands' Buttons and with the pane's own link-list hotkeys, so the
  * keystroke is written down rather than changed (opum-doc seq 212, ODOC-OP-2026-10-03-43).
  */
-const BAND_TEXT = "Lore pane ready";
+const BAND_TEXT = "Context pane ready";
 
 /** The focus step, as the band prints it after the Button -- see `BAND_TEXT`. */
 const BAND_HINT = "(ctrl+x tab, o)";
@@ -270,7 +270,7 @@ type BrowseRow =
   | { kind: "group"; key: string; type: string; count: number }
   | { kind: "row"; key: string; id: string; title: string };
 
-const view = atom({ plugin: "opum-lore", key: "view" } as const, {
+const view = atom({ plugin: "opum-context", key: "view" } as const, {
   tab: "browse",
   root: null,
   query: "",
@@ -287,15 +287,15 @@ const view = atom({ plugin: "opum-lore", key: "view" } as const, {
   notice: null,
 } satisfies View);
 
-const catalog = atom({ plugin: "opum-lore", key: "catalog" } as const, {
+const catalog = atom({ plugin: "opum-context", key: "catalog" } as const, {
   concepts: [],
   types: [],
   hits: [],
 } satisfies Catalog);
 
-const doc = atom({ plugin: "opum-lore", key: "doc" } as const, { concept: null } satisfies DocState);
+const doc = atom({ plugin: "opum-context", key: "doc" } as const, { concept: null } satisfies DocState);
 
-const edits = atom({ plugin: "opum-lore", key: "edits" } as const, {
+const edits = atom({ plugin: "opum-context", key: "edits" } as const, {
   isWriting: false,
   draft: { type: "", title: "", summary: "", tags: "" },
   fields: null,
@@ -306,7 +306,7 @@ const edits = atom({ plugin: "opum-lore", key: "edits" } as const, {
   bodyRevision: 0,
 } satisfies Edits);
 
-const pane = atom({ plugin: "opum-lore", key: "pane" } as const, {
+const pane = atom({ plugin: "opum-context", key: "pane" } as const, {
   mode: "normal",
   isWaiting: false,
 } satisfies PaneState);
@@ -510,13 +510,13 @@ async function requestPane(
 ): Promise<void> {
   const asked = focus ? { focus: true as const } : {};
   if (wanted === null) {
-    await $.ui.open({ id: PANE, title: "Lore", ...asked });
+    await $.ui.open({ id: PANE, title: "Context", ...asked });
 
     return;
   }
   await $.ui.open({
     id: PANE,
-    title: "Lore",
+    title: "Context",
     ...asked,
     ...(placement === "dock" ? { columns: wanted } : { rows: wanted }),
   });
@@ -839,7 +839,7 @@ async function beginBodyEdit($: EngineInterface): Promise<void> {
   }
   // Refused BEFORE the editor opens, because the failure is not the editor's: the pane
   // passes the whole body to the `Client` as props, and a body past the engine's bound
-  // makes the engine refuse the PANE's render ("opum-lore drew nothing on the terminal
+  // makes the engine refuse the PANE's render ("opum-context drew nothing on the terminal
   // surface") rather than the editor's. `Open in editor` has no such bound.
   if (!editorFits(concept.body)) {
     await setView($, {
@@ -1113,7 +1113,7 @@ function describe(value: unknown): string {
  * own; seq 234, both panes alike). The inline short case is the surface keeping room
  * for the prompt above the block.
  *
- * The head is the caller's ("Opened the Lore pane", plus whatever else the call
+ * The head is the caller's ("Opened the Context pane", plus whatever else the call
  * opened), and the clause is joined the way Quest's board joins it (seq 243): the kept
  * width follows the head directly and the two granted shapes are comma-joined, so no
  * shape repeats the word "opened" and the two panes word the same state alike.
@@ -1170,7 +1170,7 @@ async function openDashboard(
   const opened: string[] = [];
   // The one line the answer below is built from. The `full` arm sets it, joining the
   // size clause to the head the way Quest's board joins it (seq 243): the kept width
-  // follows the head directly -- "Opened the Lore pane at 80 columns; the width is
+  // follows the head directly -- "Opened the Context pane at 80 columns; the width is
   // kept." -- rather than comma-joined like the other parts, so no shape repeats the
   // word "opened". The clause is read as the mode is set, before the open below, so the
   // answer reports the draw the call found rather than one it caused.
@@ -1195,7 +1195,7 @@ async function openDashboard(
   }
   if (full.value !== null) {
     await setPaneMode($, full.value ? "full" : "normal");
-    const head = `Opened the Lore pane${opened.length > 0 ? `, ${opened.join(", ")}` : ""}`;
+    const head = `Opened the Context pane${opened.length > 0 ? `, ${opened.join(", ")}` : ""}`;
     line = full.value ? fullSizeAnswer(head) : `${head}, its normal size`;
   }
   // The pane is refreshed on every call, as it was on every invocation of the slash command
@@ -1229,7 +1229,7 @@ async function openDashboard(
   const isPlaced = listed?.isPlaced ?? asked.isPlaced;
   const isShown = listed?.isShown ?? isPlaced;
   const detail = opened.length > 0 ? `, ${opened.join(", ")}` : "";
-  const answer = line ?? `Opened the Lore pane${detail}`;
+  const answer = line ?? `Opened the Context pane${detail}`;
 
   if (!isPlaced) {
     // The open is UNASKED -- nobody's command, prompt or press is behind a tool call --
@@ -1246,7 +1246,7 @@ async function openDashboard(
     // now -- is carried instead of one composed here.
     const reason = asked.isPlaced === false ? asked.reason : "it waits undrawn at this surface's size";
 
-    return { result: `The Lore pane is open but not drawn${detail}: ${reason}` };
+    return { result: `The Context pane is open but not drawn${detail}: ${reason}` };
   }
   if (!isShown) {
     // Drawn, and behind another pane's tab: open, and not the one in front. "Opened" alone
@@ -1368,7 +1368,7 @@ export const register: Register = (on, _options) => {
 
       return (
         <Box flexDirection="column">
-          <Text>The Lore pane needs the terminal or desktop: open it there to browse and edit.</Text>
+          <Text>The Context pane needs the terminal or desktop: open it there to browse and edit.</Text>
         </Box>
       );
     }
@@ -2117,7 +2117,7 @@ export const register: Register = (on, _options) => {
     };
     const { Box, Button, Text } = $.ui.resolve(e);
 
-    // Rendered: `Lore pane ready · [Open] (ctrl+x tab, o)` -- the same shape quest-cli's
+    // Rendered: `Context pane ready · [Open] (ctrl+x tab, o)` -- the same shape quest-cli's
     // board band carries, so the two bands read alike.
     return (
       <Box>

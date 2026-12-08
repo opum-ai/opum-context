@@ -1,7 +1,7 @@
 /**
- * scripts/plugin-skill.ts — write or check the committed plugin skill, `skills/lore/SKILL.md`.
+ * scripts/plugin-skill.ts — write or check the committed plugin skill, `skills/context/SKILL.md`.
  *
- * That file is what the `opum-lore` marketplace plugin federates from this repository by tag, so it
+ * That file is what the `opum-context` marketplace plugin federates from this repository by tag, so it
  * reaches every plugin user. It is generated from the same builder as the per-repository skill
  * (`buildSkillDoc("plugin")`, src/core/agent-bridge.ts) because the hand-kept copy drifted: it listed
  * 5 of 7 instruction topics, omitted `read`/`types`/`backlog`, and described `--max-tokens` as

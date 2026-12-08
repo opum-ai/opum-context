@@ -1018,7 +1018,7 @@ describe("ci.yml push paths-ignore keeps CLAUDE.md and README.md in scope (LCLI-
       "docs/assets/diagram.svg",
       "backlog/tasks/task-1.md",
       ".claude/settings.json",
-      "skills/lore/SKILL.md",
+      "skills/context/SKILL.md",
       "test/fixtures/nested/page.md",
       "CHANGELOG.md",
       "CODE_OF_CONDUCT.md",

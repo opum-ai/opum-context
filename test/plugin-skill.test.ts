@@ -81,19 +81,24 @@ describe("agent bridges stay in lockstep with the CLI (LCLI-573)", () => {
   });
 
   test("the plugin skill teaches the pane verb and its fallback, and the repo skill does not (LCLI-668)", () => {
-    // The pane verb routes to a tool the `opum-lore` mod registers, so only the copy the
+    // The pane verb routes to a tool the `opum-context` mod registers, so only the copy the
     // plugin federates may teach it: a per-repository bridge (`lore agents`) is written into
     // repositories whose Claude Code loads no mod, and pointing them at a tool that is not
     // there is the "unshipped command" trap this file exists to catch, in a new shape.
     const plugin = buildSkillDoc("plugin");
-    expect(plugin).toContain("mcp__opum-lore__dashboard");
-    expect(plugin).toContain("lore dashboard");
+    expect(plugin).toContain("mcp__opum-context__dashboard");
+    expect(plugin).toContain("context dashboard");
+    expect(plugin).not.toContain("mcp__opum-lore__dashboard");
     // The routing the rename decisions settled (LCLI-667; opum-doc relays
     // ODOC-OP-2026-10-03-07 then -11, the second superseding the first): the skill owns the
     // bare name `lore`, so the tool is reached through it, as ONE `dashboard` verb whose
     // modifiers are the tool's inputs -- never as bare `full`/`pane` verbs.
     expect(plugin).toContain("`dashboard` verb");
-    for (const form of ["/lore dashboard full", "/lore dashboard <doc-id>", "/lore dashboard search <text>"]) {
+    for (const form of [
+      "/opum-context:context dashboard full",
+      "/opum-context:context dashboard <doc-id>",
+      "/opum-context:context dashboard search <text>",
+    ]) {
       expect(plugin).toContain(form);
     }
     expect(plugin).toContain("`full: true`");
@@ -107,6 +112,7 @@ describe("agent bridges stay in lockstep with the CLI (LCLI-573)", () => {
     expect(plugin).toContain("lore read <id>");
     // Everything else still goes through the CLI.
     expect(plugin).toContain("goes through the `lore` CLI");
+    expect(buildSkillDoc("repo")).not.toContain("mcp__opum-context__dashboard");
     expect(buildSkillDoc("repo")).not.toContain("mcp__opum-lore__dashboard");
   });
 

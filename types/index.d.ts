@@ -164,6 +164,6 @@ export type Edits = {
 
 declare module "claude-code" {
   interface PluginState {
-    "opum-lore": { view: View; catalog: Catalog; doc: DocState; edits: Edits; pane: PaneState };
+    "opum-context": { view: View; catalog: Catalog; doc: DocState; edits: Edits; pane: PaneState };
   }
 }

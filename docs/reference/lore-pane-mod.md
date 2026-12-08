@@ -69,7 +69,7 @@ only where a person is at the prompt and the process is not a teammate. The auto
 (LCLI-705, DEC-172 (4bg) item 2) opens no pane, registers no clock and runs no read-back when
 `!e.isInteractive` (a headless `-p` run, the SDK, a dynamic-workflow child) or
 `$.env.get("CLAUDECODE") === "1"` (a teammate), so a fleet of teammate processes does not each
-open a pane and poll the bundle. The pane's id is `lore-pane`, its title "Lore", and on a
+open a pane and poll the bundle. The pane's id is `context-pane`, its title "Context", and on a
 mobile surface it says it needs the terminal or desktop. Its root is the session cwd's git
 toplevel (`git rev-parse --show-toplevel`), resolved on first need; it refreshes on an explicit
 Refresh button and every 30 seconds while it is shown. The clock is registered once per process
@@ -81,7 +81,7 @@ refresh is coalesced like any other caller.
 
 ### Opening the pane
 
-The pane's only entry point is the module's tool, `mcp__opum-lore__dashboard`, which
+The pane's only entry point is the module's tool, `mcp__opum-context__dashboard`, which
 `session.start` registers and a `tool.call` hook serves. Claude can call it directly, and
 the `lore` skill routes to it so a person can ask for the pane in words or as a slash
 command:
@@ -98,7 +98,7 @@ command:
   name, and an unknown id opens nothing else in its place.
 - The skill states the **fallback** for where the tool cannot exist -- Claude Code older
   than 2.1.287, a `claude -p` run, or mods off: say the pane is unavailable and answer
-  from the CLI instead. `skills/lore/SKILL.md` is **generated**
+  from the CLI instead. `skills/context/SKILL.md` is **generated**
   (`bun run scripts/plugin-skill.ts --write`, from `buildSkillDoc()` in
   `src/core/agent-bridge.ts`), never hand-edited, and the pane section is written for
   the plugin variant only: a per-repository bridge has no mod to call.
@@ -116,7 +116,7 @@ columns" }` and drew nothing, while a band Button press at the same width answer
 `{ isPlaced: true }` and drew the pane.
 
 - **The tool answers for the pane it FOUND.** After opening it reads `$.ui.panes()` and
-  says what is true of the pane now: `Opened the Lore pane...` only where the engine has it
+  says what is true of the pane now: `Opened the Context pane...` only where the engine has it
   placed AND shown; the waiting sentence carrying the engine's own `reason` -- which names
   the floor that applies and the width now, because the floor is not a constant -- where it
   waits undrawn; and `behind the pane in front` where it is placed but another pane's tab is
@@ -124,7 +124,7 @@ columns" }` and drew nothing, while a band Button press at the same width answer
   waits, so a `doc` is read and a `query` run before the answer says the pane is not up.
   This is opum-doc seq 182 item 3 (`ODOC-OP-2026-10-03-13`).
 - **The band is how a person seats it.** While the pane is open and undrawn, one line draws
-  above the prompt -- `Lore pane ready · [Open] (ctrl+x tab, o)` -- with an `[Open]` Button
+  above the prompt -- `Context pane ready · [Open] (ctrl+x tab, o)` -- with an `[Open]` Button
   on the `o` hotkey. The line carries the focus step that hotkey needs (below), so the
   affordance names its own keystroke rather than leaving it to be discovered; a click needs
   none of it. The press makes the open inside the press, which is what makes it asked, and
@@ -214,7 +214,7 @@ ruled in DEC-154 (2026-10-03):
   line words, classified the same way) — and `full requested` when no draw of the mode
   the call asked for has completed yet. The size clause joins the answer's head
   directly, the way Quest's board joins it (seq 243), so no shape repeats the word
-  "opened": a docked short draw reads `Opened the Lore pane at 80 columns; the width is
+  "opened": a docked short draw reads `Opened the Context pane at 80 columns; the width is
   kept.`
 - **At 120 or more body columns** (`e.props.bodyColumns`, full mode only) the bundle list
   draws in a left column with the document on the right, on Read and Search alike. On
