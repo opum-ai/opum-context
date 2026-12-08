@@ -15,6 +15,7 @@ interface WorkflowJob {
   /** Present only when a job declares a dependency; the docs gate (LCLI-504) asserts it is absent. */
   needs?: string | string[];
   "continue-on-error"?: boolean | string;
+  "timeout-minutes"?: number;
   steps?: Array<{
     name?: string;
     run?: string;
@@ -171,6 +172,8 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     expect(testScript).toContain(
       'timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="$' + '{lore_per_test_ms}"',
     );
+    // OCTX-844: two 10m attempts (20m20s with the kill-after) plus about 30 s of setup must fit the job.
+    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe(25);
     expect(testScript).toContain("error: EEXIST: file already exists, epoll_ctl");
     expect(testScript).toContain("lore_bun_status=$" + "{PIPESTATUS[0]}");
     expect(testScript).toContain('exit "$' + '{lore_bun_status}"');

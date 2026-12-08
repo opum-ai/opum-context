@@ -2,7 +2,7 @@
  * LCLI-659: the Linux epoll race's THIRD presentation, and the classifier that recognises it.
  *
  * The race (LCLI-507) was guarded on two signals -- the `EEXIST ... epoll_ctl` line, or a run
- * killed by the `timeout --kill-after=10s 6m` wrapper with exit 124. On 2026-09-30 five
+ * killed by the `timeout --kill-after=10s 6m` wrapper (10m since OCTX-844) with exit 124. On 2026-09-30 five
  * consecutive runs of opum-ai/lore-cli#446 failed without either signal: the race hung a few
  * tests, each died at its own per-test budget, and the suite COMPLETED with those as failures.
  * `scripts/ci-flake-classify.sh` is the recognition step for that shape, and these tests drive
