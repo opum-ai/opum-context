@@ -38,11 +38,8 @@ beforeEach(() => {
       "",
     ].join("\n"),
   );
-  // DELIBERATELY the legacy `.lore/` layout. `AgentProfile.path` is still the legacy-relative
-  // string, and the contract seam stats that literal path (src/core/agent-workflow.ts), so a
-  // `.opum/context/agents/` fixture is invisible to it today. Reported as a product change.
-  materializeDataDirectory(root, "legacy");
-  writeDataFile(root, "profile.toml", "# Built-in Lore profile; fixture bytes are intentional.\n", "legacy");
+  materializeDataDirectory(root, "new");
+  writeDataFile(root, "profile.toml", "# Built-in Lore profile; fixture bytes are intentional.\n", "new");
   writeDataFile(
     root,
     "agents/pair.toml",
@@ -55,7 +52,7 @@ beforeEach(() => {
       'sources = ["index"]',
       "",
     ].join("\n"),
-    "legacy",
+    "new",
   );
 });
 
@@ -90,7 +87,7 @@ function bindingFor(profileId: string, overrides: Record<string, unknown> = {}):
 
 function profileRevisionHex(): string {
   return createHash("sha256")
-    .update(readFileSync(dataFilePath(root, "agents/pair.toml", "legacy")))
+    .update(readFileSync(dataFilePath(root, "agents/pair.toml", "new")))
     .digest("hex");
 }
 

@@ -97,11 +97,8 @@ Amendments go through review.
 /** The Constitution's body as the pack quotes it: everything after the frontmatter fence. */
 const CONSTITUTION_BODY = CONSTITUTION.slice(CONSTITUTION.indexOf("\n---\n", 4) + 5);
 
-// DELIBERATELY legacy `.lore/`: the contract seam stats the legacy-relative `AgentProfile.path`
-// literally, so a `.opum/context/agents/` fixture is invisible to it today (reported as a product
-// change). The pack tests themselves read through the resolver either way.
 function profile(name: string, lines: readonly string[]): void {
-  write(`.lore/agents/${name}.toml`, `schema_version = 1\nname = "${name}"\n${lines.join("\n")}\n`);
+  write(`.opum/context/agents/${name}.toml`, `schema_version = 1\nname = "${name}"\n${lines.join("\n")}\n`);
 }
 
 /**
@@ -207,10 +204,13 @@ async function allOutputs(): Promise<Record<string, string>> {
  * LCLI-680's per-kind `agent.context.export` schemaVersion 2 -> 3 bump; `project stdout` was
  * re-measured at this branch's tip for LCLI-680 round 4, the per-kind `agent.workflow.projection`
  * schemaVersion 1 -> 2 bump (its envelope's one moving byte — verified by diffing the raw output
- * before and after: only `schemaVersion` changed). Their output differs from the pre-LCLI-609
- * compiler (origin/dev e67b07af) only by those two bumps, which moved the four context JSON stdouts
- * and the project stdout alone. Literals, so a change that moved a byte of a Constitution-free pack
- * cannot also move the expectation.
+ * before and after: only `schemaVersion` changed). It was re-baselined once more for OCTX-833
+ * (DEC-317 Q3): the fixture's agent profiles moved from `.lore/agents/` to `.opum/context/agents/`,
+ * and the projection reports `profileRevision.path`, so that path is the one moved output field
+ * (every other digest in this map is unchanged). Their output differs from the
+ * pre-LCLI-609 compiler (origin/dev e67b07af) only by those bumps and that path, which moved the
+ * four context JSON stdouts and the project stdout alone. Literals, so a change that moved a byte
+ * of a Constitution-free pack cannot also move the expectation.
  */
 const EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const MISSING_PROFILE_WARNING = "45636b0bf0d0db5ab34cf781c2779386b26975c55ccf01859d55ca8d94e0d34e";
@@ -240,7 +240,7 @@ const PRE_LCLI_609_OUTPUTS: Record<string, string> = {
   "no-such-profile json stdout": "edca1571d689ff63ff37a344dead8f41be2782af73529bb280deb133983f22b0",
   "no-such-profile json stderr": MISSING_PROFILE_WARNING,
   "project exit": "0",
-  "project stdout": "528dac81bac8aa2bf21740c52f6a8da5c6e4d76619982ccda262cfd6c9ece090",
+  "project stdout": "510291d633a3248643e6d4d95de981c434ec1c6951605070b9c1778d43296741",
 };
 
 describe("AC1 — every profile's pack carries the built-in Constitution as a pinned source", () => {
@@ -376,7 +376,7 @@ describe("AC2 — only lore's own built-in Constitution is auto-pinned, and neve
     // Positive control first: the built-in type IS pinned, so the absence below is R12's doing.
     expect((await pack("alpha")).pinned[0]?.reference).toBe("constitution");
     write(
-      ".lore/profile.toml",
+      ".opum/context/profile.toml",
       [
         "[profile]",
         'name = "custom"',

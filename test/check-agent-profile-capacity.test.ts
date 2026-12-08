@@ -105,9 +105,8 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     mkdirSync(join(root, "docs"), { recursive: true });
     writeFileSync(join(root, "docs", "index.md"), "# Docs\n\nRoot.\n");
     mkdirSync(join(root, ".opum/context", "agents"), { recursive: true });
-    // Fixture files live under the new directory, but `AgentProfile.path` (and so `finding.file`)
-    // is still the legacy-relative `.lore/agents/<name>.toml` product string; those assertions are
-    // deliberately `.lore`.
+    // OCTX-833: `AgentProfile.path` is rebased through the resolver, so `finding.file` names the
+    // same directory the fixture wrote — `.opum/context/agents/<name>.toml` here.
   });
 
   afterEach(() => {
@@ -155,7 +154,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     expect(findings).toHaveLength(1);
     const finding = findings[0] as FindingJson;
     // The profile is the finding's file: the declaration that cannot fit, not a document inside it.
-    expect(finding.file).toBe(".lore/agents/over.toml");
+    expect(finding.file).toBe(".opum/context/agents/over.toml");
     expect(finding.message).toContain('"over"');
     expect(finding.message).toContain("4000-token budget");
     expect(finding.message).toContain("reference/big");
@@ -379,7 +378,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     const findings = report.findings.filter((finding) => finding.rule === "agent-profile-pin-capacity");
     expect(findings).toHaveLength(1);
     const finding = findings[0] as FindingJson;
-    expect(finding.file).toBe(".lore/agents/other.toml");
+    expect(finding.file).toBe(".opum/context/agents/other.toml");
     expect(finding.severity).toBe("error");
     expect(finding.message).toContain('"other"');
     expect(finding.message).toContain("reference/shared");
@@ -431,7 +430,7 @@ describe("lore check gates agent profile capacity (LCLI-642, DEC-11)", () => {
     const { code, report } = check();
     const findings = report.findings.filter((finding) => finding.rule === "agent-profile-pin-capacity");
     expect(findings).toHaveLength(1);
-    expect(findings[0]?.file).toBe(".lore/agents/other.toml");
+    expect(findings[0]?.file).toBe(".opum/context/agents/other.toml");
     expect(findings[0]?.message).toContain("reference/shared");
     expect(code).toBe(EXIT_CODES.validation);
   });

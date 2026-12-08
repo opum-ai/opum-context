@@ -46,10 +46,8 @@ function doc(rel: string, body: string, title = rel): void {
   );
 }
 
-// DELIBERATELY legacy `.lore/`: `AgentProfile.path` is still legacy-relative and the contract seam
-// stats that literal path, so a `.opum/context/agents/` fixture is invisible to it today.
 function specialist(name = "frontend-dev"): void {
-  const path = join(root, ".lore/agents", `${name}.toml`);
+  const path = join(root, ".opum/context/agents", `${name}.toml`);
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(
     path,

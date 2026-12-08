@@ -34,8 +34,8 @@ import { capture } from "./helpers";
 
 const JSON_CTX: OutputContext = { mode: "json", color: false };
 // The fixtures use the NEW data directory. The `.lore/schemas/` strings in the expected MESSAGES
-// below are the product's own hint text (check.ts hardcodes them), and the agent-profile path is
-// the product's literal `AgentProfile.path` — both deliberately legacy-relative.
+// below are the product's own hint text (check.ts hardcodes them), so they stay legacy-relative;
+// the agent-profile path is rebased through the resolver and follows the fixture directory.
 const SCHEMAS = ".opum/context/schemas";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
@@ -433,7 +433,7 @@ describe("runCheck — a thrown 6-class failure cannot hide an unattributable sc
       'schema_version = 1\nname = "x"\ndescription = "d"\nkind = "specialist"\nmax_tokens = 1000\npinned = ["nope/missing"]\nsources = []\n',
     );
     expectEscalated(await thrownBy(), /references missing concept "nope\/missing"/, /fix the profile reference/, {
-      path: ".lore/agents/x.toml",
+      path: ".opum/context/agents/x.toml",
       reference: "nope/missing",
     });
   });
