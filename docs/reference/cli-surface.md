@@ -172,8 +172,8 @@ below and writes nothing (exit `6`), no proceeds with the backend just chosen an
 leaves `backlog/` where it is. A deliberate `none` or `jira` selection is never
 interrupted by it, and the offer's default is yes for a Quest selection and no
 for Backlog. The commands it hands over carry the actor context Quest requires —
-`LORE_QUEST_ACTOR=<you> LORE_QUEST_ACTOR_KIND=human` (a `delegated-agent` actor
-also sets `LORE_QUEST_ACCOUNTABLE_HUMAN`; see `lore instructions linking`) —
+`OPUM_CONTEXT_QUEST_ACTOR=<you> OPUM_CONTEXT_QUEST_ACTOR_KIND=human` (a `delegated-agent` actor
+also sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN`; see `lore instructions linking`) —
 because a Quest write without one is refused.
 
 `--migrate-backlog` and `--keep-backlog-tasks` are the prompt-free equivalents,
@@ -1473,7 +1473,7 @@ remedy is prose naming the problem rather than a command, because an unscoped
 `claude plugin update` or `enable` would act at Claude's default scope, which
 may be a different row. Text a runtime
 supplies (`reason`, `version`, `scope`) is reduced to one printable line before
-it is reported. `LORE_AGENT_PLUGINS=off` skips detection entirely: every runtime
+it is reported. `OPUM_CONTEXT_AGENT_PLUGINS=off` skips detection entirely: every runtime
 reads `not-detectable` and no `claude` or `codex` process is started. A runtime
 that has not answered its list command within 15 seconds is `not-detectable`,
 and lore kills its process group rather than waiting on anything it started.
@@ -1490,7 +1490,7 @@ by outcome: after a successful upgrade and add, it gives that notice; when the
 upgrade succeeded and the add then failed, it says every `opum` plugin was
 already refreshed; when the upgrade itself failed or timed out, it gives no
 notice, because no refresh can be vouched for. Each update step has its own ten-minute budget, separate from
-the listing's 15 seconds (`LORE_AGENT_PLUGINS_UPDATE_TIMEOUT_MS` overrides it),
+the listing's 15 seconds (`OPUM_CONTEXT_AGENT_PLUGINS_UPDATE_TIMEOUT_MS` overrides it),
 because quest-cli measured the Codex upgrade at over two minutes. On any
 `--force` run that is not `--check`, every plugin entry also carries `update`
 (`ran` or `not-run`), `updateOk` (present exactly when it ran), and

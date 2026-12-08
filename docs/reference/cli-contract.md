@@ -38,9 +38,12 @@ equivalent selections) and `lore agents --check` or `--force` report the
 from `PATH`. That state depends on which runtimes are installed on this machine,
 which plugins they hold at which scope, and whether they answer at all, so
 those fields can differ between two machines with byte-identical repositories.
-It never moves an exit code. Set `LORE_AGENT_PLUGINS=off` to make the output
+It never moves an exit code. Set `OPUM_CONTEXT_AGENT_PLUGINS=off` to make the output
 deterministic again: every runtime then reports `not-detectable` and no runtime
-process is started. This is not the only host read, and the list here is not
+process is started. The module reads `OPUM_CONTEXT_*`, and the legacy `LORE_*` names are honoured
+until at least 2027-04-01 (the alias window). If both are set, the new name wins.
+Using only a legacy name prints a one-line deprecation notice on stderr, never on
+stdout (DEC-317 Q5). This is not the only host read, and the list here is not
 exhaustive: `lore init`'s `trackerEnvironment` also reports `PATH` state.
 
 **A second exception, and the one place lore changes the host rather than only
@@ -55,7 +58,7 @@ disabled, not-installed or not-detectable plugin, nothing for a Claude plugin
 whose deciding scope cannot be named in a command (and then prints prose, not an
 unscoped command, as the remedy), nothing for a Claude plugin whose deciding row
 is `managed`, nothing under `--check`, nothing for a call that names no runtime,
-and nothing under `LORE_AGENT_PLUGINS=off`. A failed update still exits `0`.
+and nothing under `OPUM_CONTEXT_AGENT_PLUGINS=off`. A failed update still exits `0`.
 
 **The Claude row that decides the state is chosen by scope, in the order
 managed > local > project > user > synced, then, within one scope, by the
