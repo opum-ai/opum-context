@@ -208,7 +208,7 @@ async function init(
     // machine's own `jira` binary and read whichever credential profiles the developer happens to
     // have (LCLI-358.4).
     jira: extra.jira ?? fakeJira(),
-    // Unset means the default port, which the suite's LORE_AGENT_PLUGINS=off preload turns into
+    // Unset means the default port, which the suite's OPUM_CONTEXT_AGENT_PLUGINS=off preload turns into
     // the no-spawn one (LCLI-592).
     agentPlugins: extra.agentPlugins,
   };
@@ -1694,9 +1694,9 @@ describe("lore init — legacy zero-config tracker boundary", () => {
       }),
     );
     expect(error.message).toContain("must be a deliberate choice");
-    expect(error.hint).toContain("LORE_QUEST_ACTOR=<you>");
-    expect(error.hint).toContain("LORE_QUEST_ACTOR_KIND=human");
-    expect(error.hint).toContain("LORE_QUEST_ACCOUNTABLE_HUMAN");
+    expect(error.hint).toContain("OPUM_CONTEXT_QUEST_ACTOR=<you>");
+    expect(error.hint).toContain("OPUM_CONTEXT_QUEST_ACTOR_KIND=human");
+    expect(error.hint).toContain("OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN");
     expect(error.hint).toContain("lore init --tracker quest --migrate-backlog");
     expect(error.hint).toContain("--keep-backlog-tasks");
     expect(error.hint).toContain("lore init --tracker backlog");

@@ -1720,7 +1720,7 @@ describe("lore link/unlink under a non-backlog tracker: a reported file never tr
   const actorContextError = new LoreError(
     "validation",
     "Quest write requires an explicit actor declaration",
-    "set LORE_QUEST_ACTOR and LORE_QUEST_ACTOR_KIND before this command",
+    "set OPUM_CONTEXT_QUEST_ACTOR and OPUM_CONTEXT_QUEST_ACTOR_KIND before this command",
     { code: "quest.actor-context-required" },
   );
 

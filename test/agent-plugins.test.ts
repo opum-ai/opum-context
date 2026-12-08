@@ -577,14 +577,14 @@ describe("not-detectable: the runtime could not be asked, which is never not-ins
 
 // ---- The off switch (ruling 23) ---------------------------------------------------------------
 
-describe("LORE_AGENT_PLUGINS=off", () => {
+describe("OPUM_CONTEXT_AGENT_PLUGINS=off", () => {
   test("the suite runs with it set (bunfig.toml preload)", () => {
-    expect(process.env.LORE_AGENT_PLUGINS).toBe("off");
+    expect(process.env.OPUM_CONTEXT_AGENT_PLUGINS).toBe("off");
   });
 
   test("off: every runtime is not-detectable, synchronously, and the runner is never called", () => {
     const runner = recordedRunner({ claude: listed([claudeRow({})]), codex: listed({ installed: [codexRow({})] }) });
-    const port = createAgentPluginPort(root, { env: { LORE_AGENT_PLUGINS: "off" }, runner });
+    const port = createAgentPluginPort(root, { env: { OPUM_CONTEXT_AGENT_PLUGINS: "off" }, runner });
     expect(port).toBeInstanceOf(DisabledAgentPluginPort);
     const checks = detectLorePlugins(port, ["claude", "codex"]);
     // Not a Promise: the off path must not turn a synchronous command asynchronous.
@@ -595,7 +595,7 @@ describe("LORE_AGENT_PLUGINS=off", () => {
         runtime,
         id: "opum-lore@opum",
         state: "not-detectable",
-        reason: "plugin detection is off (LORE_AGENT_PLUGINS=off).",
+        reason: "plugin detection is off (OPUM_CONTEXT_AGENT_PLUGINS=off).",
       });
     }
     expect(runner.calls).toEqual([]);
@@ -612,7 +612,9 @@ describe("LORE_AGENT_PLUGINS=off", () => {
 
   test("only the exact value off switches it off", () => {
     for (const value of ["OFF", "0", "false", ""]) {
-      expect(createAgentPluginPort(root, { env: { LORE_AGENT_PLUGINS: value } })).toBeInstanceOf(CliAgentPluginPort);
+      expect(createAgentPluginPort(root, { env: { OPUM_CONTEXT_AGENT_PLUGINS: value } })).toBeInstanceOf(
+        CliAgentPluginPort,
+      );
     }
   });
 });
@@ -1305,10 +1307,10 @@ describe("the update adapter: one argv source, a separate budget, stop at the fi
     expect(outcome.detail).not.toContain("\u001b");
   });
 
-  test("LORE_AGENT_PLUGINS_UPDATE_TIMEOUT_MS sets the update budget, and the listing budget does not", async () => {
+  test("OPUM_CONTEXT_AGENT_PLUGINS_UPDATE_TIMEOUT_MS sets the update budget, and the listing budget does not", async () => {
     const runner = timedRunner();
     const port = createAgentPluginPort(root, {
-      env: { LORE_AGENT_PLUGINS_TIMEOUT_MS: "700", LORE_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "90000" },
+      env: { OPUM_CONTEXT_AGENT_PLUGINS_TIMEOUT_MS: "700", OPUM_CONTEXT_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "90000" },
       runner,
     });
     await port.list("claude");
@@ -1318,10 +1320,10 @@ describe("the update adapter: one argv source, a separate budget, stop at the fi
 
   test("the disabled port's update runs nothing", async () => {
     const runner = timedRunner();
-    const port = createAgentPluginPort(root, { env: { LORE_AGENT_PLUGINS: "off" }, runner });
+    const port = createAgentPluginPort(root, { env: { OPUM_CONTEXT_AGENT_PLUGINS: "off" }, runner });
     expect(await port.update("claude", "user")).toEqual({
       ok: false,
-      detail: "plugin detection is off (LORE_AGENT_PLUGINS=off).",
+      detail: "plugin detection is off (OPUM_CONTEXT_AGENT_PLUGINS=off).",
       completed: 0,
     });
     expect(runner.calls).toEqual([]);
@@ -1520,8 +1522,8 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
       NO_COLOR: "1",
       ...extraEnv,
     };
-    if (off) env.LORE_AGENT_PLUGINS = "off";
-    else delete env.LORE_AGENT_PLUGINS;
+    if (off) env.OPUM_CONTEXT_AGENT_PLUGINS = "off";
+    else delete env.OPUM_CONTEXT_AGENT_PLUGINS;
     const started = Date.now();
     const child = Bun.spawn([process.execPath, CLI_ENTRY, ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
     // `stdout` is read to EOF alongside `exited`, so `elapsedMs` is when the lore PROCESS was gone,
@@ -1539,7 +1541,7 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
     }
   }
 
-  test("LORE_AGENT_PLUGINS=off starts no runtime process at all, for init or --check", async () => {
+  test("OPUM_CONTEXT_AGENT_PLUGINS=off starts no runtime process at all, for init or --check", async () => {
     fake("claude", [claudeRow({})]);
     fake("codex", { installed: [codexRow({})], available: [] });
     const initRun = await lore(["init", "--claude", "--codex", "--no-tracker", "--allow-no-git", "--json"], true);
@@ -1690,7 +1692,7 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
     expect(run.data.plugin).toMatchObject({ update: "not-run", remedy: UNNAMABLE_SCOPE_REMEDY });
   });
 
-  test("LORE_AGENT_PLUGINS=off: --target <runtime> --force starts no runtime process at all", async () => {
+  test("OPUM_CONTEXT_AGENT_PLUGINS=off: --target <runtime> --force starts no runtime process at all", async () => {
     fake("claude", [claudeRow({})]);
     fake("codex", { installed: [codexRow({})], available: [] });
     for (const runtime of ["claude", "codex"]) {
@@ -1711,7 +1713,7 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
       `#!/bin/sh\nif [ "$1 $2" = "plugin list" ]; then cat "${listing}"; exit 0; fi\ntrap '' TERM\nsleep 12 &\necho $! > "${pidFile}"\nsleep 12\n`,
     );
     const run = await lore(["agents", "--target", "claude", "--force", "--json"], false, {
-      LORE_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "500",
+      OPUM_CONTEXT_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "500",
     });
     expect(run.code).toBe(EXIT_OK);
     expect(run.data.plugin).toMatchObject({
@@ -1745,7 +1747,7 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
     // fix lore printed its report at the deadline and then stayed alive until the grandchild exited.
     const pidFile = join(root, ".grandchild.pid");
     fake("claude", [], `#!/bin/sh\ntrap '' TERM\nsleep 12 &\necho $! > "${pidFile}"\nsleep 12\n`);
-    const run = await lore(["agents", "--check", "--json"], false, { LORE_AGENT_PLUGINS_TIMEOUT_MS: "500" });
+    const run = await lore(["agents", "--check", "--json"], false, { OPUM_CONTEXT_AGENT_PLUGINS_TIMEOUT_MS: "500" });
     const claude = (run.data.plugins as AgentPluginChecks).claude;
     expect(claude?.state).toBe("not-detectable");
     expect(claude?.reason).toBe("claude plugin list --json did not finish within 0.5s.");
