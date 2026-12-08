@@ -52,6 +52,8 @@ import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { readModuleEnv } from "./core/env";
+import { resolveDataDirectory } from "./adapters/data-directory";
+import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE, legacyOnlyWriteRefusal } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
@@ -79,6 +81,12 @@ interface GlobalOptions {
 
 /** The injectable environment a {@link run} sees; every field defaults to the real process. */
 export interface RunContext {
+  /**
+   * OCTX-832: overrides the dormant legacy-write guard (core/legacy-write-guard.ts). Only tests pass
+   * it; the production entry (`main`) passes nothing, so the source constant alone decides. It is
+   * deliberately not read from the environment, configuration or a tracker field (DEC-317 (a9)).
+   */
+  legacyWriteGuard?: boolean;
   stdout?: Writer;
   stderr?: Writer;
   env?: Record<string, string | undefined>;
@@ -269,6 +277,26 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // (LORE-260 review round 2, BLOCKING-1): it was resolved above but never actually reached
     // `runInit`'s `InitOptions`, so the wizard's stdin-only gate could fire with a redirected
     // stderr — a caller sees no prompt yet the process blocks waiting for an answer.
+    if (context.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE) {
+      const { command, commandArgs } = parsed;
+      const guardContext = { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY };
+      return (async () => {
+        try {
+          // OCTX-832 / DEC-317 Q3 and (a9): a write on a legacy-only directory, or with both
+          // present, refuses (exit 6 drift); a read with both present takes the new directory and
+          // prints one stderr line, after anything the command wrote there, never to stdout.
+          const kind = await resolveDataDirectory(context.cwd || process.cwd());
+          const refusal = legacyOnlyWriteRefusal(command, commandArgs, kind);
+          if (refusal !== null) throw new LoreError("drift", refusal);
+          const code = await dispatch({ command, commandArgs }, guardContext, output);
+          const notice = bothPresentReadNotice(command, commandArgs, kind);
+          if (notice !== null) stderr.write(`${notice}\n`);
+          return code;
+        } catch (err) {
+          return reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
+        }
+      })();
+    }
     const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, output);
     // Async command paths (external checks, Backlog mutations, and indexed
     // graph/query/context retrieval) return a Promise. A rejection from one
