@@ -44,6 +44,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, buildGraph, loadBundle, toRefList, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
 import { type Concept, idFromPath, parseConcept } from "../core/concept";
@@ -85,6 +86,11 @@ export interface RenameOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
+  /**
+   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
+   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
+   */
+  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /** stderr sink for bundle-load advisories; defaults to `process.stderr`. */
@@ -154,6 +160,9 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // two-sided check.
   assertNotReservedStem(oldId, "rename from");
   assertNotReservedStem(newId, "rename to");
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore rename` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "rename", options.args, options.legacyWriteGuard);
 
   // Resolved ONCE, up front — reused below both to decide which backend-reported files are
   // git-committable (LCLI-433) and, unchanged, at the `persistTrackerWrites` call.

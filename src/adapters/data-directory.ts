@@ -8,6 +8,8 @@ import {
   NEW_DATA_DIRECTORY,
   rebaseDataPath,
 } from "../core/data-directory";
+import { LEGACY_WRITE_GUARD_ACTIVE, legacyOnlyWriteRefusal } from "../core/legacy-write-guard";
+import { LoreError } from "../errors";
 
 async function isDirectory(path: string): Promise<boolean> {
   try {
@@ -54,4 +56,28 @@ export function resolveDataDirectorySync(root: string): DataDirectoryKind {
  */
 export function dataPath(root: string, legacyRel: string): string {
   return rebaseDataPath(resolveDataDirectorySync(root), legacyRel);
+}
+
+/**
+ * OCTX-833: the legacy-write guard, called by each WRITE command's handler as its first workspace
+ * access — after the handler has validated its own arguments, before it reads or writes anything.
+ *
+ * It used to run in `cli.ts` before dispatch, which made a malformed invocation exit 6 (`drift`)
+ * instead of 2 (`usage`) on a legacy-only repository: a usage error is a fact about the command
+ * line, not about the repository, and the caller has to be able to fix the line first
+ * (opum-tasks#19). Keeping the probe here (rather than in the pure policy module) keeps
+ * `core/legacy-write-guard.ts` filesystem-free.
+ *
+ * `active` is the test seam the production entry never passes (`RunContext.legacyWriteGuard`);
+ * the source constant alone decides in production (DEC-317 (a9)). OCTX-833 flips it on.
+ */
+export function assertWorkspaceWritable(
+  root: string,
+  command: string,
+  args: readonly string[],
+  active: boolean = LEGACY_WRITE_GUARD_ACTIVE,
+): void {
+  if (!active) return;
+  const refusal = legacyOnlyWriteRefusal(command, args, resolveDataDirectorySync(root));
+  if (refusal !== null) throw new LoreError("drift", refusal);
 }

@@ -17,7 +17,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { dataPath } from "../adapters/data-directory";
+import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { loadBundleState } from "../core/bundle";
 import { idFromPath } from "../core/concept";
 import { loadProfile, type Profile, profileForBundle, templateConfinementViolation } from "../core/profile";
@@ -78,6 +78,11 @@ export interface NewOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
+  /**
+   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
+   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
+   */
+  legacyWriteGuard?: boolean;
   /** Clock seam for version-specific provenance and the `timestamp` body token; defaults to wall clock. */
   clock?: () => Date;
   /** stdout sink; defaults to `process.stdout`. */
@@ -107,6 +112,9 @@ interface NewArgs {
 export function runNew(options: NewOptions): number {
   const clock = options.clock ?? (() => new Date());
   const parsed = parseNewArgs(options.args);
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore new` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "new", options.args, options.legacyWriteGuard);
   const configuredProfile = loadProfile({ root: options.root });
   const versionWarnings = new WarningCollector();
   const bundleState = loadBundleState(join(options.root, DOCS_DIR), versionWarnings);

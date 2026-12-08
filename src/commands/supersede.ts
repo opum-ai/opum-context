@@ -48,6 +48,7 @@
  */
 
 import { join, posix } from "node:path";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { conceptNotInBundle, loadBundle, resolveRef, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
 import { type Concept, idFromPath, serializeConcept } from "../core/concept";
 import { BUILTIN_LIFECYCLE_STATUS, loadProfile, type Profile, profileForBundle } from "../core/profile";
@@ -73,6 +74,11 @@ export interface SupersedeOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
+  /**
+   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
+   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
+   */
+  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /** stderr sink for bundle-load advisories; defaults to `process.stderr`. */
@@ -132,6 +138,9 @@ export function runSupersede(options: SupersedeOptions): number {
   }
   assertNotReservedStem(oldId, "supersede");
   assertNotReservedStem(newId, "supersede");
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore supersede` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "supersede", options.args, options.legacyWriteGuard);
 
   const docsRoot = join(options.root, DOCS_DIR);
   const advisories = new WarningCollector();

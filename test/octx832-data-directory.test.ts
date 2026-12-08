@@ -226,6 +226,22 @@ describe("run() with the guard on", () => {
     expect(plain.code).toBe(6);
   });
 
+  test("a malformed write exits 2 (usage) on both layouts the guard refuses, and a valid one still exits 6 (OCTX-833)", async () => {
+    for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
+      const root = repo(layout);
+      // `lore new` with no type is the opum-tasks#19 shape: the usage error must win over the
+      // repository-state refusal, or a caller whose command line is wrong is told to migrate.
+      const malformed = await invoke(root, ["new", "--json"], true);
+      expect(malformed.code).toBe(2);
+      expect(JSON.parse(malformed.stderr)).toMatchObject({ error_type: "usage" });
+      // The control, in the SAME repository: a well-formed write is still refused, so the exit 2
+      // above is the argument check winning, not the guard being absent.
+      const valid = await invoke(root, ["link", "a", "t", "--json"], true);
+      expect(valid.code).toBe(6);
+      expect(JSON.parse(valid.stderr)).toMatchObject({ error_type: "drift" });
+    }
+  });
+
   test("a read on a legacy-only repository is not refused", async () => {
     const result = await invoke(repo({ legacy: true }), ["types", "--json"], true);
     expect(result.stderr).not.toContain("migrate");
@@ -262,8 +278,12 @@ describe("the guard is dormant", () => {
   });
 
   test("nothing but the constant and the test override reaches the guard (no env, config or tracker path)", () => {
-    const source = readFileSync(join(import.meta.dir, "..", "src", "cli.ts"), "utf8");
-    const guard = source.slice(source.indexOf("legacyWriteGuard ??"), source.indexOf("legacyWriteGuard ??") + 200);
+    // OCTX-833 moved the activation from `run()` to the handlers' shared seam, so the pin follows it.
+    const source = readFileSync(join(import.meta.dir, "..", "src", "adapters", "data-directory.ts"), "utf8");
+    const anchor = source.indexOf("export function assertWorkspaceWritable");
+    expect(anchor).toBeGreaterThanOrEqual(0); // positive control: the anchor was found
+    const guard = source.slice(anchor, anchor + 700);
+    expect(guard).toContain("LEGACY_WRITE_GUARD_ACTIVE");
     expect(guard).not.toMatch(/process\.env|context\.env|config/);
   });
 });

@@ -26,6 +26,7 @@
 
 import { lstatSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { walkMarkdown } from "../core/bundle";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
@@ -46,6 +47,11 @@ export interface ReplaceOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
+  /**
+   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
+   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
+   */
+  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /** stderr sink for discovery advisories; defaults to `process.stderr`. */
@@ -116,6 +122,10 @@ export function runReplace(options: ReplaceOptions): number {
   // Compile (and validate) the pattern ONCE, before discovery — so an invalid/empty/zero-width pattern
   // fails fast even when no file matches, instead of slipping through a per-file loop that never runs.
   const replacer: Replacer = compileReplacer(parsed.find, parsed.replace, { regex: parsed.regex });
+  // OCTX-833: the first workspace access, after the pattern has been validated, so a bad pattern
+  // exits 2 (usage) even on a repository the guard would refuse. `--dry-run` reads (see
+  // isWriteCommand), so it is not refused here.
+  assertWorkspaceWritable(options.root, "replace", options.args, options.legacyWriteGuard);
 
   const advisories = new WarningCollector();
   const targets = discoverFiles(options.root, parsed.in, advisories);

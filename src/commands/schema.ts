@@ -35,7 +35,7 @@
 
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { dataPath } from "../adapters/data-directory";
+import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { type CompiledType, loadProfile } from "../core/profile";
 import {
   canonicalType,
@@ -58,6 +58,11 @@ export interface SchemaOptions {
   output: OutputContext;
   /** The command's normalized positional + flag tokens from Commander. */
   args: readonly string[];
+  /**
+   * OCTX-833 test seam for the legacy-write guard; the production entry passes nothing, so the
+   * source constant alone decides (DEC-317 (a9)). Removed when the guard flips on (OCTX-833 6/6).
+   */
+  legacyWriteGuard?: boolean;
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
   /** stderr sink for the kept-unattributable warning (non-`--json` only); defaults to `process.stderr`. */
@@ -176,6 +181,9 @@ export interface SchemaExportResult {
  */
 export function runSchema(options: SchemaOptions): number {
   const parsed = parseSchemaArgs(options.args);
+  // OCTX-833: the first workspace access, after this command's own argument validation, so a
+  // malformed `lore schema` exits 2 (usage) even on a repository the guard would refuse.
+  assertWorkspaceWritable(options.root, "schema", options.args, options.legacyWriteGuard);
   const profile = loadProfile({ root: options.root });
   const outArg = parsed.out ?? dataPath(options.root, SCHEMAS_DIR);
   const absOutDir = confineOutDir(outArg, options.root);

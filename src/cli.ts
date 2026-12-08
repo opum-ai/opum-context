@@ -53,7 +53,7 @@ import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { readModuleEnv } from "./core/env";
-import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE, legacyOnlyWriteRefusal } from "./core/legacy-write-guard";
+import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
@@ -282,13 +282,14 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
       const guardContext = { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY };
       return (async () => {
         try {
-          // OCTX-832 / DEC-317 Q3 and (a9): a write on a legacy-only directory, or with both
-          // present, refuses (exit 6 drift); a read with both present takes the new directory and
-          // prints one stderr line, after anything the command wrote there, never to stdout.
-          const kind = await resolveDataDirectory(context.cwd || process.cwd());
-          const refusal = legacyOnlyWriteRefusal(command, commandArgs, kind);
-          if (refusal !== null) throw new LoreError("drift", refusal);
+          // OCTX-832 / DEC-317 Q3 and (a9): a read with both directories present takes the new
+          // directory and prints one stderr line, after anything the command wrote there, never to
+          // stdout. The WRITE refusal no longer lives here (OCTX-833): it runs inside each write
+          // handler, after that handler validates its own arguments, so a malformed invocation is a
+          // `usage` error (exit 2) even on a repository the guard refuses — see
+          // assertWorkspaceWritable (adapters/data-directory.ts).
           const code = await dispatch({ command, commandArgs }, guardContext, output);
+          const kind = await resolveDataDirectory(context.cwd || process.cwd());
           const notice = bothPresentReadNotice(command, commandArgs, kind);
           if (notice !== null) stderr.write(`${notice}\n`);
           return code;
@@ -478,6 +479,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
     }),
@@ -524,6 +526,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
     }),
@@ -532,6 +535,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
       adapter: context.adapter,
@@ -541,6 +545,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
     }),
@@ -549,6 +554,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
       adapter: context.adapter,
@@ -558,6 +564,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
       adapter: context.adapter,
@@ -583,6 +590,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
           root,
           output,
           args,
+          legacyWriteGuard: context.legacyWriteGuard,
           stdout,
           stderr,
           adapter: context.adapter,
@@ -609,11 +617,24 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       adapter: context.adapter,
     }),
   schema: (args, context, output) =>
-    runSchema({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout, stderr: context.stderr }),
+    runSchema({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      legacyWriteGuard: context.legacyWriteGuard,
+      stdout: context.stdout,
+      stderr: context.stderr,
+    }),
   types: (args, context, output) =>
     runTypes({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout }),
   scaffold: (args, context, output) =>
-    runScaffold({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout }),
+    runScaffold({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      legacyWriteGuard: context.legacyWriteGuard,
+      stdout: context.stdout,
+    }),
   graph: (args, context, output) =>
     runGraph({
       root: context.cwd || process.cwd(),
@@ -651,6 +672,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       root: context.cwd || process.cwd(),
       output,
       args,
+      legacyWriteGuard: context.legacyWriteGuard,
       stdout: context.stdout,
       stderr: context.stderr,
       adapter: context.adapter,
