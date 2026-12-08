@@ -237,9 +237,34 @@ describe("release gate probe: where it runs", () => {
     expect(dir).not.toBe(process.cwd());
     expect(calls[0]).toMatchObject({ binary: "/fresh/lore", args: ["agents", "--target", "codex"] });
     expect(calls[1]).toMatchObject({ binary: "/previous/lore", args: ["agents", "--check", "--target", "codex"] });
+    // Both names: the probe also runs pre-rebrand binaries that read only LORE_AGENT_PLUGINS (DEC-317 Q5).
     expect(calls.every((c) => c.env?.OPUM_CONTEXT_AGENT_PLUGINS === "off")).toBe(true);
+    expect(calls.every((c) => c.env?.LORE_AGENT_PLUGINS === "off")).toBe(true);
     expect(removed).toBe(dir);
     expect(existsSync(dir)).toBe(false);
+  });
+
+  test("the probe sets BOTH detection-off names itself, not by inheriting them from the suite's own environment", () => {
+    // The suite preload sets OPUM_CONTEXT_AGENT_PLUGINS=off in process.env, and the probe spreads
+    // process.env, so an inherited value would hide a dropped name. Clear both for the call.
+    const saved = {
+      next: process.env.OPUM_CONTEXT_AGENT_PLUGINS,
+      legacy: process.env.LORE_AGENT_PLUGINS,
+    };
+    delete process.env.OPUM_CONTEXT_AGENT_PLUGINS;
+    delete process.env.LORE_AGENT_PLUGINS;
+    try {
+      const { spawn, calls } = seam({ status: 0, stdout: "", stderr: "" });
+      runProbe({ binary: "/fresh/lore", expect: "present", spawn });
+      expect(calls).toHaveLength(2);
+      expect(calls.every((c) => c.env?.OPUM_CONTEXT_AGENT_PLUGINS === "off")).toBe(true);
+      expect(calls.every((c) => c.env?.LORE_AGENT_PLUGINS === "off")).toBe(true);
+    } finally {
+      if (saved.next === undefined) delete process.env.OPUM_CONTEXT_AGENT_PLUGINS;
+      else process.env.OPUM_CONTEXT_AGENT_PLUGINS = saved.next;
+      if (saved.legacy === undefined) delete process.env.LORE_AGENT_PLUGINS;
+      else process.env.LORE_AGENT_PLUGINS = saved.legacy;
+    }
   });
 
   test("the present arm has the fresh binary write AND check its own bridge", () => {

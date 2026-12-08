@@ -360,7 +360,7 @@ base_url = "https://yourorg.atlassian.net/wiki"
 space    = "ENG"
 parent_page_id = "98765"
 format   = "storage"          # or "adf"
-# token via env: OPUM_CONTEXT_CONFLUENCE_TOKEN
+# token via env: OPUM_CONTEXT_CONFLUENCE_TOKEN (legacy LORE_CONFLUENCE_TOKEN honoured until at least 2027-04-01; both set: new wins)
 ```
 Token never stored in repo (env only). This boundary is also where the
 **Atlassian MCP** server could substitute for direct REST if preferred.
