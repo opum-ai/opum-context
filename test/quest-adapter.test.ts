@@ -634,7 +634,7 @@ describe("Quest 0.2 tracker adapter", () => {
       expect(calls.find((args) => args[1] === "edit")).toBeUndefined();
     });
 
-    test("falls back to LORE_QUEST_ACTOR/_ACTOR_KIND/_ACCOUNTABLE_HUMAN env vars when no actor option is given", async () => {
+    test("falls back to OPUM_CONTEXT_QUEST_ACTOR/_ACTOR_KIND/_ACCOUNTABLE_HUMAN env vars when no actor option is given", async () => {
       const saved = {
         actor: process.env[QUEST_ACTOR_ENV_VAR],
         kind: process.env[QUEST_ACTOR_KIND_ENV_VAR],

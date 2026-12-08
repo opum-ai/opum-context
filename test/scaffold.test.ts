@@ -69,7 +69,7 @@ describe("scaffold — .lore/config.toml default", () => {
 
   test("documents the env-only token rule, never committing a token key", () => {
     const toml = fileNamed(".lore/config.toml").contents;
-    expect(toml).toContain("LORE_CONFLUENCE_TOKEN");
+    expect(toml).toContain("OPUM_CONTEXT_CONFLUENCE_TOKEN");
     // No *uncommented* token assignment may appear (the committed-token guard in config.ts).
     expect(toml.split("\n").some((line) => /^\s*token\s*=/.test(line))).toBe(false);
   });

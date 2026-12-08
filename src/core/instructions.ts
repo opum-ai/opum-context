@@ -81,11 +81,11 @@ Backlog CLI; Quest and Jira retain ownership of their own storage. Never
 hand-edit or \`git add\` files under \`backlog/tasks/\` yourself.
 
 Against a Quest-backed bundle, every write \`lore link\`/\`lore unlink\` makes
-must declare who it is on behalf of: set \`LORE_QUEST_ACTOR\` and
-\`LORE_QUEST_ACTOR_KIND\` (\`human\` or \`delegated-agent\`) before running either
-command, e.g. \`LORE_QUEST_ACTOR=jdoe LORE_QUEST_ACTOR_KIND=human lore link
+must declare who it is on behalf of: set \`OPUM_CONTEXT_QUEST_ACTOR\` and
+\`OPUM_CONTEXT_QUEST_ACTOR_KIND\` (\`human\` or \`delegated-agent\`) before running either
+command, e.g. \`OPUM_CONTEXT_QUEST_ACTOR=jdoe OPUM_CONTEXT_QUEST_ACTOR_KIND=human lore link
 stories/x task-1\`; a \`delegated-agent\` actor also needs
-\`LORE_QUEST_ACCOUNTABLE_HUMAN\` set to the human it is acting for. With none
+\`OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN\` set to the human it is acting for. With none
 of these set, the command fails closed with a \`validation\` error (exit 6)
 instead of silently attributing the write to a fabricated human identity — it
 never falls back to some default identity the way it once did.
@@ -453,7 +453,7 @@ default scope);
 \`lore init\`, \`--check\`, and a bare \`lore agents --force\` that names no runtime
 never update anything. A failed update, like the state itself, never changes an
 exit code. Because the state depends on what is installed on the machine, not
-on the repository, set \`LORE_AGENT_PLUGINS=off\` to skip detection and start no
+on the repository, set \`OPUM_CONTEXT_AGENT_PLUGINS=off\` to skip detection and start no
 runtime process -- no list, and no update -- whenever output must be
 deterministic: a test suite, a snapshot, or a CI job that must not touch the
 machine's real agent install.`,

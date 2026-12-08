@@ -237,7 +237,7 @@ describe("release gate probe: where it runs", () => {
     expect(dir).not.toBe(process.cwd());
     expect(calls[0]).toMatchObject({ binary: "/fresh/lore", args: ["agents", "--target", "codex"] });
     expect(calls[1]).toMatchObject({ binary: "/previous/lore", args: ["agents", "--check", "--target", "codex"] });
-    expect(calls.every((c) => c.env?.LORE_AGENT_PLUGINS === "off")).toBe(true);
+    expect(calls.every((c) => c.env?.OPUM_CONTEXT_AGENT_PLUGINS === "off")).toBe(true);
     expect(removed).toBe(dir);
     expect(existsSync(dir)).toBe(false);
   });

@@ -13,7 +13,7 @@
  * - **Zero-config.** A missing `config.toml` is not an error — {@link loadConfig}
  *   returns the documented defaults. The file exists only to override them.
  * - **Secrets are environment-only.** The Confluence API token is read solely
- *   from `$LORE_CONFLUENCE_TOKEN`, never from the file and never written back. A
+ *   from `$OPUM_CONTEXT_CONFLUENCE_TOKEN`, never from the file and never written back. A
  *   `token` committed under `[confluence]` is a leak, so it fails loud
  *   (ADR-0013).
  * - **Deterministic + injectable.** The two impure inputs — the repo `root` and
@@ -31,13 +31,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { readModuleEnv } from "./core/env";
 import { errnoCode, LoreError } from "./errors";
 
 /** Where lore's config lives, relative to the repo root. Exported so the `lore init` scaffolder writes to the exact path the loader reads. */
 export const CONFIG_REL_PATH = ".lore/config.toml";
 
 /** The single environment variable that may carry the Confluence API token. */
-const TOKEN_ENV = "LORE_CONFLUENCE_TOKEN";
+const TOKEN_ENV = "OPUM_CONTEXT_CONFLUENCE_TOKEN";
 
 /** The status roll-up policies lore understands; only `"task-rollup"` exists in v1 (ADR-0013). */
 const RECONCILE_MODES = ["task-rollup"] as const;
@@ -162,7 +163,7 @@ export interface ConfluenceConfig {
   parentPageId?: string;
   /** Wire format; defaults to `"storage"`. */
   format: ConfluenceFormat;
-  /** API token — sourced ONLY from `$LORE_CONFLUENCE_TOKEN`, never the file. Absent when unset. */
+  /** API token — sourced ONLY from `$OPUM_CONTEXT_CONFLUENCE_TOKEN`, never the file. Absent when unset. */
   token?: string;
 }
 
@@ -495,13 +496,13 @@ function assertNoJiraCredentials(value: unknown, path: string): void {
 /**
  * Overlay the Confluence token from the environment. Only a value with
  * non-whitespace content counts: an unset, empty, or whitespace-only
- * `$LORE_CONFLUENCE_TOKEN` leaves the token absent so the (deferred) publish
+ * `$OPUM_CONTEXT_CONFLUENCE_TOKEN` leaves the token absent so the (deferred) publish
  * adapter fails loud rather than sending a blank credential (ADR-0013). Stray
  * surrounding whitespace (a shell or CI secret can introduce it) is trimmed, and
  * the token is never written back to the file.
  */
 function overlayEnv(config: LoreConfig, env: Record<string, string | undefined>): LoreConfig {
-  const token = env[TOKEN_ENV]?.trim();
+  const token = readModuleEnv(TOKEN_ENV, env)?.trim();
   if (!token) {
     return config;
   }

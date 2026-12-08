@@ -11,7 +11,7 @@
  * installs or enables a plugin (ruling 21). Ported from quest-cli's
  * `src/adapters/agents/cli-agent-plugins.ts` at `30a6846` (QCLI-371).
  *
- * `LORE_AGENT_PLUGINS=off` (ruling 23) swaps in {@link DisabledAgentPluginPort}, which answers every
+ * `OPUM_CONTEXT_AGENT_PLUGINS=off` (ruling 23) swaps in {@link DisabledAgentPluginPort}, which answers every
  * runtime `not-detectable` synchronously and starts no process. The test suite sets it by default
  * (`bunfig.toml` preload), so no test reaches the developer's real agent install.
  */
@@ -29,6 +29,7 @@ import {
   MANAGED_SCOPE_UPDATE_DETAIL,
   printable,
 } from "../core/agent-plugins";
+import { readModuleEnv } from "../core/env";
 import { stderrHint } from "../errors";
 
 /** Listing is a local read (quest-cli measured 0.14s claude, 0.44s codex); a hung runtime must not hang init or --check. */
@@ -42,7 +43,7 @@ const DEFAULT_LIST_TIMEOUT_MS = 15_000;
 export const DEFAULT_UPDATE_TIMEOUT_MS = 600_000;
 
 /** The environment variable and value that switch detection off (ruling 23). */
-export const AGENT_PLUGINS_ENV = "LORE_AGENT_PLUGINS";
+export const AGENT_PLUGINS_ENV = "OPUM_CONTEXT_AGENT_PLUGINS";
 const OFF_REASON = `plugin detection is off (${AGENT_PLUGINS_ENV}=off).`;
 
 /** What one runtime command produced, or why it produced nothing. */
@@ -362,7 +363,7 @@ export class CliAgentPluginPort implements AgentPluginPort {
 }
 
 /**
- * `LORE_AGENT_PLUGINS=off`: every runtime reads as not detectable and no runtime CLI is ever
+ * `OPUM_CONTEXT_AGENT_PLUGINS=off`: every runtime reads as not detectable and no runtime CLI is ever
  * started. Answers synchronously, so a run with detection off is exactly as synchronous as before.
  */
 export class DisabledAgentPluginPort implements AgentPluginPort {
@@ -378,15 +379,15 @@ export class DisabledAgentPluginPort implements AgentPluginPort {
 
 /** Whether `env` switches plugin detection off (ruling 23). Only the exact value `off` does. */
 export function agentPluginsOff(env: Record<string, string | undefined> = process.env): boolean {
-  return env[AGENT_PLUGINS_ENV] === "off";
+  return readModuleEnv(AGENT_PLUGINS_ENV, env) === "off";
 }
 
 /**
- * Override for the list deadline, in milliseconds — the same shape as `LORE_QUEST_TIMEOUT_MS`
+ * Override for the list deadline, in milliseconds — the same shape as `OPUM_CONTEXT_QUEST_TIMEOUT_MS`
  * (adapters/quest.ts). It exists so a test can prove the deadline bounds the process's own exit
  * without waiting out the 15s default; an unset, non-numeric or non-positive value keeps the default.
  */
-export const AGENT_PLUGINS_TIMEOUT_ENV = "LORE_AGENT_PLUGINS_TIMEOUT_MS";
+export const AGENT_PLUGINS_TIMEOUT_ENV = "OPUM_CONTEXT_AGENT_PLUGINS_TIMEOUT_MS";
 
 /**
  * Override for the UPDATE deadline, in milliseconds, per step (LCLI-593). Separate from
@@ -394,10 +395,10 @@ export const AGENT_PLUGINS_TIMEOUT_ENV = "LORE_AGENT_PLUGINS_TIMEOUT_MS";
  * is minutes, and one knob for both would either starve the Codex upgrade or let a hung listing hold
  * `init` for ten minutes.
  */
-export const AGENT_PLUGINS_UPDATE_TIMEOUT_ENV = "LORE_AGENT_PLUGINS_UPDATE_TIMEOUT_MS";
+export const AGENT_PLUGINS_UPDATE_TIMEOUT_ENV = "OPUM_CONTEXT_AGENT_PLUGINS_UPDATE_TIMEOUT_MS";
 
 function timeoutFrom(env: Record<string, string | undefined>, name: string, fallback: number): number {
-  const value = Number(env[name]);
+  const value = Number(readModuleEnv(name, env));
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 

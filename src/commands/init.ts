@@ -349,7 +349,7 @@ export interface InitOptions {
   agentAvailability?: () => AgentAvailability;
   /**
    * How init reads the opum-lore marketplace plugin (LCLI-592); defaults to each runtime's own
-   * `plugin list --json`, or to nothing at all under `LORE_AGENT_PLUGINS=off`. Injected in tests so
+   * `plugin list --json`, or to nothing at all under `OPUM_CONTEXT_AGENT_PLUGINS=off`. Injected in tests so
    * no test reaches the machine's real agent install.
    */
   agentPlugins?: AgentPluginPort;
@@ -860,14 +860,14 @@ function applyBaseScaffold(options: InitOptions, plan: ReturnType<typeof buildSc
  * refusal (`assertFlagCombinations`, N3) and the wizard's accepted takeover offer (O3/O6).
  *
  * **The actor context is in the command, not described after it.** Quest refuses a write with no
- * actor declaration, so the command handed over has to carry `LORE_QUEST_ACTOR` and
- * `LORE_QUEST_ACTOR_KIND` or it fails the moment the operator runs it; a `delegated-agent` actor
- * additionally sets `LORE_QUEST_ACCOUNTABLE_HUMAN` (see `lore instructions linking`). Today's N3
+ * actor declaration, so the command handed over has to carry `OPUM_CONTEXT_QUEST_ACTOR` and
+ * `OPUM_CONTEXT_QUEST_ACTOR_KIND` or it fails the moment the operator runs it; a `delegated-agent` actor
+ * additionally sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` (see `lore instructions linking`). Today's N3
  * hint named the flags and left that out, which made the recommended command unusable as printed.
  */
 const BACKLOG_MIGRATION_COMMANDS_HINT =
-  "run `LORE_QUEST_ACTOR=<you> LORE_QUEST_ACTOR_KIND=human lore init --tracker quest --migrate-backlog` to bring the tasks across " +
-  "(a `delegated-agent` actor also sets `LORE_QUEST_ACCOUNTABLE_HUMAN`; see `lore instructions linking`); " +
+  "run `OPUM_CONTEXT_QUEST_ACTOR=<you> OPUM_CONTEXT_QUEST_ACTOR_KIND=human lore init --tracker quest --migrate-backlog` to bring the tasks across " +
+  "(a `delegated-agent` actor also sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN`; see `lore instructions linking`); " +
   "`--keep-backlog-tasks` to leave them in place; or `lore init --tracker backlog` to keep using Backlog";
 
 /**
@@ -1038,7 +1038,7 @@ function finishNonInteractive(
 ): number | Promise<number> {
   // LCLI-592 (ADR ruling (a), Amendments 1-4): with a Claude or Codex bridge selected, report whether
   // that runtime has the opum-lore plugin — after target selection, before any bridge write, and
-  // without mutating anything. Synchronous under LORE_AGENT_PLUGINS=off, so a run with detection
+  // without mutating anything. Synchronous under OPUM_CONTEXT_AGENT_PLUGINS=off, so a run with detection
   // off keeps whatever sync/async shape it had before.
   const runtimes = pluginRuntimesFor(parsed.agents, parsed.codex);
   const complete = (plugins: AgentPluginChecks | undefined) =>
