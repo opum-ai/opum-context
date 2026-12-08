@@ -169,7 +169,7 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     // so the two cannot drift apart; the wrapper and the bound are both still asserted.
     expect(testScript).toContain("lore_per_test_ms=10000");
     expect(testScript).toContain(
-      'timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="$' + '{lore_per_test_ms}"',
+      'timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="$' + '{lore_per_test_ms}"',
     );
     expect(testScript).toContain("error: EEXIST: file already exists, epoll_ctl");
     expect(testScript).toContain("lore_bun_status=$" + "{PIPESTATUS[0]}");
@@ -211,7 +211,7 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
 
   test("the Bun-epoll retry (LCLI-507) triggers on the bounded-timeout exit as well as the EEXIST string", () => {
     // The same race can present as a quick EEXIST error (the original guard) OR
-    // as a full hang killed by the `timeout --kill-after=10s 6m` wrapper with
+    // as a full hang killed by the `timeout --kill-after=10s 10m` wrapper with
     // exit 124 — job 104458113048 on PR #107 hit exactly that and the grep-only
     // guard missed it. This asserts the source contains the widened condition;
     // "ci.yml ubuntu Bun-epoll retry trigger (LCLI-507)" below exercises it.

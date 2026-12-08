@@ -162,7 +162,7 @@ describe("LCLI-659 CI flake classifier", () => {
     );
     expect(testScript).toContain("lore_per_test_ms=10000");
     // The retry count stays at ONE: a test that hangs every time must still fail the job.
-    expect(testScript.match(/timeout --kill-after=10s 6m bun test --isolate/g)?.length).toBe(2);
+    expect(testScript.match(/timeout --kill-after=10s 10m bun test --isolate/g)?.length).toBe(2);
     // A retry-green must be legible as one, in the log, rather than looking like a clean run.
     expect(testScript).toContain("RETRY-GREEN");
   });

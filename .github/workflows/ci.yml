@@ -127,7 +127,7 @@ jobs:
     # no upstream job can fail/skip and silently drop these (soon-to-be-required,
     # LCLI-196) legs.
     name: "lint · typecheck · test (${{ matrix.os }})"
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -300,8 +300,8 @@ jobs:
             # retry, not just the noisy one. It can print
             # "error: EEXIST: file already exists, epoll_ctl" and exit non-zero
             # quickly (the original guard), OR it can hang before ever printing
-            # that line, in which case the `timeout --kill-after=10s 6m` wrapper
-            # below is what actually kills it, six minutes later, with exit 124.
+            # that line, in which case the `timeout --kill-after=10s 10m` wrapper
+            # below is what actually kills it, ten minutes later, with exit 124.
             # Job 104458113048 on PR #107 (2026-09-15) hit exactly that: grep
             # found nothing because the process never got far enough to log the
             # EEXIST, the job failed outright, and a re-run with no code change
@@ -310,12 +310,17 @@ jobs:
             # instead — a longer wait models the wrong theory of the failure
             # (see the diff-reachability note on the step above for why this
             # was judged a flake and not a regression).
+            # OCTX-844: the bound was 6m while a clean suite took 358.98s (run
+            # 48114789156), so one added test pushed a healthy run over it and
+            # both attempts were cut at the bound. It is 10m now because the
+            # SUITE outgrew the bound, not to wait out the race: the retry
+            # above stays, and a hang is still killed, only ten minutes later.
             lore_per_test_ms=10000
             lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
             lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
             : > "${lore_hung_log}"
             set +e
-            timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
+            timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
             lore_bun_status=${PIPESTATUS[0]}
             set -e
             if [[ "${lore_bun_status}" -eq 0 ]]; then
@@ -340,7 +345,7 @@ jobs:
               exit "${lore_bun_status}"
             fi
             if [[ "${lore_race_retry}" == "true" ]]; then
-              if ! timeout --kill-after=10s 6m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}"; then
+              if ! timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}"; then
                 echo "::error::attempt 2 ALSO failed after the race retry. The retry count stays at one by design -- a test that hangs every time must still fail this job -- so this run is red and belongs to whoever can measure the race."
                 exit 1
               fi
