@@ -352,7 +352,7 @@ The one thing it may write is its own clone-local coordination state under
 - **Status reconciliation drift** — recomputes each `Story`/`Spec` status from
   its linked tasks (via `backlog … --json`) and reports any file whose
   authored `status` differs from the computed one (the write side is
-  [`sync`](#sync)) → **error** in both modes. See [ADR-0009](../adr/0009-story-task-coupling-reconciliation.md).
+  [`sync`](#sync)) → **error** in both modes. See [ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md).
 - **Managed-block drift** — reports any `<!-- lore:tasks -->` region that
   `sync` would change → **warning** by default, **error under `--strict`**
   (DEC-282 item 3, LCLI-793). A tracker write of any kind can stale this

@@ -328,7 +328,7 @@ tokenizer count. In `--json` they appear as numeric fields (e.g.
 **enforced** against it: a supplied budget is a ceiling the emitted pack never
 exceeds, with whatever was dropped named in `omitted`. The heuristic is what is
 approximate, not the enforcement (see [CLI surface](cli-surface.md) and
-[ADR-0015: lightweight retrieval, no vectors](../adr/0015-lightweight-retrieval-no-vectors.md)).
+[ADR-0015: lightweight retrieval, no vectors](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0015-lightweight-retrieval-no-vectors.md)).
 
 ---
 

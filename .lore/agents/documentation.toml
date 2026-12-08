@@ -21,11 +21,9 @@ pinned = [
 sources = [
   "reference/lore-cli-documentation-ownership",
   "reference/operate-autonomous-lore-cli-documentation-campaigns",
-  "stories/maintain-lore-cli-documentation-authority",
   "reference/portable-markdown",
   "adr/0010-multi-consumer-docs-layer",
   "adr/0007-validation-and-coherence",
-  "reference/lore-cli-repository-notes",
   "reference/consumer-compatibility",
   "runbooks/agent-profile-operation",
   "runbooks/release-publishing",

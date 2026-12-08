@@ -158,7 +158,7 @@ returns the [lore design spec](../specs/lore-design.md).
 A `Story` concept is a unit of deliverable behavior and is the unit of work an
 agent acts on. Its frontmatter `tasks:` list is **the source of the coupling**
 to the configured tracker — those are the task IDs the Story owns (see
-[ADR-0009: Story ↔ Task coupling & reconciliation](../adr/0009-story-task-coupling-reconciliation.md)).
+[ADR-0009: Story ↔ Task coupling & reconciliation](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md)).
 Read the Story's narrative (Context, Acceptance criteria) for *what* and *why*;
 get the *live* state from the next step rather than trusting any status text in
 the body.
@@ -235,7 +235,7 @@ lore sync --json
 
 `lore sync` is the **write** step that makes the bundle coherent: it recomputes
 each Story's `status` from its tasks (the reconciliation rules in
-[ADR-0009](../adr/0009-story-task-coupling-reconciliation.md)), rewrites the
+[ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md)), rewrites the
 `<!-- lore:tasks -->` managed blocks from live tracker data — including filling
 in, for the first time, the empty block `lore new Story` scaffolds by default —
 and regenerates the index/log. It is **idempotent**: with no upstream change it produces
@@ -506,7 +506,7 @@ non-destructive.
 - [CLI surface](../reference/cli-surface.md) — every command, its flags, and per-command `kind`/exit mappings.
 - [ADR-0004: CLI-first; SKILL.md bridge; MCP deferred](../adr/0004-cli-first-skill-bridge-mcp-deferred.md) — why the bridge is a skill, not a server.
 - [ADR-0014: core has no LLM dependency](../adr/0014-core-has-no-llm-dependency.md) — why lore never auto-authors prose.
-- [ADR-0009: Story ↔ Task coupling & reconciliation](../adr/0009-story-task-coupling-reconciliation.md) — the `tasks:` coupling and status rules behind `lore tasks`/`sync`.
+- [ADR-0009: Story ↔ Task coupling & reconciliation](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md) — the `tasks:` coupling and status rules behind `lore tasks`/`sync`.
 - [ADR-0012: Backlog coexistence & git ownership](../adr/0012-backlog-coexistence-git-ownership.md) — lore as the sole committer of `backlog/` on the Backlog.md backend.
 - [Backlog CLI contract](../reference/backlog-cli-contract.md) — the inbound Backlog.md `--json` contract `lore tasks` drives on the Backlog.md backend.
 - [MCP tools (deferred)](../reference/mcp-tools.md) — the v2 transport that will re-expose these same core functions.

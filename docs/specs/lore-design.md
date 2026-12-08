@@ -295,7 +295,7 @@ cli → commands/link  (story-id, task-id...)
 
 `unlink` is the symmetric inverse (remove from frontmatter, `removeLabels`).
 The label convention and reconciliation are
-[ADR-0009](../adr/0009-story-task-coupling-reconciliation.md).
+[ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md).
 
 ### 3.7 `lore query` / `lore context`
 
@@ -315,7 +315,7 @@ cli → commands/context  (concept-id --max-tokens 4000)
 ```
 
 Both are **pure reads** — no Backlog, no writes.
-[ADR-0015](../adr/0015-lightweight-retrieval-no-vectors.md) governs the
+[ADR-0015](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0015-lightweight-retrieval-no-vectors.md) governs the
 no-vectors retrieval design.
 
 ### 3.8 `lore replace`

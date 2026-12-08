@@ -214,7 +214,7 @@ leave everything else byte-identical.
 We add a per-type **`summary`** field — one sentence — distinct from the longer
 `description`. It is consumed wherever lore needs a compact one-liner: index
 listings, `lore query` result snippets, and the neighbor-compaction in
-`lore context` (see [ADR-0013: Retrieval](0015-lightweight-retrieval-no-vectors.md)).
+`lore context` (see [ADR-0013: Retrieval](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0015-lightweight-retrieval-no-vectors.md)).
 `summary` is recommended, not required: validation **warns** if it is missing or
 runs much longer than ~200 characters, but never errors.
 

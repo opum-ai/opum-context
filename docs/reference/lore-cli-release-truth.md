@@ -1875,5 +1875,5 @@ public availability.
 - LCLI-543 owns the `0.8.0` release record, including the handoff notes
   written while its publish was in flight.
 - LCLI-567 owns the `0.9.0` post-publish record.
-- The [Lore CLI handover](../runbooks/lore-cli-handover.md) routes a fresh
+- The [Lore CLI handover](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/runbooks/lore-cli-handover.md) routes a fresh
   session to these live sources without copying a task cursor.

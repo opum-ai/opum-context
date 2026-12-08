@@ -15,8 +15,9 @@
  *            keyed on it cannot serve a stale pack. Measured here on a changed task input and on a
  *            changed profile input (the spec names both among the invalidating inputs).
  *
- * It measures the repository's OWN tasks and bundle, never a synthetic fixture: both task texts are
- * read verbatim from the committed tracker (LCLI-289 and LCLI-380), and both packs compile the real
+ * It measures the repository's own bundle, never a synthetic one: both task texts are read verbatim
+ * from fixtures of the two records' exact frozen bytes (LCLI-289 and LCLI-380; the records themselves
+ * stay in opum-ai/lore-cli with the other Done records), and both packs compile the real
  * `.lore/agents/implementation.toml` profile against the real `docs/` bundle. The two tasks are
  * unrelated — one is about the agent-context subsystem, the other about the LadybugDB indexing
  * subsystem — yet share that profile's required policy (LCLI-722 reshaped implementation's pin from
@@ -62,27 +63,26 @@ import { loadProfile } from "../src/core/profile";
 /** This repository's own root: `test/` is one level below it. */
 const REPO_ROOT = join(import.meta.dir, "..");
 
-/** The two unrelated real tasks, by id. Their titles are read from the committed tracker below. */
+/** The two unrelated real tasks, by id. Their titles are read from their frozen-byte fixtures below. */
 const TASK_A_ID = "LCLI-289"; // "Add task-scoped agent context profiles" — the agent-context subsystem.
 const TASK_B_ID = "LCLI-380"; // "Adopt LadybugDB for persistent local indexing" — the indexing subsystem.
 
 /**
- * The verbatim `title` of a real tracker record, read from `.quest/tasks/` or `.quest/completed/`.
- * The test fails loud if the record is gone rather than falling back to an invented string — a task
- * text that is not the repository's own would not measure what CTX-01 asks about.
+ * The verbatim `title` of a real tracker record, read from a fixture holding the record's exact
+ * frozen bytes. The records stay in opum-ai/lore-cli with the other Done records (DEC-322), so
+ * `test/fixtures/lcli680/<id>.json` is a byte-for-byte copy of
+ * `daab2eb45febe9dec511c9161ff3cccdd8e89b21:.quest/tasks/<id>.json`. The test fails loud if the
+ * fixture is missing rather than falling back to an invented string — a task text that is not the
+ * repository's own would not measure what CTX-01 asks about.
  */
 function realTaskTitle(id: string): string {
-  for (const dir of ["tasks", "completed"]) {
-    try {
-      const record = JSON.parse(readFileSync(join(REPO_ROOT, ".quest", dir, `${id}.json`), "utf8")) as {
-        title?: string;
-      };
-      if (typeof record.title === "string" && record.title.trim() !== "") return record.title;
-    } catch {
-      // Not in this directory: try the next.
-    }
-  }
-  throw new Error(`LCLI-680 test needs the real tracker record ${id} under .quest/tasks or .quest/completed`);
+  const record = JSON.parse(
+    readFileSync(join(import.meta.dir, "fixtures", "lcli680", `${id}.json`), "utf8"),
+  ) as {
+    title?: string;
+  };
+  if (typeof record.title === "string" && record.title.trim() !== "") return record.title;
+  throw new Error(`LCLI-680 test needs the frozen tracker record fixture ${id} under test/fixtures/lcli680`);
 }
 
 /**

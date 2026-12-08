@@ -139,7 +139,7 @@ nothing to invalidate. A `lore` write via the CLI is visible to the next
 All task writes go through `backlog task create` / `backlog task edit`. `lore`
 is the writer-of-record only via the CLI; it never touches task `.md` files. See
 the [Backlog write ADR](../adr/0002-backlog-integration-json-only.md) and
-[link/back-reference ADR](../adr/0009-story-task-coupling-reconciliation.md).
+[link/back-reference ADR](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md).
 
 ### 2.1 Capturing the new ID on create — run WITHOUT --plain
 
@@ -389,7 +389,7 @@ status-flow --json` subprocess command, since a Quest workspace has no config
 file of its own to read; Jira reads lore's own `[tracker.jira] status_flow` in
 `.lore/config.toml` rather than querying Jira's service. See
 [ADR-0022](../adr/0022-tracker-status-flow-is-backend-polymorphic-not-backlog-config.md),
-which supersedes [ADR-0009](../adr/0009-story-task-coupling-reconciliation.md)
+which supersedes [ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md)
 on this one point.
 
 The contract also preserves four hardening obligations across implementations:

@@ -46,4 +46,4 @@ Consumers that display Lore task progress from OKF 0.2 must read `lore_task_stat
 
 A `verified` entry is useful provenance evidence, not an identity guarantee. A staleness warning asks for review but does not mutate lifecycle, verification, or task progress.
 
-This decision refines the version-negotiation and reconciliation rules in [ADR-0009](./0009-story-task-coupling-reconciliation.md) and is documented for consumers in [OKF conformance](../reference/okf-conformance.md).
+This decision refines the version-negotiation and reconciliation rules in [ADR-0009](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/adr/0009-story-task-coupling-reconciliation.md) and is documented for consumers in [OKF conformance](../reference/okf-conformance.md).
