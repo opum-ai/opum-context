@@ -509,3 +509,182 @@ describe.skipIf(process.platform === "win32")("bin/lore.cjs — never orphans th
     expect(stderr).toContain("lore: failed to run the compiled binary");
   });
 });
+
+/**
+ * DEC-282 (a2) item 2 and (a4): SIGKILL is the one death no handler runs for, so the lifeline pipe
+ * is what takes the tree down. The fixtures below run the real `armLifeline` module in bun stubs,
+ * not a copy of its logic: the wrapper spawns a stub "native lore" that arms the lifeline and
+ * spawns a stub "quest wrapper" with its own pipe, which spawns a stub "native quest". Both SIGKILL
+ * shapes are covered — the wrapper, and native lore itself — each with a lifeline-off control in
+ * the same harness, so a passing test cannot be the harness doing the killing.
+ */
+describe.skipIf(process.platform === "win32")(
+  "bin/lore.cjs — SIGKILL leaves no native lore and no native quest (DEC-282 (a2) item 2, (a4))",
+  () => {
+    const LIFELINE_MODULE = join(import.meta.dir, "..", "src", "core", "lifeline.ts");
+
+    function alive(pid: number): boolean {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await Bun.sleep(25);
+      }
+      return predicate();
+    }
+
+    const spawned: number[] = [];
+    function forget(pid: number): void {
+      const at = spawned.indexOf(pid);
+      if (at >= 0) spawned.splice(at, 1);
+    }
+    afterEach(() => {
+      for (const pid of spawned.splice(0)) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    });
+
+    /**
+     * Write the three stub scripts. Each records `{pid, armed}` so a reader can see whether the
+     * lifeline actually armed, rather than inferring it from the outcome under test.
+     */
+    function writeStubs(): void {
+      const loreStub = join(nodePathDir, "stub-lore.ts");
+      const questWrapperStub = join(nodePathDir, "stub-quest-wrapper.ts");
+      const nativeQuestStub = join(nodePathDir, "stub-native-quest.ts");
+      writeFileSync(
+        loreStub,
+        [
+          `import { armLifeline } from ${JSON.stringify(LIFELINE_MODULE)};`,
+          'import { spawn } from "node:child_process";',
+          'import { writeFileSync } from "node:fs";',
+          `const armed = process.env.LORE_TEST_LIFELINE_OFF === "1" ? false : armLifeline();`,
+          `writeFileSync(${JSON.stringify(join(nodePathDir, "lore.pid"))}, JSON.stringify({ pid: process.pid, armed }));`,
+          `spawn(process.execPath, [${JSON.stringify(questWrapperStub)}], {`,
+          '  stdio: ["ignore", "ignore", "ignore", "pipe"],',
+          // NOT detached: quest.cjs stays in native lore's group (only its own native detaches),
+          // which is what lore's group sweep reaches.
+          "  env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:own` },",
+          "});",
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        questWrapperStub,
+        [
+          `import { armLifeline } from ${JSON.stringify(LIFELINE_MODULE)};`,
+          'import { spawn } from "node:child_process";',
+          'import { writeFileSync } from "node:fs";',
+          `const armed = process.env.LORE_TEST_QUEST_LIFELINE_OFF === "1" ? false : armLifeline();`,
+          `writeFileSync(${JSON.stringify(join(nodePathDir, "quest-wrapper.pid"))}, JSON.stringify({ pid: process.pid, armed }));`,
+          `spawn(process.execPath, [${JSON.stringify(nativeQuestStub)}], {`,
+          '  stdio: ["ignore", "ignore", "ignore", "pipe"],',
+          "  detached: true,",
+          "  env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:own` },",
+          "});",
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        nativeQuestStub,
+        [
+          `import { armLifeline } from ${JSON.stringify(LIFELINE_MODULE)};`,
+          'import { writeFileSync } from "node:fs";',
+          `const armed = process.env.LORE_TEST_QUEST_LIFELINE_OFF === "1" ? false : armLifeline();`,
+          `writeFileSync(${JSON.stringify(join(nodePathDir, "quest-native.pid"))}, JSON.stringify({ pid: process.pid, armed }));`,
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+      );
+      installFakePlatformPackage(`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(loreStub)}\n`);
+    }
+
+    function pids(): { lore: number; questWrapper: number; nativeQuest: number } | undefined {
+      const read = (name: string): number | undefined => {
+        try {
+          return Number(JSON.parse(readFileSync(join(nodePathDir, name), "utf8")).pid);
+        } catch {
+          return undefined;
+        }
+      };
+      const lore = read("lore.pid");
+      const questWrapper = read("quest-wrapper.pid");
+      const nativeQuest = read("quest-native.pid");
+      if (lore === undefined || questWrapper === undefined || nativeQuest === undefined) return undefined;
+      return { lore, questWrapper, nativeQuest };
+    }
+
+    /** Start the real wrapper over the stub chain, returning once all three pids are live. */
+    async function startChain(env: Record<string, string> = {}) {
+      writeStubs();
+      const launcher = join(nodePathDir, "lore.cjs");
+      copyFileSync(LAUNCHER, launcher);
+      const wrapper = Bun.spawn(["node", launcher], {
+        env: { ...process.env, NODE_PATH: nodePathDir, ...env },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      try {
+        expect(await waitFor(() => pids() !== undefined, 15000)).toBe(true);
+        const all = pids()!;
+        spawned.push(all.lore, all.questWrapper, all.nativeQuest);
+        expect(await waitFor(() => alive(all.lore) && alive(all.questWrapper) && alive(all.nativeQuest), 15000)).toBe(
+          true,
+        );
+        return { wrapper, ...all };
+      } catch (error) {
+        wrapper.kill("SIGKILL");
+        throw error;
+      }
+    }
+
+    test("SIGKILL of the wrapper leaves no native lore and no native quest", async () => {
+      const { wrapper, lore, questWrapper, nativeQuest } = await startChain();
+      process.kill(wrapper.pid, "SIGKILL"); // the wrapper only: a group kill would hide the bug
+      expect(await waitFor(() => !alive(lore) && !alive(questWrapper) && !alive(nativeQuest), 15000)).toBe(true);
+      forget(lore);
+      forget(questWrapper);
+      forget(nativeQuest);
+    }, 60000);
+
+    test("control: with the lifeline off, the same SIGKILL leaves native lore and native quest alive", async () => {
+      const { wrapper, lore, nativeQuest } = await startChain({ LORE_TEST_LIFELINE_OFF: "1" });
+      process.kill(wrapper.pid, "SIGKILL");
+      await Bun.sleep(1500);
+      // The harness itself is not the killer: nothing else ends these.
+      expect(alive(lore)).toBe(true);
+      expect(alive(nativeQuest)).toBe(true);
+    }, 60000);
+
+    test("SIGKILL of native lore leaves no native quest", async () => {
+      const { lore, questWrapper, nativeQuest } = await startChain();
+      process.kill(lore, "SIGKILL");
+      expect(await waitFor(() => !alive(questWrapper) && !alive(nativeQuest), 15000)).toBe(true);
+      forget(lore);
+      forget(questWrapper);
+      forget(nativeQuest);
+    }, 60000);
+
+    test("control: with the quest lifeline off, native quest outlives a SIGKILLed native lore", async () => {
+      const { lore, questWrapper, nativeQuest } = await startChain({ LORE_TEST_QUEST_LIFELINE_OFF: "1" });
+      process.kill(lore, "SIGKILL");
+      expect(await waitFor(() => !alive(questWrapper), 15000)).toBe(true);
+      forget(questWrapper);
+      await Bun.sleep(1500);
+      expect(alive(nativeQuest)).toBe(true);
+    }, 60000);
+  },
+);
