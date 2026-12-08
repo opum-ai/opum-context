@@ -878,9 +878,21 @@ jobs:
       # WARNINGS (`not_found: warn`, OKF's broken-link tolerance, ADR-0010 §4's known
       # cross-tree `backlog/` and doc-todo limitations) — this asserts the build the
       # shipped config actually produces (exit 0), not a stricter one it never promised.
+      #
+      # OCTX-833: `scaffold` is a WRITE, and the source CLI's guard refuses it in this
+      # repository's own checkout while that checkout is legacy-only (it migrates at P6). The
+      # smoke therefore runs in a FRESH temp directory: `lore init` creates a new-layout data
+      # directory there, the repository's own `docs/` is copied on top so the build still
+      # exercises the live bundle, and nothing in the checkout is touched or migrated.
       - name: Scaffold and build the live bundle
         run: |
-          bun src/cli.ts scaffold mkdocs
+          smoke="$RUNNER_TEMP/scaffold-smoke"
+          mkdir -p "$smoke"
+          cd "$smoke"
+          bun "$GITHUB_WORKSPACE/src/cli.ts" init --yes --tracker none --allow-no-git
+          rm -rf docs
+          cp -R "$GITHUB_WORKSPACE/docs" docs
+          bun "$GITHUB_WORKSPACE/src/cli.ts" scaffold mkdocs
           mkdocs build --site-dir /tmp/mkdocs-site
 
   scaffold-docusaurus:
@@ -906,9 +918,19 @@ jobs:
       # this asserts the build the shipped config actually produces (exit 0), not one it never
       # promised — OKF's broken-link tolerance means cross-tree `backlog/`/`../../lore-spec.md`
       # style links are expected warnings, not failures (consumer-compatibility.md §4).
+      #
+      # OCTX-833: same fresh temp directory as the mkdocs smoke above — `scaffold` is a WRITE and
+      # the source CLI refuses it in this legacy-only checkout until P6 migrates it. `lore init`
+      # creates the new-layout data directory; the repository's own `docs/` is copied on top.
       - name: Scaffold and build the live bundle
         run: |
-          bun src/cli.ts scaffold docusaurus
+          smoke="$RUNNER_TEMP/scaffold-smoke"
+          mkdir -p "$smoke"
+          cd "$smoke"
+          bun "$GITHUB_WORKSPACE/src/cli.ts" init --yes --tracker none --allow-no-git
+          rm -rf docs
+          cp -R "$GITHUB_WORKSPACE/docs" docs
+          bun "$GITHUB_WORKSPACE/src/cli.ts" scaffold docusaurus
           cd website
           npm install
           npm run build
