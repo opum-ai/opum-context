@@ -3,15 +3,17 @@
  * of a DEC-331 release, and the manifest property that makes `--access public` a belt instead of
  * the only guard.
  *
- * WHY THIS FILE EXISTS SEPARATELY. release-verify.yml's defining property is a NEGATIVE one: it
- * holds no environment, no id-token and no secret, and therefore cannot stage or publish. A
- * negative property is exactly what a later "just add the token here" edit removes, and nothing
- * else in the repository would notice. The rest are the four conditions the leader's verdict put
- * on the fence, each pinned to the step that implements it:
+ * WHY THIS FILE EXISTS SEPARATELY. `verify`'s defining property is a NEGATIVE one: it holds no
+ * environment, no id-token and no secret, and therefore cannot stage or publish. A negative
+ * property is exactly what a later "just add the token here" edit removes, and nothing else in the
+ * repository would notice -- so the credential is confined to ONE sibling job, `stage-alias`
+ * (OCTX-837), whose `needs: verify` makes verify's which-run proof and attestation gate its gate,
+ * and whose token/registry wiring is pinned here too. The rest are the four conditions the
+ * leader's verdict put on the fence, each pinned to the step that implements it:
  *
  *   (1) the job rename, and a lookup that fails closed on no match or a non-success conclusion
  *   (2) the artifact's retention, and a refusal that names expiry as the cause
- *   (3) a `verify` job structured so #42's `stage-alias` sibling can be added without touching it
+ *   (3) the `verify` / `stage-alias` split, with verify's outputs as the alias's only anchor
  *   (4) a main-only ref gate, first, so a wrong-ref dispatch fails on its cause
  */
 
