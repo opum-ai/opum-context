@@ -54,5 +54,12 @@ export function validateAliasManifest(manifest, ownVersion) {
     );
   for (const field of ["optionalDependencies", "peerDependencies", "devDependencies"])
     if (manifest[field] !== undefined) problems.push(`the alias must not declare ${field}`);
+  // A scripts key is a lifecycle hook, and every one of them can run code at install or pack
+  // time: a `prepack` would execute inside the release job, and an `install` would ship under
+  // @opum-ai/lore and run on a user's machine. The alias has no legitimate script to declare, so
+  // presence alone is the finding -- `Object.hasOwn`, not a truthiness test, so `"scripts": {}`
+  // and `"scripts": null` are refused too. The release step also passes `--ignore-scripts` to
+  // both alias packs; this refusal is what the source-tree gate can see before a release exists.
+  if (Object.hasOwn(manifest, "scripts")) problems.push('the alias must not declare a "scripts" key');
   return problems;
 }

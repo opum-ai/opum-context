@@ -403,6 +403,23 @@ describe("check-package-artifacts.mjs refuses a broken @opum-ai/lore alias (OCTX
     expect(result.stderr).toContain("the alias must not declare optionalDependencies");
   });
 
+  // OCTX-836 F1: a scripts key would run a prepack inside the release job and ship an install
+  // hook under @opum-ai/lore. Both directions in one run: the clean fixture is accepted, and the
+  // same fixture carrying a scripts key is refused -- the positive control is what shows this
+  // gate would pass a clean alias rather than refusing every alias it sees.
+  test("a scripts key is refused while the same fixture without one is accepted (OCTX-836 F1)", () => {
+    const clean = run(fixture());
+    expect(clean.stderr).toBe("");
+    expect(clean.status).toBe(0);
+    const withScripts = run(
+      fixture({
+        aliasManifest: (manifest) => ({ ...manifest, scripts: { prepack: 'node -e "process.exit(1)"' } }),
+      }),
+    );
+    expect(withScripts.status).toBe(1);
+    expect(withScripts.stderr).toContain('the alias must not declare a "scripts" key');
+  });
+
   test("a bin that is not exactly the legacy `lore` command", () => {
     const result = run(
       fixture({ aliasManifest: (manifest) => ({ ...manifest, bin: { "opum-context": "./bin/lore.cjs" } }) }),
