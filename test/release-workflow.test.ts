@@ -493,6 +493,28 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
     // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
     text: 'echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."',
   },
+  // OCTX-837 (P8b): the alias publish's own refusal and its staged publish. The held-version
+  // refusal is a MESSAGE (it runs no publish), and the group/ publish lines are the eighth stage.
+  {
+    path: ".github/workflows/release.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::error::refusing to publish: @opum-ai/lore@${rc_version} is already on the registry. A held version there is the pre-alias lore, not these bytes, and npm versions are immutable: re-dispatch with launcher_rc set to the next N."',
+  },
+  {
+    path: ".github/workflows/release.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::error::could not tell whether @opum-ai/lore@${rc_version} is already on the registry: npm view exited ${probe_rc} without npm\'s not-found (E404); its output is above. Whether to publish rests on that answer, so the step stops. Re-run once npm view answers."',
+  },
+  {
+    path: ".github/workflows/release.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::group::npm publish $alias_tgz (@opum-ai/lore@${rc_version})"',
+  },
+  // RUNS: staging the alias, under release-candidate, public, without lifecycle scripts.
+  {
+    path: ".github/workflows/release.yml",
+    text: 'npm publish "$alias_tgz" --tag release-candidate --access public --ignore-scripts',
+  },
   { path: "scripts/promote-latest.mjs", text: 'export const KEYCHAIN_SERVICE = "npm-opum-ai-publish";' },
   // RUNS: the ONE publish without release-candidate -- the X launcher, --tag latest.
   {
@@ -1032,6 +1054,197 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
     "refuses an rc tarball whose own version is not X-rc.N",
     { rcManifestVersion: X },
     "names version '7.8.9', not '7.8.9-rc.1'",
+  );
+});
+
+// ── P8b: the alias publishes only after the module resolves (OCTX-837) ─────────────────────────
+//
+// DEC-317 Q11 (a1). The alias pins the module at exactly X-rc.N, so it must not reach the
+// registry until a consumer-side read proves the module resolves there; an alias ahead of a
+// visible module installs and leaves no `lore` command. Two properties this suite can execute:
+// the gate refuses on ANY non-answer (a timeout is not proof), and the publish refuses a version
+// npm already holds -- a held version under @opum-ai/lore is the pre-alias lore, not this run's
+// bytes, so a skip would stage this run's qualification under someone else's package.
+describeOnPosix("release.yml publishes the alias only after the module resolves (OCTX-837)", () => {
+  const X = "7.8.9";
+  const RC = 1;
+  const rcVersion = `${X}-rc.${RC}`;
+
+  const stepRun = (fragment: string) => {
+    const step = loadWorkflow().jobs.publish?.steps?.find((s) => (s.name ?? "").includes(fragment));
+    expect(step?.run).toBeDefined();
+    return step?.run ?? "";
+  };
+  const gateRun = () => stepRun("Gate: the module must resolve");
+  const aliasRun = () => stepRun("Publish the @opum-ai/lore alias");
+
+  function workspace(
+    options: {
+      /** false: the module answers with npm's E404. "empty": exit 0 with no output. */
+      module?: false | "empty";
+      /** The module probe fails with a non-404 error. */
+      moduleBroken?: boolean;
+      /** The alias version is already on the registry. */
+      aliasHeld?: boolean;
+      /** The alias probe fails with a non-404 error. */
+      aliasBroken?: boolean;
+      /** The alias probe exits 0 with no output. */
+      aliasEmpty?: boolean;
+      /** The alias tarball carries a different version than the module's rc. */
+      aliasManifestVersion?: string;
+      omitAlias?: boolean;
+    } = {},
+  ) {
+    const root = mkdtempSync(join(tmpdir(), "release-alias-step-"));
+    const dist = join(root, "dist-npm");
+    const bin = join(root, "bin");
+    mkdirSync(dist, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(root, "parity"), { recursive: true });
+    writeFileSync(join(root, "parity", "package.json"), JSON.stringify({ name: "@opum-ai/context", version: X }));
+    const pack = (file: string, name: string, version: string) => {
+      const stage = mkdtempSync(join(root, "stage-"));
+      mkdirSync(join(stage, "package"));
+      writeFileSync(join(stage, "package", "package.json"), JSON.stringify({ name, version }));
+      execFileSync("tar", ["-czf", join(dist, file), "package"], { cwd: stage });
+    };
+    if (!options.omitAlias) {
+      pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", options.aliasManifestVersion ?? rcVersion);
+    }
+    const log = join(root, "npm.log");
+    writeFileSync(log, "");
+    const moduleSpec = `@opum-ai/context@${rcVersion}`;
+    const aliasSpec = `@opum-ai/lore@${rcVersion}`;
+    const cases: string[] = [];
+    if (options.moduleBroken) cases.push(`  "${moduleSpec}") echo "npm error code ETIMEDOUT" >&2; exit 1 ;;`);
+    else if (options.module === "empty") cases.push(`  "${moduleSpec}") exit 0 ;;`);
+    else if (options.module !== false) cases.push(`  "${moduleSpec}") echo "${rcVersion}"; exit 0 ;;`);
+    if (options.aliasBroken) cases.push(`  "${aliasSpec}") echo "npm error code ETIMEDOUT" >&2; exit 1 ;;`);
+    else if (options.aliasEmpty) cases.push(`  "${aliasSpec}") exit 0 ;;`);
+    else if (options.aliasHeld) cases.push(`  "${aliasSpec}") echo "${rcVersion}"; exit 0 ;;`);
+    // Everything else is absent, answered as npm does: exit 1 with its E404.
+    writeFileSync(
+      join(bin, "npm"),
+      `#!/usr/bin/env bash\necho "$*" >> "${log}"\n[ "$1" = view ] || exit 0\ncase "$2" in\n${cases.join("\n")}\nesac\necho "npm error code E404" >&2\necho "npm error 404 No match found for version" >&2\nexit 1\n`,
+    );
+    chmodSync(join(bin, "npm"), 0o755);
+    const run = (script: string) => {
+      const result = Bun.spawnSync({
+        cmd: ["bash", "-e", "-c", script],
+        cwd: root,
+        env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, LAUNCHER_RC: String(RC) },
+      });
+      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+      return {
+        code: result.exitCode,
+        out: result.stdout.toString() + result.stderr.toString(),
+        publishes: calls.filter((c) => c.startsWith("publish ")),
+      };
+    };
+    return { run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  test("the gate runs before the alias publish, and both run after the registry verification", () => {
+    const steps = loadWorkflow().jobs.publish?.steps ?? [];
+    const verify = steps.findIndex((s) => (s.name ?? "").startsWith("Verify the registry serves what was published"));
+    const gate = steps.findIndex((s) => (s.name ?? "").includes("Gate: the module must resolve"));
+    const alias = steps.findIndex((s) => (s.name ?? "").includes("Publish the @opum-ai/lore alias"));
+    expect(verify).toBeGreaterThan(-1);
+    expect(gate).toBeGreaterThan(verify);
+    expect(alias).toBeGreaterThan(gate);
+  });
+
+  test("positive control: a visible module and an absent alias version publish the alias, public and without scripts", () => {
+    const ws = workspace();
+    try {
+      const gate = ws.run(gateRun());
+      expect(gate.code).toBe(0);
+      expect(gate.out).toContain(`module resolves for a consumer: @opum-ai/context@${rcVersion}`);
+      expect(gate.publishes).toEqual([]);
+      const alias = ws.run(aliasRun());
+      expect(alias.code).toBe(0);
+      expect(alias.publishes).toEqual([
+        `publish ./dist-npm/opum-ai-lore-${rcVersion}.tgz --tag release-candidate --access public --ignore-scripts`,
+      ]);
+      // The X alias is never named by this step, carried or not.
+      expect(alias.publishes.join("\n")).not.toContain(`opum-ai-lore-${X}.tgz`);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("the gate refuses when the module answers with npm's E404, and nothing is published", () => {
+    const ws = workspace({ module: false });
+    try {
+      const r = ws.run(gateRun());
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("refusing to publish the alias");
+      expect(r.publishes).toEqual([]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("the gate refuses an exit 0 with no output: silence is not proof of resolution", () => {
+    const ws = workspace({ module: "empty" });
+    try {
+      const r = ws.run(gateRun());
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("refusing to publish the alias");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("the gate refuses a non-404 probe failure", () => {
+    const ws = workspace({ moduleBroken: true });
+    try {
+      const r = ws.run(gateRun());
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("npm error code ETIMEDOUT");
+      expect(r.out).toContain("refusing to publish the alias");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  const refuses = (name: string, options: Parameters<typeof workspace>[0], message: string) =>
+    test(name, () => {
+      const ws = workspace(options);
+      try {
+        const r = ws.run(aliasRun());
+        expect(r.code).toBe(1);
+        expect(r.out).toContain(message);
+        expect(r.publishes).toEqual([]);
+      } finally {
+        ws.cleanup();
+      }
+    });
+
+  refuses(
+    "refuses an alias version npm already holds -- a held version is the pre-alias lore, never a resume",
+    { aliasHeld: true },
+    `@opum-ai/lore@${rcVersion} is already on the registry`,
+  );
+  refuses(
+    "refuses when the alias tarball names a version other than its module's rc",
+    { aliasManifestVersion: X },
+    `the alias tarball names version ${X}, not ${rcVersion}`,
+  );
+  refuses(
+    "refuses when the alias tarball is missing from the bundle",
+    { omitAlias: true },
+    "is missing from the bundle",
+  );
+  refuses(
+    "refuses a non-404 probe failure on the alias version",
+    { aliasBroken: true },
+    `could not tell whether @opum-ai/lore@${rcVersion} is already on the registry`,
+  );
+  refuses(
+    "refuses an exit 0 with no output on the alias probe: silence is not proof of absence",
+    { aliasEmpty: true },
+    `could not tell whether @opum-ai/lore@${rcVersion} is already on the registry`,
   );
 });
 
