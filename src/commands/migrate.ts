@@ -30,7 +30,10 @@ export interface MigrateCommandOptions {
   readonly writeFile?: (path: string, content: string) => Promise<void>;
 }
 
-/** Run `lore migrate`: parse `[--dry-run]`, migrate, emit the report, and return `0`. */
+/**
+ * Run `lore migrate`: parse `[--dry-run]`, migrate, emit the report, and return the exit code —
+ * `0`, or `5` for a dry run whose plan a real run would refuse.
+ */
 export async function runMigrate(options: MigrateCommandOptions): Promise<number> {
   const parsed = parseCommandArgs(options.args, "migrate");
   if (parsed.positionals.length > 0) {
@@ -65,10 +68,12 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
 }
 
 /**
- * The {@link LoreError} a filesystem errno maps to, or `null` when the failure is not one of the
- * contract's categories. `denied` covers a read-only file or directory; `conflict` covers a
- * directory or file appearing where the move needs the other, and the Windows transient-lock codes
- * a rename can hit; `not_found` covers a path that vanished between the plan and the write.
+ * The {@link LoreError} a filesystem errno maps to, or `null` only when the failure is not an
+ * errno at all (a programming fault, which the universal exit-1 catch-all is for). `denied` covers
+ * a read-only file, directory or filesystem; `conflict` covers a directory or file appearing where
+ * the move needs the other, the Windows transient-lock codes a rename can hit, and — via the
+ * fallback — a full disk (ENOSPC), quota (EDQUOT) or I/O fault (EIO), so the declared exit-code
+ * set is exhaustive; `not_found` covers a path that vanished between the plan and the write.
  */
 function filesystemError(error: unknown): LoreError | null {
   const message = error instanceof Error ? error.message : String(error);
