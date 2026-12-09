@@ -282,7 +282,7 @@ function goodReceipt(commit = COMMIT): Record<string, unknown> {
 }
 
 // ── DEC-204 (a4): the shape of the 0.14.1 dry run (Release run 39366418979) ──────────────────────
-// The REAL 25-job list of that run, ids and names as `gh api .../runs/39366418979/jobs` returned them:
+// The REAL job list of that run, minus the provenance-post job DEC-331 deleted, ids and names as `gh api .../runs/39366418979/jobs` returned them:
 // 2 Windows probe arms failed at setup-quest's Windows refusal, 3 jobs skipped by construction (the
 // 1 GiB observation, this release's own provenance verification, publish) and 20 succeeded; quest 0.14.1
 // had no publish time (the launcher at X is published only at latest). Each Windows arm's log is the
@@ -292,7 +292,6 @@ const WIN_X64_ID = 118445199876;
 const WIN_ARM64_ID = 118445199864;
 const LINUX_X64_PROBE_ID = 118445199922;
 const PACKAGE_JOB_ID = 118445326681;
-const PROVENANCE_JOB_ID = 118446044825;
 const PUBLISH_JOB_ID = 118446045540;
 const LADYBUG_OBSERVATION_ID = 118444260849;
 const probeJobName = (platform: string) =>
@@ -323,8 +322,7 @@ const REAL_JOBS: JobFixture[] = [
   [118445199936, "success", probeJobName("darwin-x64")],
   [118445200098, "success", probeJobName("linux-arm64")],
   [PACKAGE_JOB_ID, "success", "package + install-sanity (dry-run, never publishes)"],
-  [PROVENANCE_JOB_ID, "skipped", "verify this release's own provenance (LCLI-481)"],
-  [PUBLISH_JOB_ID, "skipped", "publish (npm, OIDC trusted publishing)"],
+  [PUBLISH_JOB_ID, "skipped", "publish (npm stage, DEC-331)"],
 ].map(([id, conclusion, name]) => ({ id: id as number, conclusion: conclusion as string, name: name as string }));
 function dryRunJobs(patch: (jobs: JobFixture[]) => JobFixture[] = (jobs) => jobs) {
   const jobs = patch(REAL_JOBS.map((job) => ({ ...job })));
@@ -3119,23 +3117,23 @@ describe("scripts/promote-latest.mjs: the Windows-probe excuse for a failed run 
     [
       "the jobs document with total_count MISSING (a partial list could pass)",
       excusedWorld({ jobs: (({ total_count, ...rest }) => rest)(dryRunJobs()) }),
-      "did not read in full (25 of undefined)",
+      "did not read in full (24 of undefined)",
     ],
     [
       "the jobs document with total_count not an integer",
       excusedWorld({ jobs: { ...dryRunJobs(), total_count: "25" } }),
-      'did not read in full (25 of "25")',
+      'did not read in full (24 of "25")',
     ],
     [
       "a LOOKALIKE skipped job: a named job's exact name plus a suffix",
       excusedWorld({
         jobs: dryRunJobs((jobs) =>
           jobs.map((j) =>
-            j.id === PROVENANCE_JOB_ID ? { ...j, name: `${j.name} (extra)`, conclusion: "skipped" } : j,
+            j.id === LADYBUG_OBSERVATION_ID ? { ...j, name: `${j.name} (extra)`, conclusion: "skipped" } : j,
           ),
         ),
       }),
-      `a job other than a Windows release-gate-probe arm did not succeed: "verify this release's own provenance (LCLI-481) (extra)" (skipped)`,
+      `a job other than a Windows release-gate-probe arm did not succeed: "Ladybug optional 1 GiB observation (ubuntu-24.04 x64) (extra)" (skipped)`,
     ],
     [
       "a LOOKALIKE of the 1 GiB observation (the suffix-less name) skipped",
@@ -3153,10 +3151,7 @@ describe("scripts/promote-latest.mjs: the Windows-probe excuse for a failed run 
     [
       "TWO publish jobs, both skipped",
       excusedWorld({
-        jobs: dryRunJobs((jobs) => [
-          ...jobs,
-          { id: 999, name: "publish (npm, OIDC trusted publishing)", conclusion: "skipped" },
-        ]),
+        jobs: dryRunJobs((jobs) => [...jobs, { id: 999, name: "publish (npm stage, DEC-331)", conclusion: "skipped" }]),
       }),
       `condition 4: the publish job appears 2 times, so run ${RUN} is not shown to have published nothing`,
     ],
@@ -3210,7 +3205,7 @@ describe("scripts/promote-latest.mjs: the Windows-probe excuse for a failed run 
     [
       "the run's jobs cut off (total_count exceeds what came back)",
       excusedWorld({ jobs: { ...dryRunJobs(), total_count: 120 } }),
-      "did not read in full (25 of 120)",
+      "did not read in full (24 of 120)",
     ],
     [
       "a run that concluded failure with NO failed job",

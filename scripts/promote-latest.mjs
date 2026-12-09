@@ -733,13 +733,15 @@ const WINDOWS_PROBE_JOB =
  * renders them (release.yml gates each on `inputs.publish` or `inputs.ladybug_scale_observation`). Only
  * these may be skipped under DEC-204 (a4) condition 4: any other skipped job is one that did not run,
  * which is not one that succeeded, and a lookalike name (one of these plus a suffix) is another job.
+ *
+ * DEC-331 RENAMED the publish job (`npm stage publish`, not `npm publish` under OIDC trusted
+ * publishing) and DELETED `verify this release's own provenance (LCLI-481)` from release.yml: the
+ * provenance check now runs in release-verify.yml, after the operator approves the staged release.
+ * Both facts are why the name below is exact, and why the old post-provenance name is GONE from the
+ * set rather than left as a harmless entry -- an entry for a job that cannot exist is a stale pin.
  */
-const PUBLISH_JOB_NAME = "publish (npm, OIDC trusted publishing)";
-const SKIPPED_BY_CONSTRUCTION = new Set([
-  PUBLISH_JOB_NAME,
-  "verify this release's own provenance (LCLI-481)",
-  "Ladybug optional 1 GiB observation (ubuntu-24.04 x64)",
-]);
+const PUBLISH_JOB_NAME = "publish (npm stage, DEC-331)";
+const SKIPPED_BY_CONSTRUCTION = new Set([PUBLISH_JOB_NAME, "Ladybug optional 1 GiB observation (ubuntu-24.04 x64)"]);
 /** The whole line setup-quest's source fallback emits on a Windows runner (.github/actions/setup-quest/action.yml), RUNNER_OS filled in. */
 const SETUP_QUEST_WINDOWS_REFUSAL =
   "##[error]setup-quest's source fallback does not support Windows runners (this runner is Windows): its shim is an extensionless bash script, which a bare-name lookup cannot resolve there. A Windows caller needs a different mechanism — see ADR-0023 and DEC-55.";

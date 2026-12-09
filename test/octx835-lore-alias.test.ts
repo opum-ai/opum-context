@@ -116,6 +116,8 @@ test("the alias validator accepts a clean manifest and refuses any scripts key (
     version: "0.7.0",
     bin: { lore: "./bin/lore.cjs" },
     files: ["bin/lore.cjs", "README.md", "LICENSE"],
+    // DEC-331: every shipped manifest declares public access; the validator refuses it absent.
+    publishConfig: { access: "public" },
     dependencies: { [MODULE_NAME]: "0.7.0" },
   };
   expect(validateAliasManifest(clean, "0.7.0")).toEqual([]);
