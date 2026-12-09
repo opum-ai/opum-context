@@ -585,7 +585,13 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
       const stageDir = mkdtempSync(join(root, "stage-"));
       mkdirSync(join(stageDir, "package"));
       writeFileSync(join(stageDir, "package", "package.json"), JSON.stringify(manifest));
-      execFileSync("tar", ["-czf", join(dist, `opum-ai-lore-${version}.tgz`), "package"], { cwd: stageDir });
+      // RELATIVE output path with cwd = the staging dir: GNU tar on the Windows runner reads
+      // `C:` in an absolute path as a REMOTE HOST ("Cannot connect to C: resolve failed"). The
+      // step under test runs on ubuntu-latest, but the fixture must be portable so this suite can
+      // run on every developer machine and in both lint·typecheck·test legs.
+      execFileSync("tar", ["-czf", join("..", "dist-npm", `opum-ai-lore-${version}.tgz`), "package"], {
+        cwd: stageDir,
+      });
     }
     const run = (script = stageStep("Prove the alias tarball pins").run ?? "", launcherVersion = LV) => {
       const result = Bun.spawnSync({
