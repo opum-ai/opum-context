@@ -271,6 +271,43 @@ check "LCLI-358.3 (ADR-0024): --install-tracker is accepted, installs nothing, a
    grep -q "no longer installs tracker CLIs" /tmp/env-probe-install.err'
 rm -rf /tmp/env-probe /tmp/env-probe-install.err
 
+# ── Phase 0d: the legacy data-directory migration, end to end (OCTX-847 / P6c) ──
+# The criterion recorded on OCTX-834: a legacy-only workspace refuses a write (exit 6,
+# drift), `lore migrate` moves .lore/ to .opum/context/, and the SAME write then succeeds.
+# The workspace is built by `lore init` and then turned into the layout a pre-rename
+# release leaves, so the probe exercises the product's own config and bundle rather than a
+# hand-written fixture. Self-contained under /tmp: it runs before Phase 1 and never touches
+# the main workspace.
+LEGACY_PROBE=/tmp/legacy-migrate-probe
+LEGACY_GIT="git -c user.email=e2e@example.com -c user.name=e2e"
+rm -rf "$LEGACY_PROBE"
+mkdir -p "$LEGACY_PROBE"
+(cd "$LEGACY_PROBE" && git init -q)
+step "P6c: init a scratch workspace for the legacy layout" 0 \
+  -- bash -c "cd '$LEGACY_PROBE' && lore init --tracker none --json"
+# Turn the new layout into the legacy one: move the data directory to .lore/ and point any
+# docs modeline at it, which is what a release before the rename wrote. Committed, because
+# migrate refuses a dirty tree under the paths it would stage.
+step "P6c: build and commit the legacy-only layout" 0 \
+  -- bash -c "cd '$LEGACY_PROBE' && mv .opum/context .lore && rmdir .opum && sed -i 's|\\.opum/context/|.lore/|g' docs/index.md && $LEGACY_GIT add -A && $LEGACY_GIT commit -qm base"
+check "P6c: the probe starts from a clean tree" \
+  '[ -z "$(cd "$LEGACY_PROBE" && git status --porcelain=v1)" ]'
+
+step_fail "P6c: a write in a legacy-only workspace is refused (drift, exit 6)" 6 \
+  '.error_type == "drift" and (.message | contains("Run `opum context migrate`"))' \
+  -- bash -c "cd '$LEGACY_PROBE' && lore new reference 'Post-migrate write' --json"
+
+step_json "P6c: migrate moves .lore/ to .opum/context/" \
+  '.data.outcome == "migrated" and .data.from == ".lore/" and .data.to == ".opum/context/"' \
+  -- bash -c "cd '$LEGACY_PROBE' && lore migrate --json"
+
+step "P6c: the same write succeeds after migrate" 0 \
+  -- bash -c "cd '$LEGACY_PROBE' && lore new reference 'Post-migrate write' --json"
+
+check "P6c: the legacy directory is gone and the new one is present" \
+  '[ ! -e "$LEGACY_PROBE/.lore" ] && [ -d "$LEGACY_PROBE/.opum/context" ]'
+rm -rf "$LEGACY_PROBE"
+
 # ── Phase 1: bootstrap (critical — nothing downstream works without this) ───
 critical "git init" 0 -- git init -q
 critical "backlog init" 0 -- backlog init "lore-e2e" --defaults
