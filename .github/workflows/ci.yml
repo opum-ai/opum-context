@@ -574,6 +574,25 @@ jobs:
       - name: lore check
         run: scripts/ci-quiet-gate.sh bun run lore check
 
+      # Legacy-path gate (OCTX-845, OCTX-833). Every reference to the 16 named legacy
+      # path constants, and every string literal starting `.lore/` or equal to `.lore`,
+      # is classified; a raw, unwrapped join is a DEFECT and exits 1. It rides this
+      # existing required context on purpose: a new context name would need a ruleset
+      # edit, and this repository has no ruleset before sitting 2 (DEC-317 Q13).
+      #
+      # The floor is the positive control's enforcement. The script's clean answer is
+      # "rows (positive control): N", but a scan that read an empty or wrong src/ would
+      # print zero rows and exit 0; files scanned was 132 when this step was written.
+      - name: Legacy-path audit
+        run: |
+          set -euo pipefail
+          bun scripts/audit-legacy-paths.ts . | tee "${RUNNER_TEMP}/legacy-path-audit.log"
+          files=$(sed -n 's/^files scanned: //p' "${RUNNER_TEMP}/legacy-path-audit.log")
+          if [[ -z "${files}" || "${files}" -lt 100 ]]; then
+            echo "::error::legacy-path audit scanned ${files:-no} files; this gate reads src/, so a shrunken scan is not a clean answer"
+            exit 1
+          fi
+
       # Bridge currency (OPAG-378 AC4, LCLI-579). This runs from source, not from a pinned
       # published binary: this repository owns the generator, so a PR that changes generated
       # bridge text must regenerate CLAUDE.md's lore:agents block (`bun run lore agents`) in the
