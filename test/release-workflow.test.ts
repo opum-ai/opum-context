@@ -810,6 +810,18 @@ describe("release.yml packs and gates both launchers (LCLI-621)", () => {
       "export function compareLauncherTarballs",
     );
   });
+
+  // OCTX-836 F1: a scripts key on the alias is refused by the source-tree validator, and both
+  // alias packs run with --ignore-scripts so that even a copy the validator never saw cannot
+  // execute a prepack inside the release job. Two defences, because this file is where the one
+  // that fails only during a release lives.
+  test("both alias npm pack calls carry --ignore-scripts (OCTX-836 F1)", () => {
+    const aliasStep = packageSteps().find((s) => s.run?.includes("npm/lore-alias"));
+    expect(aliasStep).toBeDefined();
+    const packs = (aliasStep?.run ?? "").split("\n").filter((line) => /npm pack\b/.test(line));
+    expect(packs).toHaveLength(2);
+    for (const line of packs) expect(line).toContain("npm pack --ignore-scripts");
+  });
 });
 
 describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-621, OCTX-836)", () => {

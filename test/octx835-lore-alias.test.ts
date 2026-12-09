@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MODULE_NAME } from "../scripts/lore-alias-package.mjs";
+import { MODULE_NAME, validateAliasManifest } from "../scripts/lore-alias-package.mjs";
 import { legacyCommandHandlerNames } from "../src/cli.ts";
 import {
   LEGACY_ALIAS_MARKER,
@@ -104,6 +104,26 @@ test("the alias manifest pins @opum-ai/context exactly at the module version", (
   expect(alias.description).toBe(
     "Compatibility alias for @opum-ai/context: the legacy lore command, kept until at least 1 April 2027.",
   );
+});
+
+// OCTX-836 F1: a scripts key is a lifecycle hook. The release step packs the alias with
+// --ignore-scripts, and this refusal is the source-tree half of the same fence. Proved both
+// ways in one run: the clean manifest is accepted, and the same manifest carrying a scripts
+// key is refused -- including an empty object and null, because presence alone is the rule.
+test("the alias validator accepts a clean manifest and refuses any scripts key (OCTX-836 F1)", () => {
+  const clean = {
+    name: "@opum-ai/lore",
+    version: "0.7.0",
+    bin: { lore: "./bin/lore.cjs" },
+    files: ["bin/lore.cjs", "README.md", "LICENSE"],
+    dependencies: { [MODULE_NAME]: "0.7.0" },
+  };
+  expect(validateAliasManifest(clean, "0.7.0")).toEqual([]);
+  for (const scripts of [{ prepack: 'node -e "process.exit(1)"' }, {}, null]) {
+    expect(validateAliasManifest({ ...clean, scripts }, "0.7.0")).toEqual([
+      'the alias must not declare a "scripts" key',
+    ]);
+  }
 });
 
 // (a4) condition 1, and (a6) Q1: without the marker each legacy verb is refused

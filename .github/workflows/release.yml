@@ -936,8 +936,8 @@ jobs:
             const rcProblems = validateAliasManifest(pkg, process.env.RC);
             if (rcProblems.length) throw new Error(`the rc alias is not at ${process.env.RC}:\n  ${rcProblems.join("\n  ")}`);
           '
-          npm pack --pack-destination "$PWD/dist-npm" "$scratch"
-          npm pack --pack-destination "$PWD/dist-npm" ./npm/lore-alias
+          npm pack --ignore-scripts --pack-destination "$PWD/dist-npm" "$scratch"
+          npm pack --ignore-scripts --pack-destination "$PWD/dist-npm" ./npm/lore-alias
           rc_tgz="dist-npm/opum-ai-lore-${rc_version}.tgz"
           final_tgz="dist-npm/opum-ai-lore-${version}.tgz"
           [ -f "$rc_tgz" ] && [ -f "$final_tgz" ] || { echo "::error::the alias tarballs are not where expected"; ls -la dist-npm; exit 1; }
