@@ -87,8 +87,7 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
   { name: "orphans", summary: "Report tasks with no owning doc + docs whose linked task vanished" },
   {
     name: "schema",
-    summary:
-      "Export the profile's editor JSON Schemas to .lore/schemas/ (the fix for `lore check`'s schema-drift; commit the result)",
+    summary: "Export the profile's editor JSON schemas (the fix for `lore check`'s schema-drift; commit the result)",
   },
   {
     name: "types",
@@ -100,7 +99,7 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
   { name: "impact", summary: "Expand bounded impact across exact authored concept and task edges" },
   {
     name: "cache",
-    summary: "Clear a checkout's read-only .lore/cache, which an outside recursive delete cannot remove",
+    summary: "Clear this checkout's read-only lore cache, which an outside recursive delete cannot remove",
   },
   { name: "snapshot", summary: "Explicitly retain, list, or delete bounded projection snapshots" },
   { name: "changed", summary: "Compare two retained snapshots with bounded authored-fact deltas" },
