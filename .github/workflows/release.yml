@@ -6,12 +6,14 @@ name: Release
 # and packages every platform artifact and proves the npx/launcher mechanism resolves
 # the right binary end-to-end (LCLI-9 AC#1/AC#2) — the `publish` job below simply does
 # not run. The `version-parity` job runs either way (LCLI-620), so a rehearsal still
-# refuses a mismatched lore/quest pair. Setting `publish: true` additionally runs that job, publishing every
-# platform package and the root launcher to npm via OIDC Trusted Publishing (LCLI-255),
-# all under the release-candidate dist-tag: the platforms at X and the launcher at X-rc.N,
-# with the X launcher carried in the artifact and never staged (LCLI-621, Article 3.5)
-# — but only once a maintainer has completed the one-time npmjs.com Trusted Publisher
-# setup for every package;
+# refuses a mismatched lore/quest pair. Setting `publish: true` additionally runs that job,
+# which STAGES every platform package and the root launcher on npm with `npm stage publish`
+# under the npm-release environment's stage-only token (DEC-331, superseding DEC-251's OIDC
+# trusted-publishing path), all under the release-candidate dist-tag: the platforms at X and
+# the launcher at X-rc.N, with the X launcher carried in the artifact and never staged
+# (LCLI-621, Article 3.5). Nothing is live when it ends: the operator approves the staged
+# versions on npmjs.com with 2FA, then dispatches release-verify.yml, which is where every
+# consumer-side registry read, the window waits and the attestation gate (G3) run.
 # see docs/runbooks/release-publishing.md's First-release checklist for the full
 # mechanical sequence (version bump, the bin.lore flip, tag, dispatch).
 # Before TAGGING, re-base scripts/release-gate-probe.mjs onto the new binary behaviour of the
@@ -20,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish every platform package and the launcher to npm via OIDC Trusted Publishing (requires the one-time npmjs.com setup — see docs/runbooks/release-publishing.md). Leave false to only build/package/dry-run."
+        description: "Stage every platform package and the launcher on npm with `npm stage publish` (DEC-331), under the npm-release environment's stage-only token. Nothing goes live: the operator approves the staged versions on npmjs.com, then dispatches release-verify.yml. Leave false to only build/package/dry-run."
         type: boolean
         default: false
       ladybug_scale_observation:
@@ -111,7 +113,7 @@ jobs:
   # so before this job a publish:false rehearsal went green on a mismatched lore/quest pair,
   # where quest-cli's release.yml already refused (QCLI-386; OPAG-465 AC1). Deliberately no `if:`
   # on inputs.publish, and `publish` lists it in `needs:`, so a real publish cannot start without
-  # it. The publish job's step stays as the re-check nearest the irreversible `npm publish`:
+  # it. The publish job's step stays as the re-check nearest the irreversible `npm stage publish`:
   # the qualification jobs in between can run a long time, and quest-cli main can move.
   # Same checker, same two-file sparse checkout of the dispatched commit, same fail-closed read.
   version-parity:
@@ -145,32 +147,35 @@ jobs:
         run: node parity/scripts/version-parity.mjs --require
 
   # LCLI-634, and the same shape as version-parity above: no `if:` on inputs.publish, and the
-  # publish job lists this one in `needs:`, so a malformed window variable cannot reach a publish
-  # and a publish:false rehearsal refuses exactly what a real publish would.
+  # publish job lists this one in `needs:`, so a malformed window variable cannot reach a staging
+  # job and a publish:false rehearsal refuses exactly what a real staging run would.
   #
   # WHY THIS EXISTS AT ALL. Both window variables are release-path inputs whose only checks used to
   # run AFTER the irreversible step. REGISTRY_WINDOW_SECONDS was first checked by the visibility
-  # wait inside the publish job (LCLI-630, which stays), so a bad value failed a release that had
-  # already published; PROVENANCE_WAIT_SECONDS was never checked anywhere -- release.yml handed it
-  # to scripts/release-provenance.mjs, which read it with parseInt, so 30m was silently 30, 08 was
-  # 8 and 1e3 was 1 (LCLI-634 gave that script the grammar too), and abc threw only after the
+  # wait (LCLI-630), so a bad value failed a release that had already published;
+  # PROVENANCE_WAIT_SECONDS was never checked anywhere -- release.yml handed it to
+  # scripts/release-provenance.mjs, which read it with parseInt, so 30m was silently 30, 08 was 8
+  # and 1e3 was 1 (LCLI-634 gave that script the grammar too), and abc threw only after the
   # publish. A rehearsal, which never reaches the publish job at all, saw neither.
+  #
+  # DEC-331 MOVED BOTH READERS to release-verify.yml, which declares NO environment, so the scope
+  # checked here is now exactly the scope they read. This job stays because it is the earliest
+  # refusal on the staging dispatch: release-verify is a separate workflow this one cannot gate,
+  # so it carries its own copy of this grammar refusal, nearest the reads.
   release-window:
     name: window variables are whole seconds (LCLI-634)
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Refuse a malformed REGISTRY_WINDOW_SECONDS or PROVENANCE_WAIT_SECONDS (LCLI-634)
-        # SCOPE, because this job and the publish job do not resolve `vars` the same way. A job sees
-        # a release-ENVIRONMENT variable only if it declares `environment:`, and this one
-        # deliberately does not: the `release` environment carries a required reviewer (measured
-        # 2026-09-28 with `gh api repos/opum-ai/opum-context/environments`), so declaring it here would
-        # make every publish:false rehearsal wait for a human before a single check could run. The
-        # scopes refused here are therefore the repository and organisation ones, on every dispatch;
-        # the publish job refuses the environment-resolved value before its first publish, and the
-        # LCLI-630 refusal nearest the irreversible step stays as the third layer.
-        # PROVENANCE_WAIT_SECONDS has no environment-level reader to miss: provenance-post declares
-        # no environment, so the scope checked here is exactly the scope that job reads.
+        # SCOPE, because a job sees a release-ENVIRONMENT variable only if it declares
+        # `environment:`, and this one deliberately does not: an environment puts its job behind
+        # that environment's required reviewer (measured 2026-09-28 with
+        # `gh api repos/opum-ai/opum-context/environments`), so declaring one here would make every
+        # publish:false rehearsal wait for a human before a single check could run. Under DEC-331
+        # that costs nothing: both variables' readers (release-verify.yml's visibility wait and its
+        # release-provenance --post step) declare no environment either, so the repository and
+        # organisation scopes refused here are the scopes they read.
         env:
           REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
           PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
@@ -188,7 +193,7 @@ jobs:
           # value as a forged one (the same rule release-provenance.mjs applies to --acknowledge).
           #
           # Exit 2, like the scripts' refusals. Nothing was published: this job gates the publish job,
-          # so a red here means the publish never started.
+          # so a red here means the staging never started.
           window_re='^(0|[1-9][0-9]{0,8})$'
           refuse_unless_whole_seconds() {
             if ! [[ $2 =~ $window_re ]]; then
@@ -197,8 +202,8 @@ jobs:
               exit 2
             fi
           }
-          refuse_unless_whole_seconds REGISTRY_WINDOW_SECONDS "$REGISTRY_WINDOW_SECONDS" "It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. The publish job checks the release-environment value it resolves, before it publishes."
-          refuse_unless_whole_seconds PROVENANCE_WAIT_SECONDS "$PROVENANCE_WAIT_SECONDS" "It comes from vars.PROVENANCE_WAIT_SECONDS, read at the repository or organisation level: provenance-post declares no environment, so an environment-level value is never read. Correct it where it is set, or delete it for the 180s default."
+          refuse_unless_whole_seconds REGISTRY_WINDOW_SECONDS "$REGISTRY_WINDOW_SECONDS" "It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. Its reader is release-verify.yml's visibility wait, which declares no environment."
+          refuse_unless_whole_seconds PROVENANCE_WAIT_SECONDS "$PROVENANCE_WAIT_SECONDS" "It comes from vars.PROVENANCE_WAIT_SECONDS, read at the repository or organisation level: release-verify.yml's provenance step declares no environment, so an environment-level value is never read. Correct it where it is set, or delete it for the 180s default."
   # LCLI-632, mirror of quest-cli QCLI-328 (opum-ai/quest-cli#367, bee16361): a breaking
   # CHANGELOG entry needs at least a minor bump. Because lore and quest share one version
   # (constitution Article 3 clause 1), the gate checks BOTH changelogs on every dispatch:
@@ -1062,6 +1067,13 @@ jobs:
           path: dist-npm/
           if-no-files-found: error
           overwrite: true
+          # DEC-331 condition (2): the operator approves a staged release on npmjs.com, and that
+          # approval may come days after this run. release-verify.yml downloads THIS artifact to
+          # run the post-approval visibility, content and attestation checks, so its retention is
+          # the window in which an approval can be verified at all. Set explicitly (not left to the
+          # repository default) and pinned by test/release-verify-workflow.test.ts, which also pins
+          # that release-verify reuses the same number in its expiry refusal.
+          retention-days: 30
 
   # LCLI-738, DEC-204 (b). Prove that the host binary this release QUALIFIED can do something the
   # previous published release cannot, on every platform in the matrix. The probe feature is where
@@ -1284,7 +1296,7 @@ jobs:
           fi
 
   publish:
-    name: publish (npm, OIDC trusted publishing)
+    name: publish (npm stage, DEC-331)
     # Only runs on an explicit `publish: true` dispatch (the input defaults to
     # false) — this workflow is itself workflow_dispatch-only (never fires on a
     # push or tag), so a real publish always requires a maintainer to
@@ -1295,29 +1307,24 @@ jobs:
     # attestation must stop the release rather than be added to (LCLI-481).
     needs: [setup, version-parity, release-window, breaking-bump, package, release-gate-probe, provenance-pre]
     runs-on: ubuntu-latest
-    # LCLI-268: an OUT-OF-FILE gate, on top of (not instead of) the `if:` guard above.
-    # npm Trusted Publishing (LCLI-255) matches OIDC tokens on repo + WORKFLOW FILENAME,
-    # not a ref, and this workflow is workflow_dispatch-reachable on any branch — so an
-    # actor with write access could push a branch carrying a release.yml with every
-    # in-file guard stripped (the `if:` above, the 0.0.0 refusal, the npm-version floor)
-    # and dispatch it there. An in-workflow `if: github.ref == …` guard would NOT close
-    # that: it lives in the exact file the attacker already controls, so it is trivially
-    # deleted along with everything else. `environment: release` instead ties this job to
-    # GitHub Environment protection rules (required reviewers / allowed deployment
-    # branches), which are repo Settings configuration evaluated by GitHub's deployment
-    # subsystem, not workflow content — they still apply to a run using a wholesale-
-    # replaced copy of this file. This line is INERT on its own: referencing an
-    # environment that has no protection rules configured auto-creates it with none, and
-    # an attacker who deletes this line from their forged copy skips the gate entirely
-    # unless every package's npm Trusted Publisher config also requires this
-    # environment's OIDC claim. Both of those are repo-admin actions this workflow change
-    # does not and cannot perform — see docs/runbooks/release-publishing.md's "Repo-admin
-    # setup for the release Environment (LCLI-268)" section for the exact steps and the
-    # residual risk until they're done.
-    environment: release
+    # LCLI-268, RESHAPED BY DEC-331. This is still an OUT-OF-FILE gate, on top of (not instead of)
+    # the `if:` guard above, and the environment is still what makes it one -- but the credential
+    # it guards changed. Under DEC-331 the job authenticates with the npm-release environment's
+    # stage-only granular token, not (only) OIDC trusted publishing, so the environment carries a
+    # real stored credential and its protection rules ARE the control: it is restricted to branch
+    # `main` and requires a human approval, both repo-admin Settings evaluated by GitHub's
+    # deployment subsystem, so a forged copy of this file on another branch cannot dispatch itself
+    # into a run that holds the token. `environment:` is INERT on its own: referencing an
+    # environment that has no protection rules auto-creates it with none, so this line is only the
+    # workflow's half of the control; its other half is the operator's npm-release setup
+    # (DEC-325) and docs/runbooks/release-publishing.md.
+    #
+    # The operator hands the ref restriction `main` and the token at the 18 Dec sitting; this
+    # workflow only NAMES the environment and reads exactly one secret from it.
+    environment: npm-release
     # Job-scoped (not workflow-scoped): only serializes overlapping runs of THIS job —
     # two `publish: true` dispatches queued back-to-back run one after the other rather
-    # than interleaving their `npm publish` calls, which the resumable skip-check
+    # than interleaving their `npm stage publish` calls, which the resumable skip-check
     # (below) tolerates but does not need to race against. Dry-run-only dispatches
     # (the common case) never touch this job, so they are unaffected and can still run
     # concurrently. `cancel-in-progress: false` because canceling a real publish
@@ -1368,149 +1375,98 @@ jobs:
       # scripts/version-parity.mjs; quest-cli's release.yml runs the mirror against lore-cli.
       # quest-cli is public, so the job's own token reads it. Any read failure refuses: there is
       # no continue-on-error here and no input or variable that skips it.
-      # test/release-workflow.test.ts pins that this runs before the first npm publish.
+      # test/release-workflow.test.ts pins that this runs before the first stage.
       - name: Gate on lore/quest version parity (constitution Article 3 clause 6)
         env:
           GH_TOKEN: ${{ github.token }}
         run: node parity/scripts/version-parity.mjs --require
-      # LCLI-634. THIS JOB'S OWN COPY OF THE WINDOW REFUSAL, and it is here rather than only in the
-      # always-run release-window job because of variable SCOPE, not for want of trust in that job.
-      # This job declares `environment: release` (LCLI-268), so it is the only place the
-      # environment-resolved value exists; a job without that declaration cannot see it at all. That
-      # is the scope LCLI-630's own refusal message names FIRST as a place this variable can be set,
-      # so a pre-publish check that skipped it would have a hole exactly where its message points.
-      # Placed before the first publish, not after it: the visibility wait near the end of this job
-      # refuses the same value (LCLI-630) and that refusal STAYS as defence in depth, but it fires
-      # once the bytes are already on the registry, which is the failure LCLI-634 exists to remove.
-      # PROVENANCE_WAIT_SECONDS is deliberately NOT checked here: this job is not its reader, and its
-      # reader (provenance-post) declares no environment, so a release-environment value for it is
-      # never read at all -- refusing one here would be a red X for a value that changes nothing.
-      - name: Refuse a malformed window before the first publish (LCLI-634)
-        env:
-          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+      # NO WINDOW REFUSAL IN THIS JOB ANY MORE (DEC-331). LCLI-634 put this job's own copy of the
+      # REGISTRY_WINDOW_SECONDS refusal here because this job was the visibility wait's scope: it
+      # declares an environment, so it resolved the environment-level value first. Under DEC-331
+      # the visibility wait -- and every other consumer-side registry read -- moved to
+      # release-verify.yml, which declares NO environment and therefore reads the repository or
+      # organisation value, exactly the scope the always-run `release-window` job already refuses.
+      # This job no longer reads REGISTRY_WINDOW_SECONDS at all, so a refusal here would red a
+      # staging run for a value nothing in it uses. release-verify.yml carries the grammar refusal
+      # for BOTH window variables, nearest their readers.
+      - name: Upgrade npm to the exact pin that carries `npm stage` (DEC-331, G2)
+        # THE PIN IS EXACT AND THE PROOF IS PRESENCE, NEVER A VERSION COMPARISON. DEC-331 (a1)
+        # settles the rule: "the npm pin is 12.2.3 or later, proved by the presence of `npm stage`,
+        # not by a version comparison". Measured 2026-12-09 by presence: `npm stage publish --help`
+        # exits 0 on npm 12.2.3 and 1 on 11.5.1, so the two are distinguishable without trusting a
+        # version string that can name two different byte-sets.
+        #
+        # `node-version: 24` above resolves to whatever the latest 24.x ships, which is not
+        # guaranteed to carry `npm stage`; installing the pin makes the capability a property of
+        # this step rather than of a future Node release.
+        run: npm install -g npm@12.2.3 --ignore-scripts
+      - name: Assert `npm stage` is present, before anything touches the registry (DEC-331, G2)
+        # THE FAILURE THIS PREVENTS IS A RELEASE THAT DIES ON ITS FIRST STAGE, after the platform
+        # qualification has run for an hour. Presence, not version: the subcommand answering for
+        # `--help` is the capability this job needs, and a version string cannot prove it.
         run: |
-          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
-          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
-          # 0 to 999999999, no leading zero, nothing but digits. Checked before `npm install -g npm`
-          # and before any registry call, so a bad value costs seconds rather than a finished
-          # release. The visibility wait's own refusal (LCLI-630) still runs later, unchanged.
-          # test/lcli634-release-window-preflight.test.ts holds this literal to REGISTRY_WINDOW.source,
-          # runs this block, and pins that it runs before the first publish.
-          window_re='^(0|[1-9][0-9]{0,8})$'
-          if ! [[ $REGISTRY_WINDOW_SECONDS =~ $window_re ]]; then
-            shown="$(printf '%q' "$REGISTRY_WINDOW_SECONDS")"
-            printf '::error::REGISTRY_WINDOW_SECONDS must be a whole number of seconds (0 to 999999999, no leading zero); got %s. It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. Nothing was published: this refused before the first publish of this job (LCLI-634).\n' "${shown//%/%25}"
-            exit 2
+          echo "npm $(npm --version) on PATH at $(command -v npm)"
+          if ! npm stage publish --help >/dev/null 2>&1; then
+            echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
+            exit 1
           fi
-      - name: Upgrade npm to meet the OIDC trusted-publishing floor
-        # Trusted publishing needs npm >= 11.5.1. `node-version: 24` above resolves to
-        # whatever the latest 24.x ships, which is not guaranteed to bundle a new-enough
-        # npm — upgrade here so the floor is actually MET, not merely checked below. Cheap
-        # (npm is already on PATH from setup-node) and keeps this job self-sufficient
-        # rather than depending on a future Node release to happen to bundle the floor.
-        # Pinned to the `^11` major (not `@latest`): this is the only job with
-        # `id-token: write`, so an unpinned global install of npm's own CLI would let a
-        # compromised npm release run with publish capability the moment it ships —
-        # `^11` keeps the auto-upgrade intent (still tracks patch/minor fixes, still
-        # satisfies the floor assertion below) while narrowing that window to versions
-        # that predate any such compromise landing on a new major.
-        run: npm install -g npm@^11
-      - name: Assert no token is shadowing OIDC (quest-cli QCLI finding, 2026-08-30)
-        # THE FAILURE THIS PREVENTS IS SILENT AND COSTS HOURS. `actions/setup-node` with
-        # `registry-url` writes `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into the
-        # job's .npmrc.
+      - name: Require the npm-release environment's stage-only token (DEC-331)
+        # A MISSING TOKEN MUST FAIL HERE, NOT AS AN E404 ON THE FIRST STAGE. This job authenticates
+        # with exactly one credential: the npm-release environment's stage-only granular token
+        # (DEC-325; the operator sets it at the 18 Dec sitting). It is read from that environment's
+        # secret and nowhere else -- the workflow creates no credential and touches no other token.
         #
-        # WHAT A CONFIGURED TOKEN ACTUALLY DOES, read out of npm's own source (lib/utils/oidc.js
-        # and lib/commands/publish.js, verified identical in npm 11.19.1 and 12.0.2 -- 11.x is
-        # what the step above installs). An earlier revision of this comment said a real token
-        # makes npm "NEVER ATTEMPT OIDC". That is FALSE and it sent a sibling repo down a
-        # six-dispatch blind alley, so the mechanism is spelled out here rather than summarised:
+        # THE VALUE IS NEVER PRINTED, NOT EVEN PARTIALLY. The length is echoed because an empty,
+        # placeholder or one-character value is otherwise indistinguishable from a real one until
+        # npm refuses it mid-loop; the length of a token is not the token.
         #
-        #   - publish.js calls `await oidc({...})` UNCONDITIONALLY, and does it BEFORE reading
-        #     credentials at all (`getCredentialsByURI` runs on the NEXT line).
-        #   - oidc.js has NO early return on an existing `_authToken`. It bails only on: not a
-        #     recognised CI vendor, ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN absent, no id_token, the
-        #     exchange request threw, or the exchange response carried no `.token`.
-        #   - On success it OVERWRITES whatever .npmrc held:
-        #         opts[authTokenKey] = response.token
-        #         config.set(authTokenKey, response.token, 'user')
+        # `XXXXX-XXXXX-XXXXX-XXXXX` is `actions/setup-node`'s own placeholder, written into the
+        # job's .npmrc whenever `registry-url` is set and no token was configured. Under trusted
+        # publishing that placeholder was harmless; under DEC-331 a placeholder is a broken
+        # credential and must stop the job rather than reach `npm stage publish`.
         #
-        # So a configured token does not BLOCK OIDC -- it becomes the silent FALLBACK for when
-        # the exchange fails, because oidc.js swallows that failure (log.verbose, return
-        # undefined) and npm carries on with .npmrc. That is why the check below still earns its
-        # place, and it is a WORSE hazard than the one the old comment described: a dead or
-        # wrongly-scoped token turns a failed exchange into an E404 on PUT that looks exactly
-        # like a missing trust relationship, and a LIVE one lets the publish SUCCEED under the
-        # wrong identity with no provenance and no diagnostic at all.
-        #
-        # setup-node's own placeholder (`XXXXX-XXXXX-XXXXX-XXXXX`, exported unconditionally when
-        # `registry-url` is set and no token is configured) is accepted below for the same
-        # reason: it cannot prevent the exchange either. v0.6.0 published successfully from CI,
-        # with provenance, with that placeholder present -- `git show v0.6.0:.github/workflows/
-        # release.yml` has a byte-identical setup-node step. Do not "fix" the placeholder and
-        # expect a broken publish to start working; see LCLI-482.
-        #
-        # Adding an NPM_TOKEN secret later would silently switch this job's auth mode with no
-        # diagnostic. Assert it instead.
-        #
-        # npm gives E404 on PUT for at least four distinct causes -- token cannot write, token
-        # invalid, npm too old so OIDC was skipped, and no trust relationship -- and no way to
-        # tell them apart. Every cause we CAN rule out before touching the registry is one that
-        # cannot masquerade as another later.
+        # RESIDUAL RISK, STATED RATHER THAN HIDDEN: npm still attempts the OIDC exchange first and
+        # silently falls back to a configured token when that exchange fails, so a run whose OIDC
+        # is broken can stage WITHOUT provenance instead of failing. DEC-331's G3 is what catches
+        # that after approval: release-verify.yml runs `--require-attestations`, which fails a
+        # staged-then-approved version that carries no attestation. This is the same reason the
+        # job keeps `id-token: write`.
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
         run: |
-          token="$(npm config get //registry.npmjs.org/:_authToken 2>/dev/null | tr -d '[:space:]')"
+          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | tr -d '[:space:]')"
           case "$token" in
             ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
-              echo "no real registry token configured — OIDC will be used" ;;
-            *)
-              echo "::error::a registry auth token is configured for this job. npm still ATTEMPTS OIDC first, but this token becomes the silent fallback if the exchange fails -- publishing under the wrong identity without provenance, or returning an E404 that looks like a missing trust relationship. Remove the NPM_TOKEN secret / node-auth-token input from the publish job; trusted publishing needs no stored credential."
-              exit 1 ;;
+              echo "::error::the npm-release environment's NPM_STAGE_TOKEN secret is empty, a placeholder, or literally 'undefined'. This job authenticates with that stage-only granular token and with nothing else (DEC-331); set it on the npm-release environment (DEC-325). Nothing was staged."
+              exit 2 ;;
           esac
-      - name: Assert npm CLI meets the OIDC trusted-publishing floor (docs/runbooks/release-publishing.md Prerequisites)
-        # Post-condition check for the upgrade step above — fail loud here, before
-        # touching the registry, rather than letting an unmet floor surface as a
-        # confusing mid-publish auth error. A non-numeric prerelease segment (e.g.
-        # "11.5.1-pre.0") makes `Number(...)` yield NaN, and every NaN comparison below
-        # is false, so `meetsFloor` is false — this deliberately fails CLOSED (reported
-        # as "older than the floor") rather than risking a false pass.
-        run: |
-          # The ${...} below are JS template literals for `node -e`, not shell
-          # interpolation — single-quoting is intentional.
-          # shellcheck disable=SC2016
-          node -e '
-            const { execSync } = require("node:child_process");
-            const version = execSync("npm --version").toString().trim();
-            const [major, minor, patch] = version.split(".").map(Number);
-            const meetsFloor = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
-            if (!meetsFloor) {
-              console.error(`::error::npm ${version} is older than the >= 11.5.1 floor OIDC trusted publishing requires`);
-              process.exit(1);
-            }
-            console.log(`npm ${version} meets the >= 11.5.1 trusted-publishing floor`);
-          '
-      - name: Publish platform binaries first, launcher LAST (resumable) via OIDC trusted publishing
+          echo "the npm-release stage-only token is present (${#token} characters; its value is never printed)"
+      - name: Stage platform binaries first, launcher LAST (resumable) with `npm stage` (DEC-331)
         # ORDER IS LOAD-BEARING: the root launcher's optionalDependencies pin the
         # platform packages at an EXACT version, and bin/opum-context.cjs require.resolve()s them
-        # at runtime. Publishing root first would (a) leave a window where
-        # `npx @opum-ai/context` installs a launcher whose platform deps 404 (npm skips
-        # an unresolvable optional dep, so the install "succeeds" and only fails at run
-        # time with "no compiled binary found"), and (b) on any mid-loop failure leave the
-        # root published at a version that can never be republished — with that
-        # publish having already set a dist-tag on it. Root last means a partial
-        # failure leaves nothing users can install, so the same version can be retried
-        # after fixing the cause (see docs/runbooks/release-publishing.md Rollback).
+        # at runtime. Staging root first would (a) leave a window where an operator approving the
+        # set publishes a launcher whose platform deps do not exist, and (b) on any mid-loop
+        # failure leave the root staged at a version whose approvals are now half a release. Root
+        # last means a partial failure leaves nothing installable and a reject on npmjs.com clears
+        # it.
         #
-        # RESUMABLE: `run:` blocks execute under `bash -e`, so the first failing `npm
-        # publish` aborts the loop. Re-dispatching would otherwise 403 (EPUBLISHCONFLICT)
-        # on the packages already published. `publish_or_skip` checks the registry first
-        # and skips anything already there, so re-dispatching after a partial failure
-        # completes the rest instead of being permanently stuck.
+        # RESUMABLE, ONCE APPROVED: `run:` blocks execute under `bash -e`, so the first failing
+        # `npm stage publish` aborts the loop. `publish_or_skip` first refuses a version that is
+        # STAGED but not yet approved (a re-stage is not a resume, DEC-331), then checks the
+        # registry for a version already PUBLISHED and skips it when its bytes are this run's, so
+        # re-dispatching after a partial failure -- or after the operator approved a partial set
+        # and the rest went out -- completes the rest instead of being permanently stuck.
         #
-        # STAGED, NEVER `latest` (constitution Article 3 clause 5, LCLI-613). Every publish carries
-        # `--tag release-candidate`: a bare `npm publish` moves `latest` as a side effect, and
-        # `latest` moves only through scripts/promote-latest.mjs once opum-cli-e2e's pair receipt
-        # for this version verifies, quest first and then lore. test/release-workflow.test.ts fails
-        # on any `npm publish` in this file without the tag.
+        # STAGED, NEVER `latest` (constitution Article 3 clause 5, LCLI-613). Every stage carries
+        # `--tag release-candidate`: nothing here sets `latest`, and `latest` moves only through
+        # scripts/promote-latest.mjs once opum-cli-e2e's pair receipt for this version verifies,
+        # quest first and then lore. test/release-workflow.test.ts fails on any publish-shaped
+        # command in this file without the tag.
+        #
+        # NOTHING IS LIVE WHEN THIS JOB ENDS (DEC-331). The versions sit staged and unapproved;
+        # the operator approves them on npmjs.com with 2FA, and only then does release-verify.yml
+        # read the registry. This job therefore makes NO post-stage registry read of its own: the
+        # dispatch notice at the end names the verify run.
         #
         # This job has no full checkout (only the packed tarballs and the two-file parity
         # checkout), so the platform set comes from `needs.setup.outputs.namesSpace` (the same
@@ -1519,23 +1475,26 @@ jobs:
         # TEN TARBALLS ARRIVE, SEVEN ARE STAGED (Article 3 clause 5 as amended by ODOC-302,
         # LCLI-621; DEC-317 Q11 a1, OCTX-836). The artifact carries the six platform tarballs
         # at X, the launcher at X-rc.N, the launcher at X, and the alias at X-rc.N and X. The
-        # two alias tarballs are present but NOT published until OCTX-837 (P8b). The staged
+        # two alias tarballs are present but NOT staged until OCTX-837 (P8b), and under DEC-331
+        # (a1)(2) that stage moves to release-verify.yml's post-approval run. The staged
         # launcher is the X-rc.N one, named exactly from X (parity/package.json, the dispatched
         # commit's) and this dispatch's launcher_rc input. The X launcher is CARRIED, NEVER
         # STAGED: it reaches `latest` later by a fresh publish, only after the pair receipt
         # verifies. Every tarball must be one of those ten by name, asserted, so a naming/count
-        # drift fails loud instead of silently publishing the wrong thing last (or not at all).
+        # drift fails loud instead of silently staging the wrong thing last (or not at all).
         env:
           PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
-          # npm logs the ONE line that says why trusted publishing was refused at verbose only:
+          # The one credential this job holds, from the npm-release environment and nowhere else.
+          # setup-node's `registry-url` writes `_authToken=${NODE_AUTH_TOKEN}` into .npmrc, which
+          # is how `npm stage publish` and `npm stage list` authenticate.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          # npm logs the ONE line that says why the OIDC exchange was refused at verbose only:
           #   log.verbose('oidc', `Failed token exchange request with body message: ${...}`)
-          # At the default loglevel that failure is swallowed (oidc.js returns undefined) and the
-          # run surfaces it four layers downstream as a generic E404 on PUT, which has at least
-          # four indistinguishable causes. Every OIDC diagnosis on LCLI-482 so far -- ours and a
-          # sibling repo's, one of which was wrong -- is an INFERENCE from that E404, because
-          # nobody had the registry's own words. This costs one env var and turns the next failed
-          # dispatch into an answer instead of another theory.
+          # At the default loglevel that failure is swallowed (oidc.js returns undefined), npm falls
+          # back to the token above, and the stage can succeed WITHOUT provenance -- which DEC-331's
+          # G3 then refuses on the verify run. This env var turns the next such run into an answer
+          # instead of another theory about why a staged version carries no attestation.
           #
           # Checked before enabling, because this repo is public and so are these logs: npm's
           # `redactLog` is applied to argv, error messages and audit URIs -- NOT to every
@@ -1546,7 +1505,7 @@ jobs:
           # future npm starts logging credentials at verbose, this env var is the thing to pull.
           NPM_CONFIG_LOGLEVEL: verbose
         run: |
-          # `publish_or_skip <tgz> check` makes the SAME registry comparison and publishes nothing:
+          # `publish_or_skip <tgz> check` makes the SAME registry comparison and stages nothing:
           # the pre-flight below runs it over all seven before the first write (LCLI-621 review).
           publish_or_skip() {
             local tgz="$1" mode="${2:-publish}"
@@ -1576,6 +1535,90 @@ jobs:
               echo "::error::could not read name/version from $tgz (unexpected tarball layout?)"
               exit 1
             fi
+            # A MISSING NAME IS A MISSING STUB (DEC-325 ruling A, DEC-331). The operator publishes a
+            # 0.0.0 stub for every one of the seven @opum-ai/context names BEFORE G1, so by the time
+            # a real release runs every name exists with `latest` on 0.0.0. A packument 404 for a
+            # name in this release's set is therefore not "a new package": it is a missing stub,
+            # and staging against it would either fail npm's own way or leave a version the
+            # registry cannot describe. Refused here, by name, before anything is written.
+            #
+            # Read FIRST, before the staged-list check, because a 404 for the NAME makes the
+            # staged list's answer meaningless.
+            local pkg_probe pkg_rc=0
+            pkg_probe="$(npm view "$name" version 2>&1)" || pkg_rc=$?
+            if [ "$pkg_rc" -ne 0 ]; then
+              if grep -qE 'E404|No match found' <<< "$pkg_probe"; then
+                echo "::error::the registry has no package named ${name} (npm view exited ${pkg_rc} with npm's not-found; its output is above). DEC-325 ruling A has the operator publish a 0.0.0 stub for all seven @opum-ai/context names before G1, so a missing name means its stub is missing. Publish the 0.0.0 stub first; do NOT infer that this release should create the name. Nothing was staged."
+                exit 1
+              fi
+              printf '%s\n' "$pkg_probe"
+              echo "::error::could not read the packument of ${name}: npm view exited ${pkg_rc} without npm's not-found (E404); its output is above. A missing stub and a failed read are different answers, so this step stops rather than guessing. Re-run once npm view answers."
+              exit 1
+            fi
+            # ALREADY STAGED IS NOT ALREADY PUBLISHED (DEC-331; leader verdict condition, corrected
+            # against a measurement). Under `npm stage publish` a version sits on the registry
+            # STAGED, unapproved and not visible to `npm view`, until the operator approves it on
+            # npmjs.com. A re-run must therefore refuse to stage it again: a second stage is not a
+            # resume, it is either refused by npm after the loop has begun or -- worse -- leaves an
+            # operator approving one set while this run believes it staged another. The staged list
+            # is authoritative for "waiting on the operator"; the `npm view` probe below stays
+            # authoritative for "already published", which is exactly how a re-run resumes AFTER
+            # approval.
+            #
+            # PACKAGE-LEVEL, MATCHED BY VERSION -- `npm stage list <name@version>` DOES NOT WORK.
+            # Measured on npm 12.2.3 (opum-tasks worker, 2026-12-09): a version specifier is refused
+            # with EUSAGE "Version specifiers are not supported for listing staged packages". A
+            # spec-scoped read would therefore take the error path on EVERY release -- a gate that
+            # can never pass, and one found only at release time. So the list is read for the NAME
+            # and the release's own version is matched inside it.
+            #
+            # FAIL CLOSED on an unreadable answer: guessing "nothing staged" is the one wrong guess
+            # that re-stages, and guessing "staged" would leave an operator approving what this run
+            # never staged. Only a readable answer with no matching version proceeds. `npm stage
+            # list` needs the token (it is E401 unauthenticated), which is why this runs here, in
+            # the job that carries NODE_AUTH_TOKEN.
+            local staged_json staged_rc=0
+            staged_json="$(npm stage list "$name" --json 2>&1)" || staged_rc=$?
+            if [ "$staged_rc" -ne 0 ]; then
+              printf '%s\n' "$staged_json"
+              echo "::error::could not read whether ${name}@${version} is already staged: 'npm stage list ${name} --json' exited ${staged_rc}; its output is above. A re-stage of an unapproved version is not a resume, so this step stops rather than guessing. Re-run once 'npm stage list' answers."
+              exit 1
+            fi
+            local staged_match
+            staged_match="$(printf '%s' "$staged_json" | node -e '
+              let data = "";
+              process.stdin.on("data", (chunk) => { data += chunk; });
+              process.stdin.on("end", () => {
+                const want = process.argv[1];
+                let parsed;
+                try { parsed = JSON.parse(data); } catch { process.stdout.write("unreadable"); return; }
+                // ONE SHAPE, THE ONE G1 MEASURES (leader review of the OCTX-850 PR): a JSON array
+                // whose every element is an object carrying a STRING version. Anything else -- an
+                // object, {"x":{}}, null, a number, an array of non-objects -- is UNREADABLE, and
+                // unreadable refuses. The earlier object-of-arrays tolerance turned every
+                // unexpected shape into [], and [] means "nothing staged, proceed and stage":
+                // the refusal failed OPEN on exactly the answer it could not recognise.
+                const shaped =
+                  Array.isArray(parsed) &&
+                  parsed.every(
+                    (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && typeof entry.version === "string",
+                  );
+                if (!shaped) { process.stdout.write("unreadable"); return; }
+                const hit = parsed.find((entry) => entry.version === want);
+                if (!hit) { process.stdout.write("none"); return; }
+                process.stdout.write(`match:${hit.id ?? hit.stageId ?? "an unpublished id"}`);
+              });
+            ' "$version")"
+            if [ "$staged_match" = unreadable ]; then
+              printf '%s\n' "$staged_json"
+              echo "::error::'npm stage list ${name} --json' exited 0 but its output is not a JSON list (shown above). Whether this version is already staged rests on that answer, so the step stops rather than staging blind: approve or reject it on npmjs.com, or re-run once the command answers with JSON."
+              exit 1
+            fi
+            case "$staged_match" in
+              match:*)
+                echo "::error::${name}@${version} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve or reject it there, do not re-stage it. If it was rejected, the launcher takes the next X-rc.N; a platform package needs a new X; do NOT run npm unpublish."
+                exit 1 ;;
+            esac
             # `npm view` exits non-zero for a name@version that has never been published —
             # that is the expected/common case, hence the explicit guard rather than
             # letting `bash -e` treat it as a failure. But ONLY npm's own not-found (E404) means
@@ -1614,8 +1657,14 @@ jobs:
               return 0
             fi
             if [ "$mode" = check ]; then return 0; fi
-            echo "::group::npm publish $tgz ($name@$version)"
-            npm publish "$tgz" --tag release-candidate
+            # THE DEC-331 LINE, and the only command in this workflow that puts bytes on npm.
+            # `--provenance` is what makes the attestation G3 reads exist at all; `--ignore-scripts`
+            # stops any lifecycle script in a packed manifest from running inside the job that holds
+            # the token; `--access public` is a belt, because every shipped manifest now also carries
+            # `publishConfig.access: "public"` and a missing one would otherwise stage a scoped
+            # package restricted; `--tag release-candidate` keeps `latest` untouched.
+            echo "::group::npm stage publish $tgz ($name@$version)"
+            npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate
             echo "::endgroup::"
           }
 
@@ -1703,7 +1752,12 @@ jobs:
             exit 1
           fi
           echo "staging platform packages at ${version} and the launcher at ${launcher_rc_version}; the ${version} launcher is carried, not staged"
-          # The verify step below reads back exactly what was staged, never the carried X launcher.
+          # The run's own record of exactly what it staged, never the carried X launcher. Under
+          # DEC-331 nothing in THIS job reads it: release-verify.yml derives the same set from the
+          # approved release's package.json and launcher_rc, because a separate workflow cannot see
+          # this workspace. It stays as the staging run's evidence of its own scope, and the
+          # executed test in test/release-workflow.test.ts reads it to prove the X launcher is not
+          # recorded as staged.
           printf '%s\n' "${platform_tgz[@]}" "$root" > staged-tarballs.txt
 
           # PRE-FLIGHT, before the first write (LCLI-621 review): a package already on the registry
@@ -1717,151 +1771,19 @@ jobs:
             publish_or_skip "$tgz"
           done
           publish_or_skip "$root"
-      - name: Verify the registry serves what was published (LCLI-460)
-        # npm's publish confirmation is authoritative; the registry's READ API is not
-        # immediately consistent with it. Observed on @opum-ai/context-linux-arm64 across three
-        # consecutive releases and WORSENING rather than jittering: 0.4.5 ~15s, 0.4.6 ~35s,
-        # 0.5.0 ~25 MINUTES (resolved 2026-09-08T14:49:18Z), confirmed origin-side via
-        # cf-cache-status/age headers rather than a stale CDN edge. On 0.5.0 the lag ran long
-        # enough that a sibling session flagged it as a possible install-breaking defect before
-        # it resolved on its own. docs/reference/lore-cli-release-truth.md's 0.5.0 entry has
-        # the timeline.
+      - name: Say how to verify this staging run after the operator approves it
+        # NOTHING IS VERIFIED HERE (DEC-331). The staging run ends at the stage step: the versions
+        # are staged and unapproved, so a registry read now would describe a state that is not the
+        # release. The consumer-side reads -- visibility, content and the attestations G3 requires
+        # -- all run in release-verify.yml, dispatched from `main` (the npm-release environment's
+        # ref) once the operator has approved the staged versions on npmjs.com with 2FA.
         #
-        # TWO DISTINCT FAILURES, and collapsing them is what turns a slow release into a false
-        # alarm:
-        #   NOT VISIBLE YET  -> propagation. Not a defect. Waiting fixes it.
-        #   VISIBLE, WRONG BYTES -> a real failure. Waiting never fixes it.
-        # A version-string check cannot tell them apart, and would pass against a registry
-        # serving the right version with the wrong tarball. So the content assertion compares
-        # the registry's dist.shasum against the sha1 of the tarball THIS JOB published.
-        #
-        # ONE SHARED WINDOW, NOT ONE PER PACKAGE. The deadline is wall-clock and starts once;
-        # every package still missing is re-polled each round against that same deadline. Total
-        # wait is bounded at REGISTRY_WINDOW_SECONDS however many packages are outstanding, and
-        # each still gets the whole remaining window. Per-package would either be too short for
-        # the slowest or serialise seven waits. If a release is paused here: ONE 30-minute
-        # window, not seven. 30 minutes because the worst observed was 25 and the trend is up.
-        #
-        # This step NEVER fails the job for propagation alone -- it reports and exits 0 -- because
-        # the publish already succeeded and failing here would attach a red X to a release that is
-        # fine, inviting someone to "fix" it destructively. It DOES fail on a content mismatch.
-        env:
-          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+        # The command is printed so the operator pastes it rather than reconstructing it from the
+        # run id and launcher_rc by hand. `--ref ${GITHUB_REF_NAME}` is this staging run's own ref;
+        # that is `main` whenever the npm-release environment admitted the run.
         run: |
-          # THE WINDOW IS CHECKED FIRST (LCLI-630), before any registry read or wait. Unchecked, the
-          # value went straight into $(( )) below, and on the runner's bash 5.2 (measured in an
-          # ubuntu:24.04 container, bash 5.2.21, this block run as `bash -e <file>`, which is how a
-          # step with no `shell:` runs): abc or an empty value is read as a variable name, so the
-          # window was silently 0s and a lagging package got a green step and no content check;
-          # 30m or 08 is an arithmetic error that aborts only its own line, bash -e carries on with
-          # `deadline` EMPTY, every deadline test fails with "integer expression expected", and
-          # against a lagging package the loop NEVER EXITS -- it sleeps 60s at a time until the
-          # job's own timeout, which this job does not set; and a value such as x[$(cmd)] is
-          # evaluated as an expression whose subscript RUNS cmd, in the one job holding
-          # id-token: write. The measurement is recorded on LCLI-630.
-          #
-          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
-          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
-          # 0 to 999999999, no leading zero, nothing but digits.
-          # test/lcli630-release-window-guard.test.ts holds this literal to REGISTRY_WINDOW.source
-          # and runs this block. An unset or empty variable never reaches here as empty: the `||
-          # 1800` in `env:` above is where the default lives, so an empty value is refused too.
-          #
-          # The value is shown only through printf %q, so a newline or control character prints as
-          # an escape on the one ::error:: line. Every % in that is then written %25, because
-          # workflow-command escaping, as documented, decodes %0A, %0D and %25 in a message, so an
-          # unescaped %0A in the value would render as a line break in the annotation. That
-          # decoding is GitHub's documented behaviour, not something measured for LCLI-630.
-          #
-          # Exit 2, like the scripts' refusals. The publish above has already happened, so this red
-          # X means "not verified", not "not published", and the message says so.
-          window_re='^(0|[1-9][0-9]{0,8})$'
-          if ! [[ $REGISTRY_WINDOW_SECONDS =~ $window_re ]]; then
-            shown="$(printf '%q' "$REGISTRY_WINDOW_SECONDS")"
-            printf '::error::REGISTRY_WINDOW_SECONDS must be a whole number of seconds (0 to 999999999, no leading zero); got %s. It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. Nothing was verified: the registry was not read and no dist.shasum was compared (LCLI-630). The publish itself is not in question -- do NOT unpublish.\n' "${shown//%/%25}"
-            exit 2
-          fi
-
-          # No associative array on purpose: `declare -A` needs bash 4+, which the runner has
-          # but a maintainer's macOS /bin/bash (3.2) does not -- and code in a release path
-          # that cannot be run locally cannot be tested locally. The content loop below
-          # re-derives name/version from each tarball instead of carrying a map.
-          spec_of_tgz() {
-            tar -xzOf "$1" package/package.json | node -e '
-              let d=""; process.stdin.on("data",c=>d+=c);
-              process.stdin.on("end",()=>{const p=JSON.parse(d);console.log(p.name+"@"+p.version);});
-            '
-          }
-
-          # EXACTLY WHAT WAS STAGED (LCLI-621): the carried X launcher is in dist-npm but was never
-          # published here, so polling for it would burn the whole window and report a false lag.
-          # An absent or empty list fails, rather than verifying nothing and reporting clean.
-          if [ ! -s staged-tarballs.txt ]; then
-            echo "::error::staged-tarballs.txt is missing or empty; the publish step did not record what it staged"
-            exit 1
-          fi
-          # A read loop rather than `mapfile`, which is bash 4+ (see the declare -A note above).
-          staged=()
-          while IFS= read -r line; do staged+=("$line"); done < staged-tarballs.txt
-          pending=""
-          for tgz in "${staged[@]}"; do
-            spec="$(spec_of_tgz "$tgz")"
-            case "$spec" in
-              ""|"@"|*"@") echo "::error::could not read name/version from $tgz"; exit 1 ;;
-            esac
-            pending="$pending $spec"
-          done
-          pending="${pending# }"
-
-          started=$(date +%s)
-          deadline=$(( started + REGISTRY_WINDOW_SECONDS ))
-          delay=5
-          visible=""
-          while : ; do
-            next=""; missing=0
-            for spec in $pending; do
-              if npm view "$spec" version >/dev/null 2>&1; then
-                echo "visible  $spec after $(( $(date +%s) - started ))s"
-                visible="$visible $spec"
-              else
-                next="$next $spec"; missing=$(( missing + 1 ))
-              fi
-            done
-            pending="${next# }"
-            [ -z "$pending" ] && break
-            now=$(date +%s)
-            [ "$now" -ge "$deadline" ] && break
-            nap="$delay"
-            [ $(( now + nap )) -gt "$deadline" ] && nap=$(( deadline - now ))
-            echo "waiting  ${missing} package(s) not visible yet; $(( deadline - now ))s of the shared window left"
-            sleep "$nap"
-            if [ "$delay" -lt 60 ]; then
-              delay=$(( delay * 2 ))
-              if [ "$delay" -gt 60 ]; then delay=60; fi
-            fi
-          done
-
-          # CONTENT. Only meaningful for what is actually visible; a package still propagating
-          # has no bytes to compare yet.
-          rc=0
-          for tgz in "${staged[@]}"; do
-            spec="$(spec_of_tgz "$tgz")"
-            # Skip anything still propagating -- it has no bytes on the registry to compare yet.
-            case " ${visible# } " in *" $spec "*) ;; *) continue ;; esac
-            want="$(sha1sum "$tgz" | cut -d" " -f1)"
-            got="$(npm view "$spec" dist.shasum 2>/dev/null | tr -d "[:space:]")"
-            if [ "$want" = "$got" ]; then
-              echo "content  $spec matches the published tarball (sha1 $want)"
-            else
-              echo "::error::$spec is on the registry but serves DIFFERENT BYTES than this job published (published sha1 $want, registry dist.shasum ${got:-<none>}). This is not propagation and waiting will not fix it."
-              rc=1
-            fi
-          done
-
-          if [ -n "$pending" ]; then
-            echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."
-          fi
-          exit "$rc"
+          echo "::notice::STAGED, NOT PUBLISHED. Nothing is live until the operator approves these versions on npmjs.com with 2FA (DEC-331). Do not re-dispatch this workflow to check them: a re-stage is refused, and the checks run here:"
+          echo "::notice::gh workflow run release-verify.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f run_id=${GITHUB_RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
       # NO README READ-BACK HERE (LCLI-616). This job only STAGES, and a staged X-rc.N never sets
       # npm's package-level `readme`: only the final X launcher's fresh publish onto `latest` does
       # (OPAG-474). So A4 of the shipped-README contract (LCLI-510) runs in
@@ -1871,94 +1793,3 @@ jobs:
       # so every `publish: true` run concluded failure and promote-latest.mjs, which requires
       # `success`, could not take it. test/release-workflow.test.ts now pins that every scripts/
       # file a job runs is in that job's checkout.
-
-  provenance-post:
-    name: verify this release's own provenance (LCLI-481)
-    needs: publish
-    # Runs whenever `publish` actually RAN — success or failure — and only skips when publish
-    # itself was skipped (the dry-run dispatches, where nothing was published).
-    #
-    # THE FAILED CASE IS THE ONE THAT MATTERS MOST, which is why this is not a bare `needs:`.
-    # A publish can die partway, with some packages on the registry and the rest not. That
-    # partial state is when this check matters most, and the default `needs:`-only behaviour
-    # would skip it. `publish_or_skip` resumes it: it skips a package already on the registry
-    # ONLY when the registry's dist.integrity equals this run's tarball. So the sanctioned
-    # resume is "Re-run failed jobs" on the SAME run (same commit, same tarballs). A fresh
-    # dispatch rebuilds the platforms, and conflicts on them unless the rebuild is
-    # byte-identical; the publish step's "already on the registry with different bytes"
-    # error names the remedies when it does conflict. A
-    # resume by a different run, or by scripts/publish-release.sh, gets past that check only
-    # when its tarballs are byte-identical (measured once, on one commit). Then one version
-    # holds packages published by two different runs, and their pinned commits can differ.
-    if: ${{ !cancelled() && needs.publish.result != 'skipped' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    # Bounded: worst case is PROVENANCE_WAIT_SECONDS (180) spent on each of the six packages
-    # that could still be propagating, ~18 minutes, and the script only ever waits when at
-    # least one package of this release already carries an attestation.
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 24
-          # No `registry-url:` here either — see the note in provenance-pre. This job reads
-          # public JSON and must not be handed a registry credential line.
-      - name: Check the attestation this release produced, if it produced one (--post)
-        # WHAT THIS ANSWERS, and it is two different questions that must not be collapsed:
-        #
-        #   NO ATTESTATION      -> PASS, with a `::warning::` and a job-summary row naming the
-        #                          cause. This is the EXPECTED result right now: OIDC trusted
-        #                          publishing is broken for this repo (LCLI-482, still open),
-        #                          so releases go out through scripts/publish-release.sh, which
-        #                          cannot mint provenance. Failing here would red every release
-        #                          for something the release cannot fix, and the gate would be
-        #                          switched off within one dispatch. Passing SILENTLY would be
-        #                          the opposite mistake — unattested releases would accumulate
-        #                          unnoticed — so the gap is recorded on every single run.
-        #   ATTESTATION PRESENT,
-        #   PINNED COMMIT GONE  -> FAIL. The LCLI-481 defect, caught on the release run rather
-        #                          than found later on npmjs.com, where a provenance link to a
-        #                          non-existent commit reads as tampering.
-        #
-        # This CANNOT un-publish anything — by the time it runs the bytes are on the registry.
-        # Its value is that the verdict lands on the release run within minutes, while the
-        # cause is still obvious, instead of in a bug report months later. It is also the last
-        # job in the workflow, so unlike provenance-pre a failure here blocks nothing; there is
-        # deliberately no acknowledgement input for it.
-        #
-        # WHAT IT CHECKS (LCLI-625): what this run actually published -- the six platform
-        # packages at X and the launcher at X-rc.N, never the launcher at X. The names and X
-        # come from the checked-out package.json (root name + every optionalDependencies key;
-        # verify-versions has already asserted those pins are exact and equal to X). N is this
-        # dispatch's launcher_rc, the same input the package and publish jobs stage with, passed
-        # explicitly because the script refuses --post without it and validates it itself. The
-        # launcher at X reaches npm later, through scripts/promote-latest.mjs, and carries no
-        # provenance ("provenance-missing, byte-bound to the qualified rc"; opum-agent's
-        # OPAG-127 owns restoring it); the script prints that on every run.
-        #
-        # WHICH CAUSE A NOT-PUBLISHED FINDING LEADS WITH IS THIS JOB'S OWN RESULT (LCLI-635).
-        # A version this release expected and the registry does not list has two explanations --
-        # a publish that stopped partway, or the read API lagging a publish that DID succeed
-        # (LCLI-460) -- and this job's result tells them apart: if `publish` succeeded, every
-        # package went out and only lag remains, so the warning must not lead with a partial
-        # publish and must not prescribe "Re-run failed jobs". Passed as the expression, never a
-        # literal: a literal would describe some other run's publish. The script validates it and
-        # refuses --post without it, the same way it treats --launcher-rc.
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LAUNCHER_RC: ${{ inputs.launcher_rc }}
-          PUBLISH_RESULT: ${{ needs.publish.result }}
-          # Attestations propagate on the registry's own schedule — the same read-API lag
-          # LCLI-460 documents for tarballs (0.5.0 took ~25 minutes to become visible). Without
-          # a bounded wait, a genuinely attested release would be reported as unattested purely
-          # because the check was fast, which is the one way the "absent is fine" rule could
-          # become misleading. The window is PER PACKAGE, and the script skips it entirely when
-          # not one package of the release carries an attestation — with LCLI-482 open that is
-          # the structural case, and spending 180s per package to re-learn it would make every
-          # release slower for nothing.
-          PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
-        run: node scripts/release-provenance.mjs --post --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS"

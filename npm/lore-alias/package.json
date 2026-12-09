@@ -19,6 +19,9 @@
   "engines": {
     "node": ">=18"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@opum-ai/context": "0.15.1"
   }

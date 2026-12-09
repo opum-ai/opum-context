@@ -113,11 +113,13 @@
  *           alternative, reconstructing each historical release's package set, would infer it
  *           from the same registry data whose trustworthiness is the thing in question.
  *
- *   --post  Runs AFTER the publish job. Looks at what THIS release just produced: the six
- *           platform packages at X and the launcher at X-rc.N (LCLI-625). It cannot un-publish
- *           anything; what it does is put the verdict on the release run, so an attested
- *           release that pins an unreachable commit is known within minutes rather than after
- *           a user reports it.
+ *   --post  Runs AFTER the operator has approved the staged release (DEC-331), from
+ *           release-verify.yml. Looks at what THIS release produced: the six platform packages at
+ *           X and the launcher at X-rc.N (LCLI-625). It cannot un-publish anything; what it does
+ *           is put the verdict on the verify run, so an attested release that pins an
+ *           unreachable commit is known before `latest` moves rather than after a user reports it.
+ *           (Until DEC-331 it ran in release.yml's provenance-post job, minutes after a direct
+ *           publish; under staging there is nothing on the registry to read until approval.)
  *
  *           WHY THE LAUNCHER IS CHECKED AT X-rc.N AND NEVER AT X. Since LCLI-621 (constitution
  *           Article 3 clause 5 as amended by ODOC-302) a Release run stages the launcher as
@@ -171,6 +173,28 @@
  *           could not help (LCLI-628's reviewer, F4). release.yml now passes needs.publish.result as
  *           --publish-result, and it is REQUIRED in this mode for the same reason --launcher-rc is:
  *           a default would print a lead cause -- and a remedy -- this check never established.
+ *
+ *           --require-attestations TURNS ABSENT FROM A WARNING INTO A FAILURE (DEC-331, G3). Every
+ *           version a DEC-331 release stages is staged with `npm stage publish --provenance`, so a
+ *           staged-then-approved version with no attestation is a finding about the release, not
+ *           the standing LCLI-482 gap it was under trusted publishing. The mechanism it catches is
+ *           silent by design: npm attempts the OIDC exchange first and, when that fails, falls back
+ *           to the configured stage token, so a broken exchange stages the version WITHOUT
+ *           provenance and exits 0.
+ *
+ *           It CANNOT be used without --control, and the pair is the point (the fleet rule: a check
+ *           whose clean answer authorises an action needs a positive control in the same
+ *           invocation). --control NAME@VERSION names a published version whose attestation is
+ *           known to be present; the run reads it first and fails if it cannot, so an `absent`
+ *           verdict afterwards is a fact about this release rather than about a broken reader or
+ *           endpoint. The control is checked for PRESENCE only: its pinned commit is never
+ *           resolved, because the name chosen for it sits at or below KNOWN_DANGLING_THROUGH and
+ *           its commit is a known, accepted loss that must not red a run for an unrelated reason.
+ *
+ *           With --require-attestations the propagation window also runs when NO package is
+ *           attested (without it, that case skips the wait: under LCLI-482 nothing was ever
+ *           attested, so waiting re-learned it). Here it is exactly the lag case the window exists
+ *           for, and each package's wait stays bounded by --wait-seconds.
  *
  * THE BASELINE, AND WHY --pre WOULD OTHERWISE BE USELESS
  *
@@ -1042,6 +1066,29 @@ async function runPost(options, manifest) {
   ];
   for (const note of notes) console.log(`       ${note}`);
 
+  // THE POSITIVE CONTROL, READ FIRST (DEC-331, G3). It proves the attestation reader works in THIS
+  // run, before any verdict about this release depends on it. Presence only: the control's pinned
+  // commit is never resolved (see the header). A control that cannot be read fails the run below.
+  /** @type {{spec: string, found: boolean, detail: string} | null} */
+  let control = null;
+  if (options.control) {
+    const read = await readProvenance(options.control.name, options.control.version);
+    const found = read.state === "found";
+    control = {
+      spec: `${options.control.name}@${options.control.version}`,
+      found,
+      detail: found
+        ? "positive control: the registry served this version's SLSA attestation, so the reader works in this run"
+        : `positive control FAILED: ${read.detail ?? read.state}`,
+    };
+    console.log(`${(found ? "control-ok" : "control-failed").padEnd(12)} ${control.spec}  ${control.detail}`);
+  }
+  if (options.requireAttestations) {
+    console.log(
+      "       --require-attestations: a package of this release with NO attestation FAILS this run (DEC-331, G3); under trusted publishing the same finding was only a warning (LCLI-482).",
+    );
+  }
+
   // PASS 1 — no waiting. Ask every package once: what does its attestation say, and, only when
   // that is a 404, is it on the registry at all (LCLI-628). A `not-published` result is final here — pass 2 only ever
   // revisits `absent`, which now means "published, no attestation yet" and nothing else.
@@ -1064,7 +1111,12 @@ async function runPost(options, manifest) {
   // is precisely the case this asks about: no commit means not attested. Reading a property
   // that only some union arms carry is intentional here, not an oversight.
   const anyAttested = results.some((r) => Boolean(/** @type {any} */ (r).commit));
-  if (options.waitSeconds > 0 && anyAttested) {
+  // With --require-attestations the window runs even when NOTHING is attested: under LCLI-482 that
+  // case could only mean "the release was never attested", but a DEC-331 stage always asks for
+  // `--provenance`, so it is the attestation read API lagging (LCLI-460) -- exactly what the window
+  // exists to absorb. Without the flag the old shortcut stays: waiting would re-learn LCLI-482.
+  const waitingPays = anyAttested || Boolean(options.requireAttestations);
+  if (options.waitSeconds > 0 && waitingPays) {
     for (let i = 0; i < results.length; i++) {
       if (results[i]?.outcome !== OUTCOME.ABSENT) continue;
       // Each result carries its OWN version: the launcher's is X-rc.N, the platforms' X.
@@ -1074,7 +1126,7 @@ async function runPost(options, manifest) {
       while (Date.now() < deadline) {
         const remaining = Math.ceil((deadline - Date.now()) / 1000);
         console.log(
-          `       ${name}@${specVersion}: no attestation yet, but other packages in this release have one; ${remaining}s of its propagation window left`,
+          `       ${name}@${specVersion}: no attestation yet${anyAttested ? ", but other packages in this release have one" : " (the attestation read API can lag a stage the way it lags a tarball, LCLI-460)"}; ${remaining}s of its propagation window left`,
         );
         await defaultSleep(Math.min(15000, Math.max(1000, deadline - Date.now())));
         // specVersion, NOT the release's X: for the launcher that would retry a version this
@@ -1090,7 +1142,7 @@ async function runPost(options, manifest) {
     );
   }
 
-  return { results, scannedVersions: 1, notes };
+  return { results, scannedVersions: 1, notes, control };
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,13 +1150,17 @@ async function runPost(options, manifest) {
 // ---------------------------------------------------------------------------
 
 /**
- * @param {{results: any[], scannedVersions: number, notes: string[]}} checked
+ * @param {{results: any[], scannedVersions: number, notes: string[], control?: {spec: string, found: boolean, detail: string} | null}} checked
  * @param {string} mode
- * @param {{acknowledge: string, publishResult: string}} options
+ * @param {{acknowledge: string, publishResult: string, requireAttestations?: boolean}} options
  */
 function report(checked, mode, options) {
   const { results, scannedVersions } = checked;
   const acknowledged = options.acknowledge.length > 0;
+  // DEC-331 (G3): the positive control and the required-attestation rule are both decided here, so
+  // the log's last words and the exit code cannot disagree with the summary.
+  const requiresAttestations = Boolean(options.requireAttestations);
+  const controlFailed = Boolean(checked.control && !checked.control.found);
 
   /** @type {string[]} */
   const summary = [];
@@ -1120,6 +1176,20 @@ function report(checked, mode, options) {
   const dangling = results.filter((r) => r.outcome === OUTCOME.DANGLING);
   const waived = results.filter((r) => r.outcome === OUTCOME.ACKNOWLEDGED);
   const absent = results.filter((r) => r.outcome === OUTCOME.ABSENT);
+  // DEC-331 (G3): under --require-attestations, a version that does not DEMONSTRATE a readable
+  // attestation fails the run. That is `absent` (published, none), `not-published` (not on the
+  // registry at all, so none to read), and `unreadable`/`inconclusive` (the check could not read
+  // one). A dangling attestation is NOT in this set: it has one, and it fails on its own rule
+  // above. Passing any of these would be a gate certifying provenance it never saw.
+  const unattested = requiresAttestations
+    ? results.filter(
+        (r) =>
+          r.outcome === OUTCOME.ABSENT ||
+          r.outcome === OUTCOME.NOT_PUBLISHED ||
+          r.outcome === OUTCOME.UNREADABLE ||
+          r.outcome === OUTCOME.INCONCLUSIVE,
+      )
+    : [];
   const notPublished = results.filter((r) => r.outcome === OUTCOME.NOT_PUBLISHED);
   const inconclusive = results.filter((r) => r.outcome === OUTCOME.INCONCLUSIVE || r.outcome === OUTCOME.UNREADABLE);
 
@@ -1145,7 +1215,24 @@ function report(checked, mode, options) {
       `::warning::${waived.length} DANGLING provenance finding(s) were waived for this dispatch against reference "${options.acknowledge}": ${waived.map((r) => r.spec).join(", ")}. The commits they pin are still gone and this waiver does not persist — the next run fails again unless KNOWN_DANGLING_THROUGH is raised in a commit citing that reference.`,
     );
   }
-  if (absent.length > 0) {
+  if (controlFailed && checked.control) {
+    // THE CONTROL FAILS THE RUN, AND ITS MESSAGE MUST NOT BE READ AS A FINDING ABOUT THE RELEASE.
+    // It is a published version whose attestation is known to be present; if this run cannot read
+    // THAT one, then no `absent` verdict below is trustworthy -- the reader or the endpoint is what
+    // is broken. Refusing here is the point of having a control at all.
+    console.log(
+      `::error::the positive control ${checked.control.spec} does not carry a readable SLSA attestation in this run (${checked.control.detail}). It is a published version whose attestation is known to be present, so this is a defect in the READER or in the registry's answer, NOT a finding about this release: with the control unreadable, no verdict below about this release's attestations can be trusted. Nothing about this release was verified; re-dispatch once the registry's attestation endpoint answers for ${checked.control.spec}.`,
+    );
+  }
+  if (unattested.length > 0) {
+    // NOT the LCLI-482 warning: that one explains a manual publish with no attestation and calls it
+    // expected. Every version this release staged was staged with `--provenance`, so a missing
+    // attestation here means the OIDC exchange failed and npm silently fell back to the stage
+    // token -- or the check could not read the registry, which is not a pass either.
+    console.log(
+      `::error::${unattested.length} package version(s) of this release did not DEMONSTRATE a provenance attestation: ${unattested.map((r) => `${r.spec} (${r.outcome})`).join(", ")}. Every version here was staged with 'npm stage publish --provenance' (DEC-331), so under G3 this fails the run rather than being the LCLI-482 gap it was under trusted publishing: npm attempts the OIDC exchange first and silently falls back to the configured stage token when it fails, which stages the version WITHOUT provenance and exits 0. One exception is honest but still red: a version the registry does not list yet may be the read API lagging a publish that did succeed (LCLI-460), so re-dispatch THIS verify run once propagation completes. Until then, 'latest' must not move: scripts/promote-latest.mjs is what would move it.`,
+    );
+  } else if (absent.length > 0) {
     console.log(
       `::warning::${absent.length} package(s) in this ${mode} check have NO provenance attestation: ${absent.map((r) => r.spec).join(", ")}. This is expected and is not a gate failure — OIDC trusted publishing is broken for this repository (LCLI-482, still OPEN), so releases go out through the manual scripts/publish-release.sh path, which cannot mint an attestation. It is recorded on every release run rather than passed over silently: these versions ship without verifiable provenance, and that is a standing gap, not a resolved one.`,
     );
@@ -1164,12 +1251,12 @@ function report(checked, mode, options) {
       ? `The cause is the registry read API lagging a publish that did succeed (LCLI-460). needs.publish.result: success is what settles that: the publish job finished green, so every one of these versions is on the registry — published by this run, or found there with matching bytes by its own skip check — and no PARTIAL PUBLISH can leave a version a green publish job put there. The publish job's read-back step reports the same lag when a package is not yet visible inside its window, and re-reading the registry later is what clears this: re-running the publish job cannot, because its skip check either finds each package and does nothing, or hits the same lag and fails on the publish conflict.`
       : `The likely cause is a PARTIAL PUBLISH — the publish job did not succeed (needs.publish.result: ${options.publishResult}), and a publish that stops partway leaves exactly this. release.yml publishes the platform packages first and the launcher X-rc.N last, so a job that dies partway leaves the launcher unpublished. The one other explanation is the registry read API lagging a publish that did succeed (LCLI-460): a job can still go red after its last package went out, because the read-back step reports a lagging package and exits 0 but a content mismatch there fails it, so the publish job's log is where the two are told apart. The sanctioned resume is "Re-run failed jobs" on the same run.`;
     console.log(
-      `::warning::${notPublished.length} package version(s) this ${mode} check expected are NOT ON THE REGISTRY: ${specs}. This is not a missing attestation, and LCLI-482 does not explain it: each package's packument answered and does not list that version. ${cause} No propagation window was spent waiting on these: there is no attestation to wait for on a version the registry does not list. This check does not fail the run.`,
+      `::warning::${notPublished.length} package version(s) this ${mode} check expected are NOT ON THE REGISTRY: ${specs}. This is not a missing attestation, and LCLI-482 does not explain it: each package's packument answered and does not list that version. ${cause} No propagation window was spent waiting on these: there is no attestation to wait for on a version the registry does not list. ${requiresAttestations ? "Under --require-attestations (DEC-331, G3) this FAILS the run: a version the registry does not list demonstrates no attestation." : "This check does not fail the run."}`,
     );
   }
   for (const r of inconclusive) {
     console.log(
-      `::warning::${r.spec}: provenance could NOT be determined — ${r.detail}. This is a failure to check, not a failed check: it is explicitly not being reported as a dangling commit, and it is not failing the run.`,
+      `::warning::${r.spec}: provenance could NOT be determined — ${r.detail}. This is a failure to check, not a failed check: it is explicitly not being reported as a dangling commit. ${requiresAttestations ? "Under --require-attestations (DEC-331, G3) it FAILS the run: this gate certifies a provenance it never saw, so it must not certify at all." : "It is not failing the run."}`,
     );
   }
 
@@ -1184,33 +1271,45 @@ function report(checked, mode, options) {
     // log line an operator read first (LCLI-635).
     publishResult: options.publishResult,
     notes: checked.notes,
+    // DEC-331 (G3), both of which can be the reason this run is red.
+    control: checked.control ?? null,
+    unattested,
   });
 
-  return dangling.length > 0 ? 1 : 0;
+  return dangling.length > 0 || unattested.length > 0 || controlFailed ? 1 : 0;
 }
 
 function writeStepSummary(mode, rows, state) {
   if (!process.env.GITHUB_STEP_SUMMARY) return;
-  const verdict = state.verifiedNothing
-    ? "**VERIFIED NOTHING** — zero package versions were in scope. Not a pass; see the job log."
-    : state.dangling.length > 0
-      ? `**FAILED** — ${state.dangling.length} attestation(s) pin a commit GitHub cannot resolve (LCLI-481).`
-      : state.waived.length > 0
-        ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
-        : state.notPublished.length > 0
-          ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
-              state.publishResult === "success"
-                ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
-                : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
-            }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
-          : state.absent.length > 0
-            ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
-            : "Passed.";
+  const controlRow = state.control
+    ? `| \`${state.control.found ? "control-ok" : "control-failed"}\` | \`${state.control.spec}\` | — | ${state.control.detail} |`
+    : null;
+  const verdict =
+    state.control && !state.control.found
+      ? `**FAILED** — the positive control ${state.control.spec} carries no readable attestation, so no verdict here about this release can be trusted (DEC-331, G3).`
+      : state.verifiedNothing
+        ? "**VERIFIED NOTHING** — zero package versions were in scope. Not a pass; see the job log."
+        : state.dangling.length > 0
+          ? `**FAILED** — ${state.dangling.length} attestation(s) pin a commit GitHub cannot resolve (LCLI-481).`
+          : state.unattested.length > 0
+            ? `**FAILED** — ${state.unattested.length} package version(s) did not demonstrate a provenance attestation (DEC-331, G3): ${state.unattested.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
+            : state.waived.length > 0
+              ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
+              : state.notPublished.length > 0
+                ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
+                    state.publishResult === "success"
+                      ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
+                      : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
+                  }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
+                : state.absent.length > 0
+                  ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
+                  : "Passed.";
   const lines = [
     `### Release provenance (${mode})`,
     "",
     "| outcome | package | pinned commit | detail |",
     "| --- | --- | --- | --- |",
+    ...(controlRow ? [controlRow] : []),
     ...rows,
     "",
     verdict,
@@ -1229,7 +1328,7 @@ function writeStepSummary(mode, rows, state) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, packages: string[] }} */
+  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, packages: string[], requireAttestations: boolean, control: {name: string, version: string} | null }} */
   const options = {
     mode: "",
     limit: 10,
@@ -1240,6 +1339,8 @@ function parseArgs(argv) {
     acknowledge: "",
     expectedRepo: "",
     packages: [],
+    requireAttestations: false,
+    control: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1284,6 +1385,25 @@ function parseArgs(argv) {
         );
       }
       options.publishResult = raw;
+    } else if (arg === "--require-attestations") {
+      // DEC-331 (G3). Presence-only: no value. Its one rule -- a positive control in the SAME run --
+      // is enforced after the loop, because --control may appear on either side of it.
+      if (options.requireAttestations) throw new Error("--require-attestations was given twice");
+      options.requireAttestations = true;
+    } else if (arg === "--control") {
+      // NAME@VERSION of a published package whose attestation is known to be present. Split at the
+      // LAST `@`, because a scoped name starts with one. Refused, not escaped, if it carries
+      // anything that could forge a workflow command: the spec is printed in the log line below.
+      const raw = (argv[++i] ?? "").trim();
+      const at = raw.lastIndexOf("@");
+      const name = at > 0 ? raw.slice(0, at) : "";
+      const version = at > 0 ? raw.slice(at + 1) : "";
+      if (!name || !version || /\s/.test(raw) || UNSAFE_REFERENCE_CHARACTER.test(raw)) {
+        throw new Error(
+          `--control needs a NAME@VERSION of a published package (for example @opum-ai/lore@0.6.0); got ${renderRefusedValue(raw)}`,
+        );
+      }
+      options.control = { name, version };
     } else if (arg === "--package") {
       const name = argv[++i] ?? "";
       if (!name) throw new Error("--package needs a value");
@@ -1335,6 +1455,20 @@ function parseArgs(argv) {
   if (options.mode === "pre" && options.publishResult) {
     throw new Error("--publish-result applies only to --post");
   }
+  // DEC-331 (G3): the two flags are one gate and are refused apart. A required-attestation check
+  // with no positive control cannot tell "this release is unattested" from "the reader or the
+  // endpoint is broken", and it would certify the first from the second on its worst day.
+  if (options.requireAttestations && options.mode !== "post") {
+    throw new Error("--require-attestations applies only to --post (DEC-331 G3)");
+  }
+  if (options.control && options.mode !== "post") {
+    throw new Error("--control applies only to --post");
+  }
+  if (options.requireAttestations && !options.control) {
+    throw new Error(
+      "--require-attestations needs --control NAME@VERSION: a required attestation gate with no positive control in the same run cannot tell an unattested release from a broken reader",
+    );
+  }
   return options;
 }
 
@@ -1347,7 +1481,7 @@ async function main() {
     // argument is caller-controlled text (LCLI-636).
     console.error(`::error::${workflowCommandData(describeError(error))}`);
     console.error(
-      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V]) [--package NAME]... [--acknowledge REF]",
+      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V] [--require-attestations --control NAME@VERSION]) [--package NAME]... [--acknowledge REF]",
     );
     process.exit(2);
   }

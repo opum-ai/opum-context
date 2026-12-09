@@ -151,6 +151,17 @@ the immutable `0.1.0` package itself may still require npm's
 
 ### Repo-admin setup for the release Environment (LCLI-268)
 
+> **DEC-331 RENAMED AND RESCOPED THIS CONTROL.** The environment the `publish` job declares is
+> now **`npm-release`**, not `release`, and the job holds that environment's **stage-only
+> granular token** (DEC-325) instead of authenticating only by OIDC trusted publishing. The
+> operator's setup at the 18 Dec sitting is what creates it, restricts it to branch `main`, and
+> adds the required reviewer and the token; this repository only names it and reads exactly one
+> secret from it. Everything below about the `release` environment and about Trusted Publisher
+> configuration is the history of the path DEC-331 replaced — it is still an accurate account of
+> why an out-of-file control is needed (that reasoning does not change), but the names, the
+> credential and the ref restriction are now `npm-release`, a stage-only token, and `main`. A
+> full rewrite of this section for the DEC-331 path is owed.
+
 > **Current blocker (LCLI-278):** GitHub rejected creation of the
 > required-reviewer rule because the repository's current billing/visibility
 > combination does not support Environment required reviewers. A `release`
@@ -347,6 +358,21 @@ Publisher contract as the existing six packages. LCLI-278 still prohibits
 automated path.
 
 ### 2. The `publish` job (already in `release.yml`)
+
+> **DEC-331 SUPERSEDES THIS SECTION'S AUTH PATH.** As of DEC-331 (accepted 2026-12-09) the CI
+> release **stages** rather than publishes. The job is now `publish (npm stage, DEC-331)`,
+> declares `environment: npm-release` and authenticates with that environment's stage-only
+> granular token (the operator's setup, DEC-325). Each package runs
+> `npm stage publish <tarball> --provenance --access public --ignore-scripts --tag
+> release-candidate`; a version already staged and unapproved is refused rather than re-staged,
+> and the job makes no post-stage registry read. Nothing is live when it ends. The operator
+> approves the staged versions on npmjs.com with 2FA, then dispatches
+> `.github/workflows/release-verify.yml` **from `main`**: that workflow holds no credential and
+> no environment, and it is where every consumer-side read now runs — visibility, content, and
+> the attestation gate G3 (`--require-attestations` with `@opum-ai/lore@0.6.0` as the positive
+> control). The OIDC Trusted Publishing setup described below is the history of the releases
+> that used it and is no longer the path this workflow takes; a full rewrite of this section for
+> the DEC-331 path is owed.
 
 After the interactive `0.1.0` bootstrap and trust configuration,
 `release.yml`'s `publish` job publishes all seven packages via npm's OIDC-based
@@ -1177,9 +1203,11 @@ the promotion half, item 7. It is not part of staging.
    line, `@opum-ai/quest@X` had no npm publish time at or before the run's
    `created_at` (an absent `time` key counts), and every other job succeeded. The
    only skips allowed are the jobs a `publish: false` dry run skips by
-   construction, matched by their full exact names (`publish (npm, OIDC trusted
-   publishing)`, `verify this release's own provenance (LCLI-481)` and `Ladybug
-   optional 1 GiB observation (ubuntu-24.04 x64)`), and only when exactly one
+   construction, matched by their full exact names (`publish (npm stage,
+   DEC-331)` and `Ladybug optional 1 GiB observation (ubuntu-24.04 x64)`;
+   `verify this release's own provenance (LCLI-481)` is no longer among them,
+   because provenance is checked in `release-verify.yml` after approval), and
+   only when exactly one
    job is the `publish` job and it is skipped, which shows the run published
    nothing. Anything else
    refuses and names the condition that failed. The real fix, setup-quest on

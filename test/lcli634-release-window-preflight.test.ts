@@ -8,16 +8,24 @@
  * whose literal was pinned, and which still could not fail a release before it published: its
  * PLACEMENT was the defect. The same shape is available here in two forms that every static
  * assertion would pass — a step wired into the wrong job's `needs:`, and a helper that is defined
- * and never called. So both `run:` blocks are written to a file and run as `bash -e <file>`, which
- * is how GitHub runs a Linux step with no `shell:` key, and every refusal is observed as an exit
- * code and a log line.
+ * and never called. So every `run:` block below is written to a file and run as `bash -e <file>`,
+ * which is how GitHub runs a Linux step with no `shell:` key, and every refusal is observed as an
+ * exit code and a log line.
+ *
+ * DEC-331 MOVED ONE OF THE TWO BLOCKS. The staging workflow keeps only the always-run
+ * `release-window` job (earliest refusal, on the dispatch that spends the money); the second block
+ * now lives in `.github/workflows/release-verify.yml`, because that is where BOTH variables are
+ * read after the operator approves the release. It therefore refuses both, rather than only the
+ * window: the scope argument that made the staging job's own block window-only (an
+ * environment-resolved value exists only in a job that declares one) no longer applies to a
+ * workflow that declares no environment at all.
  *
  * WHAT A GREEN HERE IS NOT. bun:test has no GitHub Actions runner. Nothing here proves the runner
- * starts the `release-window` job, honours `needs:`, or resolves `vars.*` the way this file assumes;
- * the static pins below read the same bytes the runner would, and that is the most a test without a
- * runner can honestly claim. What IS proven is that those bytes refuse the named values, name the
- * variable, escape the value onto one line, and sit ahead of the first publish step — plus that the
- * grammar they refuse by is the shared one, byte for byte.
+ * starts either job, honours `needs:`, or resolves `vars.*` the way this file assumes; the static
+ * pins below read the same bytes the runner would, and that is the most a test without a runner can
+ * honestly claim. What IS proven is that those bytes refuse the named values, name the variable,
+ * escape the value onto one line, and sit ahead of the reads they guard — plus that the grammar
+ * they refuse by is the shared one, byte for byte.
  *
  * The value table, the `printf %q` expectations and the one-line rule are the ones
  * test/lcli630-release-window-guard.test.ts already established for the same grammar.
@@ -31,15 +39,15 @@ import * as yaml from "js-yaml";
 import { REGISTRY_WINDOW } from "../scripts/promote-latest.mjs";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
+const VERIFY_PATH = join(import.meta.dir, "..", ".github", "workflows", "release-verify.yml");
 const SCRIPT_PATH = join(import.meta.dir, "..", "scripts", "release-provenance.mjs");
 
 /** Every place this task touched, by the names a reader sees. */
 const JOB = "release-window";
 const JOB_STEP = "Refuse a malformed REGISTRY_WINDOW_SECONDS or PROVENANCE_WAIT_SECONDS (LCLI-634)";
-const PUBLISH_STEP = "Refuse a malformed window before the first publish (LCLI-634)";
-/** The LCLI-630 step that must stay, and whose `env:` is the expression the check must match. */
-const WAIT_STEP = "Verify the registry serves what was published (LCLI-460)";
-/** The variable names as strings, so nothing here types them twice with different case. */
+/** The verify workflow's copy (DEC-331): both variables, before any registry read. */
+const VERIFY_STEP = "Refuse a malformed REGISTRY_WINDOW_SECONDS or PROVENANCE_WAIT_SECONDS (LCLI-634)";
+/** The variables as strings, so nothing here types them twice with different case. */
 const REGISTRY_VAR = "REGISTRY_WINDOW_SECONDS";
 const PROVENANCE_VAR = "PROVENANCE_WAIT_SECONDS";
 
@@ -63,19 +71,19 @@ interface Workflow {
   defaults?: unknown;
 }
 
-function loadWorkflow(): Workflow {
-  return yaml.load(readFileSync(WORKFLOW_PATH, "utf8")) as Workflow;
+function loadWorkflow(path: string = WORKFLOW_PATH): Workflow {
+  return yaml.load(readFileSync(path, "utf8")) as Workflow;
 }
 
 /** The one step with this name in this job. Two would make every assertion below ambiguous. */
-function step(job: string, name: string): Step {
-  const matches = (loadWorkflow().jobs[job]?.steps ?? []).filter((s) => s.name === name);
+function step(job: string, name: string, path: string = WORKFLOW_PATH): Step {
+  const matches = (loadWorkflow(path).jobs[job]?.steps ?? []).filter((s) => s.name === name);
   expect(matches).toHaveLength(1);
   return matches[0] as Step;
 }
 
 const jobStep = () => step(JOB, JOB_STEP);
-const publishStep = () => step("publish", PUBLISH_STEP);
+const verifyStep = () => step("verify", VERIFY_STEP, VERIFY_PATH);
 
 /** A refusal line's fixed prefix: the variable name, then the grammar, then the escaped value. */
 const refusalPrefix = (name: string) =>
@@ -92,43 +100,48 @@ describe("release.yml: the new refusal is wired where it can act (LCLI-634)", ()
     expect([job?.needs ?? []].flat()).not.toContain("publish");
   });
 
-  test("the publish job cannot start without it", () => {
+  test("the staging job cannot start without it", () => {
     const doc = loadWorkflow();
     expect([doc.jobs.publish?.needs ?? []].flat()).toContain(JOB);
   });
 
-  test("the job is NOT tied to the `release` environment, so a rehearsal cannot wait on a reviewer", () => {
-    // A job sees a release-environment variable only by declaring `environment:`, and that
-    // declaration puts the job behind the environment's required reviewer (measured 2026-09-28:
-    // one `required_reviewers` rule on `release`). Declaring it here would make every publish:false
-    // rehearsal wait for a human before a check could run -- which is why this check covers the
-    // repository and organisation scopes and the publish job covers the environment's own. This
-    // pins a decision, not an accident: re-adding the key would have to face this test.
+  test("the job is NOT tied to an environment, so a rehearsal cannot wait on a reviewer", () => {
+    // A job sees an environment-resolved variable only by declaring `environment:`, and that
+    // declaration puts the job behind the environment's required reviewer (measured 2026-09-28).
+    // Declaring one here would make every publish:false rehearsal wait for a human before a check
+    // could run. Under DEC-331 the scope checked here is exactly the scope both readers see:
+    // release-verify.yml declares no environment either, which is the next assertion.
     expect(loadWorkflow().jobs[JOB]?.environment).toBeUndefined();
-    // The publish job's own pre-publish step is where the environment-resolved value is refused.
-    expect(loadWorkflow().jobs.publish?.environment).toBe("release");
+    // The staging job DOES declare the npm-release environment (DEC-331, LCLI-268): it holds that
+    // environment's stage-only token, and the environment's protection rules are what constrain it.
+    expect(loadWorkflow().jobs.publish?.environment).toBe("npm-release");
+    // The verify workflow's every job is environment-free by construction, or it could stage.
+    for (const job of Object.values(loadWorkflow(VERIFY_PATH).jobs)) expect(job.environment).toBeUndefined();
   });
 
-  test("the publish job's own refusal runs before the first publish in that job", () => {
-    const steps = loadWorkflow().jobs.publish?.steps ?? [];
-    const publishIndex = steps.findIndex((s) => (s.run ?? "").includes("npm publish"));
-    // Positive control: the step found must BE the publish step, not a comment that mentions it.
-    expect(publishIndex).toBeGreaterThan(-1);
-    expect(steps[publishIndex]?.run ?? "").toContain("--tag release-candidate");
-    const refuseIndex = steps.findIndex((s) => s.name === PUBLISH_STEP);
+  test("the verify workflow's own refusal runs before the registry is read (DEC-331)", () => {
+    const steps = loadWorkflow(VERIFY_PATH).jobs.verify?.steps ?? [];
+    const refuseIndex = steps.findIndex((s) => s.name === VERIFY_STEP);
     expect(refuseIndex).toBeGreaterThan(-1);
-    expect(refuseIndex).toBeLessThan(publishIndex);
+    // Before the wait and before the provenance check, which are the two readers.
+    for (const later of ["npm view", "release-provenance.mjs --post"]) {
+      const index = steps.findIndex((s) => (s.run ?? "").includes(later));
+      expect(index).toBeGreaterThan(refuseIndex);
+    }
+    // After the ref gate, which is the one step allowed ahead of it: a wrong-ref dispatch must fail
+    // on its cause, not on a variable of some other kind.
+    expect(steps[0]?.name).toBe("Refuse any ref but main (DEC-331 a1(4))");
   });
 
-  test("both new checks read the same expression as the step that consumes the value", () => {
+  test("both checks read the same expression as the steps that consume the values", () => {
     // A check is only worth its green if it refuses the value the READER would use. Compared
     // expression to expression, so a reader's default moving (say 1800 -> 900) without the check
     // moving fails here rather than silently checking a different number.
-    const doc = loadWorkflow();
-    const waitEnv = (doc.jobs.publish?.steps ?? []).find((s) => s.name === WAIT_STEP)?.env;
-    const provenanceEnv = (doc.jobs["provenance-post"]?.steps ?? []).find((s) =>
-      (s.run ?? "").startsWith("node scripts/release-provenance.mjs --post"),
+    const verify = loadWorkflow(VERIFY_PATH).jobs.verify?.steps ?? [];
+    const waitEnv = verify.find(
+      (s) => s.name === "Verify the registry serves what this release staged (LCLI-460)",
     )?.env;
+    const provenanceEnv = verify.find((s) => (s.run ?? "").includes("release-provenance.mjs --post"))?.env;
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml.
     const registryExpr = "${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}";
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml.
@@ -137,37 +150,39 @@ describe("release.yml: the new refusal is wired where it can act (LCLI-634)", ()
     expect(provenanceEnv?.[PROVENANCE_VAR]).toBe(provenanceExpr);
     expect(jobStep().env?.[REGISTRY_VAR]).toBe(registryExpr);
     expect(jobStep().env?.[PROVENANCE_VAR]).toBe(provenanceExpr);
-    expect(publishStep().env?.[REGISTRY_VAR]).toBe(registryExpr);
+    expect(verifyStep().env?.[REGISTRY_VAR]).toBe(registryExpr);
+    expect(verifyStep().env?.[PROVENANCE_VAR]).toBe(provenanceExpr);
   });
 
-  test("the always-run job CALLS its refusal for both variables", () => {
-    // A helper that is defined and never called refuses nothing, which is the LCLI-630 shape in
-    // its second form. Matched as a call, on a line of its own, not as prose in the comment above.
+  test("each refusal names the reader, and the verify block refuses BOTH variables", () => {
+    // The always-run job CALLS its refusal for both variables: a helper that is defined and never
+    // called refuses nothing, which is the LCLI-630 shape in its second form. Matched as a call.
     const run = jobStep().run ?? "";
     for (const name of [REGISTRY_VAR, PROVENANCE_VAR]) {
       expect(run).toContain(`refuse_unless_whole_seconds ${name} "$${name}"`);
     }
+    // DEC-331: the verify workflow reads both, so it refuses both. The staging job's own block is
+    // gone (its only reader was the visibility wait, which moved).
+    const verifyRun = verifyStep().run ?? "";
+    for (const name of [REGISTRY_VAR, PROVENANCE_VAR]) {
+      expect(verifyRun).toContain(`refuse_unless_whole_seconds ${name} "$${name}"`);
+    }
+    expect(readFileSync(WORKFLOW_PATH, "utf8")).not.toContain("Refuse a malformed window before the first publish");
   });
 
-  test("the publish job's block refuses its own window only", () => {
-    // Deliberate, and it is a scope decision rather than an omission: the publish job is not
-    // PROVENANCE_WAIT_SECONDS's reader, and its reader (provenance-post) declares no environment,
-    // so a release-environment value for it is never read at all -- refusing one here would be a
-    // red X for a value that changes nothing.
-    expect(publishStep().run ?? "").not.toContain(PROVENANCE_VAR);
-  });
-
-  test("one grammar: every window_re literal in release.yml is REGISTRY_WINDOW's source", () => {
-    const text = readFileSync(WORKFLOW_PATH, "utf8");
-    // Indented in the file (a block scalar), unindented once parsed, so the scan allows leading
-    // whitespace and the per-block assertions below use the parsed text and do not.
-    const literals = [...text.matchAll(/^[ \t]*window_re='([^']*)'[ \t]*$/gm)].map((m) => m[1]);
-    // Positive control: the LCLI-630 wait step, the new job and the publish job are three sites.
-    // A pattern that stopped matching would otherwise pass this test vacuously.
-    expect(literals.length).toBeGreaterThanOrEqual(3);
-    for (const literal of literals) expect(literal).toBe(REGISTRY_WINDOW.source);
-    for (const block of [jobStep().run ?? "", publishStep().run ?? ""]) {
-      expect([...block.matchAll(/^window_re='([^']*)'$/gm)].map((m) => m[1])).toEqual([REGISTRY_WINDOW.source]);
+  test("one grammar: every window_re literal in both workflows is REGISTRY_WINDOW's source", () => {
+    for (const path of [WORKFLOW_PATH, VERIFY_PATH]) {
+      const text = readFileSync(path, "utf8");
+      // Indented in the file (a block scalar), unindented once parsed, so the scan allows leading
+      // whitespace and the per-block assertions below use the parsed text and do not.
+      const literals = [...text.matchAll(/^[ \t]*window_re='([^']*)'[ \t]*$/gm)].map((m) => m[1]);
+      // Positive control: the always-run job (one) and the verify workflow (two -- its refusal and
+      // the moved wait's own defence in depth). A pattern that stopped matching passes vacuously.
+      expect(literals.length).toBeGreaterThanOrEqual(path === WORKFLOW_PATH ? 1 : 2);
+      for (const literal of literals) expect(literal).toBe(REGISTRY_WINDOW.source);
+      for (const block of [...(path === WORKFLOW_PATH ? [jobStep().run ?? ""] : [verifyStep().run ?? ""])]) {
+        expect([...block.matchAll(/^window_re='([^']*)'$/gm)].map((m) => m[1])).toEqual([REGISTRY_WINDOW.source]);
+      }
     }
   });
 
@@ -176,19 +191,22 @@ describe("release.yml: the new refusal is wired where it can act (LCLI-634)", ()
     // `continue-on-error` at either level converts it into a log message -- the job reports
     // failure, GitHub treats it as success for `needs:` purposes, and publish runs anyway
     // (the same mechanism test/release-workflow.test.ts:281 pins for other gates). A step-level
-    // `if:` is the quieter version of the same thing: the step simply does not run. Both sibling
-    // gates (LCLI-481, LCLI-620) carry these pins because review required them; this one must too.
-    const doc = loadWorkflow();
-    expect(doc.jobs[JOB]?.["continue-on-error"]).toBeUndefined();
-    for (const s of doc.jobs[JOB]?.steps ?? []) {
-      expect([s.name, s.if, s["continue-on-error"]]).toEqual([s.name, undefined, undefined]);
+    // `if:` is the quieter version of the same thing: the step simply does not run.
+    for (const [path, job, name] of [
+      [WORKFLOW_PATH, JOB, JOB_STEP],
+      [VERIFY_PATH, "verify", VERIFY_STEP],
+    ] as const) {
+      const doc = loadWorkflow(path);
+      expect(doc.jobs[job]?.["continue-on-error"]).toBeUndefined();
+      const target = (doc.jobs[job]?.steps ?? []).find((s) => s.name === name);
+      expect(target?.if).toBeUndefined();
+      expect(target?.["continue-on-error"]).toBeUndefined();
     }
-    expect(publishStep().if).toBeUndefined();
-    expect(publishStep()["continue-on-error"]).toBeUndefined();
   });
 
-  test("the LCLI-630 refusal nearest the publish is still there (defence in depth)", () => {
-    const wait = (loadWorkflow().jobs.publish?.steps ?? []).find((s) => s.name === WAIT_STEP);
+  test("the LCLI-630 refusal nearest the reads is still there (defence in depth)", () => {
+    const verify = loadWorkflow(VERIFY_PATH).jobs.verify?.steps ?? [];
+    const wait = verify.find((s) => s.name === "Verify the registry serves what this release staged (LCLI-460)");
     expect(wait).toBeDefined();
     expect(wait?.run ?? "").toContain(`if ! [[ $${REGISTRY_VAR} =~ $window_re ]]; then`);
   });
@@ -321,28 +339,32 @@ describeOnPosix("release.yml's pre-publish window refusal, executed (LCLI-634)",
     }
   });
 
-  describe("the publish job's own pre-publish refusal", () => {
-    for (const [value, shown] of MALFORMED) {
-      test(`${JSON.stringify(value)} is refused before anything in the job runs`, () => {
-        const r = runBlock(publishStep().run ?? "", { [REGISTRY_VAR]: value });
-        expect(r.code).toBe(2);
-        const lines = r.out.split(/\r\n|\r|\n/).filter(Boolean);
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toStartWith(refusalPrefix(REGISTRY_VAR));
-        expect(lines[0]).toContain(`got ${shown}.`);
-        // The job's later steps are where a publish would happen; this refutes the loop ever being
-        // reached from a malformed value, which is the whole point of the step.
-        expect(r.npm).toEqual([]);
-        expect(r.ran).toBe(false);
-      });
+  describe("the verify workflow's own refusal (DEC-331)", () => {
+    for (const name of [REGISTRY_VAR, PROVENANCE_VAR]) {
+      for (const [value, shown] of MALFORMED) {
+        test(`${JSON.stringify(value)} as ${name} is refused before anything is read`, () => {
+          const env = { [REGISTRY_VAR]: "1800", [PROVENANCE_VAR]: "180", [name]: value };
+          const r = runBlock(verifyStep().run ?? "", env);
+          expect(r.code).toBe(2);
+          const lines = r.out.split(/\r\n|\r|\n/).filter(Boolean);
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toStartWith(refusalPrefix(name));
+          expect(lines[0]).toContain(`got ${shown}.`);
+          expect(r.npm).toEqual([]);
+          expect(r.ran).toBe(false);
+        });
+      }
     }
 
     for (const value of WELL_FORMED) {
-      test(`${value} is accepted, and the step refuses nothing`, () => {
-        const r = runBlock(publishStep().run ?? "", { [REGISTRY_VAR]: value });
-        expect(r.code).toBe(0);
-        expect(r.out).toBe("");
-        expect(r.npm).toEqual([]);
+      test(`${value} as either variable is accepted, and the step refuses nothing`, () => {
+        for (const name of [REGISTRY_VAR, PROVENANCE_VAR]) {
+          const env = { [REGISTRY_VAR]: "1800", [PROVENANCE_VAR]: "180", [name]: value };
+          const r = runBlock(verifyStep().run ?? "", env);
+          expect(r.code).toBe(0);
+          expect(r.out).toBe("");
+          expect(r.npm).toEqual([]);
+        }
       });
     }
   });

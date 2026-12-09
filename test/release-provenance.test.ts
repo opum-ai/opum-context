@@ -1707,3 +1707,217 @@ describe("release-provenance live GitHub canary", () => {
     }
   });
 });
+
+// ── DEC-331 (G3): --require-attestations, with a positive control in the same run ─────────────
+//
+// Under trusted publishing "published, no attestation" was a WARNING (LCLI-482 explained it, and a
+// gate that reds on the expected case gets switched off). Every DEC-331 release is staged with
+// `--provenance`, so the same finding is now a FAILURE -- but only if the reader can be shown to
+// work in this very run, which is what the control is for. These tests cover both directions:
+// the flag fails absence, the control fails a broken reader, and the control itself passes on an
+// attestation whose pinned commit is gone (presence only, never a commit resolution).
+describe("release-provenance --require-attestations and --control (DEC-331 G3)", () => {
+  /** A control this stub attests: 0.7.0's launcher pins a LIVE commit. */
+  const ATTESTED_CONTROL = `${LAUNCHER}@0.7.0`;
+  /** Attested in the stub, but pinning a DESTROYED commit -- still a readable attestation. */
+  const DESTROYED_COMMIT_CONTROL = `${LAUNCHER}@0.6.0`;
+  /** Published by this stub's model, with NO attestation (the LCLI-482 case). */
+  const UNATTESTED_CONTROL = `${LAUNCHER}@0.6.1`;
+
+  test("the pair is refused apart: --require-attestations needs --control, before any request", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--launcher-rc",
+      "1",
+      "--require-attestations",
+    ]);
+    expect(code).toBe(2);
+    expect(out).toContain("--require-attestations needs --control NAME@VERSION");
+    expect(out).toContain("cannot tell an unattested release from a broken reader");
+    expect(attestationRequests).toHaveLength(0);
+  });
+
+  test("both flags are refused on --pre, which has no release to attest", async () => {
+    for (const args of [
+      ["--pre", "--require-attestations", "--control", ATTESTED_CONTROL],
+      ["--pre", "--control", ATTESTED_CONTROL],
+    ]) {
+      attestationRequests.length = 0;
+      const { code, out } = await runGate(args);
+      expect(code).toBe(2);
+      expect(out).toContain("applies only to --post");
+      expect(attestationRequests).toHaveLength(0);
+    }
+  });
+
+  for (const bad of ["", "@opum-ai/lore", "no-version@", "a b@1.0.0", "@opum-ai/lore@1.0.0\n::error::forged"]) {
+    test(`a malformed --control ${JSON.stringify(bad)} is refused before any request, shown escaped`, async () => {
+      attestationRequests.length = 0;
+      const { code, out } = await runGate([
+        "--post",
+        "--publish-result",
+        "success",
+        "--launcher-rc",
+        "1",
+        "--control",
+        bad,
+      ]);
+      expect(code).toBe(2);
+      expect(out).toContain("--control needs a NAME@VERSION of a published package");
+      expect(out).toContain(JSON.stringify(bad));
+      expect(out.split(/\r\n|\r|\n/).some((line) => line.startsWith("::error::forged"))).toBe(false);
+      expect(attestationRequests).toHaveLength(0);
+    });
+  }
+
+  test("CONTROL: without the flag, an unattested release still passes with the LCLI-482 warning", async () => {
+    // The behaviour --require-attestations changes, proven in the same suite. SET_VERSION's
+    // platforms carry no attestation and the run exits 0.
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      SET_VERSION,
+      "--launcher-rc",
+      SET_RC,
+    ]);
+    expect(code).toBe(0);
+    expect(out).toContain("have NO provenance attestation");
+    expect(out).toContain("LCLI-482");
+  });
+
+  test("WITH the flag, the same release FAILS, naming each package that did not demonstrate one", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      SET_VERSION,
+      "--launcher-rc",
+      SET_RC,
+      "--require-attestations",
+      "--control",
+      ATTESTED_CONTROL,
+    ]);
+    expect(code).toBe(1);
+    expect(out).toContain("did not DEMONSTRATE a provenance attestation");
+    expect(out).toContain("(absent)");
+    // It must NOT print the LCLI-482 "this is expected" text: under DEC-331 the same finding is the
+    // failure the gate exists for, and two contradictory explanations is how a red gets waved away.
+    expect(out).not.toContain("have NO provenance attestation");
+    // The control is reported as the proof that the reader worked.
+    expect(out).toContain("control-ok");
+    expect(out).toContain(ATTESTED_CONTROL);
+  });
+
+  test("a fully attested release passes with the flag on", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      "0.7.0",
+      "--launcher-rc",
+      "1",
+      "--package",
+      `${LAUNCHER}-darwin-arm64`,
+      "--package",
+      LAUNCHER,
+      "--require-attestations",
+      "--control",
+      ATTESTED_CONTROL,
+    ]);
+    expect(code).toBe(0);
+    expect(out).not.toContain("::error::");
+    expect(out).toContain("control-ok");
+  });
+
+  test("the control is read for PRESENCE only: a destroyed commit still passes it", async () => {
+    // 0.6.0 pins the SHA destroyed by the 2026-09-10 rewrite -- the LCLI-481 finding. The control
+    // must not resolve it, or every verify run would red on a loss this release cannot repair, for
+    // a reason that says nothing about the release being verified.
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      "0.7.0",
+      "--launcher-rc",
+      "1",
+      "--package",
+      `${LAUNCHER}-darwin-arm64`,
+      "--package",
+      LAUNCHER,
+      "--require-attestations",
+      "--control",
+      DESTROYED_COMMIT_CONTROL,
+    ]);
+    expect(code).toBe(0);
+    expect(out).toContain("control-ok");
+    // And it did not even ask GitHub about that commit: the only attestation requests are the
+    // control's and the release's own.
+    expect(out).not.toContain(GONE_SHA);
+  });
+
+  test("an unreadable control FAILS the run, and says the fault is the reader, not the release", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      "0.7.0",
+      "--launcher-rc",
+      "1",
+      "--package",
+      `${LAUNCHER}-darwin-arm64`,
+      "--package",
+      LAUNCHER,
+      "--require-attestations",
+      "--control",
+      UNATTESTED_CONTROL,
+    ]);
+    expect(code).toBe(1);
+    expect(out).toContain("control-failed");
+    expect(out).toContain("does not carry a readable SLSA attestation in this run");
+    expect(out).toContain("NOT a finding about this release");
+    // The release's own packages are still reported; the run just cannot certify them.
+    expect(outcomeOf(out, `${LAUNCHER}-darwin-arm64@0.7.0`)).toBe("ok");
+  });
+
+  test("the job summary's verdict names the failure, so it cannot contradict the log", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lore-provenance-g3-"));
+    const summaryPath = join(dir, "summary.md");
+    writeFileSync(summaryPath, "");
+    try {
+      await runGate(
+        [
+          "--post",
+          "--publish-result",
+          "success",
+          "--version",
+          SET_VERSION,
+          "--launcher-rc",
+          SET_RC,
+          "--require-attestations",
+          "--control",
+          ATTESTED_CONTROL,
+        ],
+        { GITHUB_STEP_SUMMARY: summaryPath },
+      );
+      const summary = readFileSync(summaryPath, "utf8");
+      expect(summary).toContain("did not demonstrate a provenance attestation (DEC-331, G3)");
+      expect(summary).toContain("`control-ok`");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

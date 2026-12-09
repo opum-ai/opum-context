@@ -54,6 +54,17 @@ export function validateAliasManifest(manifest, ownVersion) {
     );
   for (const field of ["optionalDependencies", "peerDependencies", "devDependencies"])
     if (manifest[field] !== undefined) problems.push(`the alias must not declare ${field}`);
+  // DEC-331: every manifest this repository ships DECLARES public access, so a publish line cannot
+  // be the only place that remembers it. The release line passes `--access public` as a belt; this
+  // is the check the source tree can make before a release exists. A missing object, a missing
+  // `access`, or a scope-restricted value are all refused -- a scoped package published restricted
+  // is invisible to the users the alias exists for.
+  const publishAccess =
+    manifest.publishConfig && typeof manifest.publishConfig === "object" && !Array.isArray(manifest.publishConfig)
+      ? manifest.publishConfig.access
+      : undefined;
+  if (publishAccess !== "public")
+    problems.push(`the alias publishConfig.access must be "public" (DEC-331), found ${JSON.stringify(publishAccess)}`);
   // A scripts key is a lifecycle hook, and every one of them can run code at install or pack
   // time: a `prepack` would execute inside the release job, and an `install` would ship under
   // @opum-ai/lore and run on a user's machine. The alias has no legitimate script to declare, so
