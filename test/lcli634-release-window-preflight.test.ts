@@ -63,6 +63,7 @@ interface Job {
   if?: string;
   needs?: string[] | string;
   environment?: string;
+  permissions?: Record<string, string>;
   steps?: Step[];
   "continue-on-error"?: boolean;
 }
@@ -115,8 +116,19 @@ describe("release.yml: the new refusal is wired where it can act (LCLI-634)", ()
     // The staging job DOES declare the npm-release environment (DEC-331, LCLI-268): it holds that
     // environment's stage-only token, and the environment's protection rules are what constrain it.
     expect(loadWorkflow().jobs.publish?.environment).toBe("npm-release");
-    // The verify workflow's every job is environment-free by construction, or it could stage.
-    for (const job of Object.values(loadWorkflow(VERIFY_PATH).jobs)) expect(job.environment).toBeUndefined();
+    // The verify workflow: every job is environment-free EXCEPT stage-alias (OCTX-837), which is
+    // the one job there that stages, holds the token and needs id-token. The scope checked above
+    // is exactly the scope both window readers see, because neither of them is stage-alias.
+    const verifyJobs = Object.entries(loadWorkflow(VERIFY_PATH).jobs);
+    expect(verifyJobs.map(([id]) => id)).toEqual(["verify", "stage-alias"]);
+    for (const [id, job] of verifyJobs) {
+      if (id === "stage-alias") {
+        expect(job.environment).toBe("npm-release");
+        expect(job.permissions?.["id-token"]).toBe("write");
+      } else {
+        expect(job.environment).toBeUndefined();
+      }
+    }
   });
 
   test("the verify workflow's own refusal runs before the registry is read (DEC-331)", () => {

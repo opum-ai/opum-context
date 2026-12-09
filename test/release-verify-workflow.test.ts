@@ -3,19 +3,22 @@
  * of a DEC-331 release, and the manifest property that makes `--access public` a belt instead of
  * the only guard.
  *
- * WHY THIS FILE EXISTS SEPARATELY. release-verify.yml's defining property is a NEGATIVE one: it
- * holds no environment, no id-token and no secret, and therefore cannot stage or publish. A
- * negative property is exactly what a later "just add the token here" edit removes, and nothing
- * else in the repository would notice. The rest are the four conditions the leader's verdict put
- * on the fence, each pinned to the step that implements it:
+ * WHY THIS FILE EXISTS SEPARATELY. `verify`'s defining property is a NEGATIVE one: it holds no
+ * environment, no id-token and no secret, and therefore cannot stage or publish. A negative
+ * property is exactly what a later "just add the token here" edit removes, and nothing else in the
+ * repository would notice -- so the credential is confined to ONE sibling job, `stage-alias`
+ * (OCTX-837), whose `needs: verify` makes verify's which-run proof and attestation gate its gate,
+ * and whose token/registry wiring is pinned here too. The rest are the four conditions the
+ * leader's verdict put on the fence, each pinned to the step that implements it:
  *
  *   (1) the job rename, and a lookup that fails closed on no match or a non-success conclusion
  *   (2) the artifact's retention, and a refusal that names expiry as the cause
- *   (3) a `verify` job structured so #42's `stage-alias` sibling can be added without touching it
+ *   (3) the `verify` / `stage-alias` split, with verify's outputs as the alias's only anchor
  *   (4) a main-only ref gate, first, so a wrong-ref dispatch fails on its cause
  */
 
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -40,6 +43,7 @@ interface Job {
   needs?: string[] | string;
   environment?: string;
   permissions?: Record<string, string>;
+  outputs?: Record<string, string>;
   steps?: Step[];
   "timeout-minutes"?: number;
 }
@@ -60,7 +64,7 @@ const stepNamed = (needle: string) => {
   return matches[0] as Step;
 };
 
-describe("release-verify.yml holds no credential and cannot publish (DEC-331 a1(1))", () => {
+describe("the verify job holds no credential and cannot publish (DEC-331 a1(1))", () => {
   test("it is dispatched by hand, with the two inputs the staging run prints", () => {
     const doc = verifyDoc();
     expect(Object.keys(doc.on)).toEqual(["workflow_dispatch"]);
@@ -73,24 +77,33 @@ describe("release-verify.yml holds no credential and cannot publish (DEC-331 a1(
     expect(inputs.publish).toBeUndefined();
   });
 
-  test("NO job declares an environment, an id-token, or reads any secret", () => {
+  test("NO job but stage-alias declares an environment, an id-token, or reads any secret", () => {
     const doc = verifyDoc();
-    for (const job of Object.values(doc.jobs)) {
+    for (const [id, job] of Object.entries(doc.jobs)) {
+      if (id === "stage-alias") continue;
       expect(job.environment).toBeUndefined();
       expect(job.permissions?.["id-token"]).toBeUndefined();
       expect(JSON.stringify(job)).not.toContain("secrets.");
     }
-    // The raw file, too: a parsable `environment:` key or an `id-token: write` anywhere is the
-    // regression, including on a step that some future edit adds.
-    // Comments are prose and may name the thing they forbid; the check is on YAML keys, so the
-    // lines are stripped of full-line comments first.
+    // The raw file, too, and by POSITION: everything before the stage-alias job must be free of
+    // `environment:`, `id-token: write` and `secrets.`, so a future edit cannot quietly add a
+    // credential to `verify` and have the YAML-object check above miss it. Comments are prose and
+    // may name the thing they forbid, so full-line comments are stripped first.
     const code = readFileSync(VERIFY_PATH, "utf8")
       .split("\n")
       .filter((line) => !line.trimStart().startsWith("#"))
       .join("\n");
-    expect(code).not.toMatch(/^\s*environment:/m);
-    expect(code).not.toMatch(/^\s*id-token:\s*write\s*$/m);
-    expect(code).not.toContain("secrets.");
+    const stageAliasAt = code.indexOf("\n  stage-alias:");
+    expect(stageAliasAt).toBeGreaterThan(-1);
+    const verifyOnly = code.slice(0, stageAliasAt);
+    expect(verifyOnly).not.toMatch(/^\s*environment:/m);
+    expect(verifyOnly).not.toMatch(/^\s*id-token:\s*write\s*$/m);
+    expect(verifyOnly).not.toContain("secrets.");
+    // And the credential is exactly one job's: one environment, one id-token, and the secret
+    // named only inside stage-alias.
+    expect((code.match(/^\s*environment:\s*npm-release\s*$/gm) ?? []).length).toBe(1);
+    expect((code.match(/^\s*id-token:\s*write\s*$/gm) ?? []).length).toBe(1);
+    expect(code.slice(stageAliasAt)).toContain("secrets.NPM_STAGE_TOKEN");
   });
 
   test("the workflow's own permissions are read-only", () => {
@@ -99,15 +112,34 @@ describe("release-verify.yml holds no credential and cannot publish (DEC-331 a1(
   });
 });
 
-describe("condition (3): the verify job leaves room for a `stage-alias` sibling (DEC-331 a1(2))", () => {
-  test("exactly one job, named `verify`, and it needs nothing", () => {
-    // #42 adds `stage-alias` with `needs: verify`. That works only if THIS job's id is `verify`,
-    // it has no `needs` of its own to inherit a skip from, and it produces nothing the sibling
-    // would have to reach into: the sibling downloads the same artifact and derives the alias
-    // tarball itself.
+describe("condition (3): the verify job has its `stage-alias` sibling (DEC-331 a1(2))", () => {
+  test("two jobs: `verify` needs nothing, and `stage-alias` needs `verify`", () => {
+    // `stage-alias` works only if verify's id is `verify`, verify has no `needs` of its own to
+    // inherit a skip from, and the sibling depends on it -- that dependency IS the which-run and
+    // attestation gate for the credentialed job.
     const doc = verifyDoc();
-    expect(Object.keys(doc.jobs)).toEqual(["verify"]);
+    expect(Object.keys(doc.jobs)).toEqual(["verify", "stage-alias"]);
     expect(doc.jobs.verify?.needs).toBeUndefined();
+    expect(doc.jobs["stage-alias"]?.needs).toBe("verify");
+    expect(doc.jobs["stage-alias"]?.environment).toBe("npm-release");
+    expect(doc.jobs["stage-alias"]?.permissions).toEqual({
+      contents: "read",
+      actions: "read",
+      "id-token": "write",
+    });
+  });
+
+  test("verify exposes the sha and the launcher version it confirmed", () => {
+    const doc = verifyDoc();
+    // The sibling points only at bytes verify read: the commit, and X-rc.N.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml.
+    expect(doc.jobs.verify?.outputs?.sha).toBe("${{ steps.staging.outputs.head_sha }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml.
+    expect(doc.jobs.verify?.outputs?.launcher_version).toBe("${{ steps.derive.outputs.launcher_version }}");
+    const derive = verifySteps().find((s) => s.id === "derive");
+    expect(derive?.name).toContain("Derive the staged set");
+    expect(derive?.run).toContain("launcher_version=");
+    expect(derive?.run).toContain('>> "$GITHUB_OUTPUT"');
   });
 
   test("the verify job takes no alias input and reads only the release's own package set", () => {
@@ -473,4 +505,299 @@ describe("condition (1): the lookup proves WHICH run it verifies", () => {
       }
     });
   }
+});
+
+// ── stage-alias: the credentialed sibling (DEC-331 a1(2), OCTX-837) ─────────────────────────────
+// One blob was staged by release.yml; this job stages the EIGHTH, the @opum-ai/lore alias, and it
+// may only point at module bytes verify read. Executed against stubs, with a MUTATION for the
+// equality clause and one for the re-stage refusal.
+describe("stage-alias: the token, the ordering, and the alias-pin equality", () => {
+  const stageAliasSteps = () => verifyDoc().jobs["stage-alias"]?.steps ?? [];
+  const stageStep = (needle: string) => {
+    const matches = stageAliasSteps().filter((s) => (s.name ?? "").includes(needle));
+    expect(matches).toHaveLength(1);
+    return matches[0] as Step;
+  };
+  const LV = "7.8.9-rc.1";
+
+  test("the ref gate runs FIRST, and nothing writes before the equality proof", () => {
+    const names = stageAliasSteps().map((s) => s.name ?? "");
+    expect(names[0]).toBe("Refuse any ref but main (DEC-331 a1(4))");
+    const at = (needle: string) => names.findIndex((name) => name.includes(needle));
+    const download = at("Download the tarballs the verified run uploaded");
+    const equality = at("Prove the alias tarball pins the verified module version");
+    const restage = at("Refuse a version that is already staged");
+    const held = at("Refuse a version npm already holds");
+    const publish = at("Stage the @opum-ai/lore alias at X-rc.N");
+    expect(download).toBeGreaterThan(0);
+    expect(equality).toBeGreaterThan(download);
+    expect(restage).toBeGreaterThan(equality);
+    expect(held).toBeGreaterThan(restage);
+    expect(publish).toBeGreaterThan(held);
+    // The ref gate names its ref and this job's own consequence.
+    const gate = stageAliasSteps()[0];
+    expect(gate?.env?.REF).toBe("${{ github.ref }}");
+    expect(gate?.run).toContain('[ "$REF" != "refs/heads/main" ]');
+    expect(gate?.run).toContain("Nothing was staged.");
+  });
+
+  test("NPM_STAGE_TOKEN is read ONLY by the steps that authenticate to npm", () => {
+    const withToken = stageAliasSteps()
+      .filter((step) => step.env?.NODE_AUTH_TOKEN !== undefined)
+      .map((step) => step.name ?? "");
+    // The presence check, the package-level stage-list read, and the stage itself. No other step,
+    // and the value is never printed.
+    expect(withToken).toEqual([
+      "Require the npm-release environment's stage-only token (DEC-331)",
+      "Refuse a version that is already staged (DEC-331)",
+      "Stage the @opum-ai/lore alias at X-rc.N (DEC-317 Q11 a1, OCTX-837)",
+    ]);
+    for (const step of stageAliasSteps()) expect(JSON.stringify(step.run ?? "")).not.toContain('echo "$token"');
+    expect(stageStep("Stage the @opum-ai/lore alias").run?.trim()).toBe(
+      'alias_tgz="./dist-npm/opum-ai-lore-${LAUNCHER_VERSION}.tgz"\necho "::group::npm stage publish $alias_tgz (@opum-ai/lore@${LAUNCHER_VERSION})"\nnpm stage publish "$alias_tgz" --provenance --access public --ignore-scripts --tag release-candidate\necho "::endgroup::"',
+    );
+  });
+
+  test("every job that reads NPM_STAGE_TOKEN configures registry-url; verify does not", () => {
+    // npm does not read NODE_AUTH_TOKEN by itself: only an .npmrc line
+    // `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` makes it count, and setup-node writes
+    // that line only when `registry-url:` is set. Without it `npm stage list` answers E401 -- the
+    // step refuses, so it is safe, but the gate can NEVER pass and the stage would run
+    // unauthenticated. The .npmrc holds the variable REFERENCE, never the secret.
+    const doc = verifyDoc();
+    const readers = Object.entries(doc.jobs).filter(([, job]) =>
+      JSON.stringify(job).includes("secrets.NPM_STAGE_TOKEN"),
+    );
+    expect(readers.map(([id]) => id)).toEqual(["stage-alias"]);
+    const stageSetup = stageAliasSteps().find((step) => step.uses?.startsWith("actions/setup-node@"));
+    expect(stageSetup?.with?.["registry-url"]).toBe("https://registry.npmjs.org");
+    // verify reads no token, so it must NOT carry an auth line of any kind.
+    const verifySetup = verifySteps().find((step) => step.uses?.startsWith("actions/setup-node@"));
+    expect(verifySetup?.with?.["registry-url"]).toBeUndefined();
+  });
+
+  // ── the equality proof, executed ─────────────────────────────────────────────────────────────
+  function equalityWorkspace(manifest: Record<string, unknown> | null, version = LV) {
+    const root = mkdtempSync(join(tmpdir(), "stage-alias-equality-"));
+    const dist = join(root, "dist-npm");
+    mkdirSync(dist, { recursive: true });
+    if (manifest) {
+      const stageDir = mkdtempSync(join(root, "stage-"));
+      mkdirSync(join(stageDir, "package"));
+      writeFileSync(join(stageDir, "package", "package.json"), JSON.stringify(manifest));
+      // RELATIVE output path with cwd = the staging dir: GNU tar on the Windows runner reads
+      // `C:` in an absolute path as a REMOTE HOST ("Cannot connect to C: resolve failed"). The
+      // step under test runs on ubuntu-latest, but the fixture must be portable so this suite can
+      // run on every developer machine and in both lint·typecheck·test legs.
+      execFileSync("tar", ["-czf", join("..", "dist-npm", `opum-ai-lore-${version}.tgz`), "package"], {
+        cwd: stageDir,
+      });
+    }
+    const run = (script = stageStep("Prove the alias tarball pins").run ?? "", launcherVersion = LV) => {
+      const result = Bun.spawnSync({
+        cmd: ["bash", "-e", "-c", script],
+        cwd: root,
+        env: { ...process.env, LAUNCHER_VERSION: launcherVersion },
+      });
+      return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+    };
+    return { run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  }
+  const aliasManifest = (over: Record<string, unknown> = {}) => ({
+    name: "@opum-ai/lore",
+    version: LV,
+    dependencies: { "@opum-ai/context": LV },
+    ...over,
+  });
+
+  test("positive control: an alias pinned at the verified version passes, and stages nothing itself", () => {
+    const ws = equalityWorkspace(aliasManifest());
+    try {
+      const r = ws.run();
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(`alias pins @opum-ai/context at the verified ${LV}`);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("refuses an alias pinned at any other module version", () => {
+    const ws = equalityWorkspace(aliasManifest({ dependencies: { "@opum-ai/context": "7.8.9" } }));
+    try {
+      const r = ws.run();
+      expect(r.code).toBe(2);
+      expect(r.out).toContain(`pins @opum-ai/context at 7.8.9, not the verified ${LV}`);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("the version guard accepts 0.x and 1.x rc forms, and refuses anything but the exact shape", () => {
+    // This repository releases 0.x today (0.15.1-rc.2); a leading-zero refusal would fail every
+    // real release, so the guard is anchored on the shape verify produces instead.
+    for (const version of ["0.15.1-rc.2", "1.0.0-rc.1"]) {
+      const ws = equalityWorkspace(
+        { name: "@opum-ai/lore", version, dependencies: { "@opum-ai/context": version } },
+        version,
+      );
+      try {
+        expect(`${version} -> ${ws.run(undefined, version).code}`).toBe(`${version} -> 0`);
+      } finally {
+        ws.cleanup();
+      }
+    }
+    for (const version of ["", "latest", "1.0.0", "1.0.0-rc.1 x", "1.0.0-rc.1;id"]) {
+      const ws = equalityWorkspace(null);
+      try {
+        const r = ws.run(undefined, version);
+        expect(`${version} -> ${r.code}`).toBe(`${version} -> 2`);
+        expect(r.out).toContain("no usable launcher version");
+      } finally {
+        ws.cleanup();
+      }
+    }
+  });
+
+  test("refuses an alias whose own version is not the verified one, and a missing tarball", () => {
+    const wrong = equalityWorkspace(aliasManifest({ version: "7.8.9" }));
+    try {
+      const r = wrong.run();
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("not the verified");
+    } finally {
+      wrong.cleanup();
+    }
+    const missing = equalityWorkspace(null);
+    try {
+      const r = missing.run();
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("is missing from the bundle");
+    } finally {
+      missing.cleanup();
+    }
+  });
+
+  test("MUTATION: neutralising the pin comparison lets a mismatched alias through", () => {
+    const ws = equalityWorkspace(aliasManifest({ dependencies: { "@opum-ai/context": "7.8.9" } }));
+    try {
+      const script = stageStep("Prove the alias tarball pins").run ?? "";
+      const from = 'if [ "$pinned" != "$LAUNCHER_VERSION" ]; then';
+      expect(script).toContain(from);
+      expect(ws.run().code).toBe(2);
+      expect(ws.run(script.replace(from, "if false; then")).code).toBe(0);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  // ── the re-stage refusal, executed ───────────────────────────────────────────────────────────
+  function restageWorkspace(stageJson: string, stageExit = 0) {
+    const root = mkdtempSync(join(tmpdir(), "stage-alias-restage-"));
+    const bin = join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "npm"),
+      `#!/usr/bin/env bash\nif [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' "$STAGE_JSON"; exit "$STAGE_EXIT"; fi\nexit 0\n`,
+    );
+    chmodSync(join(bin, "npm"), 0o755);
+    const run = (script = stageStep("Refuse a version that is already staged").run ?? "") => {
+      const result = Bun.spawnSync({
+        cmd: ["bash", "-e", "-c", script],
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${bin}${delimiter}${process.env.PATH}`,
+          LAUNCHER_VERSION: LV,
+          STAGE_JSON: stageJson,
+          STAGE_EXIT: String(stageExit),
+        },
+      });
+      return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+    };
+    return { run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  test("refuses a version already STAGED, proceeds on an empty list, refuses an unreadable answer", () => {
+    const staged = restageWorkspace(`[{"id":"stg_7","version":"${LV}"}]`);
+    try {
+      const r = staged.run();
+      expect(r.code).toBe(2);
+      expect(r.out).toContain(`@opum-ai/lore@${LV} is ALREADY STAGED (stage stg_7)`);
+    } finally {
+      staged.cleanup();
+    }
+    const empty = restageWorkspace("[]");
+    try {
+      expect(empty.run().code).toBe(0);
+    } finally {
+      empty.cleanup();
+    }
+    for (const shape of ["{}", '{"x":{}}', "null", "5", '["a"]']) {
+      const bad = restageWorkspace(shape);
+      try {
+        const r = bad.run();
+        expect(`${shape} -> ${r.code}`).toBe(`${shape} -> 2`);
+        expect(r.out).toContain("is not a JSON list");
+      } finally {
+        bad.cleanup();
+      }
+    }
+  });
+
+  test("MUTATION: neutralising the match branch stages a version that is already staged", () => {
+    const ws = restageWorkspace(`[{"id":"stg_7","version":"${LV}"}]`);
+    try {
+      const script = stageStep("Refuse a version that is already staged").run ?? "";
+      expect(script).toContain("match:*)");
+      expect(ws.run().code).toBe(2);
+      expect(ws.run(script.replace("match:*)", "never:*)")).code).toBe(0);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  // ── the held-version grammar, executed (measured 2026-12-09) ─────────────────────────────────
+  function heldWorkspace(out: string, rc: number, err = "") {
+    const root = mkdtempSync(join(tmpdir(), "stage-alias-held-"));
+    const bin = join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "npm"),
+      `#!/usr/bin/env bash\nif [ "$1" = view ]; then [ -n "$VIEW_ERR" ] && printf '%s\\n' "$VIEW_ERR" >&2; printf '%s' "$VIEW_OUT"; exit "$VIEW_RC"; fi\nexit 0\n`,
+    );
+    chmodSync(join(bin, "npm"), 0o755);
+    const run = () => {
+      const result = Bun.spawnSync({
+        cmd: ["bash", "-e", "-c", stageStep("Refuse a version npm already holds").run ?? ""],
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${bin}${delimiter}${process.env.PATH}`,
+          LAUNCHER_VERSION: LV,
+          VIEW_OUT: out,
+          VIEW_RC: String(rc),
+          VIEW_ERR: err,
+        },
+      });
+      return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+    };
+    return { run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  test("accepts ONLY the two measured absent forms; a version, or any other error, refuses", () => {
+    const cases: [string, string, number, string, number][] = [
+      ["exit 0 with empty stdout", "", 0, "", 0],
+      ["npm's E404", "", 1, "npm error code E404\nnpm error 404 No match found for version", 0],
+      ["a held version", LV, 0, "", 2],
+      ["a non-404 error", "", 1, "npm error code ETIMEDOUT", 2],
+    ];
+    for (const [name, out, rc, err, want] of cases) {
+      const ws = heldWorkspace(out, rc, err);
+      try {
+        expect(`${name} -> ${ws.run().code}`).toBe(`${name} -> ${want}`);
+      } finally {
+        ws.cleanup();
+      }
+    }
+  });
 });
