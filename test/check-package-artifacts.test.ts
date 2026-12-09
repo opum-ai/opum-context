@@ -25,6 +25,9 @@
  *   - a stray file, a hidden directory, or a foreign
  *     optionalDependencies key                            — each named;
  *   - the release matrix disagreeing with package.json    — uses release.yml's own sentence;
+ *   - an @opum-ai/lore alias that is missing, has no    — each named (OCTX-835): the alias is a
+ *     package.json, pins a range or another version,      package this repository publishes and
+ *     or carries a second dependency                      nothing else declares that it exists;
  *   - a tree the script cannot evaluate at all            — non-zero, never a pass.
  *
  * ACCEPTANCE is tested as deliberately as rejection: a clean fixture is green, and so is the real
@@ -60,15 +63,36 @@ interface FixtureOptions {
   manifest?: Record<string, (manifest: Record<string, unknown>) => Record<string, unknown>>;
   /** Replace the root package.json text wholesale. */
   rootText?: string;
+  /** Whether to create npm/lore-alias/ (default true, so a clean fixture is clean). */
+  alias?: boolean;
+  /** Replace the alias package.json text wholesale (still written inside npm/lore-alias/). */
+  aliasText?: string;
+  /** Override fields of the parsed alias manifest before serialisation. */
+  aliasManifest?: (manifest: Record<string, unknown>) => Record<string, unknown>;
 }
+
+/** The version every fixture declares, root and alias alike. */
+const FIXTURE_VERSION = "0.7.0";
 
 function platformManifest(platform: string): Record<string, unknown> {
   return {
     name: `@opum-ai/context-${platform}`,
-    version: "0.7.0",
+    version: FIXTURE_VERSION,
     os: [platform.split("-")[0]],
     cpu: [platform.split("-")[1]],
     files: [platform.startsWith("win32-") ? "bin/opum-context.exe" : "bin/opum-context"],
+  };
+}
+
+/** The alias manifest in its well-formed shape (OCTX-835): exact pin, one dependency, `lore` bin. */
+function aliasManifest(): Record<string, unknown> {
+  return {
+    name: "@opum-ai/lore",
+    version: FIXTURE_VERSION,
+    bin: { lore: "./bin/lore.cjs" },
+    files: ["bin/lore.cjs", "README.md", "LICENSE"],
+    engines: { node: ">=18" },
+    dependencies: { "@opum-ai/context": FIXTURE_VERSION },
   };
 }
 
@@ -81,8 +105,8 @@ function fixture(options: FixtureOptions = {}): string {
     JSON.stringify(
       {
         name: "@opum-ai/context",
-        version: "0.7.0",
-        optionalDependencies: Object.fromEntries(declared.map((p) => [`@opum-ai/context-${p}`, "0.7.0"])),
+        version: FIXTURE_VERSION,
+        optionalDependencies: Object.fromEntries(declared.map((p) => [`@opum-ai/context-${p}`, FIXTURE_VERSION])),
       },
       null,
       2,
@@ -95,6 +119,12 @@ function fixture(options: FixtureOptions = {}): string {
       options.manifestText?.[platform] ??
       JSON.stringify((options.manifest?.[platform] ?? ((m) => m))(platformManifest(platform)), null, 2);
     writeFileSync(join(root, "npm", platform, "package.json"), `${text}\n`);
+  }
+  // The alias is part of a well-formed tree; withholding it is the finding one test below asserts.
+  if (options.alias ?? true) {
+    mkdirSync(join(root, "npm", "lore-alias"), { recursive: true });
+    const text = options.aliasText ?? JSON.stringify((options.aliasManifest ?? ((m) => m))(aliasManifest()), null, 2);
+    writeFileSync(join(root, "npm", "lore-alias", "package.json"), `${text}\n`);
   }
   return root;
 }
@@ -302,6 +332,105 @@ describe("check-package-artifacts.mjs rejects, each for its own reason", () => {
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("optionalDependencies is undefined, so no platform package set is declared at all");
+  });
+});
+
+describe("check-package-artifacts.mjs refuses a broken @opum-ai/lore alias (OCTX-835)", () => {
+  // The alias is a package this repository publishes and nothing else declares its existence, so
+  // each of these shapes must be a finding here rather than a surprise at release dispatch.
+  test("the alias directory missing entirely names it", () => {
+    const result = run(fixture({ alias: false }));
+    expect(result.status).toBe(1);
+    // Built with join(), like the message it matches: the script prints a platform path.
+    expect(result.stderr).toContain(`${join("npm", "lore-alias")} is missing, so the @opum-ai/lore alias package`);
+  });
+
+  test("an alias directory with no package.json names the file", () => {
+    const root = fixture({ alias: false });
+    mkdirSync(join(root, "npm", "lore-alias"), { recursive: true });
+    const result = run(root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "package.json is missing; the alias directory exists but nothing in it can be published",
+    );
+  });
+
+  test("a pin that is a range rather than the exact module version", () => {
+    const result = run(
+      fixture({
+        aliasManifest: (manifest) => ({
+          ...manifest,
+          dependencies: { "@opum-ai/context": `^${FIXTURE_VERSION}` },
+        }),
+      }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `the alias pins @opum-ai/context at "^${FIXTURE_VERSION}", expected exactly ${FIXTURE_VERSION}`,
+    );
+  });
+
+  test("an alias version that differs from the module's", () => {
+    const result = run(
+      fixture({
+        aliasManifest: (manifest) => ({ ...manifest, version: "0.8.0", dependencies: { "@opum-ai/context": "0.8.0" } }),
+      }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('the alias declares version "0.8.0", expected 0.7.0');
+  });
+
+  test("a second dependency, which would install something other than the qualified pair", () => {
+    const result = run(
+      fixture({
+        aliasManifest: (manifest) => ({
+          ...manifest,
+          dependencies: { ...(manifest.dependencies as Record<string, string>), "node-fetch": "3.0.0" },
+        }),
+      }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("the alias must depend on @opum-ai/context and nothing else");
+  });
+
+  test("optional/peer/dev dependencies on the alias", () => {
+    const result = run(
+      fixture({
+        aliasManifest: (manifest) => ({ ...manifest, optionalDependencies: { "@opum-ai/lore-darwin-arm64": "0.7.0" } }),
+      }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("the alias must not declare optionalDependencies");
+  });
+
+  test("a bin that is not exactly the legacy `lore` command", () => {
+    const result = run(
+      fixture({ aliasManifest: (manifest) => ({ ...manifest, bin: { "opum-context": "./bin/lore.cjs" } }) }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('the alias bin must be exactly {"lore": ...}');
+  });
+
+  // The KEY being right is not enough: a bin pointing at a file `files` does not ship installs a
+  // command that resolves to nothing, and no other gate in the tree would notice.
+  test("a bin whose target is not in the published files list", () => {
+    const result = run(fixture({ aliasManifest: (manifest) => ({ ...manifest, bin: { lore: "./bin/nope.cjs" } }) }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('which its "files" list does not ship');
+  });
+
+  test("an alias with no files list at all", () => {
+    const result = run(
+      fixture({
+        aliasManifest: (manifest) => {
+          const { files, ...rest } = manifest as Record<string, unknown>;
+          void files;
+          return rest;
+        },
+      }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('the alias must carry an explicit "files" list');
   });
 });
 

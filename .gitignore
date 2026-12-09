@@ -20,8 +20,14 @@ build/
 
 # Per-platform compiled binaries (release build artifacts — LCLI-9). Only the
 # npm/<platform>/package.json templates are committed; the release workflow
-# builds and places the actual binary at npm/<platform>/bin/lore[.exe].
+# builds and places the actual binary at npm/<platform>/bin/opum-context[.exe].
+#
+# OCTX-835: `npm/*/bin/` also matched npm/lore-alias/bin/, so the alias launcher
+# was silently left out of every commit while the directory itself staged cleanly
+# — the same shape as the quest-cli platform-package loss this repository's
+# check:packages gate exists for. The alias's bin/ is SOURCE, not a build output.
 npm/*/bin/
+!npm/lore-alias/bin/
 # npm pack output from release.yml's package job (or a local reproduction of it).
 dist-npm/
 

@@ -29,7 +29,9 @@
  *      `@opum-ai/context-<platform>` — the shape `bin/opum-context.cjs` resolves by name;
  *   2. the set of directories under `npm/` equals that key set with the scope prefix removed, in
  *      BOTH directions: a declared package with no directory is a loss (the incident above), a
- *      directory with no declaration is an artifact nothing publishes;
+ *      directory with no declaration is an artifact nothing publishes. `npm/lore-alias/` is
+ *      partitioned out first (OCTX-835) because it is a package that is deliberately not a
+ *      platform, and is asserted separately by item 5;
  *   3. every `npm/<platform>/package.json` exists, parses, and carries the `name` its directory
  *      implies;
  *   4. every one of them carries an EXPLICIT `files` list whose CONTENT is exactly the one binary
@@ -42,6 +44,12 @@
  *      changes membership in both directions without announcing it. An enumerated set does not.
  *      This is the declared-subject clause of the shipped-README contract arriving from the other
  *      direction (LCLI-510).
+ *   5. `npm/lore-alias/` EXISTS and its manifest is the alias shape `scripts/lore-alias-package.mjs`
+ *      validates: named `@opum-ai/lore`, at the root package's own version, `bin` exactly
+ *      `{"lore": …}`, one dependency — `@opum-ai/context` at that same EXACT version — and no
+ *      optional/peer/dev dependencies (OCTX-835, DEC-317 (a1) clause 1). The alias is a package
+ *      this repository publishes and nothing else declares its existence, so its absence is a
+ *      finding here rather than a release-dispatch surprise.
  *
  * Hidden DIRECTORIES under `npm/` count toward the set (`npm/.stale-darwin-x64/` is an extra
  * directory, not an exemption); hidden FILES are skipped, because `.DS_Store` on a macOS checkout
@@ -72,6 +80,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { validateAliasManifest } from "./lore-alias-package.mjs";
+import { ALIAS_DIRECTORY, partitionNpmDirectories } from "./npm-package-directories.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCOPE_PREFIX = "@opum-ai/context-";
@@ -152,30 +163,62 @@ function checkPackageArtifacts(root, declaredPlatforms) {
       `${npmDir} does not exist, so EVERY declared platform package is missing from the tree: ${formatSet(declaredPackages)}`,
     );
   } else {
+    const directories = [];
     for (const entry of readdirSync(npmDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) {
         if (entry.name.startsWith(".")) continue;
-        problems.push(`${join(npmDir, entry.name)} is not a directory; npm/ holds only platform package directories`);
+        problems.push(`${join(npmDir, entry.name)} is not a directory; npm/ holds only package directories`);
         continue;
       }
-      actualPlatforms.push(entry.name);
+      directories.push(entry.name);
+    }
+    // OCTX-835: `npm/lore-alias/` is a package directory deliberately NOT a platform, so the
+    // set comparison below cannot see it. It is partitioned out here and validated on its own
+    // terms further down; every OTHER undeclared directory is still the orphan that comparison
+    // reports, in the sentence it has always used.
+    const { platforms, strays, aliasPresent } = partitionNpmDirectories(directories, expectedPlatforms);
+    actualPlatforms.push(...platforms);
+    for (const stray of strays.sort()) {
+      problems.push(
+        `npm/${stray}/ exists, but root package.json optionalDependencies declares no ${SCOPE_PREFIX}${stray} (declared: ${formatSet(declaredPackages)})`,
+      );
+    }
+    if (!aliasPresent) {
+      problems.push(
+        `${join(npmDir, ALIAS_DIRECTORY)} is missing, so the @opum-ai/lore alias package this repository publishes is absent from the tree (npm/ holds ${formatSet(directories.sort())})`,
+      );
+    } else {
+      const aliasManifestPath = join(npmDir, ALIAS_DIRECTORY, "package.json");
+      if (!existsSync(aliasManifestPath)) {
+        problems.push(`${aliasManifestPath} is missing; the alias directory exists but nothing in it can be published`);
+      } else {
+        let aliasManifest;
+        try {
+          aliasManifest = JSON.parse(readFileSync(aliasManifestPath, "utf8"));
+        } catch (error) {
+          problems.push(`${aliasManifestPath} does not parse: ${messageOf(error)}`);
+        }
+        if (aliasManifest !== undefined) {
+          for (const problem of validateAliasManifest(aliasManifest, rootManifest.version)) {
+            problems.push(`${aliasManifestPath}: ${problem}`);
+          }
+        }
+      }
     }
   }
   actualPlatforms.sort();
 
+  // Both directions of the set comparison. Declared-but-absent is checked here; the
+  // absent-from-the-declaration direction is already enforced by `partitionNpmDirectories`, whose
+  // `strays` list is everything under npm/ that is neither a declared platform nor the alias —
+  // which is why a directory with no declaration is reported above, at the stray, and not again
+  // here. This loop used to repeat that check over `actualPlatforms`; after the partition it can
+  // never fire, because every entry there is declared by construction.
   const actualSet = new Set(actualPlatforms);
-  const expectedSet = new Set(expectedPlatforms);
   for (const platform of expectedPlatforms) {
     if (!actualSet.has(platform)) {
       problems.push(
         `platform set mismatch: root package.json optionalDependencies declares ${SCOPE_PREFIX}${platform}, but npm/${platform}/ is missing (npm/ holds ${formatSet(actualPlatforms)})`,
-      );
-    }
-  }
-  for (const platform of actualPlatforms) {
-    if (!expectedSet.has(platform)) {
-      problems.push(
-        `platform set mismatch: npm/${platform}/ exists, but root package.json optionalDependencies declares no ${SCOPE_PREFIX}${platform} (declared: ${formatSet(declaredPackages)})`,
       );
     }
   }

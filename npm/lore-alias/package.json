@@ -1,0 +1,25 @@
+{
+  "name": "@opum-ai/lore",
+  "version": "0.15.1",
+  "description": "Compatibility alias for @opum-ai/context: the legacy lore command, kept until at least 1 April 2027.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-context.git"
+  },
+  "bin": {
+    "lore": "./bin/lore.cjs"
+  },
+  "files": [
+    "bin/lore.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@opum-ai/context": "0.15.1"
+  }
+}

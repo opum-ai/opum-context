@@ -47,6 +47,7 @@
 
 import { EXIT_CODES, EXIT_OK, EXIT_UNCAUGHT } from "../errors";
 import { KIND_SCHEMA_VERSIONS, SCHEMA_VERSION } from "../output";
+import { LEGACY_ONLY_COMMANDS, LEGACY_VERB_TARGETS } from "./legacy-alias";
 import { PROJECTION_SCHEMA_VERSION } from "./projection";
 
 /** One flag in the manifest: the bare name (no leading `--`), whether it takes a value, and a one-liner. */
@@ -1038,29 +1039,77 @@ export function exitCodeTaxonomy(): Record<string, number> {
 }
 
 /**
+ * The alias-only verbs' manifest entries (OCTX-835, DEC-317 (a4) condition 3).
+ *
+ * Each is DERIVED from the module verb it dispatches to rather than re-declared:
+ * a second hand-kept copy of `pack`'s flags, result kind and exit-code set could
+ * disagree with the verb it actually runs, and the disagreement would be
+ * invisible until a consumer trusted it. Only the name and the example lines —
+ * which are `lore <verb> …` prose, not contract — are rewritten.
+ *
+ * Empty unless {@link buildManifest} is asked for the legacy set, so the module's
+ * own help and manifest never advertise these verbs.
+ */
+const LEGACY_MANIFEST: readonly ManifestCommand[] = deepFreeze(
+  LEGACY_ONLY_COMMANDS.map((legacyName): ManifestCommand => {
+    const target = LEGACY_VERB_TARGETS[legacyName] as string;
+    const entry = LORE_MANIFEST.find((command) => command.name === target);
+    if (entry === undefined) {
+      // Unreachable while LEGACY_VERB_TARGETS names real commands; throwing here
+      // turns a future rename from a silently missing verb into a load-time red.
+      throw new Error(`legacy verb "${legacyName}" targets unknown command "${target}"`);
+    }
+    const examples = entry.examples;
+    const renamed: ManifestCommand = { ...entry, name: legacyName };
+    return examples === undefined
+      ? renamed
+      : {
+          ...renamed,
+          examples: examples.map((example) => example.replace(`lore ${target}`, `lore ${legacyName}`)),
+        };
+  }),
+);
+
+/**
  * Build the full {@link Manifest} for `lore help --json`. The returned envelope is
  * deeply frozen (AC#1): `globalFlags`/`commands` are the already-frozen module
  * singletons ({@link GLOBAL_FLAGS}/{@link LORE_MANIFEST}), `exitCodes` is a fresh
  * object frozen here, and the envelope itself is frozen last — so no caller,
  * however it bypasses the compile-time `readonly` modifiers, can mutate a manifest
  * returned by this function or poison a later call's read.
+ *
+ * `legacy` (OCTX-835) appends the alias-only verbs; it is set ONLY when the alias
+ * launcher's marker was the first argv token, never from the environment.
  */
-export function buildManifest(): Manifest {
+export function buildManifest(legacy = false): Manifest {
   return deepFreeze({
     schemaVersion: SCHEMA_VERSION,
     kindSchemaVersions: { ...KIND_SCHEMA_VERSIONS },
     exitCodes: exitCodeTaxonomy(),
     globalFlags: GLOBAL_FLAGS,
-    commands: LORE_MANIFEST,
+    commands: legacy ? [...LORE_MANIFEST, ...LEGACY_MANIFEST] : LORE_MANIFEST,
   });
 }
 
-/** Look up one command by its exact dispatch name (case-sensitive), or `undefined` if unknown. */
-export function findManifestCommand(name: string): ManifestCommand | undefined {
-  return LORE_MANIFEST.find((command) => command.name === name);
+/**
+ * Look up one command by its exact dispatch name (case-sensitive), or `undefined`
+ * if unknown. `legacy` widens the search to the alias-only verbs, matching
+ * {@link buildManifest}'s own gate.
+ */
+export function findManifestCommand(name: string, legacy = false): ManifestCommand | undefined {
+  return findInManifest(LORE_MANIFEST, name) ?? (legacy ? findInManifest(LEGACY_MANIFEST, name) : undefined);
+}
+
+function findInManifest(commands: readonly ManifestCommand[], name: string): ManifestCommand | undefined {
+  return commands.find((command) => command.name === name);
 }
 
 /** Every command name the manifest advertises, in dispatch order — the set the lockstep test pins against the router. */
-export function manifestCommandNames(): readonly string[] {
-  return LORE_MANIFEST.map((command) => command.name);
+export function manifestCommandNames(legacy = false): readonly string[] {
+  return (legacy ? [...LORE_MANIFEST, ...LEGACY_MANIFEST] : LORE_MANIFEST).map((command) => command.name);
+}
+
+/** The alias-only command names, in dispatch order — the set the legacy lockstep test pins against the router. */
+export function legacyManifestCommandNames(): readonly string[] {
+  return LEGACY_MANIFEST.map((command) => command.name);
 }
