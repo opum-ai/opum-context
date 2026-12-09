@@ -112,16 +112,16 @@ describe("matching-host Ladybug package qualification", () => {
       try {
         const node = Bun.which("node");
         if (node === null) throw new Error("test requires Node on PATH");
-        const packageRoot = join(root, "node_modules", "@opum-ai", "lore");
-        const platformRoot = join(root, "node_modules", "@opum-ai", `lore-win32-${process.arch}`);
-        const launcher = join(packageRoot, "bin", "lore.cjs");
-        const binary = join(platformRoot, "bin", "lore.exe");
+        const packageRoot = join(root, "node_modules", "@opum-ai", "context");
+        const platformRoot = join(root, "node_modules", "@opum-ai", `context-win32-${process.arch}`);
+        const launcher = join(packageRoot, "bin", "opum-context.cjs");
+        const binary = join(platformRoot, "bin", "opum-context.exe");
         mkdirSync(join(packageRoot, "bin"), { recursive: true });
         mkdirSync(join(platformRoot, "bin"), { recursive: true });
-        cpSync(join(import.meta.dir, "..", "bin", "lore.cjs"), launcher);
+        cpSync(join(import.meta.dir, "..", "bin", "opum-context.cjs"), launcher);
         writeFileSync(
           join(platformRoot, "package.json"),
-          `${JSON.stringify({ name: `@opum-ai/lore-win32-${process.arch}`, version: RELEASE_VERSION })}\n`,
+          `${JSON.stringify({ name: `@opum-ai/context-win32-${process.arch}`, version: RELEASE_VERSION })}\n`,
         );
         const target = process.arch === "arm64" ? "bun-windows-arm64" : "bun-windows-x64-baseline";
         const compileCommand = packageCompileCommand(join(import.meta.dir, ".."), root, target, binary);
