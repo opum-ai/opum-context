@@ -64,11 +64,11 @@ interface FixtureOptions {
 
 function platformManifest(platform: string): Record<string, unknown> {
   return {
-    name: `@opum-ai/lore-${platform}`,
+    name: `@opum-ai/context-${platform}`,
     version: "0.7.0",
     os: [platform.split("-")[0]],
     cpu: [platform.split("-")[1]],
-    files: [platform.startsWith("win32-") ? "bin/lore.exe" : "bin/lore"],
+    files: [platform.startsWith("win32-") ? "bin/opum-context.exe" : "bin/opum-context"],
   };
 }
 
@@ -80,9 +80,9 @@ function fixture(options: FixtureOptions = {}): string {
     options.rootText ??
     JSON.stringify(
       {
-        name: "@opum-ai/lore",
+        name: "@opum-ai/context",
         version: "0.7.0",
-        optionalDependencies: Object.fromEntries(declared.map((p) => [`@opum-ai/lore-${p}`, "0.7.0"])),
+        optionalDependencies: Object.fromEntries(declared.map((p) => [`@opum-ai/context-${p}`, "0.7.0"])),
       },
       null,
       2,
@@ -145,7 +145,7 @@ describe("check-package-artifacts.mjs rejects, each for its own reason", () => {
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("::error::platform set mismatch");
-    expect(result.stderr).toContain("@opum-ai/lore-win32-arm64");
+    expect(result.stderr).toContain("@opum-ai/context-win32-arm64");
     expect(result.stderr).toContain("npm/win32-arm64/ is missing");
     expect(result.stderr).toContain("git add -A");
   });
@@ -167,7 +167,7 @@ describe("check-package-artifacts.mjs rejects, each for its own reason", () => {
   });
 
   test("a platform package.json that does not parse", () => {
-    const root = fixture({ manifestText: { "linux-arm64": '{ "name": "@opum-ai/lore-linux-arm64", ' } });
+    const root = fixture({ manifestText: { "linux-arm64": '{ "name": "@opum-ai/context-linux-arm64", ' } });
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`${join("npm", "linux-arm64", "package.json")} does not parse`);
@@ -182,10 +182,10 @@ describe("check-package-artifacts.mjs rejects, each for its own reason", () => {
   });
 
   test("a platform package whose name disagrees with its directory", () => {
-    const root = fixture({ manifest: { "darwin-arm64": (m) => ({ ...m, name: "@opum-ai/lore-darwin-x64" }) } });
+    const root = fixture({ manifest: { "darwin-arm64": (m) => ({ ...m, name: "@opum-ai/context-darwin-x64" }) } });
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('name is "@opum-ai/lore-darwin-x64", expected "@opum-ai/lore-darwin-arm64"');
+    expect(result.stderr).toContain('name is "@opum-ai/context-darwin-x64", expected "@opum-ai/context-darwin-arm64"');
   });
 
   test("a platform package with no explicit files list", () => {
@@ -207,46 +207,46 @@ describe("check-package-artifacts.mjs rejects, each for its own reason", () => {
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      `${join("npm", "linux-x64", "package.json")}: "files" is [], expected exactly ["bin/lore"]`,
+      `${join("npm", "linux-x64", "package.json")}: "files" is [], expected exactly ["bin/opum-context"]`,
     );
   });
 
   test("a platform package whose files list names the wrong binary — packs to package.json alone", () => {
-    // Measured during review: a darwin manifest declaring bin/lore.exe passes a presence-only
+    // Measured during review: a darwin manifest declaring bin/opum-context.exe passes a presence-only
     // check and `npm pack --dry-run` yields ONE file. Presence is not content.
-    const root = fixture({ manifest: { "darwin-arm64": (m) => ({ ...m, files: ["bin/lore.exe"] }) } });
+    const root = fixture({ manifest: { "darwin-arm64": (m) => ({ ...m, files: ["bin/opum-context.exe"] }) } });
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      `${join("npm", "darwin-arm64", "package.json")}: "files" is ["bin/lore.exe"], expected exactly ["bin/lore"]`,
+      `${join("npm", "darwin-arm64", "package.json")}: "files" is ["bin/opum-context.exe"], expected exactly ["bin/opum-context"]`,
     );
   });
 
   test("a win32 platform package whose files list names the non-Windows binary", () => {
-    const root = fixture({ manifest: { "win32-x64": (m) => ({ ...m, files: ["bin/lore"] }) } });
+    const root = fixture({ manifest: { "win32-x64": (m) => ({ ...m, files: ["bin/opum-context"] }) } });
     const result = run(root);
     expect(result.status).toBe(1);
     // The path matters: a script with the os token inverted emits this very sentence for the five
     // NON-win32 manifests, and an assertion without the path would pass on that (mutation M22).
     expect(result.stderr).toContain(
-      `${join("npm", "win32-x64", "package.json")}: "files" is ["bin/lore"], expected exactly ["bin/lore.exe"]`,
+      `${join("npm", "win32-x64", "package.json")}: "files" is ["bin/opum-context"], expected exactly ["bin/opum-context.exe"]`,
     );
   });
 
   test("a platform package whose files list carries an extra entry nothing qualified", () => {
-    const root = fixture({ manifest: { "linux-arm64": (m) => ({ ...m, files: ["bin/lore", "LICENSE"] }) } });
+    const root = fixture({ manifest: { "linux-arm64": (m) => ({ ...m, files: ["bin/opum-context", "LICENSE"] }) } });
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      `${join("npm", "linux-arm64", "package.json")}: "files" is ["bin/lore","LICENSE"], expected exactly ["bin/lore"]`,
+      `${join("npm", "linux-arm64", "package.json")}: "files" is ["bin/opum-context","LICENSE"], expected exactly ["bin/opum-context"]`,
     );
   });
 
   test("a platform package whose files list holds a non-string entry", () => {
-    const root = fixture({ manifest: { "linux-x64": (m) => ({ ...m, files: ["bin/lore", 3] }) } });
+    const root = fixture({ manifest: { "linux-x64": (m) => ({ ...m, files: ["bin/opum-context", 3] }) } });
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('"files" must be a list of non-empty strings, found ["bin/lore",3]');
+    expect(result.stderr).toContain('"files" must be a list of non-empty strings, found ["bin/opum-context",3]');
   });
 
   test("a non-directory entry under npm/", () => {
@@ -273,30 +273,32 @@ describe("check-package-artifacts.mjs rejects, each for its own reason", () => {
     expect(fileResult.status).toBe(0);
   });
 
-  test("an optionalDependencies key that is not an @opum-ai/lore-<platform> package", () => {
+  test("an optionalDependencies key that is not an @opum-ai/context-<platform> package", () => {
     const rootText = JSON.stringify({
-      name: "@opum-ai/lore",
+      name: "@opum-ai/context",
       version: "0.7.0",
       optionalDependencies: {
-        ...Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/lore-${p}`, "0.7.0"])),
+        ...Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/context-${p}`, "0.7.0"])),
         fsevents: "2.3.3",
       },
     });
     const result = run(fixture({ rootText }));
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('optionalDependencies key "fsevents" is not of the form @opum-ai/lore-<platform>');
+    expect(result.stderr).toContain(
+      'optionalDependencies key "fsevents" is not of the form @opum-ai/context-<platform>',
+    );
   });
 
   test("a release matrix that disagrees with optionalDependencies, in release.yml's own words", () => {
     const result = run(fixture(), "--platforms", "darwin-arm64 linux-x64");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      "platform set mismatch: setup job declares [@opum-ai/lore-darwin-arm64, @opum-ai/lore-linux-x64], but root package.json optionalDependencies has [",
+      "platform set mismatch: setup job declares [@opum-ai/context-darwin-arm64, @opum-ai/context-linux-x64], but root package.json optionalDependencies has [",
     );
   });
 
   test("a root package.json with no optionalDependencies at all", () => {
-    const root = fixture({ rootText: JSON.stringify({ name: "@opum-ai/lore", version: "0.7.0" }) });
+    const root = fixture({ rootText: JSON.stringify({ name: "@opum-ai/context", version: "0.7.0" }) });
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("optionalDependencies is undefined, so no platform package set is declared at all");
@@ -310,7 +312,7 @@ describe("check-package-artifacts.mjs never passes a tree it could not evaluate"
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("does not exist, so EVERY declared platform package is missing");
-    expect(result.stderr).toContain("@opum-ai/lore-win32-arm64");
+    expect(result.stderr).toContain("@opum-ai/context-win32-arm64");
   });
 
   test("a root that is not a directory is exit 2 with an explicit not-a-pass message", () => {

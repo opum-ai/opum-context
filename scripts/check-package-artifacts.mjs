@@ -26,16 +26,16 @@
  * WHAT IS ASSERTED, one message per problem, every problem printed rather than the first:
  *
  *   1. root `package.json` declares a non-empty `optionalDependencies`, every key of which is
- *      `@opum-ai/lore-<platform>` — the shape `bin/lore.cjs` resolves by name;
+ *      `@opum-ai/context-<platform>` — the shape `bin/opum-context.cjs` resolves by name;
  *   2. the set of directories under `npm/` equals that key set with the scope prefix removed, in
  *      BOTH directions: a declared package with no directory is a loss (the incident above), a
  *      directory with no declaration is an artifact nothing publishes;
  *   3. every `npm/<platform>/package.json` exists, parses, and carries the `name` its directory
  *      implies;
  *   4. every one of them carries an EXPLICIT `files` list whose CONTENT is exactly the one binary
- *      that platform ships: `["bin/lore.exe"]` when the os token before the first "-" is win32,
- *      `["bin/lore"]` otherwise — the same convention release.yml derives `binary` from. Presence
- *      alone is not enough: a darwin manifest declaring `["bin/lore.exe"]` packs to package.json
+ *      that platform ships: `["bin/opum-context.exe"]` when the os token before the first "-" is win32,
+ *      `["bin/opum-context"]` otherwise — the same convention release.yml derives `binary` from. Presence
+ *      alone is not enough: a darwin manifest declaring `["bin/opum-context.exe"]` packs to package.json
  *      and nothing else (measured with `npm pack --dry-run` during review), an empty platform
  *      package that only matching-host qualification would catch, mid-dispatch. Without any list,
  *      npm packs whatever the staging directory happens to contain — a discovered set, which
@@ -74,7 +74,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SCOPE_PREFIX = "@opum-ai/lore-";
+const SCOPE_PREFIX = "@opum-ai/context-";
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
@@ -210,7 +210,9 @@ function checkPackageArtifacts(root, declaredPlatforms) {
     } else {
       // The os token is the segment before the first "-", already in npm's spelling ("win32",
       // not "windows"); release.yml's verify-versions derives the matrix `binary` the same way.
-      const expectedFiles = [platform.slice(0, platform.indexOf("-")) === "win32" ? "bin/lore.exe" : "bin/lore"];
+      const expectedFiles = [
+        platform.slice(0, platform.indexOf("-")) === "win32" ? "bin/opum-context.exe" : "bin/opum-context",
+      ];
       if (JSON.stringify(files) !== JSON.stringify(expectedFiles)) {
         problems.push(
           `${manifestPath}: "files" is ${JSON.stringify(files)}, expected exactly ${JSON.stringify(expectedFiles)} (the one binary ${platform} ships); any other list packs a package that installs without its binary or ships something no host qualified`,

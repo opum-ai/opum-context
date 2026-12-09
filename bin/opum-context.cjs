@@ -2,10 +2,10 @@
 "use strict";
 
 /**
- * bin/lore.cjs — the published package's future `bin` entry (ADR-0001 §"Distribution", LORE-9).
+ * bin/opum-context.cjs — the published package's `bin` entry (ADR-0001 §"Distribution", LORE-9).
  *
  * This is the ONLY file that runs under plain Node rather than Bun: it is what makes
- * `npx @opum-ai/lore` / a global `npm install -g` work for a user who has Node
+ * `npx @opum-ai/context` / a global `npm install -g` work for a user who has Node
  * but not Bun. Its entire job is to locate the compiled binary for the current
  * platform (installed as one of the package's `optionalDependencies`, gated by npm's
  * `os`/`cpu` fields so only the matching one lands in `node_modules`) and exec it,
@@ -29,7 +29,7 @@ const { isatty } = require("node:tty");
 const path = require("node:path");
 
 /** The compiled binary's name inside its platform package (`.exe` on Windows). */
-const BINARY_NAME = process.platform === "win32" ? "lore.exe" : "lore";
+const BINARY_NAME = process.platform === "win32" ? "opum-context.exe" : "opum-context";
 
 /**
  * The `optionalDependencies` package name for the current platform, matching
@@ -38,7 +38,7 @@ const BINARY_NAME = process.platform === "win32" ? "lore.exe" : "lore";
  * directories this repo publishes from and to `package.json`'s `optionalDependencies`.
  */
 function platformPackageName() {
-  return `@opum-ai/lore-${process.platform}-${process.arch}`;
+  return `@opum-ai/context-${process.platform}-${process.arch}`;
 }
 
 /**
@@ -302,7 +302,7 @@ function main() {
     process.stderr.write(
       `lore: no compiled binary found for this platform (${process.platform}-${process.arch}).\n` +
         `Expected the optional dependency "${platformPackageName()}" to be installed alongside\n` +
-        "@opum-ai/lore, but it is missing. If your platform/architecture is one lore\n" +
+        "@opum-ai/context, but it is missing. If your platform/architecture is one lore\n" +
         "ships (macOS x64/arm64, Linux x64/arm64, Windows x64/arm64), try reinstalling with npm;\n" +
         "otherwise this platform is not yet supported.\n",
     );

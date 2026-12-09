@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "@opum-ai/lore",
+      "name": "@opum-ai/context",
       "devDependencies": {
         "@biomejs/biome": "2.4.12",
         "@clack/prompts": "1.8.0",
@@ -23,12 +23,12 @@
         "zod": "4.4.3",
       },
       "optionalDependencies": {
-        "@opum-ai/lore-darwin-arm64": "0.15.1",
-        "@opum-ai/lore-darwin-x64": "0.15.1",
-        "@opum-ai/lore-linux-arm64": "0.15.1",
-        "@opum-ai/lore-linux-x64": "0.15.1",
-        "@opum-ai/lore-win32-arm64": "0.15.1",
-        "@opum-ai/lore-win32-x64": "0.15.1",
+        "@opum-ai/context-darwin-arm64": "0.15.1",
+        "@opum-ai/context-darwin-x64": "0.15.1",
+        "@opum-ai/context-linux-arm64": "0.15.1",
+        "@opum-ai/context-linux-x64": "0.15.1",
+        "@opum-ai/context-win32-arm64": "0.15.1",
+        "@opum-ai/context-win32-x64": "0.15.1",
       },
     },
   },

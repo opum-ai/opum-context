@@ -1,17 +1,17 @@
 {
-  "name": "@opum-ai/lore-linux-x64",
+  "name": "@opum-ai/context-linux-x64",
   "version": "0.15.1",
-  "description": "lore compiled binary for Linux (x64, baseline). Do not depend on this directly — install @opum-ai/lore.",
+  "description": "lore compiled binary for Linux (x64, baseline). Do not depend on this directly — install @opum-ai/context.",
   "publishConfig": {
     "access": "public"
   },
   "os": ["linux"],
   "cpu": ["x64"],
-  "files": ["bin/lore"],
+  "files": ["bin/opum-context"],
   "license": "MIT",
   "author": "Opum AI",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/opum-ai/lore-cli.git"
+    "url": "git+https://github.com/opum-ai/opum-context.git"
   }
 }

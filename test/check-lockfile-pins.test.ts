@@ -22,7 +22,7 @@
  *   - a platform the lockfile records and nothing declares  — names the orphan;
  *   - a workspace block with an empty pin set, or none      — says nothing was compared;
  *   - a `bun.lock` that is absent, or does not parse        — each named, neither a pass;
- *   - a manifest with no `@opum-ai/lore-*` pin at all       — an empty comparison is not a clean one;
+ *   - a manifest with no `@opum-ai/context-*` pin at all       — an empty comparison is not a clean one;
  *   - a resolved entry under `packages` at the wrong version, or in a shape this check cannot read;
  *   - a tree the script cannot evaluate at all               — non-zero, never a pass.
  *
@@ -83,7 +83,7 @@ function fixture(options: FixtureOptions = {}): string {
   const resolved = options.resolvedPlatforms ?? [];
   writeFileSync(
     join(root, "package.json"),
-    `${options.rootText ?? JSON.stringify({ name: "@opum-ai/lore", version: options.version ?? MANIFEST_VERSION, optionalDependencies: Object.fromEntries(declared.map((p) => [`@opum-ai/lore-${p}`, options.version ?? MANIFEST_VERSION])) }, null, 2)}\n`,
+    `${options.rootText ?? JSON.stringify({ name: "@opum-ai/context", version: options.version ?? MANIFEST_VERSION, optionalDependencies: Object.fromEntries(declared.map((p) => [`@opum-ai/context-${p}`, options.version ?? MANIFEST_VERSION])) }, null, 2)}\n`,
   );
   writeFileSync(join(root, ".bun-version"), `${PINNED_BUN}\n`);
   if (options.omitLock !== true) {
@@ -99,14 +99,14 @@ function fixture(options: FixtureOptions = {}): string {
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "@opum-ai/lore",
+      "name": "@opum-ai/context",
       "optionalDependencies": {
-${lockedPlatforms.map((p) => `        "@opum-ai/lore-${p}": "${pinned[p] ?? lockedVersion}",`).join("\n")}
+${lockedPlatforms.map((p) => `        "@opum-ai/context-${p}": "${pinned[p] ?? lockedVersion}",`).join("\n")}
       },
     },
   },
   "packages": {
-${options.packagesText ?? resolved.map((p) => `    "@opum-ai/lore-${p}": ["@opum-ai/lore-${p}@${options.resolvedVersion ?? MANIFEST_VERSION}", "", {}, "sha512-AAAA=="],`).join("\n")}
+${options.packagesText ?? resolved.map((p) => `    "@opum-ai/context-${p}": ["@opum-ai/context-${p}@${options.resolvedVersion ?? MANIFEST_VERSION}", "", {}, "sha512-AAAA=="],`).join("\n")}
   },
 }
 `;
@@ -135,14 +135,14 @@ describe("check-lockfile-pins.mjs accepts", () => {
     const root = fixture({ resolvedPlatforms: ["darwin-arm64", "linux-x64"] });
     const result = run(root);
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("2 resolved @opum-ai/lore-* entr(ies) under packages");
+    expect(result.stdout).toContain("2 resolved @opum-ai/context-* entr(ies) under packages");
     rmSync(root, { recursive: true, force: true });
   });
 
   test("a lockfile with no packages map at all — the success line says so rather than counting zero", () => {
     // "none found" and "nothing was read" are different facts; the success line must not print the
     // first for the second.
-    const pins = PLATFORMS.map((p) => `        "@opum-ai/lore-${p}": "${MANIFEST_VERSION}",`).join("\n");
+    const pins = PLATFORMS.map((p) => `        "@opum-ai/context-${p}": "${MANIFEST_VERSION}",`).join("\n");
     const root = fixture({
       lockText: `{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": {\n      "optionalDependencies": {\n${pins}\n      },\n    },\n  },\n}\n`,
     });
@@ -157,7 +157,7 @@ describe("check-lockfile-pins.mjs accepts", () => {
       version: string;
       optionalDependencies: Record<string, string>;
     };
-    const pins = Object.keys(manifest.optionalDependencies).filter((name) => name.startsWith("@opum-ai/lore-"));
+    const pins = Object.keys(manifest.optionalDependencies).filter((name) => name.startsWith("@opum-ai/context-"));
     const result = run(REPO_ROOT);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
@@ -175,7 +175,7 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      `pins @opum-ai/lore-darwin-arm64 at ${LOCKED_VERSION}, but ${join(root, "package.json")} pins it at ${MANIFEST_VERSION}`,
+      `pins @opum-ai/context-darwin-arm64 at ${LOCKED_VERSION}, but ${join(root, "package.json")} pins it at ${MANIFEST_VERSION}`,
     );
     // The remedy has to be at the point of failure, with the version that actually regenerates the
     // lockfile — a reader hitting this red is mid-bump and has one Bun that writes the right shape.
@@ -189,7 +189,7 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
     const root = fixture({ lockedPlatforms: PLATFORMS.filter((p) => p !== "linux-arm64") });
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("records no optionalDependencies pin for @opum-ai/lore-linux-arm64");
+    expect(result.stderr).toContain("records no optionalDependencies pin for @opum-ai/context-linux-arm64");
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -197,7 +197,7 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
     const root = fixture({ lockedPlatforms: [...PLATFORMS, "freebsd-x64"] });
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("pins @opum-ai/lore-freebsd-x64, which");
+    expect(result.stderr).toContain("pins @opum-ai/context-freebsd-x64, which");
     expect(result.stderr).toContain("optionalDependencies does not declare");
     rmSync(root, { recursive: true, force: true });
   });
@@ -206,7 +206,7 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
     const root = fixture({ lockedPlatforms: [] });
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("records no optionalDependencies pin for @opum-ai/lore-darwin-arm64");
+    expect(result.stderr).toContain("records no optionalDependencies pin for @opum-ai/context-darwin-arm64");
     // All six, not just the first: an empty block is six findings, and a script that printed one
     // would still exit 1 while hiding five.
     expect(result.stderr).toContain(`${PLATFORMS.length} lockfile pin problem(s)`);
@@ -228,7 +228,7 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
   test("a lockfile whose packages map is not a map — and whose pins are otherwise perfect", () => {
     // The pins are all correct here, so the malformed map is the ONLY finding: a test that also
     // tripped the pin comparison would not show which branch refused it.
-    const pins = PLATFORMS.map((p) => `        "@opum-ai/lore-${p}": "${MANIFEST_VERSION}",`).join("\n");
+    const pins = PLATFORMS.map((p) => `        "@opum-ai/context-${p}": "${MANIFEST_VERSION}",`).join("\n");
     const root = fixture({
       lockText: `{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": {\n      "optionalDependencies": {\n${pins}\n      },\n    },\n  },\n  "packages": "nope",\n}\n`,
     });
@@ -266,18 +266,18 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("a manifest with no @opum-ai/lore-* pin, so nothing could be compared", () => {
+  test("a manifest with no @opum-ai/context-* pin, so nothing could be compared", () => {
     const root = fixture({ declared: [] });
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("holds no @opum-ai/lore-* pin, so no platform package was compared");
+    expect(result.stderr).toContain("holds no @opum-ai/context-* pin, so no platform package was compared");
     expect(result.stderr).toContain("an empty comparison is not a clean one");
     rmSync(root, { recursive: true, force: true });
   });
 
   test("a manifest whose optionalDependencies is not an object", () => {
     const root = fixture({
-      rootText: '{ "name": "@opum-ai/lore", "version": "0.12.0", "optionalDependencies": [] }\n',
+      rootText: '{ "name": "@opum-ai/context", "version": "0.12.0", "optionalDependencies": [] }\n',
     });
     const result = run(root);
     expect(result.status).toBe(1);
@@ -291,13 +291,13 @@ describe("check-lockfile-pins.mjs rejects, each for its own reason", () => {
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      `resolves @opum-ai/lore-darwin-arm64 at ${LOCKED_VERSION}, but ${join(root, "package.json")} pins it at ${MANIFEST_VERSION}`,
+      `resolves @opum-ai/context-darwin-arm64 at ${LOCKED_VERSION}, but ${join(root, "package.json")} pins it at ${MANIFEST_VERSION}`,
     );
     rmSync(root, { recursive: true, force: true });
   });
 
   test("a resolved entry whose tuple this check cannot read", () => {
-    const root = fixture({ packagesText: '    "@opum-ai/lore-darwin-arm64": ["", ""],' });
+    const root = fixture({ packagesText: '    "@opum-ai/context-darwin-arm64": ["", ""],' });
     const result = run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("is not a `name@version` tuple this check can read");
