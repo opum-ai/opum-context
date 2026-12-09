@@ -326,3 +326,26 @@ test("the alias package builds no binary of its own", () => {
   expect(launcher).not.toContain("spawn(");
   expect(launcher).not.toContain("process.platform");
 });
+
+// The declared `files` list is only a claim; this asserts what `npm pack`
+// actually puts in the tarball. It exists because a DECLARED file can be absent
+// from the tree and nothing else notices: `.gitignore`'s `npm/*/bin/` silently
+// excluded the launcher, `git add npm/lore-alias` staged the directory cleanly,
+// and every assertion above still passed on a working tree holding the file.
+// `npm pack --dry-run` resolves no dependencies, so it needs no registry.
+test("npm pack publishes exactly the launcher, the README and the licence", () => {
+  // `npm` is `npm.cmd` on Windows, and a bare name resolves no PATHEXT there.
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const result = spawnSync(npm, ["pack", "--dry-run", "--json"], {
+    encoding: "utf8",
+    cwd: join(ROOT, "npm/lore-alias"),
+    timeout: 120_000,
+  });
+  expect(result.status).toBe(0);
+  const packed = JSON.parse(result.stdout) as
+    | { files: { path: string }[] }[]
+    | Record<string, { files: { path: string }[] }>;
+  const entry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
+  const files = (entry?.files ?? []).map((file) => file.path).sort();
+  expect(files).toEqual(["LICENSE", "README.md", "bin/lore.cjs", "package.json"]);
+});
