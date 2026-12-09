@@ -33,8 +33,9 @@ jobs:
     # Runs on every push to main and fails immediately if the push was not a fast-forward of a dev
     # that already held it — catching a wrong promotion right away rather than discovering it via a
     # blocked future promotion. This is the guard that matters most for this repo specifically:
-    # main carries zero branch rules here (dev carries the one ruleset, require-ci-on-dev — see
-    # CLAUDE.md's repo profile), so nothing else stands between a bad push and main.
+    # neither dev nor main carries a branch ruleset today (measured 2026-12-09; dec-1hqkxsq
+    # proposes one on both — see ci.yml's push header), so nothing else stands between a bad
+    # push and main.
     #
     # TWO ASSERTIONS, AND IT USED TO HAVE ONLY ONE (LCLI-514). It asserted CONTAINMENT — main's new
     # HEAD is a commit dev already held — while being NAMED for FAST-FORWARDNESS. Those are
