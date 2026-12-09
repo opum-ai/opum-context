@@ -22,8 +22,27 @@ export function validateAliasManifest(manifest, ownVersion) {
   if (manifest.version !== ownVersion)
     problems.push(`the alias declares version ${JSON.stringify(manifest.version)}, expected ${ownVersion}`);
   const bin = manifest.bin;
-  if (!bin || typeof bin !== "object" || Array.isArray(bin) || Object.keys(bin).join() !== "lore")
+  const binKeys = bin && typeof bin === "object" && !Array.isArray(bin) ? Object.keys(bin) : [];
+  if (binKeys.length !== 1 || binKeys[0] !== "lore") {
     problems.push('the alias bin must be exactly {"lore": ...}');
+  } else {
+    // The key alone is not enough: a `bin` pointing outside `files` installs a command that
+    // resolves to nothing, and nothing downstream would notice until a user ran it.
+    const target = bin.lore;
+    const files = Array.isArray(manifest.files) ? manifest.files.filter((entry) => typeof entry === "string") : null;
+    if (typeof target !== "string" || target.trim() === "") {
+      problems.push(`the alias bin.lore is ${JSON.stringify(target)}, expected a path`);
+    } else if (files === null) {
+      problems.push('the alias must carry an explicit "files" list');
+    } else {
+      const normalized = target.replace(/^\.\//u, "");
+      const shipped = files.map((entry) => entry.replace(/^\.\//u, ""));
+      if (!shipped.includes(normalized))
+        problems.push(
+          `the alias bin.lore points at ${target}, which its "files" list does not ship (${JSON.stringify(files)})`,
+        );
+    }
+  }
   const dependencies = manifest.dependencies;
   const names =
     dependencies && typeof dependencies === "object" && !Array.isArray(dependencies) ? Object.keys(dependencies) : [];

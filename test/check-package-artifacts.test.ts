@@ -410,6 +410,28 @@ describe("check-package-artifacts.mjs refuses a broken @opum-ai/lore alias (OCTX
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('the alias bin must be exactly {"lore": ...}');
   });
+
+  // The KEY being right is not enough: a bin pointing at a file `files` does not ship installs a
+  // command that resolves to nothing, and no other gate in the tree would notice.
+  test("a bin whose target is not in the published files list", () => {
+    const result = run(fixture({ aliasManifest: (manifest) => ({ ...manifest, bin: { lore: "./bin/nope.cjs" } }) }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('which its "files" list does not ship');
+  });
+
+  test("an alias with no files list at all", () => {
+    const result = run(
+      fixture({
+        aliasManifest: (manifest) => {
+          const { files, ...rest } = manifest as Record<string, unknown>;
+          void files;
+          return rest;
+        },
+      }),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('the alias must carry an explicit "files" list');
+  });
 });
 
 describe("check-package-artifacts.mjs never passes a tree it could not evaluate", () => {

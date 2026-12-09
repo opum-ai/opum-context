@@ -20,16 +20,22 @@
 // Removed with the alias at the end of the alias window.
 const LEGACY_ALIAS_MARKER = "--opum-context-legacy-alias=lore";
 
-let wrapper;
-try {
-  wrapper = require.resolve("@opum-ai/context/bin/opum-context.cjs");
-} catch {
-  console.error(
-    "The lore alias could not find its module @opum-ai/context. Reinstall @opum-ai/lore.",
-  );
-  process.exitCode = 1;
-  return;
+// Wrapped in a function only so `return` is legal where this file is typechecked
+// (tsconfig.scripts.json includes it): a CommonJS top-level `return` runs fine and is rejected by
+// tsc, and a launcher shipped to users should be under the same static analysis as bin/.
+// Behaviour is identical -- one frame, then the same in-process hand-over.
+function main() {
+  let wrapper;
+  try {
+    wrapper = require.resolve("@opum-ai/context/bin/opum-context.cjs");
+  } catch {
+    console.error("The lore alias could not find its module @opum-ai/context. Reinstall @opum-ai/lore.");
+    process.exitCode = 1;
+    return;
+  }
+
+  process.argv.splice(2, 0, LEGACY_ALIAS_MARKER);
+  require(wrapper);
 }
 
-process.argv.splice(2, 0, LEGACY_ALIAS_MARKER);
-require(wrapper);
+main();

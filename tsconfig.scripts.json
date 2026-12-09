@@ -29,8 +29,11 @@
 //     [test] pathIgnorePatterns), and hooks/register.tsx is the stage guard's hook.
 //   .claude-plugin/           .json      — `claude plugin validate --strict`, in that same harness, reads
 //     the manifest; biome's "*.json" glob is root-only.
-//   docker/, evals/, npm/, patches/, research/, skills/, archive/  — no .ts/.js/.mjs/.cjs
+//   docker/, evals/, patches/, research/, skills/, archive/  — no .ts/.js/.mjs/.cjs
 //     tracked at all, so there is nothing to include. Re-check if that changes.
+//   npm/                      was on that list until OCTX-835: npm/lore-alias/bin/lore.cjs is a
+//     tracked, user-shipped launcher, so it is included below and covered by biome too. The
+//     platform packages' bin/ is still built at release and gitignored, so it has nothing.
 //
 // SHELL IS A NAMED, DELIBERATE GAP. Four tracked .sh files — scripts/publish-release.sh and
 // three under docker/e2e/ — have NO static analysis, and neither biome nor tsc can give them
@@ -50,6 +53,6 @@
     "verbatimModuleSyntax": false,
     "noImplicitAny": false
   },
-  "include": ["scripts/**/*.mjs", "bin/**/*.cjs"],
+  "include": ["scripts/**/*.mjs", "bin/**/*.cjs", "npm/lore-alias/bin/**/*.cjs"],
   "exclude": ["node_modules", "dist"]
 }

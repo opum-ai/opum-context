@@ -5,8 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MODULE_NAME } from "../scripts/lore-alias-package.mjs";
 import { legacyCommandHandlerNames } from "../src/cli.ts";
-import { LEGACY_ALIAS_MARKER, LEGACY_ONLY_COMMANDS, MODULE_PACKAGE_NAME } from "../src/core/legacy-alias.ts";
-import { legacyManifestCommandNames } from "../src/core/manifest.ts";
+import {
+  LEGACY_ALIAS_MARKER,
+  LEGACY_ONLY_COMMANDS,
+  LEGACY_VERB_TARGETS,
+  MODULE_PACKAGE_NAME,
+} from "../src/core/legacy-alias.ts";
+import { buildManifest, legacyManifestCommandNames } from "../src/core/manifest.ts";
 
 /**
  * OCTX-835 / DEC-317 (a4), (a6) Q1-Q2 and (a10). The `@opum-ai/lore` alias: it
@@ -58,6 +63,34 @@ test("the alias launcher repeats the marker constant exactly", () => {
 test("the legacy manifest and the legacy handler table name the same verbs, in order", () => {
   expect(legacyManifestCommandNames()).toEqual([...legacyCommandHandlerNames()]);
   expect(legacyManifestCommandNames()).toEqual([...LEGACY_ONLY_COMMANDS]);
+});
+
+// NAMES ARE NOT ENOUGH (review finding, 2026-12-09): a mutation that swapped the two TARGETS
+// left the name-level assertions green, because the manifest would have described the wrong verb
+// while the handler still ran the right one. This pins the derivation itself — every field but
+// the name and the example lines must be the target's — so a mis-mapped target is red here.
+test("each legacy manifest entry is its target verb, renamed and nothing else", () => {
+  const legacyManifest = buildManifest(true);
+  const moduleManifest = buildManifest();
+  for (const [legacyName, target] of Object.entries(LEGACY_VERB_TARGETS)) {
+    const legacy = legacyManifest.commands.find((command) => command.name === legacyName);
+    const source = moduleManifest.commands.find((command) => command.name === target);
+    if (legacy === undefined || source === undefined)
+      throw new Error(`${legacyName} -> ${target} is not in the manifest`);
+    expect({ ...legacy, name: target, examples: source.examples }).toEqual(source);
+  }
+});
+
+// The other side of the same seam, independent of the map: the HANDLER each legacy verb runs is
+// the target's, proved by its own diagnostic. `context` and `tasks` fail differently, so a swap
+// that the manifest test caught is also caught here even if both were edited together.
+test("each legacy verb runs its target handler, proved by that handler's own diagnostic", () => {
+  const expected = { context: "`lore pack` needs a concept id", tasks: "`lore rollup` needs a concept id" };
+  for (const [legacyName, diagnostic] of Object.entries(expected)) {
+    const result = cli([LEGACY_ALIAS_MARKER, legacyName, "--json"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(diagnostic);
+  }
 });
 
 test("the alias manifest pins @opum-ai/context exactly at the module version", () => {

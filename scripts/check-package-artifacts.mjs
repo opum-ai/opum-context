@@ -208,19 +208,17 @@ function checkPackageArtifacts(root, declaredPlatforms) {
   }
   actualPlatforms.sort();
 
+  // Both directions of the set comparison. Declared-but-absent is checked here; the
+  // absent-from-the-declaration direction is already enforced by `partitionNpmDirectories`, whose
+  // `strays` list is everything under npm/ that is neither a declared platform nor the alias —
+  // which is why a directory with no declaration is reported above, at the stray, and not again
+  // here. This loop used to repeat that check over `actualPlatforms`; after the partition it can
+  // never fire, because every entry there is declared by construction.
   const actualSet = new Set(actualPlatforms);
-  const expectedSet = new Set(expectedPlatforms);
   for (const platform of expectedPlatforms) {
     if (!actualSet.has(platform)) {
       problems.push(
         `platform set mismatch: root package.json optionalDependencies declares ${SCOPE_PREFIX}${platform}, but npm/${platform}/ is missing (npm/ holds ${formatSet(actualPlatforms)})`,
-      );
-    }
-  }
-  for (const platform of actualPlatforms) {
-    if (!expectedSet.has(platform)) {
-      problems.push(
-        `platform set mismatch: npm/${platform}/ exists, but root package.json optionalDependencies declares no ${SCOPE_PREFIX}${platform} (declared: ${formatSet(declaredPackages)})`,
       );
     }
   }
