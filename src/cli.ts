@@ -53,6 +53,7 @@ import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { readModuleEnv } from "./core/env";
+import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
 import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
@@ -195,13 +196,19 @@ export function coerceRealTTY(isTTY: boolean | undefined): boolean {
 export function run(argv: readonly string[], context: RunContext = {}): number | Promise<number> {
   const stdout = context.stdout ?? process.stdout;
   const stderr = context.stderr ?? process.stderr;
+  // OCTX-835 / DEC-317 (a4) condition 1: the `@opum-ai/lore` alias launcher's marker is
+  // consumed here, before ANYTHING else reads argv — Commander included, or the token
+  // would reach it as an unknown global option. It is read from argv and nowhere else:
+  // no environment variable, config or tracker value can switch the legacy verbs on.
+  // See `core/legacy-alias.ts` for what it does and does not guarantee.
+  const { legacy, argv: invocationArgv } = consumeLegacyMarker(argv.slice(2));
   let parsed: ParsedArgs | undefined;
   const program = createProgram((invocation) => {
     parsed = invocation;
-  });
+  }, legacy);
   let parseError: unknown;
   try {
-    program.parse(argv.slice(2), { from: "user" });
+    program.parse(invocationArgv, { from: "user" });
   } catch (error) {
     parseError = error;
   }
@@ -253,9 +260,18 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     }
     if (globals.version || parsed === undefined) {
       if (globals.version) {
-        return emitMeta("version", { version: VERSION }, VERSION, output, stdout);
+        // DEC-317 (a10), P7 design point 1: under the alias marker the line names the
+        // module the alias runs, and the JSON envelope carries the same fact in
+        // `data.module`. The module's own `opum-context --version` is unchanged: it
+        // prints the bare version, because naming its own package there would be a
+        // self-name, which is P10's decision, not this one's.
+        const data: Record<string, string> = legacy
+          ? { version: VERSION, module: MODULE_PACKAGE_NAME }
+          : { version: VERSION };
+        const text = legacy ? `${VERSION} (${MODULE_PACKAGE_NAME})` : VERSION;
+        return emitMeta("version", data, text, output, stdout);
       }
-      const helpText = renderTopLevelHelp();
+      const helpText = renderTopLevelHelp(buildManifest(legacy));
       return emitMeta("help", { usage: helpText }, helpText, output, stdout);
     }
     if (globals.help) {
@@ -265,7 +281,7 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
       // user actually typed (LORE-107). Still reject a stray unrecognized flag first (same
       // invariant as the `--version`/no-command paths above): a typo'd flag must never be
       // swallowed just because `--help` also appears on the line.
-      return runHelp({ output, args: [parsed.command], stdout });
+      return runHelp({ output, args: [parsed.command], stdout, legacy });
     }
     // `stderrIsTTY` is threaded into `dispatch`'s context the same way `stdinIsTTY` already is
     // (LORE-260 review round 2, BLOCKING-1): it was resolved above but never actually reached
@@ -288,7 +304,7 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
           resolveDataDirectorySync(context.cwd || process.cwd()),
         )
       : null;
-    const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, output);
+    const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, output, legacy);
     const withNotice = (code: number): number => {
       if (notice !== null) stderr.write(`${notice}\n`);
       return code;
@@ -326,8 +342,8 @@ interface OptionOccurrence {
  * handlers. Built-in help/version are disabled, output is swallowed, and
  * `exitOverride` turns every parser exit into a caught {@link CommanderError}.
  */
-function createProgram(onInvocation: (parsed: ParsedArgs) => void): Command {
-  const manifest = buildManifest();
+function createProgram(onInvocation: (parsed: ParsedArgs) => void, legacy = false): Command {
+  const manifest = buildManifest(legacy);
   const program = new Command()
     .name("lore")
     .helpOption(false)
@@ -446,7 +462,12 @@ function emitMeta(
  * ones — external checks, Backlog-backed mutations, and indexed
  * graph/query/context retrieval.
  */
-type CommandHandler = (args: readonly string[], context: RunContext, output: OutputContext) => number | Promise<number>;
+type CommandHandler = (
+  args: readonly string[],
+  context: RunContext,
+  output: OutputContext,
+  legacy: boolean,
+) => number | Promise<number>;
 
 /** Handler registry; Commander/manifest own routing declarations, this table only injects Lore seams. */
 const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
@@ -749,7 +770,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       stdout: context.stdout,
       agentPlugins: context.agentPlugins,
     }),
-  help: (args, context, output) => runHelp({ output, args, stdout: context.stdout }),
+  help: (args, context, output, legacy) => runHelp({ output, args, stdout: context.stdout, legacy }),
 };
 
 /** Command-handler registry names in declarative dispatch order (test/bridge lockstep seam). */
@@ -757,15 +778,58 @@ export function commandHandlerNames(): readonly string[] {
   return Object.keys(COMMAND_HANDLERS);
 }
 
-function dispatch(parsed: ParsedArgs, context: RunContext, output: OutputContext): number | Promise<number> {
+/**
+ * Alias-only handlers (OCTX-835, DEC-317 (a6) Q1): `lore context` and `lore tasks`
+ * as they were spelled before OCTX-827 renamed them to `pack` and `rollup`. They run
+ * the module's own handlers unchanged — this table adds a spelling, not a second
+ * implementation — and are reachable ONLY when the alias launcher's marker was the
+ * first argv token. Nothing outside `run` may consult it: it is deliberately separate
+ * from {@link COMMAND_HANDLERS} so the module's lockstep assertions stay about the
+ * module's own surface.
+ */
+const LEGACY_ONLY_HANDLERS: Readonly<Record<string, CommandHandler>> = {
+  context: (args, context, output) =>
+    runContext({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      stdout: context.stdout,
+      stderr: context.stderr,
+      adapter: context.adapter,
+      retrieval: context.retrieval ?? loadRetrievalGraph,
+    }),
+  tasks: (args, context, output) =>
+    runTasks({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      stdout: context.stdout,
+      stderr: context.stderr,
+      adapter: context.adapter,
+    }),
+};
+
+/** Alias-only handler names in dispatch order (the legacy half of the lockstep seam). */
+export function legacyCommandHandlerNames(): readonly string[] {
+  return Object.keys(LEGACY_ONLY_HANDLERS);
+}
+
+function dispatch(
+  parsed: ParsedArgs,
+  context: RunContext,
+  output: OutputContext,
+  legacy: boolean,
+): number | Promise<number> {
   const root = context.cwd || process.cwd();
-  const handler = COMMAND_HANDLERS[parsed.command];
+  // A legacy handler is looked up only under the marker. Without it a `context` or
+  // `tasks` token is an unknown command, exactly as it is in the module's manifest.
+  const handler = COMMAND_HANDLERS[parsed.command] ?? (legacy ? LEGACY_ONLY_HANDLERS[parsed.command] : undefined);
   if (handler === undefined) {
     throw new LoreError("usage", `unknown command "${parsed.command}"`, "run `lore --help` to list commands", {
       command: parsed.command,
     });
   }
-  return handler(parsed.commandArgs, { ...context, cwd: root }, output);
+  return handler(parsed.commandArgs, { ...context, cwd: root }, output, legacy);
 }
 
 // Only drive the real process when executed directly (not when imported by tests).

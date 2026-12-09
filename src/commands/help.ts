@@ -39,14 +39,21 @@ export interface HelpOptions {
   args: readonly string[];
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
+  /**
+   * Whether the alias launcher's legacy marker was the first argv token (OCTX-835).
+   * Widens the catalog to the alias-only verbs so `lore context --help` describes the
+   * command the caller typed; the module's own help never lists them (DEC-317 (a4)).
+   */
+  legacy?: boolean;
 }
 
 /** Run `lore help`: parse the optional `<command>`, resolve it, emit its (or the whole) manifest, and return `0`. */
 export function runHelp(options: HelpOptions): number {
   const name = parseHelpArgs(options.args);
-  const manifest = buildManifest();
+  const legacy = options.legacy ?? false;
+  const manifest = buildManifest(legacy);
   if (name !== undefined) {
-    const command = findManifestCommand(name);
+    const command = findManifestCommand(name, legacy);
     if (command === undefined) {
       const validNames = manifest.commands.map((c) => c.name).join(", ");
       throw new LoreError(
