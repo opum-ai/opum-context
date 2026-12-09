@@ -6,7 +6,7 @@ tags:
   - npm
   - ci
 summary: How to stage a DEC-331 release, have it approved, verify it, and (once it lands) promote it from CI.
-timestamp: 2026-12-09T23:40:00.000Z
+timestamp: 2026-12-09T23:41:32.000Z
 ---
 
 # Release publishing
@@ -82,6 +82,336 @@ following exactly: a later item depends on the earlier ones.
 3. **The token's negative control**: a real `npm publish` of a throwaway
    prerelease, authenticated with `NPM_STAGE_TOKEN`, is refused by npm. A
    `--dry-run` does not prove it. The operator runs this; no workflow does.
+
+## The operator path until G1 (held)
+
+Until the DEC-331 (a2) CI promotion lands, the operator-machine scripts remain
+the only promotion tools, and this section is what they cite:
+`scripts/publish-release.sh`'s printed closing checklist cites "runbook section 3,
+items 7 and 8" and `scripts/promote-latest.mjs` cites "section 3, item 8", which is
+why the heading below keeps the runbook's pre-rewrite section number. The section
+goes when those scripts are retired after G1.
+
+### 3. Cut a release
+
+7. **Move `latest`, after the pair receipt and after quest (LCLI-613, LCLI-621).**
+   Wait for opum-cli-e2e to land `receipts/pair/<version>.json` on its `main`,
+   and for opum-agent's go, which comes after quest-cli has moved `latest`
+   (quest first, then lore). Then, naming the Release run whose `npm-packages`
+   artifact was staged:
+
+   ```
+   node scripts/promote-latest.mjs --record <file> --version <version> --release-run <run-id> --dry-run
+   node scripts/promote-latest.mjs --record <file> --version <version> --release-run <run-id> --promote
+   ```
+
+   **The six platform packages move by dist-tag. The launcher is published
+   (constitution Article 3 clause 5 as amended by ODOC-302).** `@opum-ai/lore`
+   reaches `latest` by a fresh `npm publish <X tarball> --tag latest` of the
+   `X` launcher carried in that run's artifact, never by a dist-tag move,
+   because only a publish onto `latest` makes npm fill the package-level
+   `readme` (OPAG-474). That publish is the only `npm publish` in this
+   repository without `--tag release-candidate`, and
+   `test/release-workflow.test.ts` holds it to that one site. It is
+   quest-cli's promote clause (QCLI-399, `scripts/promote-release.mjs` at
+   `e3c59d7b`), adopted. Steps 5 to 7 are opum-cli-e2e's `receipts/README.md`
+   "What a reader must do" (at `4f078e6b`, TASK-126).
+
+   **An OIDC `publish: true` Release run can be promoted (LCLI-616).** Step 1
+   below requires the run to have concluded `success`. Until LCLI-616 every
+   `publish: true` run concluded `failure`: the `publish` job's last step ran
+   `bash scripts/readme-readback.sh`, which its sparse checkout did not carry.
+   That step is gone, because a staged `X-rc.N` never sets the package-level
+   `readme`, and the read-back now runs here, after the final publish.
+   `test/release-workflow.test.ts` pins that every `scripts/` file a
+   `release.yml` job runs is in that job's own checkout.
+
+   **One exception: a failed run whose only failures are the Windows probe arms
+   (DEC-204 (a4), LCLI-744).** While quest `X` is not on npm, setup-quest refuses
+   its source fallback on Windows, so both Windows `release gate probe` arms fail
+   before the probe runs. Step 1 accepts such a `failure` only when every failed
+   job is a Windows probe arm, each arm's `##[error]` lines are exactly that
+   refusal and then at most one generic `Process completed with exit code N.`
+   line, `@opum-ai/quest@X` had no npm publish time at or before the run's
+   `created_at` (an absent `time` key counts), and every other job succeeded. The
+   only skips allowed are the jobs a `publish: false` dry run skips by
+   construction, matched by their full exact names (`publish (npm stage,
+   DEC-331)` and `Ladybug optional 1 GiB observation (ubuntu-24.04 x64)`;
+   `verify this release's own provenance (LCLI-481)` is no longer among them,
+   because provenance is checked in `release-verify.yml` after approval), and
+   only when exactly one
+   job is the `publish` job and it is skipped, which shows the run published
+   nothing. Anything else
+   refuses and names the condition that failed. The real fix, setup-quest on
+   Windows, retires this exception.
+
+   Before anything moves, dry run included, it checks each of these in order
+   and refuses on the first that fails:
+
+   1. **The tag and the run.** `v<version>` peels to a commit, and
+      `--release-run` is a successful `workflow_dispatch` run of `release.yml`,
+      built from `opum-ai/lore-cli` at exactly that commit. The one exception
+      is the Windows-probe exception above (DEC-204 (a4)).
+   2. **The artifact.** It downloads `npm-packages` afresh into a private
+      directory. It must hold exactly eight tarballs: six platforms at `X`,
+      one launcher at `X-rc.N` (`N` is read from its name) and the launcher at
+      `X`. The two launchers must pass `scripts/launcher-equivalence.mjs`.
+   3. **The pass-1 receipt.** `receipts/lore/<version>.json` is read again,
+      with the staging gate's rules, so its `tarballs` hold exactly the seven
+      staged packages and never the `X` launcher. It adds three more checks.
+      Its `commit` must be what the tag peels to. Its `launcherVersion` must be the artifact's `X-rc.N`,
+      in the form `^<X>-rc\.[1-9][0-9]*$`. Its `launcherSubstitution` must be
+      `MATCH` with no mismatches, and no override waives that. Its
+      `finalTarball` must name the basename `opum-ai-lore-<X>.tgz` at the
+      artifact `X` launcher's sha256. A receipt without `launcherVersion`
+      predates the amendment and refuses, as quest-cli's reader refuses it.
+   4. **Staging.** `release-candidate` reads `X` on the six platforms and
+      `X-rc.N` on the launcher. Every package's prior `latest`, the
+      launcher's included, goes into the record. On a fresh run (no record
+      yet) it refuses if any package's current `latest` is newer than `X`,
+      compared numerically, or is not a plain `X.Y.Z`, naming the package
+      (LCLI-631). A backport is not a promote use case. A non-plain `X` never
+      gets this far, because item 2's equivalence check refuses it. A resumed
+      run compares each package's current `latest` with `X` too, and refuses
+      when one is strictly newer, naming the package and both versions
+      (LCLI-638): the record carries the FIRST run's prior values, so a
+      registry that moved ahead in between would otherwise make the resume
+      move `latest` backwards. The comparison is by the release a live value
+      leads with, so `5.7.0-rc.1` is newer than `5.6.7` and refuses, while
+      `5.6.7-rc.1` or `5.6.7+build.7` is not newer than `5.6.7` and still
+      resumes. A package already at `X`, or below it, still resumes.
+   5. **The pair receipt.** It must pass every step of "What a reader must
+      do":
+      - `kind` is `opum.pair-qualification-receipt.v1`.
+      - `verdict` is `QUALIFIED`, or a complete override is present (`by`,
+        `reason`, `task`, `adr`), which is printed verbatim.
+      - `pair.lore.version` and `pair.quest.version` are both `<version>`, and
+        `pair.lore.commit` is the commit `v<version>` peels to on lore-cli.
+      - `pair.lore.tarballs` names exactly the seven staged archives, and each
+        `distIntegrity` is what npm serves for that package now.
+      - `pair.lore.launcherVersion` is the artifact's `X-rc.N`, and the
+        launcher entry is keyed and read at it, not at `X`.
+   6. **Quest first.** `@opum-ai/quest`'s `latest` already reads `<version>`.
+   7. **Step 6.** `npm pack @opum-ai/lore@<X-rc.N>` from the registry must be
+      sha256-identical to the artifact's rc. The `X` launcher must be
+      equivalent to that served rc, and must still hash to the pass-1
+      receipt's `finalTarball.sha256`.
+   8. **`X` not already taken.** If `@opum-ai/lore@<version>` is already on
+      npm, its `dist.integrity` must be the artifact `X` launcher's. That is a
+      resume, and the launcher's tag moves instead of republishing. Other
+      bytes refuse: npm versions are immutable, so that needs a new version.
+      A registry read that fails with anything but npm's not-found also
+      refuses.
+   9. **The GitHub Release can be cut (LCLI-622, LCLI-639).** `CHANGELOG.md`
+      **at the commit `v<version>` peels to** -- step 1 already resolved that
+      commit -- must have a non-empty `## [<version>]` section: the release's
+      notes are that section, trimmed, heading excluded, and they are read
+      from that commit, never from this checkout, with
+      `gh api --hostname github.com -H "Accept: application/vnd.github.raw" repos/opum-ai/opum-context/contents/CHANGELOG.md?ref=<that commit>`.
+      So an uncommitted edit, or a section edited after the tag, cannot become
+      the body of a new release, and the read is addressed by the commit
+      rather than by the tag ref, because a tag ref can be re-pointed. A
+      commit whose `CHANGELOG.md` cannot be read, or carries no such section,
+      refuses: the tag is immutable, so neither is fixable in this checkout --
+      re-point `v<version>` at a commit whose `CHANGELOG.md` carries the
+      section, or cut that release by hand with notes you choose. Then
+      `scripts/github-release.mjs` reads `v<version>` with
+      `gh release view v<version> -R github.com/opum-ai/lore-cli --json tagName,body,isDraft,isPrerelease`,
+      writing nothing. It refuses when gh cannot read the repository (not
+      installed, logged out, offline, no access). It also refuses when
+      `v<version>` already exists as a draft or a prerelease, or with notes
+      that differ from the section. Notes are compared after CRLF becomes LF
+      and outer whitespace is trimmed, on both sides. An existing release is
+      never edited: publishing a draft or rewriting published notes is a
+      decision for a person, so reconcile it by hand and re-run. This check
+      reads, so it proves gh can see the repository, not that its token may
+      create a release. A token that cannot is found only at the cut, after
+      `latest` has moved, and is reported there.
+
+   The receipts are read with the host, repository and ref pinned. A 403 or
+   404 means no receipt, and it refuses. `--version` must be strict semver.
+
+   `--promote` then writes every prior `latest` to `<file>` **before** anything
+   moves. It moves the six platforms with `npm dist-tag add`. It runs step 6
+   again, and then publishes the `X` launcher with `--tag latest`, last. If a
+   platform move or the launcher publish fails, it restores every tag that run
+   moved, the launcher's `latest` included, by dist-tag. After a successful
+   run it runs step 7. It re-reads `latest` on all seven packages until each
+   reads `<version>`. It also checks that npm serves `@opum-ai/lore@<version>`
+   with the artifact `X` launcher's `dist.integrity`.
+   Both reads wait out npm read lag for `REGISTRY_WINDOW_SECONDS` (default 1800,
+   one read per 15 seconds), each for its own window, and the run prints a line
+   saying so before it starts (LCLI-689). If a window runs out, it exits `1`
+   having rolled nothing back, and before the GitHub Release and the README
+   read-back. Re-read with `npm view`, then re-run the same `--promote` command:
+   the record makes it a resume that re-reaches step 7 without republishing. Use
+   `--rollback` only for an integrity npm served that differs from the artifact's.
+   `--rollback`'s own restore check waits out the same window; a value that is
+   not a bounded whole number falls back to 1800 there and is reported, where
+   `--promote` refuses it.
+
+   **A resume checks for an unread launcher before anything moves (LCLI-748,
+   DEC-225).** When a record already exists and the launcher reads absent while a
+   platform's `latest` already reads the version, or reads present with no
+   `dist.integrity`, step 8 re-reads for `REGISTRY_WINDOW_SECONDS` before deciding
+   publish or tag-move, because a publish over a version npm has applied but not
+   yet served fails and rolls back a correct release. Converging to the artifact's
+   integrity takes the tag-move path; never converging exits `1` with "Nothing has
+   moved"; a different integrity is still refused as "needs a new version". A crash
+   between the platform moves and the publish leaves the same state with the
+   launcher genuinely unpublished: confirm that with `npm view
+   @opum-ai/lore@<version> dist.integrity`, then re-run with
+   `REGISTRY_WINDOW_SECONDS=0`, which decides on one read and publishes it
+   (DEC-225 a1).
+
+   **Then it cuts the GitHub Release (LCLI-622, paired with quest-cli QCLI-398
+   and QCLI-401).** It first deletes the private npmrc that held the npm token,
+   so gh never runs while the token is on disk. If `v<version>` does not exist,
+   it creates it with `gh release create v<version> -R github.com/opum-ai/lore-cli
+   --verify-tag --title "Lore CLI <version>" --notes-file <the section> --latest=true`.
+   The result is a non-draft, non-prerelease release marked latest, and
+   `--verify-tag` means it never creates a tag. If `v<version>` already
+   exists, published and with the same notes, it only marks it latest
+   (`gh release edit v<version> -R github.com/opum-ai/lore-cli --latest`), and never recreates or re-notes it.
+   A failure here does not undo anything. Promote prints `!!! THE GITHUB
+   RELEASE FOR v<version> WAS NOT CUT ... !!!` with gh's reason, still runs
+   the README read-back, and exits `3`. Fix the cause, then cut it by hand
+   with the same code path:
+
+   ```
+   node scripts/github-release.mjs --version <version>            # read and report only
+   node scripts/github-release.mjs --version <version> --create   # cut it, marked latest
+   ```
+
+   That command resolves the tag first and reads the same bytes the preflight
+   did -- `CHANGELOG.md` at the commit `v<version>` peels to -- so a promotion
+   that refused at step 9 for want of that section refuses here too, and with
+   the same reason. It exits `0` when done, `1` when it refuses or fails, and
+   `2` on bad arguments. `--not-latest` cuts a backfill without marking it
+   latest.
+
+   **Then it reads the README back, and asserts it (OPAG-474 AC3, LCLI-616).**
+   It runs `scripts/readme-readback.sh` with its working directory set to a
+   private directory holding the `X` tarball's own `package/package.json` and
+   `package/README.md`, so "byte-equal" means equal to the bytes that shipped.
+   The npm registry pins travel in its environment, and every npm config
+   variable the caller had, in either case, is dropped first. `REGISTRY_WINDOW_SECONDS`
+   passes through, and promote validates it before step 1 (and in a `--dry-run`):
+   anything other than a whole number of seconds (`0`, or up to nine digits with
+   no leading zero; unset or empty means 1800) exits `2` before anything is read,
+   moved or published (LCLI-626). Its output prints when it finishes. A `--dry-run` never runs
+   it. Promote classifies the result by the script's `A4 VERDICT:` line, never
+   by its last line of output, as one of three states:
+
+   - **PASSED**: the verdict line says `PASSED` and the script exited `0`.
+     Promote exits `0`.
+   - **NOT CONFIRMED**: nothing was proven either way. That covers the
+     previous release's README still served, an empty `readme` on a packument
+     that does not list `<version>` yet, and a checker that could not read its
+     input. It also covers a tooling failure: no verdict line at all, because
+     the temp directory, the extraction or the script itself failed. A tooling
+     failure is labelled as one, never as OPAG-474. Promote exits `3`.
+   - **DID NOT PASS**: a finding about the page. Either an empty `readme` on a
+     packument that already lists `<version>` (OPAG-474), or a page that
+     matches no release. Promote exits `3`.
+
+   **Exit `3` means the promotion is complete, and a post-latest step did not
+   complete:** the readme is not established, or the GitHub Release was not
+   cut (LCLI-622), or both. The messages and checklist item 2 say which. Exit
+   `3` is used for nothing else. By then `latest` reads
+   `<version>` on all seven packages and step 7 has verified npm's `X` bytes,
+   so nothing is rolled back and nothing more is written. **Do not run
+   `--rollback`**: the page is immutable, and restoring the old `latest` undoes
+   a correct release without giving the page a readme. For DID NOT PASS the fix
+   is the next release. For NOT CONFIRMED, re-read once propagation is plainly
+   done. Either way, re-read it by hand (`npm view @opum-ai/lore readme | wc -c`)
+   and record the result in the release-truth record. The message also prints
+   the command that re-runs the whole read-back against the served tarball.
+   NOT CONFIRMED exits `3` rather than `0` because both states leave the readme
+   unproven, and the operator's remedy is the same; the printed label says
+   which it was. A non-zero exit here replaces LCLI-621's warn-only read-back.
+   That design warned rather than failed because a failure "invites the wrong
+   remedy". The distinct code and the explicit do-not-roll-back message answer
+   that concern without letting a pipeline exit `0` over an unproven readme.
+
+   **The commit comes from the tag, not from npm, and that is the one
+   place this cannot mirror quest.** quest checks npm's recorded `gitHead`.
+   npm records **no** `gitHead` for any `@opum-ai/lore` package, because a
+   tarball-file publish carries none. Measured 2026-09-26 on 0.9.3 and 0.9.2,
+   root and platform. The `v<version>` tag is the derivation opum-cli-e2e's own
+   receipt contract uses for a lore commit. If npm ever does record a `gitHead`,
+   it must agree as well.
+
+   **The tag is peeled all the way, explicitly.** opum-agent accepted this design
+   on 2026-09-27 with that condition. lore's release tags are annotated:
+   `refs/tags/v0.9.3` names a tag object (`c07b0ea4`), and that tag object names
+   the commit (`819a682c`). A receipt compared with the ref's own sha would never
+   match. So the script reads the exact ref, follows each tag object until it
+   reaches a commit (nested tags included, up to eight deep), and compares that
+   commit. It refuses when the tag is missing, when the chain ends on a tree or
+   a blob, when the API answers for a different ref, and when the chain is too
+   deep or cycles. It never falls back to a branch head.
+
+   `--rollback <file>` restores all seven later, the launcher's `latest`
+   included, for instance if quest's side must be undone. It needs no Release
+   run, and it is deliberately not gated on either receipt. Keep `<file>`: a
+   rerun reuses it rather than re-reading `latest`, because after a partial
+   move the registry's `latest` is the new version. Registry publication is
+   irreversible, so what rolls back is the dist-tags. A published `X` stays
+   published and a rerun at the same version finds it. Never unpublish, and
+   never skip a failed side to a different number (clause 5). `--dry-run`
+   reads everything, runs step 6 once, prints the record it would write, each
+   move and the GitHub Release it would cut, and changes nothing.
+8. **After `latest` moves: the post-latest checklist (LCLI-618).**
+   `scripts/promote-latest.mjs --promote` prints this list when it finishes,
+   whether or not the README read-back passed, because the promotion is
+   complete either way. It cites this item, and `test/promote-latest.test.ts`
+   holds the two to the same five steps. `scripts/publish-release.sh` used to
+   print these after staging. By then npm had not written the package-level
+   `readme` and `latest` had not moved, so its closing checklist now stops at
+   the promotion.
+
+   1. **README read-back.** It has already run (item 7). The checklist labels
+      it PASSED, NOT CONFIRMED or DID NOT PASS, and repeats the script's
+      `A4 VERDICT:` line. Record that line in the release-truth record. If it
+      is not PASSED, re-read it by hand, and do not roll back.
+   2. **GitHub Release.** It has already run (item 7, LCLI-622): promote cut
+      `v<version>` from `CHANGELOG.md`'s `[<version>]` section at the commit
+      `v<version>` peels to, or marked an existing identical one latest. The
+      checklist says DONE or NOT CUT and repeats the outcome. Nothing is asked
+      of you when it is DONE. If it is NOT CUT, do not roll back. Fix the
+      cause, then cut it by hand with
+      `node scripts/github-release.mjs --version <version> --create`, and
+      record in the release-truth record that you did. If the cause is the
+      tagged commit's own `CHANGELOG.md` -- a missing or empty section there --
+      that command refuses too, and rightly: both read the same bytes. Re-point
+      `v<version>` at a commit whose `CHANGELOG.md` carries the section, or cut
+      the release by hand with `gh release create` and notes you choose;
+      neither is something this tooling does for you.
+   3. **Tell quest-cli that lore is live on `latest`.** Tell opum-cli-e2e the
+      same, for information, and opum-agent, whose go it was. Resolve each
+      session with `ListAgents` and match on repository.
+   4. **The LCLI-469 marketplace handshake, second message.**
+      `opum-marketplace` holds its `opum-lore` pin until `dist-tags.latest`
+      moves, and clause 4 has it bump `opum-lore` and `opum-quest` together.
+      Tell it `latest` has moved. Send the tag name, tag object SHA, peeled
+      commit and `skills/` tree SHA from item 4 again, to be re-resolved rather
+      than trusted. The checklist prints all four, resolved: the tag chain the
+      promotion peeled, and the `skills/` tree read through the same `gh api`
+      chain (the commit, its root tree, the tree's `skills` entry). If that
+      read fails it says NOT RESOLVED and gives the command to resolve it by
+      hand. And the pin bump is not baseline-only: the same change must also
+      regenerate `opum-marketplace`'s committed OKF schemas, with
+      `lore schema export` run under the new lore version (for example,
+      `npx --yes @opum-ai/lore@<version> schema export`), or its `lore check`
+      goes red with exit 6.
+   5. **The release-truth record.** Update
+      `docs/reference/lore-cli-release-truth.md`: replace its current-state
+      claim so it says `<version>` is released. Record the Release run, the
+      promotion record, the read-back verdict, and how the release was staged.
+      A staging by `scripts/publish-release.sh` carries no provenance
+      attestation; say so rather than let a reader infer it from an earlier
+      version.
 
 ## The release path
 
@@ -283,7 +613,8 @@ true`, where an OIDC job published all seven packages directly. It used an
 environment named **`release`** (LCLI-268), gated by a fork-dispatch safeguard.
 Trusted Publishing broke for this repository (LCLI-482), and releases went out
 through a long-lived token instead; DEC-331 replaced the whole path with staged
-publishing plus a post-approval verify run.
+publishing plus a post-approval verify run. This repository was then named
+`opum-ai/lore-cli`, its former name.
 
 The step-by-step OIDC walkthrough is deliberately **not** reproduced here: a
 procedure a reader could follow today would publish outside DEC-331. The full
