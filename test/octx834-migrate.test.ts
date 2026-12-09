@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -431,7 +432,9 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     expect(existsSync(join(root, ".lore"))).toBe(true);
     expect(readdirSync(outside)).toEqual([]);
 
-    rmSync(join(root, ".opum"));
+    // unlink, not rm: the entry is a symlink, and Bun's `rmSync` refuses a directory-shaped entry
+    // on Windows (EFAULT), the same refusal the production cleanup above had to avoid.
+    unlinkSync(join(root, ".opum"));
     mkdirSync(join(root, ".opum"));
     symlinkSync(outside, join(root, ".opum/context"));
     await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(
