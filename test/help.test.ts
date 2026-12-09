@@ -138,6 +138,11 @@ describe("core/manifest — shape and invariants", () => {
     const golden: Record<string, number[]> = {
       init: [0, 2, 4, 5, 6],
       backlog: [0, 2, 3, 4, 5, 6],
+      // OCTX-834, traced independently of manifest.ts's seams: usage (2); read (3/4) for a file
+      // that vanishes between plan and write; write (4/5) for a read-only file and for a
+      // directory/file that appears where the move needs the other; git (6), because a move that
+      // lands but cannot be staged is drift, not a retryable conflict.
+      migrate: [0, 2, 3, 4, 5, 6],
       new: [0, 2, 3, 4, 5, 6],
       validate: [0, 2, 3, 4, 6],
       check: [0, 2, 3, 4, 6, 7], // 7 = indeterminate: an unattributable committed schema (LCLI-565)
@@ -199,6 +204,8 @@ describe("core/manifest — shape and invariants", () => {
     const golden: Record<string, string> = {
       init: "init.result",
       backlog: "backlog.adoption.preview",
+      // OCTX-834: transcribed from src/commands/migrate.ts's own `kind:` literal.
+      migrate: "context.migrated",
       new: "new.result",
       validate: "validate.report",
       check: "check.report",

@@ -60,6 +60,13 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
     name: "init",
     summary: "Scaffold an OKF bundle; a bare TTY run also wizards the agent bridge/scaffolds/tracker setup",
   },
+  {
+    // The summary names no directory on purpose (OCTX-834 / DEC-317 (a10)): this list is what the
+    // generated skill advertises, and the skill no longer carries a data-directory path.
+    name: "migrate",
+    summary:
+      "Move a repository's legacy data directory to the current one, rewriting every $schema path and managed instruction block",
+  },
   { name: "new", summary: "Scaffold a typed concept from a template (rejects an unknown type under strict_types)" },
   {
     name: "validate",

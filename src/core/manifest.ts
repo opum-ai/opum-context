@@ -402,6 +402,21 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     ],
   },
   {
+    // The summary names no directory on purpose: this manifest is the source of the generated
+    // skill, which no longer carries a data-directory path (OCTX-834 / DEC-317 (a10)). The paths
+    // themselves are named by the command's own report and by the write refusals that send a user
+    // here.
+    name: "migrate",
+    summary:
+      "Move a repository's legacy data directory to the current one, rewriting every $schema path and managed instruction block",
+    args: "",
+    flags: [{ name: "dry-run", takesValue: false, summary: "Print the plan and write nothing" }],
+    json: true,
+    kind: "context.migrated",
+    exitCodes: exitCodesFor(["read", "write", "git"], [5]),
+    examples: ["lore migrate --dry-run", "lore migrate"],
+  },
+  {
     name: "new",
     summary: "Scaffold a typed concept from a template (rejects an unknown type under strict_types)",
     args: '<type> "<title>"',

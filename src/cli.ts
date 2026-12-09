@@ -35,6 +35,7 @@ import { runImpact } from "./commands/impact";
 import { type AgentAvailability, type InitPrompter, runInit } from "./commands/init";
 import { runInstructions } from "./commands/instructions";
 import { runLink, runUnlink } from "./commands/link";
+import { runMigrate } from "./commands/migrate";
 import { runNew } from "./commands/new";
 import { runOrphans } from "./commands/orphans";
 import { runPath } from "./commands/path";
@@ -470,6 +471,13 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       trackerEnvironment: context.trackerEnvironment,
     });
   },
+  migrate: (args, context, output) =>
+    runMigrate({
+      root: context.cwd || process.cwd(),
+      output,
+      args,
+      stdout: context.stdout,
+    }),
   new: (args, context, output) =>
     runNew({
       root: context.cwd || process.cwd(),
