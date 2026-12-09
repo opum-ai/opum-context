@@ -276,6 +276,46 @@ whatever already succeeded rather than erroring or duplicating anything.
 | **Output** | `kind: init.result` — created/skipped scaffold paths, plus `interactive`/`scaffolds` always present (`false`/`[]` on the default path); `tracker` is present after a wizard or explicit `--tracker` choice; `migration` reports the applied digest, source fingerprint, mappings, survivors, `excluded`, and task fingerprints after a successful Backlog-to-Quest migration — a rerun that recognises an existing receipt (its current preview digest matches the digest this repository last applied, and Quest's own `migration backlog status` still confirms it applied) reports the same fields plus an additive `alreadyApplied: true` and applies nothing, while a rerun whose preview digest differs refuses with `backlog.diverged-from-migration` (LCLI-699; the digest is option-sensitive, so a changed source and changed migration flags both produce it — LCLI-700); `survivors` is receipt idempotency bookkeeping (the target ids this apply resulted in, whether written this run or already present from an earlier resumed one), not "left behind"; `excluded` is the field that actually means that (LCLI-521): the `{sourceIdentifier, family}` records `--preserve-source-ids` did not import because they belong to a different id family than the one selected for this run (Quest imports one family per run), always present and empty (`[]`) outside preservation mode; `backlogRemoval` answers what then happened to `backlog/` on a plain `--migrate-backlog` run — `removed`, plus `zipRel`/`entryCount` when it was deleted, or `reason` when it was kept; `agents` (Claude), `codex`, and `trackerCheck` are present only when those steps ran; `trackerCheck` names whichever backend was probed and is the only capability field (the deprecated `backlog` field, which could only ever describe a Backlog bundle, was removed in 0.5.0 — LCLI-359); `trackerEnvironment` reports what each backend's CLI and this repository looked like, and `installed` is **deprecated and always absent since 0.12.0** — it named a package the run installed, and `lore init` installs nothing any more (ADR-0024); the field is retained for one release rather than removed from the envelope; `plugins` is present only when a Claude or Codex bridge was selected (flag or wizard), keyed by runtime (`plugins.claude`, `plugins.codex`), each the `opum-lore` marketplace plugin state `{runtime, id, state, version?, scope?, reason?, remedy?}` read before any bridge file is written — see `agents` below for the four states, and note `init` only reports it: it never installs, enables or updates the plugin, and the state never changes the exit code (LCLI-592) |
 | **Exit** | `0` ok (the tracker check is advisory-only and never changes this) · `2` usage (bad flag/unknown `--scaffold` target, an invalid migration-flag combination, `--install-tracker` with `--no-install-tracker`, a missing `--tracker`/`--skill-source` value, a jira flag without `--tracker jira`, a non-interactive `--tracker jira` missing `--jira-profile`/`--jira-project`, or the wizard's stdin closed before finishing) · `3` not found (the `quest` or `backlog` CLI is not on PATH — the accepted readiness stop in the wizard, and the `--tracker quest`/`--tracker backlog` stop on the flag path (N1/N5); jira-cli has no credential profiles; the `jira` binary is missing; or the Jira project key does not resolve) · `4` permission denied, or `--remove-backlog` refused because git cannot prove `backlog/` is recoverable (untracked, modified, or unanswerable) · `5` a non-regular entry (directory/symlink) blocks a scaffold path, a scaffold target collides with a differing hand-edited file, or Quest refuses a `--migrate-backlog` run over an id collision · `6` malformed configuration, unknown tracker backend or skill source, a `--jira-profile` jira-cli does not know, a `--tracker quest` selection over a real Backlog project with neither `--migrate-backlog` nor `--keep-backlog-tasks`, an accepted Backlog-migration offer (which stops with the commands and writes nothing), a `quest`/`backlog` selection whose repository marker is missing (`.quest/workspace.toml`, `backlog/config.yml` — ADR-0024's N2/N6 and the wizard's O2/O5), lossless-migration preflight failure, a `--migrate-backlog` run against Quest with no actor declared (see `lore instructions linking`), or the directory is not a git worktree and `--allow-no-git` was not passed |
 
+### `migrate`
+
+Move a repository's legacy `.lore/` data directory to `.opum/context/` (DEC-317
+Q3): the one command that must run on a repository the legacy-write guard
+refuses. It moves the directory, rewrites every `$schema` value that resolves
+into it — in the legacy directory, in the docs bundle's concept files (whose
+modelines `lore new` writes), and in the root instruction files — and rewrites
+the managed `lore:agents` blocks. It never commits.
+
+It refuses rather than merging: both directories present, a symbolic link at
+`.lore/`, `.opum/` or `.opum/context/`, a dirty tree under the paths it would
+touch, or a gitignored file it would have to rewrite (git cannot back that up
+and `git add` cannot stage it). In a worktree the move and the rewrites are
+staged with `git mv`/`git add` and HEAD is untouched; if staging fails the
+workspace is left migrated on disk and the command exits `6`, naming the git
+command that finishes the job, because a retry would only report "already
+migrated".
+
+A failed run restores every file it rewrote from bytes held in memory, removes
+the parent directory it created, and does not move anything; a process killed
+mid-run is outside that guarantee, since there is no journal and no backup
+beyond git. A legacy skill file found at a pre-rename path is reported, never
+deleted.
+
+`--dry-run` always prints the full plan and writes nothing; its `outcome` is
+`planned`, not `migrated`, and on a dirty or gitignored tree it also lists the
+offending entries and exits `5` — the code a real run's refusal carries.
+
+```
+lore migrate --dry-run
+lore migrate
+```
+
+| | |
+|---|---|
+| **Args** | none |
+| **Key flags** | `--dry-run` (print the plan and write nothing) |
+| **Output** | `kind: context.migrated` — `outcome` (`migrated` · `planned` · `already-migrated` · `nothing-to-migrate`), `dryRun`, `from`/`to`, `moves`, `rewrites` (`schema-path` · `instruction-block`), `staged`, `leftovers`, `dirty`, `ignored`, `message` |
+| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` a path vanished between plan and write · `4` a read-only file, directory or filesystem · `5` a refusal that wrote nothing (both directories, a symbolic link, a dirty tree, a gitignored rewrite target, a rename conflict, a full disk or I/O fault) — and a `--dry-run` whose plan a real run would refuse · `6` the move and rewrites succeeded but staging with git failed |
+
 ### `new`
 
 Scaffold a new typed concept file with valid OKF frontmatter and the per-type

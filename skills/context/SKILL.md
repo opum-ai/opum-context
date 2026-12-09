@@ -72,6 +72,7 @@ detail with `lore instructions <topic>`:
 
 - `backlog`       Adopt Backlog knowledge records through a digest-guarded migration lifecycle
 - `init`          Scaffold an OKF bundle; a bare TTY run also wizards the agent bridge/scaffolds/tracker setup
+- `migrate`       Move a repository's legacy data directory to the current one, rewriting every $schema path and managed instruction block
 - `new`           Scaffold a typed concept from a template (rejects an unknown type under strict_types)
 - `validate`      Check concept files against OKF + the lore profile (per-file); strict_types escalates an unknown type
 - `check`         Validate links/anchors + reconciliation/committed-schema drift across the bundle (CI gate); strict_types escalates an unknown type

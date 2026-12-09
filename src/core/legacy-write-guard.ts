@@ -46,6 +46,11 @@ export const COMMAND_CLASSES: Readonly<Record<string, CommandClassification>> = 
     reason: "the tracker migration lifecycle, which owns its own guards and has its own exit codes",
   },
   cache: { class: "exempt", reason: "removes derived, regenerable state; refusing it would strand a stale cache" },
+  migrate: {
+    class: "exempt",
+    reason:
+      "must run on a legacy-only repository, which is exactly the layout the guard refuses; it never calls the write guard",
+  },
   // Readers. `explorer` and `agent --out` write a named output artifact, never the bundle or the
   // data directory, so they read.
   validate: { class: "read" },
