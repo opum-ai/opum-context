@@ -518,6 +518,30 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     expect(read(root, ".lore/config.toml")).toBe(configBefore);
     expect(existsSync(join(root, ".lore"))).toBe(true);
   });
+
+  test("a failure after mkdir removes the empty .opum directory this run created", async () => {
+    const root = legacyWorkspace();
+    const before = read(root, ".lore/stories/one.md");
+    let created = false;
+
+    // The move is the first step after mkdir; injecting its failure is the only way to reach the
+    // cleanup on a destination parent THIS RUN created. (`rm` with `recursive: false` refuses a
+    // directory on both runtimes measured — Bun 1.3.14 EFAULT, Node 24 ERR_FS_EISDIR — and this
+    // directory then survived, so it is the test that pins the fix.)
+    const error = await migrateDataDirectory(root, {
+      dryRun: false,
+      move: async () => {
+        created = existsSync(join(root, ".opum"));
+        throw Object.assign(new Error("rename failed"), { code: "EIO" });
+      },
+    }).catch((thrown: unknown) => thrown);
+
+    expect(created).toBe(true); // mkdir ran, so the directory really was ours to remove
+    expect(error).toBeTruthy();
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+    expect(read(root, ".lore/stories/one.md")).toBe(before);
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+  });
 });
 
 describe("migrate — the leftover skill line (DEC-317 (a3), Q1 ruled A)", () => {

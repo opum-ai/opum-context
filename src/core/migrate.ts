@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative } from "node:path";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
@@ -149,6 +149,11 @@ export interface MigrateOptions {
    * (OCTX-834 F3). Production always passes the default, which is `fs/promises` `writeFile`.
    */
   readonly writeFile?: (path: string, content: string) => Promise<void>;
+  /**
+   * Test seam only: the directory move, so a failure AFTER the destination's parent was created
+   * can be injected and the cleanup proved. Production always passes the default, `rename`.
+   */
+  readonly move?: (from: string, to: string) => Promise<void>;
 }
 
 /** A refusal that maps to exit 5 (conflict): nothing was written. */
@@ -580,7 +585,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
       moved = result.code === 0;
     }
     // Outside a worktree, or when the directory is not tracked by git at all.
-    if (!moved) await rename(legacyPath, newPath);
+    if (!moved) await (options.move ?? rename)(legacyPath, newPath);
   } catch (error) {
     const unrestored: string[] = [];
     for (const undo of written.reverse()) {
@@ -599,10 +604,13 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
       }
     }
     // The parent directory is migrate's own (`<root>/.opum`), so when this run created it and it
-    // is still empty it goes too; a non-empty one is left.
+    // is still empty it goes too; a non-empty one is left. `rmdir`, not `rm`: `fs.rm` refuses a
+    // directory without `recursive: true` (Bun 1.3.14 raises EFAULT, Node 24 ERR_FS_EISDIR, both
+    // leaving it in place), which would silently leave the empty parent behind. `rmdir` is
+    // exactly the wanted semantics — remove an empty directory, throw on a non-empty one.
     if (!parentExisted)
       try {
-        await rm(newParent, { recursive: false });
+        await rmdir(newParent);
       } catch {
         // Not empty, or not ours to remove: leaving it changes nothing.
       }
