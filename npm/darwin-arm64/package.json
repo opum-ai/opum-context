@@ -1,17 +1,17 @@
 {
-  "name": "@opum-ai/lore-darwin-arm64",
+  "name": "@opum-ai/context-darwin-arm64",
   "version": "0.15.1",
-  "description": "lore compiled binary for macOS (Apple Silicon, arm64). Do not depend on this directly — install @opum-ai/lore.",
+  "description": "lore compiled binary for macOS (Apple Silicon, arm64). Do not depend on this directly — install @opum-ai/context.",
   "publishConfig": {
     "access": "public"
   },
   "os": ["darwin"],
   "cpu": ["arm64"],
-  "files": ["bin/lore"],
+  "files": ["bin/opum-context"],
   "license": "MIT",
   "author": "Opum AI",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/opum-ai/lore-cli.git"
+    "url": "git+https://github.com/opum-ai/opum-context.git"
   }
 }

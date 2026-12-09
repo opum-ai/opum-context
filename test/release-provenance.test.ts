@@ -43,13 +43,13 @@ const UNKNOWN_REPO_SHA = "2222222222222222222222222222222222222222";
 /** 422 on the commit, but its repo is ALSO unreadable — proves nothing, must be inconclusive. */
 const GONE_SHA_IN_DARK_REPO = "4444444444444444444444444444444444444444";
 
-const REPO = "opum-ai/lore-cli";
+const REPO = "opum-ai/opum-context";
 const MISSING_REPO = "opum-ai/does-not-exist";
 /** Readable enough to 422 a commit, but `GET /repos/...` is 403 — the corroboration fails. */
 const DARK_REPO = "opum-ai/dark-repo";
 
-const LAUNCHER = "@opum-ai/lore";
-const PLATFORM = "@opum-ai/lore-darwin-arm64";
+const LAUNCHER = "@opum-ai/context";
+const PLATFORM = "@opum-ai/context-darwin-arm64";
 
 /** A minimally faithful npm attestation response: the SLSA statement, base64 in a DSSE envelope. */
 function attestationBody(commit: string, repo: string, ref: string): string {
@@ -152,7 +152,7 @@ STAGED_PINS[RC_ONLY_VERSION] = { [PLATFORM]: { commit: GONE_SHA, repo: REPO } };
  * LCLI-628: a second platform package, published and unattested wherever it is asked for, so a
  * release can hold one attested platform, one lagging one, and an unpublished launcher at once.
  */
-const PLATFORM2 = "@opum-ai/lore-linux-x64";
+const PLATFORM2 = "@opum-ai/context-linux-x64";
 
 /**
  * Specs the stub registry has NEVER PUBLISHED (LCLI-628). Everything else is published: the

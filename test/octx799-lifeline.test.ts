@@ -16,7 +16,7 @@ import { armLifeline } from "../src/core/lifeline.ts";
  */
 
 const root = join(import.meta.dir, "..");
-const wrapperSource = join(root, "bin", "lore.cjs");
+const wrapperSource = join(root, "bin", "opum-context.cjs");
 const lifelineSource = join(root, "src", "core", "lifeline.ts");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const posix = process.platform !== "win32";
@@ -56,7 +56,7 @@ type Rig = { dir: string; wrapper: string };
 async function rig(lifeline: boolean, detached: boolean, late = false): Promise<Rig> {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "octx799-")));
   await mkdir(join(dir, "bin"), { recursive: true });
-  const wrapper = join(dir, "bin", "lore.cjs");
+  const wrapper = join(dir, "bin", "opum-context.cjs");
   if (lifeline) await copyFile(wrapperSource, wrapper);
   else {
     const text = await readFile(wrapperSource, "utf8");
@@ -68,7 +68,7 @@ async function rig(lifeline: boolean, detached: boolean, late = false): Promise<
       throw new Error("control patch did not apply");
     await writeFile(wrapper, patched);
   }
-  const pkg = join(dir, "node_modules", "@opum-ai", `lore-${process.platform}-${process.arch}`);
+  const pkg = join(dir, "node_modules", "@opum-ai", `context-${process.platform}-${process.arch}`);
   await mkdir(join(pkg, "bin"), { recursive: true });
   await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "fake", version: "0.0.0" }));
   const fixture = join(dir, "native.ts");
@@ -93,7 +93,7 @@ if (${detached}) {
 spawnSync("sh", ["-c", "echo $$ > " + dir + "/sync.pid; exec sleep 300"]);
 `,
   );
-  const native = join(pkg, "bin", "lore");
+  const native = join(pkg, "bin", "opum-context");
   await writeFile(native, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)}\n`);
   await chmod(native, 0o755);
   return { dir, wrapper };
@@ -258,7 +258,7 @@ test.skipIf(!posix)("a normal run through the wrapper exits with the native's co
   const { dir, wrapper } = await rig(true, false);
   try {
     await writeFile(
-      join(dir, "node_modules", "@opum-ai", `lore-${process.platform}-${process.arch}`, "bin", "lore"),
+      join(dir, "node_modules", "@opum-ai", `context-${process.platform}-${process.arch}`, "bin", "opum-context"),
       "#!/bin/sh\nexit 3\n",
     );
     const started = Date.now();

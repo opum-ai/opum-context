@@ -194,6 +194,10 @@ function numberWord(n) {
  */
 function generate(pkg) {
   const platforms = Object.keys(pkg.optionalDependencies ?? {});
+  // Derived, not asserted: the bullet used to hardcode `lore`, which went stale the moment the
+  // package's bin moved to `opum-context` (P3, OCTX-831). A fixture package.json without a `bin`
+  // keeps the historical default, so the generated sentence still describes those fixtures.
+  const binName = Object.keys(pkg.bin ?? {})[0] ?? "lore";
   const platformCount = platforms.length;
   // Seven public packages = six platform packages plus the launcher itself.
   const publicCount = platformCount + 1;
@@ -203,7 +207,7 @@ function generate(pkg) {
   return new Map([
     [
       "published-bullet",
-      ` **\`${pkg.name}@${pkg.version}\`** (bin \`lore\`) with ${numberWord(platformCount)}\n  exact-pinned platform packages${windowsArm}.`,
+      ` **\`${pkg.name}@${pkg.version}\`** (bin \`${binName}\`) with ${numberWord(platformCount)}\n  exact-pinned platform packages${windowsArm}.`,
     ],
     [
       "status",

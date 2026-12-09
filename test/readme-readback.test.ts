@@ -145,10 +145,10 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("BYTE-EQUAL");
     expect(verdictOf(r)).toMatch(
-      /^A4 VERDICT: PASSED the package readme for @opum-ai\/lore is byte-equal to 9\.9\.9's/,
+      /^A4 VERDICT: PASSED the package readme for @opum-ai\/context is byte-equal to 9\.9\.9's/,
     );
     // The whole defect class is a claim that does not name its object.
-    expect(r.out).toContain("@opum-ai/lore");
+    expect(r.out).toContain("@opum-ai/context");
     expect(r.out).toContain("9.9.9");
   });
 
@@ -183,7 +183,7 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.out).toContain("PREVIOUS release (9.9.8)");
     expect(r.out).not.toContain("::error::");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: NOT-CONFIRMED @opum-ai/lore still serves the previous release 9.9.8's README after 0s; lag not ruled out",
+      "A4 VERDICT: NOT-CONFIRMED @opum-ai/context still serves the previous release 9.9.8's README after 0s; lag not ruled out",
     );
   });
 
@@ -192,7 +192,10 @@ describeOnPosix("A4 registry read-back", () => {
       makeWorkspace({
         version: "9.9.9",
         readme: readmeFor("9.9.9"),
-        served: { readme: "# lore\n\nPublished on npm as **`@opum-ai/lore@1.2.3`**.\n", versions: ["9.9.8", "9.9.9"] },
+        served: {
+          readme: "# lore\n\nPublished on npm as **`@opum-ai/context@1.2.3`**.\n",
+          versions: ["9.9.8", "9.9.9"],
+        },
       }),
     );
     expect(r.code).toBe(1);
@@ -201,12 +204,12 @@ describeOnPosix("A4 registry read-back", () => {
     // The checker's findings print AFTER the ::error:: line; the verdict still comes last (LCLI-616 F1).
     expect(r.out).toContain("shipped-README version assertion(s) failed");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: FAILED the package readme for @opum-ai/lore satisfies neither 9.9.9's assertions nor 9.9.8's",
+      "A4 VERDICT: FAILED the package readme for @opum-ai/context satisfies neither 9.9.9's assertions nor 9.9.8's",
     );
   });
 
   // LCLI-616, OPAG-474 AC3. Empty alone proves nothing: a replica lagging on X serves the
-  // packument as it was before, and @opum-ai/lore's had no readme (0 bytes since 0.11.0). So the
+  // packument as it was before, and @opum-ai/context's had no readme (0 bytes since 0.11.0). So the
   // empty branch settles it with ONE packument read of readme AND versions. Four outcomes.
   test("empty across the window, on a packument that already LISTS the version: FAILED, naming OPAG-474", () => {
     const r = run(
@@ -217,12 +220,12 @@ describeOnPosix("A4 registry read-back", () => {
       }),
     );
     expect(r.code).toBe(1);
-    expect(r.out).toContain("::error::A4 FAILED for package '@opum-ai/lore', release '9.9.9'");
+    expect(r.out).toContain("::error::A4 FAILED for package '@opum-ai/context', release '9.9.9'");
     expect(r.out).toContain("the same packument read already lists 9.9.9 (OPAG-474)");
-    expect(r.out).toContain("npm view @opum-ai/lore readme | wc -c");
+    expect(r.out).toContain("npm view @opum-ai/context readme | wc -c");
     expect(r.out).not.toContain("A4 OK");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: FAILED no readme for @opum-ai/lore after 0s, and the packument already lists 9.9.9 (OPAG-474)",
+      "A4 VERDICT: FAILED no readme for @opum-ai/context after 0s, and the packument already lists 9.9.9 (OPAG-474)",
     );
   });
 
@@ -235,7 +238,7 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.out).not.toContain("::error::");
     expect(r.out).not.toContain("A4 OK");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: NOT-CONFIRMED lag not ruled out: 9.9.9 not yet in the packument, which serves no readme for @opum-ai/lore after 0s",
+      "A4 VERDICT: NOT-CONFIRMED lag not ruled out: 9.9.9 not yet in the packument, which serves no readme for @opum-ai/context after 0s",
     );
   });
 
@@ -257,7 +260,7 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.out).toContain("comparing it.");
     expect(r.out).toContain("BYTE-EQUAL");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: PASSED the package readme for @opum-ai/lore is byte-equal to 9.9.9's packed README.md (first seen on the packument read after the 0s window)",
+      "A4 VERDICT: PASSED the package readme for @opum-ai/context is byte-equal to 9.9.9's packed README.md (first seen on the packument read after the 0s window)",
     );
   });
 
@@ -267,7 +270,7 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.out).toContain("PREVIOUS release (9.9.8)");
     expect(r.out).not.toContain("::error::");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: NOT-CONFIRMED @opum-ai/lore still serves the previous release 9.9.8's README after 0s; lag not ruled out",
+      "A4 VERDICT: NOT-CONFIRMED @opum-ai/context still serves the previous release 9.9.8's README after 0s; lag not ruled out",
     );
   });
 
@@ -281,7 +284,7 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.out).not.toContain("BYTE-EQUAL");
     expect(r.out).not.toContain("::error::");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: PASSED the package readme for @opum-ai/lore satisfies every assertion against 9.9.9 (first seen on the packument read after the 0s window; not byte-equal)",
+      "A4 VERDICT: PASSED the package readme for @opum-ai/context satisfies every assertion against 9.9.9 (first seen on the packument read after the 0s window; not byte-equal)",
     );
   });
 
@@ -293,13 +296,13 @@ describeOnPosix("A4 registry read-back", () => {
     expect(unlisted.code).toBe(0);
     expect(unlisted.out).not.toContain("comparing it.");
     expect(verdictOf(unlisted)).toBe(
-      "A4 VERDICT: NOT-CONFIRMED lag not ruled out: 9.9.9 not yet in the packument, which serves no readme for @opum-ai/lore after 0s",
+      "A4 VERDICT: NOT-CONFIRMED lag not ruled out: 9.9.9 not yet in the packument, which serves no readme for @opum-ai/context after 0s",
     );
     const listed = late("\n\n", ["9.9.8", "9.9.9"]);
     expect(listed.code).toBe(1);
     expect(listed.out).not.toContain("comparing it.");
     expect(verdictOf(listed)).toBe(
-      "A4 VERDICT: FAILED no readme for @opum-ai/lore after 0s, and the packument already lists 9.9.9 (OPAG-474)",
+      "A4 VERDICT: FAILED no readme for @opum-ai/context after 0s, and the packument already lists 9.9.9 (OPAG-474)",
     );
   });
 
@@ -308,7 +311,7 @@ describeOnPosix("A4 registry read-back", () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain("::error::A4 FAILED");
     expect(verdictOf(r)).toBe(
-      "A4 VERDICT: FAILED the package readme for @opum-ai/lore satisfies neither 9.9.9's assertions nor 9.9.8's",
+      "A4 VERDICT: FAILED the package readme for @opum-ai/context satisfies neither 9.9.9's assertions nor 9.9.8's",
     );
   });
 
@@ -360,7 +363,7 @@ describeOnPosix("A4 registry read-back", () => {
       );
       expect({ packument, code: r.code }).toEqual({ packument, code: 0 });
       expect(verdictOf(r)).toMatch(
-        /^A4 VERDICT: NOT-CONFIRMED no readme for @opum-ai\/lore after 0s, and the packument could not be read/,
+        /^A4 VERDICT: NOT-CONFIRMED no readme for @opum-ai\/context after 0s, and the packument could not be read/,
       );
     }
   });
@@ -446,9 +449,9 @@ describeOnPosix("A4 registry read-back", () => {
     const ws = makeWorkspace({ version: "9.9.9", readme, served: { readme, versions: ["9.9.9"] } });
     const pkgPath = resolve(ws.root, "package.json");
     const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-    pkg.name = "@opum-ai/lore-renamed";
+    pkg.name = "@opum-ai/context-renamed";
     writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
     const r = run(ws);
-    expect(r.out).toContain("@opum-ai/lore-renamed");
+    expect(r.out).toContain("@opum-ai/context-renamed");
   });
 });

@@ -38,7 +38,7 @@
  *      a declared platform the lockfile does not record, and a platform it records that the
  *      manifest does not declare;
  *   3. every pin's VALUE equals the manifest's pin for the same package;
- *   4. any `@opum-ai/lore-*` entry under the lockfile's `packages` map carries the same version.
+ *   4. any `@opum-ai/context-*` entry under the lockfile's `packages` map carries the same version.
  *      No such entry exists on today's tree — bun records no resolved entry for an optional
  *      dependency it did not install — so this clause is "if present, it must agree", and the
  *      success line reports how many entries it read. A `packages` key that is present but not a map
@@ -65,7 +65,7 @@
  * EXIT CODES
  *   0  every assertion held
  *   1  at least one finding: a mismatch, a missing or unparseable `bun.lock`, or a manifest whose
- *      `optionalDependencies` holds no `@opum-ai/lore-*` pin to compare. Every finding is printed.
+ *      `optionalDependencies` holds no `@opum-ai/context-*` pin to compare. Every finding is printed.
  *   2  usage error, or the tree could not be evaluated (no root `package.json`, an unreadable
  *      root). "Could not evaluate" is never a pass: it says nothing was checked.
  *
@@ -80,7 +80,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const PIN_PREFIX = "@opum-ai/lore-";
+const PIN_PREFIX = "@opum-ai/context-";
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
@@ -120,7 +120,7 @@ function stripTrailingCommas(text) {
   return out;
 }
 
-/** `"@opum-ai/lore-darwin-arm64@0.11.0"` → `"0.11.0"`, or null when the tuple is not that shape. */
+/** `"@opum-ai/context-darwin-arm64@0.11.0"` → `"0.11.0"`, or null when the tuple is not that shape. */
 function resolvedVersionOf(entry) {
   if (!Array.isArray(entry) || typeof entry[0] !== "string") return null;
   const at = entry[0].lastIndexOf("@");

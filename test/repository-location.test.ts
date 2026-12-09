@@ -4,7 +4,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const CANONICAL_SLUG = "opum-ai/lore-cli";
+/** The repository's real slug (it is already `opum-ai/opum-context`), which every release manifest must route to. */
+const CANONICAL_SLUG = "opum-ai/opum-context";
+/**
+ * The slug the DOCUMENTATION still states. The prose sweep that flips it is P10 (OCTX-840), so it
+ * stays a separate constant: the manifest assertion can tighten onto the real slug now without the
+ * documentation tests going red while their carrier has not landed.
+ */
+const DOCUMENTED_SLUG = "opum-ai/lore-cli";
 const CANONICAL_REPOSITORY_URL = `git+https://github.com/${CANONICAL_SLUG}.git`;
 const STALE_OPERATIONAL_SLUGS = ["jeremy-newhouse/lore"];
 
@@ -31,8 +38,15 @@ const ORG_MOVE_STALE_SLUG = /salient-data\/(?:lore|quest|opum|glyph)-[a-z0-9-]+/
 function staleFamilySlugs(body: string): string[] {
   return body.match(new RegExp(ORG_MOVE_STALE_SLUG, "g")) ?? [];
 }
-const CANONICAL_NPM_PACKAGE = "@opum-ai/lore";
+const CANONICAL_NPM_PACKAGE = "@opum-ai/context";
 const STALE_NPM_PACKAGE = "@salient-data/lore";
+/**
+ * DEC-317 Q2: the module is `@opum-ai/context` and `@opum-ai/lore` becomes its alias package
+ * (P7, OCTX-835). After P3 both are canonical product names, so a routing file may name either;
+ * P3b renames the release machinery and P10 the prose, and neither needs this list flipped.
+ */
+const CANONICAL_NPM_NAMES = [CANONICAL_NPM_PACKAGE, "@opum-ai/lore"];
+/** Release tarballs are still `opum-ai-lore-*` until P3b renames release.yml (OCTX-831 machinery). */
 const CANONICAL_NPM_TARBALL_PREFIX = "opum-ai-lore";
 const STALE_NPM_TARBALL_PREFIX = "salient-data-lore";
 
@@ -56,7 +70,7 @@ const OPERATIONAL_DOCUMENTS = [
 const PACKAGE_OPERATIONAL_FILES = [
   "package.json",
   "bun.lock",
-  "bin/lore.cjs",
+  "bin/opum-context.cjs",
   ".github/workflows/release.yml",
   "benchmark/ladybug/package-qualification.ts",
   "benchmark/ladybug/qualification-evidence.ts",
@@ -161,7 +175,7 @@ describe("canonical repository location", () => {
   test("active operational documentation uses the canonical slug without a stale self-repository route", () => {
     for (const path of OPERATIONAL_DOCUMENTS) {
       const body = text(path);
-      expect(body).toContain(CANONICAL_SLUG);
+      expect(body).toContain(DOCUMENTED_SLUG);
       for (const stale of STALE_OPERATIONAL_SLUGS) expect(body).not.toContain(stale);
       expect(staleFamilySlugs(body)).toEqual([]);
     }
@@ -187,7 +201,7 @@ describe("canonical repository location", () => {
     const body = text("docs/adr/0001-runtime-build-distribution.md");
     expect(body).toContain("github.com/jeremy-newhouse/lore");
     expect(body).toContain("historical provenance");
-    expect(body).toContain(`github.com/${CANONICAL_SLUG}`);
+    expect(body).toContain(`github.com/${DOCUMENTED_SLUG}`);
   });
 });
 
@@ -210,10 +224,10 @@ describe("canonical npm package family", () => {
     }
   });
 
-  test("active package routing contains no legacy @salient-data package identity", () => {
+  test("active package routing names the module or its alias, with no legacy @salient-data identity", () => {
     for (const path of PACKAGE_OPERATIONAL_FILES) {
       const body = text(path);
-      expect(body).toContain(CANONICAL_NPM_PACKAGE);
+      expect(CANONICAL_NPM_NAMES.some((name) => body.includes(name))).toBe(true);
       expect(body).not.toContain(STALE_NPM_PACKAGE);
     }
   });

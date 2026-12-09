@@ -1,14 +1,14 @@
 {
-  "name": "@opum-ai/lore",
+  "name": "@opum-ai/context",
   "version": "0.15.1",
   "author": "Opum AI",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/opum-ai/lore-cli.git"
+    "url": "git+https://github.com/opum-ai/opum-context.git"
   },
   "homepage": "https://loregraph.dev",
   "bugs": {
-    "url": "https://github.com/opum-ai/lore-cli/issues"
+    "url": "https://github.com/opum-ai/opum-context/issues"
   },
   "keywords": [
     "cli",
@@ -40,17 +40,17 @@
     "zod": "4.4.3"
   },
   "optionalDependencies": {
-    "@opum-ai/lore-darwin-arm64": "0.15.1",
-    "@opum-ai/lore-darwin-x64": "0.15.1",
-    "@opum-ai/lore-linux-arm64": "0.15.1",
-    "@opum-ai/lore-linux-x64": "0.15.1",
-    "@opum-ai/lore-win32-arm64": "0.15.1",
-    "@opum-ai/lore-win32-x64": "0.15.1"
+    "@opum-ai/context-darwin-arm64": "0.15.1",
+    "@opum-ai/context-darwin-x64": "0.15.1",
+    "@opum-ai/context-linux-arm64": "0.15.1",
+    "@opum-ai/context-linux-x64": "0.15.1",
+    "@opum-ai/context-win32-arm64": "0.15.1",
+    "@opum-ai/context-win32-x64": "0.15.1"
   },
   "bin": {
-    "lore": "bin/lore.cjs"
+    "opum-context": "bin/opum-context.cjs"
   },
-  "description": "Thin, OKF-native documentation CLI that couples repo-resident docs to Backlog.md, Quest, or Jira tasks and serves them to agents and humans.",
+  "description": "Opum Context: Thin, OKF-native documentation CLI that couples repo-resident docs to Backlog.md, Quest, or Jira tasks and serves them to agents and humans.",
   "engines": {
     "bun": ">=1.3.14"
   },
@@ -69,7 +69,7 @@
   },
   "scripts": {
     "lore": "bun run src/cli.ts",
-    "build": "bun build --compile src/compiled.ts --outfile dist/lore",
+    "build": "bun build --compile src/compiled.ts --outfile dist/opum-context",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit",
     "format": "biome format --write .",
     "lint": "biome check .",
