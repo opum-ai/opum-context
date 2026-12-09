@@ -41,7 +41,7 @@
 //   3. the PASS-1 receipt (receipts/lore/<version>.json) binds that artifact:
 //      run id, commit, every sha256, launcherVersion = the artifact's rc, and
 //      opum-cli-e2e's own launcherSubstitution MATCH whose finalTarball is the
-//      basename opum-ai-lore-<X>.tgz at the artifact X launcher's sha256
+//      basename opum-ai-context-<X>.tgz at the artifact X launcher's sha256
 //   4. release-candidate reads X on the platforms and X-rc.N on the launcher,
 //      and every prior `latest` (the launcher's included) is recorded
 //   5. the PAIR receipt verifies, its launcher entry read at launcherVersion
@@ -903,7 +903,7 @@ export async function readArtifact(dir, version) {
   /** @type {string[]} */
   const problems = [];
   const present = (await readdir(dir)).filter((name) => name.endsWith(".tgz")).sort();
-  const rcPrefix = `opum-ai-lore-${version}-rc.`;
+  const rcPrefix = `opum-ai-context-${version}-rc.`;
   const rcNames = present.filter((name) => name.startsWith(rcPrefix));
   let launcherVersion = null;
   if (rcNames.length !== 1)
@@ -911,7 +911,7 @@ export async function readArtifact(dir, version) {
       `the artifact must hold exactly one launcher ${rcPrefix}<N>.tgz, and holds ${rcNames.length}; it holds ${present.length} tarball(s) in all: ${JSON.stringify(present)}`,
     );
   else {
-    const candidate = /** @type {string} */ (rcNames[0]).slice("opum-ai-lore-".length, -".tgz".length);
+    const candidate = /** @type {string} */ (rcNames[0]).slice("opum-ai-context-".length, -".tgz".length);
     if (isLauncherVersionOf(version, candidate)) launcherVersion = candidate;
     else problems.push(`${rcNames[0]} does not name a launcher ${version}-rc.<N> with N a positive integer`);
   }
@@ -955,7 +955,7 @@ export async function readArtifact(dir, version) {
 export async function downloadServedTarball(spec, into, { run = defaultRun } = {}) {
   const { stdout } = await run("npm", packArgs(spec, into));
   const parsed = JSON.parse(stdout);
-  // npm 12.1.0 answers with an object keyed by package name ({"@opum-ai/lore": {filename, ...}},
+  // npm 12.1.0 answers with an object keyed by package name ({"@opum-ai/context": {filename, ...}},
   // measured against the real registry); older npm with a one-element array. Exactly one entry.
   const entries = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" ? Object.values(parsed) : [];
   const entry = entries.length === 1 ? entries[0] : null;
@@ -1421,7 +1421,7 @@ export function postLatestChecklist({
     `         peeled commit  ${commit}`,
     `         skills/ tree   ${"sha" in skillsTree ? skillsTree.sha : `NOT RESOLVED (${skillsTree.error}); resolve it by hand: git rev-parse '${commit}:skills'`}`,
     "     The pin bump must also regenerate the consumer's committed OKF schemas: run lore schema export under",
-    `     this lore version (for example, npx --yes @opum-ai/lore@${version} schema export) and commit the result`,
+    `     this lore version (for example, npx --yes @opum-ai/context@${version} schema export) and commit the result`,
     "     with the pin bump, or the consumer's lore check goes red with exit 6.",
     "  5. Update docs/reference/lore-cli-release-truth.md: REPLACE its current-state claim so it states",
     `     ${version} is released, and record Release run ${releaseRunId}, the promotion record ${recordPath}, the`,
@@ -1568,7 +1568,7 @@ export async function main(
         throw new Error(`this checkout's package.json version ${JSON.stringify(version)} is not a semver version`);
       const runId = /** @type {string} */ (args.releaseRun);
       out(
-        `Promoting @opum-ai/lore ${version}${args.version ? " (--version)" : " (this checkout's package.json)"} from Release run ${runId}.`,
+        `Promoting @opum-ai/context ${version}${args.version ? " (--version)" : " (this checkout's package.json)"} from Release run ${runId}.`,
       );
 
       // 1. The commit v<version> peels to, and the Release run that built it.

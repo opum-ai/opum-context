@@ -9,7 +9,7 @@
 # command runs in the finished quickstart repository and must exit 0; its stdout
 # must equal the rest of the block, compared as parsed JSON (key order ignored)
 # when the command passes --json and byte for byte otherwise.
-# `lore` resolves to the binary given as $1 (default: dist/lore, from
+# `lore` resolves to the binary given as $1 (default: dist/opum-context, from
 # `bun run build`); `quest` and `git` resolve from PATH.
 #
 # Usage: scripts/readme-quickstart.sh [path/to/lore]
@@ -18,7 +18,7 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-lore_bin=$(cd "$(dirname "${1:-$repo/dist/lore}")" && pwd)/$(basename "${1:-$repo/dist/lore}")
+lore_bin=$(cd "$(dirname "${1:-$repo/dist/opum-context}")" && pwd)/$(basename "${1:-$repo/dist/opum-context}")
 [ -x "$lore_bin" ] || { echo "readme-quickstart: no executable lore at $lore_bin" >&2; exit 2; }
 command -v quest >/dev/null || { echo "readme-quickstart: quest is not on PATH" >&2; exit 2; }
 command -v jq >/dev/null || { echo "readme-quickstart: jq is not on PATH" >&2; exit 2; }

@@ -33,7 +33,7 @@ import { leadingReleaseVersion, planPromotion } from "../scripts/promote-latest.
 const VERSION = "5.6.7";
 const LAUNCHER_VERSION = "5.6.7-rc.2";
 const OLDER = "5.6.6";
-const LAUNCHER = "@opum-ai/lore";
+const LAUNCHER = "@opum-ai/context";
 const LAST = RELEASE_PACKAGES.length - 1;
 
 /** relation -> [live value, accepted on a resume] */

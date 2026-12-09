@@ -99,7 +99,7 @@ jobs:
         # shell loops, computed once here rather than re-decoded from `names` (JSON) in
         # every consuming step.
         run: |
-          matrix='[{"name":"darwin-arm64","target":"bun-darwin-arm64","binary":"lore","runner":"macos-15","os":"darwin","cpu":"arm64","ladybugPackage":"@ladybugdb/core-darwin-arm64","ladybugIntegrity":"sha512-3Ut3XL9kowzBoHw0wrN3QnW4xy5wYoPBypeuMtH92j59fol2w9e3lQJ6DM29YJ4F6mAVfW2cYGBXH2l9aXGmmw=="},{"name":"darwin-x64","target":"bun-darwin-x64-baseline","binary":"lore","runner":"macos-15-intel","os":"darwin","cpu":"x64","ladybugPackage":"@ladybugdb/core-darwin-x64","ladybugIntegrity":"sha512-KHuCBx+jkyxdfFEmmbsfUS1f108P4rS+VNkwCrMLvzJmJOZTZgNKeRmT0vO7qRum5KEoHSIPJLj2Le//rCYigQ=="},{"name":"linux-arm64","target":"bun-linux-arm64","binary":"lore","runner":"ubuntu-24.04-arm","os":"linux","cpu":"arm64","ladybugPackage":"@ladybugdb/core-linux-arm64","ladybugIntegrity":"sha512-z4Z67LZlgj6H7YnKMB1PornbdmeszVxfENusfDQ2MFyOyrze1X6c/3MkhVPyunuaTtriN9SBnEdyK39mB7NdyQ=="},{"name":"linux-x64","target":"bun-linux-x64-baseline","binary":"lore","runner":"ubuntu-24.04","os":"linux","cpu":"x64","ladybugPackage":"@ladybugdb/core-linux-x64","ladybugIntegrity":"sha512-aJOh7+XbTzCLNloK+KlDXuRmHgr7nLqyQwR/BR8fP/XsWVnxCKGpVVL8s+Lms7JNQAh6vEsvExttGgUq9hAu1Q=="},{"name":"win32-arm64","target":"bun-windows-arm64","binary":"lore.exe","runner":"windows-11-arm","os":"win32","cpu":"arm64","ladybugPackage":null,"ladybugIntegrity":null},{"name":"win32-x64","target":"bun-windows-x64-baseline","binary":"lore.exe","runner":"windows-latest","os":"win32","cpu":"x64","ladybugPackage":"@ladybugdb/core-win32-x64","ladybugIntegrity":"sha512-y2/IOMKmydo4ZfQPDZuZhiFC104VJQ9lwc0w1KVdvb4Z2RIUUL8/tn5QD4Uq8DUrJGxQhoEESPnlkk69cKaaDQ=="}]'
+          matrix='[{"name":"darwin-arm64","target":"bun-darwin-arm64","binary":"opum-context","runner":"macos-15","os":"darwin","cpu":"arm64","ladybugPackage":"@ladybugdb/core-darwin-arm64","ladybugIntegrity":"sha512-3Ut3XL9kowzBoHw0wrN3QnW4xy5wYoPBypeuMtH92j59fol2w9e3lQJ6DM29YJ4F6mAVfW2cYGBXH2l9aXGmmw=="},{"name":"darwin-x64","target":"bun-darwin-x64-baseline","binary":"opum-context","runner":"macos-15-intel","os":"darwin","cpu":"x64","ladybugPackage":"@ladybugdb/core-darwin-x64","ladybugIntegrity":"sha512-KHuCBx+jkyxdfFEmmbsfUS1f108P4rS+VNkwCrMLvzJmJOZTZgNKeRmT0vO7qRum5KEoHSIPJLj2Le//rCYigQ=="},{"name":"linux-arm64","target":"bun-linux-arm64","binary":"opum-context","runner":"ubuntu-24.04-arm","os":"linux","cpu":"arm64","ladybugPackage":"@ladybugdb/core-linux-arm64","ladybugIntegrity":"sha512-z4Z67LZlgj6H7YnKMB1PornbdmeszVxfENusfDQ2MFyOyrze1X6c/3MkhVPyunuaTtriN9SBnEdyK39mB7NdyQ=="},{"name":"linux-x64","target":"bun-linux-x64-baseline","binary":"opum-context","runner":"ubuntu-24.04","os":"linux","cpu":"x64","ladybugPackage":"@ladybugdb/core-linux-x64","ladybugIntegrity":"sha512-aJOh7+XbTzCLNloK+KlDXuRmHgr7nLqyQwR/BR8fP/XsWVnxCKGpVVL8s+Lms7JNQAh6vEsvExttGgUq9hAu1Q=="},{"name":"win32-arm64","target":"bun-windows-arm64","binary":"opum-context.exe","runner":"windows-11-arm","os":"win32","cpu":"arm64","ladybugPackage":null,"ladybugIntegrity":null},{"name":"win32-x64","target":"bun-windows-x64-baseline","binary":"opum-context.exe","runner":"windows-latest","os":"win32","cpu":"x64","ladybugPackage":"@ladybugdb/core-win32-x64","ladybugIntegrity":"sha512-y2/IOMKmydo4ZfQPDZuZhiFC104VJQ9lwc0w1KVdvb4Z2RIUUL8/tn5QD4Uq8DUrJGxQhoEESPnlkk69cKaaDQ=="}]'
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           names=$(node -e "console.log(JSON.stringify(JSON.parse(process.argv[1]).map((p) => p.name)))" "$matrix")
           echo "names=$names" >> "$GITHUB_OUTPUT"
@@ -164,7 +164,7 @@ jobs:
         # SCOPE, because this job and the publish job do not resolve `vars` the same way. A job sees
         # a release-ENVIRONMENT variable only if it declares `environment:`, and this one
         # deliberately does not: the `release` environment carries a required reviewer (measured
-        # 2026-09-28 with `gh api repos/opum-ai/lore-cli/environments`), so declaring it here would
+        # 2026-09-28 with `gh api repos/opum-ai/opum-context/environments`), so declaring it here would
         # make every publish:false rehearsal wait for a human before a single check could run. The
         # scopes refused here are therefore the repository and organisation ones, on every dispatch;
         # the publish job refuses the environment-resolved value before its first publish, and the
@@ -282,7 +282,7 @@ jobs:
         # before it lands rather than at dispatch.
         run: node scripts/check-lockfile-pins.mjs
       - name: Assert version, license, author, repository, os/cpu, binary filename, and the optionalDependencies pin all match
-        # bin/lore.cjs resolves a platform optionalDependency purely by name; npm silently
+        # bin/opum-context.cjs resolves a platform optionalDependency purely by name; npm silently
         # SKIPS it if the installed version doesn't satisfy root's pinned range — for an
         # exact pin, "doesn't exactly match." A missed version bump on any of: the root
         # `version`, a platform package's `version`, or root's `optionalDependencies` pin
@@ -366,11 +366,11 @@ jobs:
               }
 
               // The setup job per-entry `binary` is what the build job --outfile AND
-              // bin/lore.cjs own hardcoded BINARY_NAME must agree on ("lore.exe" only for
-              // win32, "lore" everywhere else) — assert it here, before any compile work,
+              // bin/opum-context.cjs own hardcoded BINARY_NAME must agree on ("opum-context.exe" only for
+              // win32, "opum-context" everywhere else) — assert it here, before any compile work,
               // rather than only implicitly via the build job writing to whatever path it
               // was given.
-              const expectedBinary = expectedOs === "win32" ? "lore.exe" : "lore";
+              const expectedBinary = expectedOs === "win32" ? "opum-context.exe" : "opum-context";
               if (binary !== expectedBinary) {
                 problems.push(`setup job matrix entry "${name}": binary is "${binary}", expected "${expectedBinary}" for os "${expectedOs}"`);
               }
@@ -829,7 +829,7 @@ jobs:
           for name in $PLATFORM_NAMES_SPACE; do
             artifact_dir="qualified-packages/ladybug-package-qualification-${name}-${{ github.run_id }}"
             report="${artifact_dir}/ladybug-package-qualification-${name}.json"
-            tarball="${artifact_dir}/opum-ai-lore-${name}-${version}.tgz"
+            tarball="${artifact_dir}/opum-ai-context-${name}-${version}.tgz"
             # shellcheck disable=SC2016
             REPORT_PATH="$report" TARBALL_PATH="$tarball" EXPECTED_NAME="$name" EXPECTED_COMMIT="$GITHUB_SHA" node -e '
               const { createHash } = require("node:crypto");
@@ -841,7 +841,7 @@ jobs:
                 report.mode !== "qualification" ||
                 report.platform?.distribution !== process.env.EXPECTED_NAME ||
                 report.repository?.commit !== process.env.EXPECTED_COMMIT ||
-                report.package?.platform !== `@opum-ai/lore-${process.env.EXPECTED_NAME}` ||
+                report.package?.platform !== `@opum-ai/context-${process.env.EXPECTED_NAME}` ||
                 report.package?.platformTarballSha256 !== digest
               ) {
                 throw new Error(`qualified platform tarball identity check failed for ${process.env.EXPECTED_NAME}`);
@@ -857,8 +857,8 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           npm pack --pack-destination "$PWD/dist-npm" .
           ls -la dist-npm
-          echo "ROOT_TARBALL=dist-npm/opum-ai-lore-${version}.tgz" >> "$GITHUB_ENV"
-          echo "LINUX_X64_TARBALL=dist-npm/opum-ai-lore-linux-x64-${version}.tgz" >> "$GITHUB_ENV"
+          echo "ROOT_TARBALL=dist-npm/opum-ai-context-${version}.tgz" >> "$GITHUB_ENV"
+          echo "LINUX_X64_TARBALL=dist-npm/opum-ai-context-linux-x64-${version}.tgz" >> "$GITHUB_ENV"
       - name: "npm pack the release-candidate launcher X-rc.N (constitution Article 3 clause 5, LCLI-621)"
         # The EIGHTH tarball. Constitution Article 3 clause 5 as amended by ODOC-302: the root
         # launcher stages as X-rc.N under release-candidate, and the X launcher packed above
@@ -906,7 +906,7 @@ jobs:
           git checkout -- package.json README.md
           git diff --exit-code -- package.json README.md
           ls -la dist-npm
-          echo "RC_TARBALL=dist-npm/opum-ai-lore-${rc_version}.tgz" >> "$GITHUB_ENV"
+          echo "RC_TARBALL=dist-npm/opum-ai-context-${rc_version}.tgz" >> "$GITHUB_ENV"
           echo "LAUNCHER_RC_VERSION=${rc_version}" >> "$GITHUB_ENV"
       - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"
         # THE GATE for the contract in opum-doc's docs/reference/shipped-readme-version-assertions.md
@@ -920,7 +920,7 @@ jobs:
         # artifact that is about to be published, which is the only reading that can be wrong in
         # the direction that matters.
         #
-        # WHAT IT WOULD HAVE CAUGHT. `npm view @opum-ai/lore@0.7.0 readme` served a README
+        # WHAT IT WOULD HAVE CAUGHT. `npm view @opum-ai/context@0.7.0 readme` served a README
         # asserting 0.6.2 on three lines, because the README bump is authored as post-tag
         # bookkeeping and the tag therefore always carries the prior version's file. That is a
         # release-machinery defect realised by the NEXT publish, so it is gated at release time
@@ -953,7 +953,7 @@ jobs:
         # here, matching the `node -p` already used earlier in this same job.
         #
         # RUN FOR BOTH LAUNCHERS (LCLI-621), and they assert different things on purpose.
-        # `lore --version` is answered by the PLATFORM BINARY, not the launcher (bin/lore.cjs
+        # `lore --version` is answered by the PLATFORM BINARY, not the launcher (bin/opum-context.cjs
         # only resolves and execs it), and the platform packages stage as X, so the binary must
         # print X through either launcher. The launcher's OWN version is a different fact, read
         # from its installed package.json: X for the final, X-rc.N for the rc. Asserting X-rc.N
@@ -973,7 +973,7 @@ jobs:
               # The ${...} below are JS template literals for `node -e`, not shell interpolation.
               # shellcheck disable=SC2016
               LAUNCHER_VERSION="$launcher_version" BINARY_VERSION="$expected" node -e '
-                const manifest = require("./node_modules/@opum-ai/lore/package.json");
+                const manifest = require("./node_modules/@opum-ai/context/package.json");
                 if (manifest.dependencies && Object.keys(manifest.dependencies).length > 0) {
                   throw new Error("published launcher unexpectedly contains runtime dependencies");
                 }
@@ -990,8 +990,8 @@ jobs:
                   if (pin !== process.env.BINARY_VERSION) throw new Error(`launcher pins ${name} at ${pin}, expected ${process.env.BINARY_VERSION}`);
                 }
               '
-              version="$(node node_modules/.bin/lore --version)"
-              echo "launcher ${launcher_version}: lore --version (via bin/lore.cjs -> the linux-x64 optionalDependency) => '${version}' (expected binary '${expected}')"
+              version="$(node node_modules/.bin/opum-context --version)"
+              echo "launcher ${launcher_version}: opum-context --version (via bin/opum-context.cjs -> the linux-x64 optionalDependency) => '${version}' (expected binary '${expected}')"
               if [ -z "$version" ]; then
                 echo "::error::the ${launcher_version} launcher did not resolve/run the installed platform binary"
                 exit 1
@@ -1092,7 +1092,7 @@ jobs:
           set -euo pipefail
           artifact_dir="qualified-packages/ladybug-package-qualification-${PLATFORM_NAME}-${{ github.run_id }}"
           version="$(node -p "require('./package.json').version")"
-          tarball="${artifact_dir}/opum-ai-lore-${PLATFORM_NAME}-${version}.tgz"
+          tarball="${artifact_dir}/opum-ai-context-${PLATFORM_NAME}-${version}.tgz"
           if [ ! -f "$tarball" ]; then
             echo "::error::the matching-host qualified tarball is missing: $tarball"
             exit 1
@@ -1115,7 +1115,7 @@ jobs:
           fi
           # npm pack preserves the compiled binary's mode; assert it rather than assume it.
           # Windows binaries need no executable bit (and chmod on one is meaningless there).
-          if [ "$BINARY_NAME" != "lore.exe" ]; then
+          if [ "" != "opum-context.exe" ]; then
             chmod +x "$fresh_binary"
             if [ ! -x "$fresh_binary" ]; then
               echo "::error::the qualified binary $fresh_binary is not executable after chmod, so the probe could not run it"
@@ -1123,12 +1123,12 @@ jobs:
             fi
           fi
 
-          previous_version="$(npm view @opum-ai/lore version)" || {
-            echo "::error::could not read the previous release: npm view @opum-ai/lore version failed. The negative control needs the published platform package at npm's latest dist-tag."
+          previous_version="$(npm view @opum-ai/context version)" || {
+            echo "::error::could not read the previous release: npm view @opum-ai/context version failed. The negative control needs the published platform package at npm's latest dist-tag."
             exit 1
           }
           if [ -z "$previous_version" ]; then
-            echo "::error::npm view @opum-ai/lore version printed nothing, so the previous release could not be identified"
+            echo "::error::npm view @opum-ai/context version printed nothing, so the previous release could not be identified"
             exit 1
           fi
           # DEC-240 item 3: what npm printed reaches an install argument below, so it must be an exact X.Y.Z --
@@ -1136,19 +1136,19 @@ jobs:
           # second line rode through the old gate; a bash `=~` anchored at both ends matches the entire string
           # or nothing (measured: "0.14.1\n;pwn" is refused here).
           if [[ ! "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::npm view @opum-ai/lore version printed $(printf '%s' "$previous_version" | head -c 80 | tr -c '[:print:]' '?'), which is not an exact X.Y.Z, so it is not installed"
+            echo "::error::npm view @opum-ai/context version printed $(printf '%s' "$previous_version" | head -c 80 | tr -c '[:print:]' '?'), which is not an exact X.Y.Z, so it is not installed"
             exit 1
           fi
           previous_dir="$RUNNER_TEMP/lore-release-gate-probe-previous-${PLATFORM_NAME}"
           rm -rf "$previous_dir"
           mkdir -p "$previous_dir"
-          npm install --ignore-scripts --prefix "$previous_dir" "@opum-ai/lore-${PLATFORM_NAME}@${previous_version}"
-          previous_binary="$previous_dir/node_modules/@opum-ai/lore-${PLATFORM_NAME}/bin/${BINARY_NAME}"
+          npm install --ignore-scripts --prefix "$previous_dir" "@opum-ai/context-${PLATFORM_NAME}@${previous_version}"
+          previous_binary="$previous_dir/node_modules/@opum-ai/context-${PLATFORM_NAME}/bin/${BINARY_NAME}"
           if [ ! -f "$previous_binary" ]; then
-            echo "::error::npm installed @opum-ai/lore-${PLATFORM_NAME}@${previous_version} but $previous_binary is missing"
+            echo "::error::npm installed @opum-ai/context-${PLATFORM_NAME}@${previous_version} but $previous_binary is missing"
             exit 1
           fi
-          if [ "$BINARY_NAME" != "lore.exe" ]; then
+          if [ "" != "opum-context.exe" ]; then
             chmod +x "$previous_binary"
             if [ ! -x "$previous_binary" ]; then
               echo "::error::the previous release binary $previous_binary is not executable after chmod, so the control could not run it"
@@ -1196,7 +1196,7 @@ jobs:
           # job only ever GETs public JSON; giving it a credential line would be handing a
           # publishing-shaped credential to a job that has no business publishing.
       - name: Re-verify the provenance already on the registry (--pre)
-        # WHAT THIS CATCHES: a history rewrite between two releases. Every @opum-ai/lore*
+        # WHAT THIS CATCHES: a history rewrite between two releases. Every @opum-ai/context*
         # version published from CI before 0.6.1 pins a commit destroyed when this repo was
         # deleted and recreated on 2026-09-10 (LCLI-481) — 0.6.0 pins
         # 59ba30e497f8e98aa6c6be022d9363fd718fb4ee, which api.github.com answers 422 for. Those
@@ -1438,9 +1438,9 @@ jobs:
           '
       - name: Publish platform binaries first, launcher LAST (resumable) via OIDC trusted publishing
         # ORDER IS LOAD-BEARING: the root launcher's optionalDependencies pin the
-        # platform packages at an EXACT version, and bin/lore.cjs require.resolve()s them
+        # platform packages at an EXACT version, and bin/opum-context.cjs require.resolve()s them
         # at runtime. Publishing root first would (a) leave a window where
-        # `npx @opum-ai/lore` installs a launcher whose platform deps 404 (npm skips
+        # `npx @opum-ai/context` installs a launcher whose platform deps 404 (npm skips
         # an unresolvable optional dep, so the install "succeeds" and only fails at run
         # time with "no compiled binary found"), and (b) on any mid-loop failure leave the
         # root published at a version that can never be republished — with that
@@ -1598,9 +1598,9 @@ jobs:
           version="$(node -p "require('./parity/package.json').version")"
           launcher_rc_version="${version}-rc.${LAUNCHER_RC}"
           # The ONLY launcher this job stages.
-          root="./dist-npm/opum-ai-lore-${launcher_rc_version}.tgz"
+          root="./dist-npm/opum-ai-context-${launcher_rc_version}.tgz"
           # Carried for the later fresh publish of X to latest, and never handed to npm here.
-          carried="./dist-npm/opum-ai-lore-${version}.tgz"
+          carried="./dist-npm/opum-ai-context-${version}.tgz"
           if [ ! -f "$root" ] || [ ! -f "$carried" ]; then
             echo "::error::expected the launcher tarballs $root (staged) and $carried (carried, never staged) in dist-npm"
             ls -la dist-npm
@@ -1612,7 +1612,7 @@ jobs:
             if [ "$tgz" = "$root" ] || [ "$tgz" = "$carried" ]; then continue; fi
             is_platform=false
             for name in "${platform_names[@]}"; do
-              if [ "$tgz" = "./dist-npm/opum-ai-lore-${name}-${version}.tgz" ]; then is_platform=true; fi
+              if [ "$tgz" = "./dist-npm/opum-ai-context-${name}-${version}.tgz" ]; then is_platform=true; fi
             done
             if [ "$is_platform" != true ]; then
               echo "::error::unexpected tarball in dist-npm: $tgz (neither a platform package at ${version} nor one of the two launchers)"
@@ -1663,7 +1663,7 @@ jobs:
           publish_or_skip "$root"
       - name: Verify the registry serves what was published (LCLI-460)
         # npm's publish confirmation is authoritative; the registry's READ API is not
-        # immediately consistent with it. Observed on @opum-ai/lore-linux-arm64 across three
+        # immediately consistent with it. Observed on @opum-ai/context-linux-arm64 across three
         # consecutive releases and WORSENING rather than jittering: 0.4.5 ~15s, 0.4.6 ~35s,
         # 0.5.0 ~25 MINUTES (resolved 2026-09-08T14:49:18Z), confirmed origin-side via
         # cf-cache-status/age headers rather than a stale CDN edge. On 0.5.0 the lag ran long

@@ -125,14 +125,14 @@ function runInterpolationViolations(units: Unit[]): string[] {
 /**
  * The npm verbs that install: `install`, its aliases `i`/`add`, and `ci`, with any run of `-`/`--` options
  * allowed BEFORE the verb, each with an optional value: `npm --prefix "$d" install`, `npm -g i`. Without that the
- * scan missed exactly the spellings a helper reaches for, so `npm --prefix x install "@opum-ai/lore@$V"` read as
+ * scan missed exactly the spellings a helper reaches for, so `npm --prefix x install "@opum-ai/context@$V"` read as
  * no install at all (the L3 residual in rv329-lcli685).
  */
 const NPM_OPTIONS = String.raw`(?:\s+-{1,2}[^\s]+(?:\s+[^-\s][^\s]*)?)*`;
 const NPM_INSTALL_SHELL = String.raw`npm\b${NPM_OPTIONS}\s+(?:install|i|add|ci)\b`;
 const NPM_INSTALL_VERB = new RegExp(String.raw`\b${NPM_INSTALL_SHELL}`);
-/** What makes an install one of ours: a lore/quest/claude-code package, a `.tgz`, or any `$...TARBALL...` variable. */
-const OUR_INSTALL_TARGET = /@opum-ai\/(?:lore|quest)|@anthropic-ai\/claude-code|\.tgz\b|\$\{?\w*tarball\w*\}?/i;
+/** What makes an install one of ours: a lore/context/quest/claude-code package, a `.tgz`, or any `$...TARBALL...` variable. */
+const OUR_INSTALL_TARGET = /@opum-ai\/(?:lore|context|quest)|@anthropic-ai\/claude-code|\.tgz\b|\$\{?\w*tarball\w*\}?/i;
 
 /** A shell body with backslash-continued lines joined, so a flag on the next line belongs to its command. */
 function joinContinuations(text: string): string[] {
@@ -363,15 +363,15 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
   test("rejects the install spellings the first scan missed: npm i, npm ci, a continued line, other tarball variables (L3)", () => {
     for (const run of [
       'npm i -g "@opum-ai/quest@$V"',
-      'npm add "@opum-ai/lore@$V"',
+      'npm add "@opum-ai/context@$V"',
       'npm ci "$RELEASE_TARBALL"',
-      'npm install \\\n  --prefix "$d" \\\n  "@opum-ai/lore-linux-x64@$V"',
+      'npm install \\\n  --prefix "$d" \\\n  "@opum-ai/context-linux-x64@$V"',
       'npm install "$PLATFORM_TARBALL"',
-      "npm install ./pkg/opum-ai-lore-0.14.1.tgz",
+      "npm install ./pkg/opum-ai-context-0.14.1.tgz",
       // An option BEFORE the verb is still an install (rv329-lcli685's L3 residual): both the long and short form.
-      'npm --prefix "$d" install "@opum-ai/lore@$V"',
+      'npm --prefix "$d" install "@opum-ai/context@$V"',
       'npm -g i "@opum-ai/quest@$V"',
-      'npm --prefix="$d" i "@opum-ai/lore@$V"',
+      'npm --prefix="$d" i "@opum-ai/context@$V"',
     ]) {
       expect(installViolations([{ where: "w job m", steps: [{ run }] }])).toHaveLength(1);
     }
@@ -379,14 +379,14 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
     // anything is not an install just because it has an option before a word.
     expect(
       installViolations([
-        { where: "w job p", steps: [{ run: 'npm --prefix "$d" install --ignore-scripts "@opum-ai/lore@$V"' }] },
+        { where: "w job p", steps: [{ run: 'npm --prefix "$d" install --ignore-scripts "@opum-ai/context@$V"' }] },
         { where: "w job q", steps: [{ run: 'npm --prefix "$d" run build' }] },
       ]),
     ).toEqual([]);
     // Accepts: the flag on a continuation line, and an install that is not ours.
     expect(
       installViolations([
-        { where: "w job n", steps: [{ run: 'npm install \\\n  --ignore-scripts \\\n  "@opum-ai/lore@$V"' }] },
+        { where: "w job n", steps: [{ run: 'npm install \\\n  --ignore-scripts \\\n  "@opum-ai/context@$V"' }] },
         { where: "w job o", steps: [{ run: "npm install\nnpm ci" }] },
       ]),
     ).toEqual([]);
@@ -437,7 +437,7 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
     ).toEqual([]);
     expect(sourceInstallViolations([{ path: "scripts/c.mjs", text: 'run("git", ["add", "-A"]);' }])).toEqual([]);
     expect(
-      sourceInstallViolations([{ path: "docker/e2e/x.sh", text: 'npm install -g "@opum-ai/lore@$V"\n' }]),
+      sourceInstallViolations([{ path: "docker/e2e/x.sh", text: 'npm install -g "@opum-ai/context@$V"\n' }]),
     ).toHaveLength(1);
     expect(
       sourceInstallViolations([{ path: "docker/e2e/x.sh", text: "cd website && npm install --prefer-offline\n" }]),
@@ -459,7 +459,7 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
     expect(flaglessInstallCallSites(files)).toBe(FLAGLESS_INSTALL_CALL_SITES);
     const own = files.find((file) => file.path === FLAGLESS_INSTALL_EXCEPTION.path) as SourceFile;
     const extra =
-      '\nasync function anotherInstaller(npm) {\n  return flaglessGlobalInstall(npm, {}, "/tmp", ["@opum-ai/lore@0.14.1"]);\n}\n';
+      '\nasync function anotherInstaller(npm) {\n  return flaglessGlobalInstall(npm, {}, "/tmp", ["@opum-ai/context@0.14.1"]);\n}\n';
     // Mutant A: a third caller beside the two real ones in the helper's own file.
     expect(
       flaglessInstallCallSites([
@@ -646,7 +646,7 @@ describe.skipIf(onWindows)(
       const runs = Object.values(doc.jobs)
         .flatMap((job) => job.steps ?? [])
         .map((step) => step.run ?? "")
-        .filter((run) => run.includes('previous_version="$(npm view @opum-ai/lore version)"'));
+        .filter((run) => run.includes('previous_version="$(npm view @opum-ai/context version)"'));
       expect(runs).toHaveLength(1);
       const run = runs[0] ?? "";
       const from = run.indexOf('previous_version="$(npm view');

@@ -1247,7 +1247,7 @@ the promotion half, item 7. It is not part of staging.
       commit -- must have a non-empty `## [<version>]` section: the release's
       notes are that section, trimmed, heading excluded, and they are read
       from that commit, never from this checkout, with
-      `gh api --hostname github.com -H "Accept: application/vnd.github.raw" repos/opum-ai/lore-cli/contents/CHANGELOG.md?ref=<that commit>`.
+      `gh api --hostname github.com -H "Accept: application/vnd.github.raw" repos/opum-ai/opum-context/contents/CHANGELOG.md?ref=<that commit>`.
       So an uncommitted edit, or a section edited after the tag, cannot become
       the body of a new release, and the read is addressed by the commit
       rather than by the tag ref, because a tag ref can be re-pointed. A

@@ -332,7 +332,7 @@ function assertPackageEvidence(
     report.native.supportClaim !== expected.supportClaim ||
     report.ladybug.optionalPackage !==
       (expected.nativeAddonAvailable ? `@ladybugdb/core-${expected.os}-${expected.cpu}` : null) ||
-    report.package.platform !== `@opum-ai/lore-${expected.distribution}`
+    report.package.platform !== `@opum-ai/context-${expected.distribution}`
   ) {
     throw new Error(`${expected.distribution} artifact is not matching-host executable qualification evidence`);
   }

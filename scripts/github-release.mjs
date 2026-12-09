@@ -24,7 +24,7 @@
 //     test/ are, and the JSDoc here is checked by tsconfig.scripts.json.
 //
 // It never creates a tag (`--verify-tag`), never edits an existing release's body or state, and
-// pins the host (`-R github.com/opum-ai/lore-cli`) so GH_HOST cannot redirect it. An existing
+// pins the host (`-R github.com/opum-ai/opum-context`) so GH_HOST cannot redirect it. An existing
 // release counts as done only when it is published (not a draft, not a prerelease) and carries
 // these notes; anything else is refused and left for a person, because publishing a draft or
 // rewriting a published body is a decision, not a release step.
@@ -355,7 +355,7 @@ export function changelogAtRefArgs(sha) {
 }
 
 /**
- * lore-cli's CHANGELOG.md AT `sha`, through the pinned raw-contents call. Every failure comes back
+ * opum-context's CHANGELOG.md AT `sha`, through the pinned raw-contents call. Every failure comes back
  * as `changelog: null` with the reason, never thrown and never defaulted -- notes that could not be
  * read are not notes. `sha` must be a commit sha: a branch or tag ref is refused here rather than
  * sent, so the read can only ever answer with the bytes of a commit (LCLI-639).

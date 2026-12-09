@@ -75,7 +75,7 @@ describe("release.yml's visibility wait: the window grammar (LCLI-630)", () => {
 const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 
 describeOnPosix("release.yml's visibility wait, executed (LCLI-630)", () => {
-  const SPEC = "@opum-ai/lore-linux-x64@9.9.9";
+  const SPEC = "@opum-ai/context-linux-x64@9.9.9";
   // Past the spawn's own 20s bound, so an unguarded hang reports as that run's failure, not bun's.
   const EXEC_TIMEOUT_MS = 30_000;
 
@@ -88,7 +88,7 @@ describeOnPosix("release.yml's visibility wait, executed (LCLI-630)", () => {
       mkdirSync(join(stage, "package"), { recursive: true });
       writeFileSync(
         join(stage, "package", "package.json"),
-        JSON.stringify({ name: "@opum-ai/lore-linux-x64", version: "9.9.9" }),
+        JSON.stringify({ name: "@opum-ai/context-linux-x64", version: "9.9.9" }),
       );
       execFileSync("tar", ["-czf", join(root, "p.tgz"), "package"], { cwd: stage });
       writeFileSync(join(root, "staged-tarballs.txt"), "./p.tgz\n");

@@ -160,7 +160,7 @@ const PLATFORM2 = "@opum-ai/context-linux-x64";
  * attestations meant before this task ("published, no attestation"). A spec here gets a 404
  * version document and is left out of its package's packument — and its attestation endpoint
  * still answers the same 404 as a published unattested version, exactly as the real registry
- * does (measured 2026-09-28: @opum-ai/lore@0.11.0 and @opum-ai/lore@9.9.9-rc.1 get identical
+ * does (measured 2026-09-28: @opum-ai/context@0.11.0 and @opum-ai/context@9.9.9-rc.1 get identical
  * 404 bodies).
  *
  * 0.13.0 / 0.14.0 are the partial publish the task describes: the platforms went out, the

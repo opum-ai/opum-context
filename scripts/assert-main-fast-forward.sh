@@ -25,7 +25,7 @@
 # `non_fast_forward` on 2026-09-16). A status-checks rule CANNOT refuse a rewind, because a rewind
 # pushes a commit that already carries green contexts -- the earlier promotion is what put them
 # there. Phrased by quest-cli: the ruleset backs up exactly the half of the guard that already
-# works, and provides nothing for the half that is broken. In lore-cli `main` carries no ruleset at
+# works, and provides nothing for the half that is broken. In opum-context `main` carries no ruleset at
 # all, so this script is the only automated thing that was ever going to notice.
 #
 # WHY IT IS A SCRIPT. Inline in a workflow it was untestable by construction and had never had a

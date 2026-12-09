@@ -57,7 +57,7 @@ const RUN = "4242";
 const COMMIT = "a".repeat(40);
 const TAG_OBJECT = "9".repeat(40);
 const ROOT_TREE = "b".repeat(40);
-const LAUNCHER = "@opum-ai/lore";
+const LAUNCHER = "@opum-ai/context";
 const PLATFORM_PACKAGES = RELEASE_PACKAGES.filter((name) => name !== LAUNCHER);
 const REGISTRY = "https://registry.npmjs.org/";
 const PINS = [`--registry=${REGISTRY}`, `--@opum-ai:registry=${REGISTRY}`];
@@ -100,15 +100,15 @@ function launcher(release: string, version: string): Buffer {
     {
       name: LAUNCHER,
       version,
-      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/lore-${p}`, release])),
-      bin: { lore: "bin/lore.cjs" },
+      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/context-${p}`, release])),
+      bin: { lore: "bin/opum-context.cjs" },
     },
     null,
     2,
   )}\n`;
   return tarball([
     { path: "package/LICENSE", content: "MIT\n" },
-    { path: "package/bin/lore.cjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
+    { path: "package/bin/opum-context.cjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
     { path: "package/package.json", content: manifest },
     { path: "package/README.md", content: `# lore\n\n> **Status: ${version} released.** Tag \`v${version}\`\n` },
   ]);
@@ -135,7 +135,7 @@ function world({ version: V, latest, latestFor = {} }: WorldOptions) {
   for (const name of RELEASE_PACKAGES)
     tags[name] = { latest: latestFor[name] ?? latest, "release-candidate": name === LAUNCHER ? RC : V };
   const files = new Map<string, Buffer>();
-  for (const p of PLATFORMS) files.set(tarballName(`@opum-ai/lore-${p}`, V), Buffer.from(`platform ${p} ${V}\n`));
+  for (const p of PLATFORMS) files.set(tarballName(`@opum-ai/context-${p}`, V), Buffer.from(`platform ${p} ${V}\n`));
   files.set(RC_FILE, launcher(V, RC));
   files.set(X_FILE, launcher(V, V));
   const digest = (name: string) => sha256(files.get(name) ?? Buffer.alloc(0));
@@ -185,9 +185,9 @@ function world({ version: V, latest, latestFor = {} }: WorldOptions) {
       `gh api --hostname github.com -H Accept: application/vnd.github.raw repos/opum-ai/opum-cli-e2e/contents/${path}?ref=main`;
     if (line === receiptAt(`receipts/pair/${V}.json`)) return { stdout: JSON.stringify(pair) };
     if (line === receiptAt(`receipts/lore/${V}.json`)) return { stdout: JSON.stringify(pass1) };
-    if (line === `gh api --hostname github.com repos/opum-ai/lore-cli/git/ref/tags/v${V}`)
+    if (line === `gh api --hostname github.com repos/opum-ai/opum-context/git/ref/tags/v${V}`)
       return { stdout: JSON.stringify({ ref: `refs/tags/v${V}`, object: { type: "tag", sha: TAG_OBJECT } }) };
-    if (line === `gh api --hostname github.com repos/opum-ai/lore-cli/git/tags/${TAG_OBJECT}`)
+    if (line === `gh api --hostname github.com repos/opum-ai/opum-context/git/tags/${TAG_OBJECT}`)
       return { stdout: JSON.stringify({ sha: TAG_OBJECT, object: { type: "commit", sha: COMMIT } }) };
     // LCLI-639: the release notes are CHANGELOG.md's bytes AT the commit v<V> peels to, never this
     // checkout's. Only the cases that reach step 9 ask for it; every refusal here happens before.
@@ -201,7 +201,7 @@ function world({ version: V, latest, latestFor = {} }: WorldOptions) {
           head_sha: COMMIT,
           conclusion: "success",
           event: "workflow_dispatch",
-          head_repository: { full_name: "opum-ai/lore-cli" },
+          head_repository: { full_name: "opum-ai/opum-context" },
         }),
       };
     if (command === "gh" && args[0] === "run" && args[1] === "download") {

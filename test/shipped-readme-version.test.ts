@@ -5,7 +5,7 @@
  * (`opum-ai/opum-doc` main@ba3055d, `docs/reference/shipped-readme-version-assertions.md`)
  * records that clause 3 as originally stated — the package's own name adjacent to a version —
  * catches ONE of this README's three stale sites, because the `Status:` line carries no package
- * name at all. A proof that plants `@opum-ai/lore@0.6.2` somewhere, watches the gate go red and
+ * name at all. A proof that plants `@opum-ai/context@0.6.2` somewhere, watches the gate go red and
  * declares victory proves the gate RUNS. It does not prove it CATCHES, and it would have shipped
  * a check blind to the worst line in the file while agreeing with the expectation.
  *
@@ -37,15 +37,15 @@ const BEGIN_STATUS = "<!--lore-version:status:begin-->";
 const END_STATUS = "<!--lore-version:status:end-->";
 
 const PKG = {
-  name: "@opum-ai/lore",
+  name: "@opum-ai/context",
   version: "0.7.0",
   optionalDependencies: {
-    "@opum-ai/lore-darwin-arm64": "0.7.0",
-    "@opum-ai/lore-darwin-x64": "0.7.0",
-    "@opum-ai/lore-linux-arm64": "0.7.0",
-    "@opum-ai/lore-linux-x64": "0.7.0",
-    "@opum-ai/lore-win32-arm64": "0.7.0",
-    "@opum-ai/lore-win32-x64": "0.7.0",
+    "@opum-ai/context-darwin-arm64": "0.7.0",
+    "@opum-ai/context-darwin-x64": "0.7.0",
+    "@opum-ai/context-linux-arm64": "0.7.0",
+    "@opum-ai/context-linux-x64": "0.7.0",
+    "@opum-ai/context-win32-arm64": "0.7.0",
+    "@opum-ai/context-win32-x64": "0.7.0",
   },
 };
 
@@ -61,12 +61,12 @@ function fixtureReadme(): string {
     "# lore",
     "",
     "- Built on **Bun + TypeScript** with an exact-pinned **Commander** parser.",
-    `- Published on npm as${BEGIN_BULLET} **\`@opum-ai/lore@0.7.0\`** (bin \`lore\`) with six`,
+    `- Published on npm as${BEGIN_BULLET} **\`@opum-ai/context@0.7.0\`** (bin \`lore\`) with six`,
     `  exact-pinned platform packages, including Windows ARM64.${END_BULLET}`,
     "- The agent bridge is a generated **`.claude/skills/lore/SKILL.md`**.",
     "",
     `> **Status:${BEGIN_STATUS} 0.7.0 released.** Tag \`v0.7.0\`, the qualified workflow artifacts,`,
-    "> all seven public `@opum-ai/lore*` npm packages with `latest` moved on each,",
+    "> all seven public `@opum-ai/context*` npm packages with `latest` moved on each,",
     `> and a clean-registry install agree on \`0.7.0\`.${END_STATUS}`,
     "> Released as a **pair with `quest` 0.7.0** — the two version numbers move in",
     "> lockstep.",
@@ -134,7 +134,7 @@ describe("acceptance — the gate must be green on things that are correct", () 
   });
 
   test("a block with a version but no package name is legal, and so is one with a name but no version", () => {
-    const readme = `${fixtureReadme()}\nInstall it with \`npm install -g @opum-ai/lore\`.\n\nBun 1.4.2 is required.\n`;
+    const readme = `${fixtureReadme()}\nInstall it with \`npm install -g @opum-ai/context\`.\n\nBun 1.4.2 is required.\n`;
     expect(checkFixture(readme).status).toBe(0);
   });
 });
@@ -161,7 +161,7 @@ describe("A3.2 — each region is byte-equal to what the generator produces", ()
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('A3.2 region "published-bullet"');
     expect(run.stderr).toContain('A3.2 region "status"');
-    expect(run.stderr).toContain("@opum-ai/lore@0.7.1");
+    expect(run.stderr).toContain("@opum-ai/context@0.7.1");
   });
 
   test("a hand-edit INSIDE a region is caught even when the version itself is right", () => {
@@ -173,7 +173,7 @@ describe("A3.2 — each region is byte-equal to what the generator produces", ()
   });
 
   test("a drifted platform count is caught — the generator derives `six`/`seven` from optionalDependencies", () => {
-    const { "@opum-ai/lore-win32-arm64": _dropped, ...fewer } = PKG.optionalDependencies;
+    const { "@opum-ai/context-win32-arm64": _dropped, ...fewer } = PKG.optionalDependencies;
     const run = checkFixture(fixtureReadme(), { ...PKG, optionalDependencies: fewer });
     expect(run.status).toBe(1);
     // Five platforms, six public packages — and "including Windows ARM64" must disappear with the
@@ -187,7 +187,7 @@ describe("A3.2 — each region is byte-equal to what the generator produces", ()
 
 describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct shapes", () => {
   test("SHAPE A — name and version on one line outside every region", () => {
-    const readme = `${fixtureReadme()}\nGrab \`@opum-ai/lore@0.6.2\` from the registry.\n`;
+    const readme = `${fixtureReadme()}\nGrab \`@opum-ai/context@0.6.2\` from the registry.\n`;
     const run = checkFixture(readme);
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("A3.3 clause 3");
@@ -199,7 +199,7 @@ describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct
     const stale = [
       "",
       "> **Status: 0.6.2 released.** Tag `v0.6.2`, the qualified artifacts,",
-      "> all seven public `@opum-ai/lore*` npm packages agree.",
+      "> all seven public `@opum-ai/context*` npm packages agree.",
       "",
     ].join("\n");
     const readme = fixtureReadme() + stale;
@@ -209,7 +209,7 @@ describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct
 
     // The half that makes this shape mean something: assert that NO SINGLE LINE of the planted
     // block carries both, so a line-scoped implementation demonstrably would not have fired.
-    const namePattern = /@opum-ai\/lore/;
+    const namePattern = /@opum-ai\/context/;
     const versionPattern = /(?<![\w.])\d+\.\d+\.\d+(?![\w.])/;
     for (const line of stale.split("\n")) {
       expect(namePattern.test(line) && versionPattern.test(line)).toBe(false);
@@ -225,7 +225,7 @@ describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct
     // Only "outside EVERY region, masked by byte, structure from the original" fires.
     const planted = [
       "> Older builds are pinned to `0.6.2` and are no longer supported.",
-      "> See the `@opum-ai/lore*` packages on npm for what is current.",
+      "> See the `@opum-ai/context*` packages on npm for what is current.",
     ].join("\n");
     const readme = fixtureReadme().replace(
       "> Released as a **pair with `quest` 0.7.0** — the two version numbers move in",
@@ -239,7 +239,7 @@ describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct
     // Same guard as SHAPE B: no single planted line carries both, so a line-scoped matcher
     // demonstrably would not have fired on this.
     for (const line of planted.split("\n")) {
-      expect(/@opum-ai\/lore/.test(line) && /(?<![\w.])\d+\.\d+\.\d+(?![\w.])/.test(line)).toBe(false);
+      expect(/@opum-ai\/context/.test(line) && /(?<![\w.])\d+\.\d+\.\d+(?![\w.])/.test(line)).toBe(false);
     }
   });
 
@@ -249,7 +249,7 @@ describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct
     // with the generated content and reports a clean file.
     const readme = fixtureReadme().replace(
       `${END_STATUS}`,
-      `${END_STATUS} Older builds are still on \`@opum-ai/lore@0.6.2\`.`,
+      `${END_STATUS} Older builds are still on \`@opum-ai/context@0.6.2\`.`,
     );
     const run = checkFixture(readme);
     expect(run.status).toBe(1);
@@ -258,7 +258,7 @@ describe("A3.3 clause 3 — block-scoped adjacency, proved against four distinct
   });
 
   test("a package name INSIDE a region cannot license a stale version outside it", () => {
-    // The mirror of SHAPE D. `@opum-ai/lore*` lives inside the status region; a version planted
+    // The mirror of SHAPE D. `@opum-ai/context*` lives inside the status region; a version planted
     // outside must not be judged against it, and — since the name is masked — the block is clean.
     // This asserts the masking is real rather than a no-op that happens to agree.
     const readme = fixtureReadme().replace("> lockstep.", "> lockstep at `1.4.2`.");
@@ -279,7 +279,7 @@ describe("the sanctioned escape hatch — an allow span, proved to ACCEPT as wel
   test("ACCEPTS a legitimate name-plus-version that a generated region could never hold", () => {
     // Honest history, not derivable from package.json, so it cannot live in a generated region.
     // Without the hatch this is exactly the sentence that gets clause 3 loosened.
-    const sentence = "`@opum-ai/lore@0.6.0` was the last release carrying a provenance attestation.";
+    const sentence = "`@opum-ai/context@0.6.0` was the last release carrying a provenance attestation.";
     const refused = checkFixture(`${fixtureReadme()}\n${sentence}\n`);
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain("A3.3 clause 3");
@@ -300,7 +300,7 @@ describe("the sanctioned escape hatch — an allow span, proved to ACCEPT as wel
 
   test("an unterminated allow span is refused, not run to end of file", () => {
     // "Exempt this sentence" and "exempt the rest of the README" differ by one missing marker.
-    const run = checkFixture(`${fixtureReadme()}\nHistory: ${ALLOW_BEGIN}see \`@opum-ai/lore@0.6.0\`.\n`);
+    const run = checkFixture(`${fixtureReadme()}\nHistory: ${ALLOW_BEGIN}see \`@opum-ai/context@0.6.0\`.\n`);
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("never closed");
   });
@@ -313,15 +313,15 @@ describe("the sanctioned escape hatch — an allow span, proved to ACCEPT as wel
     // The likelier typo, and the one a first-occurrence check misses: a deleted opener leaves its
     // closer behind DOWNSTREAM of spans that parsed cleanly.
     const after = checkFixture(
-      `${fixtureReadme()}\nHistory: ${ALLOW_BEGIN}\`@opum-ai/lore@0.6.0\`${ALLOW_END} and \`0.6.1\`${ALLOW_END}\n`,
+      `${fixtureReadme()}\nHistory: ${ALLOW_BEGIN}\`@opum-ai/context@0.6.0\`${ALLOW_END} and \`0.6.1\`${ALLOW_END}\n`,
     );
     expect(after.status).toBe(1);
     expect(after.stderr).toContain("do not pair up");
   });
 
   test("allow spans are repeatable, unlike the generated regions", () => {
-    const one = `${ALLOW_BEGIN}\`@opum-ai/lore@0.6.0\`${ALLOW_END}`;
-    const two = `${ALLOW_BEGIN}\`@opum-ai/lore@0.6.1\`${ALLOW_END}`;
+    const one = `${ALLOW_BEGIN}\`@opum-ai/context@0.6.0\`${ALLOW_END}`;
+    const two = `${ALLOW_BEGIN}\`@opum-ai/context@0.6.1\`${ALLOW_END}`;
     const run = checkFixture(`${fixtureReadme()}\nShipped: ${one} and then ${two}.\n`);
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("2 hand-written allow span");
@@ -419,14 +419,14 @@ describe("the N+1th region — nothing is hardcoded to exactly the two that exis
   }
 
   test("ACCEPTS a third region whose content matches — the machinery generalises past two", () => {
-    const run = runThird(threeRegionReadme(" built from @opum-ai/lore@0.7.0"));
+    const run = runThird(threeRegionReadme(" built from @opum-ai/context@0.7.0"));
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("3 generated regions byte-equal");
   });
 
   test("the third region is byte-checked like the other two, and named when it drifts", () => {
-    const run = runThird(threeRegionReadme(" built from @opum-ai/lore@0.6.2"));
+    const run = runThird(threeRegionReadme(" built from @opum-ai/context@0.6.2"));
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(`A3.2 region "${THIRD}"`);
     // ...and only it. The two originals still match, so this is not a blanket failure.
@@ -438,7 +438,7 @@ describe("the N+1th region — nothing is hardcoded to exactly the two that exis
     // Its generated content carries this package's own name NEXT TO a version. If masking were
     // specialised to the two known regions, clause 3 would fire on the region's own output —
     // a gate that refuses what its own generator produces.
-    const run = runThird(threeRegionReadme(" built from @opum-ai/lore@0.7.0"));
+    const run = runThird(threeRegionReadme(" built from @opum-ai/context@0.7.0"));
     expect(run.stderr).not.toContain("A3.3");
     expect(run.status).toBe(0);
   });
@@ -455,7 +455,7 @@ describe("the N+1th region — nothing is hardcoded to exactly the two that exis
     writeFileSync(join(dir, "package.json"), JSON.stringify(PKG, null, 2));
     const script = scriptWithThirdRegion();
     expect(spawnSync("node", [script, "--write", "--dir", dir], { encoding: "utf8" }).stderr).toBe("");
-    expect(readFileSync(join(dir, "README.md"), "utf8")).toContain(" built from @opum-ai/lore@0.7.0");
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toContain(" built from @opum-ai/context@0.7.0");
     expect(spawnSync("node", [script, "--check", "--dir", dir], { encoding: "utf8" }).status).toBe(0);
   });
 });
@@ -474,7 +474,7 @@ describe("--write round-trips", () => {
     expect(written.stderr).toBe("");
     const repaired = readFileSync(join(dir, "README.md"), "utf8");
     expect(repaired).toContain("0.9.0 released.**");
-    expect(repaired).toContain("@opum-ai/lore@0.9.0");
+    expect(repaired).toContain("@opum-ai/context@0.9.0");
     expect(repaired).not.toContain("0.7.0 released");
     // The hand-written text sharing lines with the markers must survive untouched.
     expect(repaired).toContain("> Released as a **pair with `quest` 0.7.0**");
@@ -498,7 +498,7 @@ describe("A1 — the subject is the packed artifact", () => {
     const run = spawnSync("node", [SCRIPT, "--tarball", tarball], { encoding: "utf8" });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("A3.2");
-    expect(run.stderr).toContain("@opum-ai/lore@0.7.1");
+    expect(run.stderr).toContain("@opum-ai/context@0.7.1");
   });
 
   test("--tarball passes on a tarball whose README matches its package.json", () => {
@@ -533,7 +533,7 @@ describe("A3.3 clause 3 — version-token boundaries", () => {
     // hand-written sentence about a release reaches for. The original lookbehind rejected a
     // leading `v` as a word character and waved the whole shape through.
     const run = checkFixture(
-      `${fixtureReadme()}\nInstall the current release, \`@opum-ai/lore\` \`v0.6.2\`, from npm.\n`,
+      `${fixtureReadme()}\nInstall the current release, \`@opum-ai/context\` \`v0.6.2\`, from npm.\n`,
     );
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("A3.3 clause 3");
@@ -541,7 +541,7 @@ describe("A3.3 clause 3 — version-token boundaries", () => {
   });
 
   test("SHAPE F — a version ending a sentence, where the full stop hid the token", () => {
-    const run = checkFixture(`${fixtureReadme()}\nThe latest published version of \`@opum-ai/lore\` is 0.6.2.\n`);
+    const run = checkFixture(`${fixtureReadme()}\nThe latest published version of \`@opum-ai/context\` is 0.6.2.\n`);
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("A3.3 clause 3");
     expect(run.stderr).toContain("0.6.2");
@@ -550,13 +550,15 @@ describe("A3.3 clause 3 — version-token boundaries", () => {
   test("ACCEPTS a longer dotted token — widening the tail must not make `0.6.2.3` a version", () => {
     // The guard against fixing SHAPE F by deleting the tail anchor outright. A four-segment token
     // is not a version this clause should pick `0.6.2` out of.
-    const run = checkFixture(`${fixtureReadme()}\nThe \`@opum-ai/lore\` build identifier was 0.6.2.3 that week.\n`);
+    const run = checkFixture(`${fixtureReadme()}\nThe \`@opum-ai/context\` build identifier was 0.6.2.3 that week.\n`);
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
   });
 
   test("ACCEPTS a `v` that is merely the tail of a word — `rev0.7.0` is not a version token", () => {
-    const run = checkFixture(`${fixtureReadme()}\nThe \`@opum-ai/lore\` internal marker rev0.7.0 is not a release.\n`);
+    const run = checkFixture(
+      `${fixtureReadme()}\nThe \`@opum-ai/context\` internal marker rev0.7.0 is not a release.\n`,
+    );
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
   });
@@ -571,7 +573,7 @@ describe("structure is read from the ORIGINAL lines, not the masked ones", () =>
 
   test("a pair straddling a fully-masked line is caught — the masked line must not split the block", () => {
     const straddle = [
-      `The launcher \`@opum-ai/lore\` is documented below.${ALLOW_BEGIN}`,
+      `The launcher \`@opum-ai/context\` is documented below.${ALLOW_BEGIN}`,
       "this entire line lives inside the span and masks to blanks",
       `still inside${ALLOW_END} and it was 0.6.2 back then.`,
     ].join("\n");
@@ -596,7 +598,7 @@ describe("mask offsets are UTF-16 code units, like the indices that produce them
   test("and still REFUSES a stale pair when astral characters are present", () => {
     // The mirror hazard: a mask sliding off its region can also hide a genuine pair.
     const withEmoji = fixtureReadme().replace("# lore", `# lore ${"🧭".repeat(40)}`);
-    const run = checkFixture(`${withEmoji}\nStill shipping \`@opum-ai/lore\` 0.6.2 today.\n`);
+    const run = checkFixture(`${withEmoji}\nStill shipping \`@opum-ai/context\` 0.6.2 today.\n`);
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("A3.3 clause 3");
   });
@@ -630,8 +632,8 @@ describe("the success message reports what it VERIFIED, not what it declared", (
   test("the allow-span count is likewise the number located, not a constant", () => {
     const ALLOW_BEGIN = "<!--lore-version:allow:begin-->";
     const ALLOW_END = "<!--lore-version:allow:end-->";
-    const one = `History: ${ALLOW_BEGIN}\`@opum-ai/lore@0.6.0\` shipped with provenance.${ALLOW_END}`;
-    const two = `Also: ${ALLOW_BEGIN}\`@opum-ai/lore@0.5.0\` did not.${ALLOW_END}`;
+    const one = `History: ${ALLOW_BEGIN}\`@opum-ai/context@0.6.0\` shipped with provenance.${ALLOW_END}`;
+    const two = `Also: ${ALLOW_BEGIN}\`@opum-ai/context@0.5.0\` did not.${ALLOW_END}`;
     expect(checkFixture(`${fixtureReadme()}\n${one}\n`).stdout).toContain("1 hand-written allow span(s)");
     expect(checkFixture(`${fixtureReadme()}\n${one}\n\n${two}\n`).stdout).toContain("2 hand-written allow span(s)");
   });

@@ -195,7 +195,7 @@ owner: project maintainers
 
 ### package.name
 
-- value: \`@opum-ai/lore\`
+- value: \`@opum-ai/context\`
 - meaning: The npm package name.
 - source_of_truth: this-doc
 - status: active
@@ -249,7 +249,7 @@ owner: project maintainers
 /** Exactly what R8 renders for {@link CONSTANTS} at `docs/constants.md`. */
 const CONSTANTS_LINES = [
   "- **Constants:** before writing or changing a name, identifier, prefix, URL or pinned value, read `docs/constants.md`.",
-  "  - `package.name = @opum-ai/lore`",
+  "  - `package.name = @opum-ai/context`",
   "  - `service.http-port = 8080`",
 ];
 

@@ -57,9 +57,9 @@ const COMMIT = "a".repeat(40);
 const TAG_OBJECT = "9".repeat(40);
 const ROOT_TREE = "b".repeat(40);
 const SKILLS_TREE = "c".repeat(40);
-const LAUNCHER = "@opum-ai/lore";
-const RC_FILE = `opum-ai-lore-${RC}.tgz`;
-const X_FILE = `opum-ai-lore-${V}.tgz`;
+const LAUNCHER = "@opum-ai/context";
+const RC_FILE = `opum-ai-context-${RC}.tgz`;
+const X_FILE = `opum-ai-context-${V}.tgz`;
 
 /** The marker: present in the working tree's CHANGELOG.md, absent from the tagged commit's. */
 const WORKING_TREE_MARKER = "WORKING TREE EDIT: never committed, never tagged";
@@ -127,15 +127,15 @@ function launcher(version: string): Buffer {
     {
       name: LAUNCHER,
       version,
-      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/lore-${p}`, V])),
-      bin: { lore: "bin/lore.cjs" },
+      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/context-${p}`, V])),
+      bin: { lore: "bin/opum-context.cjs" },
     },
     null,
     2,
   )}\n`;
   return tarball([
     { path: "package/LICENSE", content: "MIT\n" },
-    { path: "package/bin/lore.cjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
+    { path: "package/bin/opum-context.cjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
     { path: "package/package.json", content: manifest },
     { path: "package/README.md", content: `# lore\n\n> **Status: ${version} released.** Tag \`v${version}\`\n` },
   ]);
@@ -144,7 +144,7 @@ function launcher(version: string): Buffer {
 /** The Release run's npm-packages artifact: the six platforms at X, and both launchers. */
 function artifact(): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
-  for (const p of PLATFORMS) files.set(`opum-ai-lore-${p}-${V}.tgz`, Buffer.from(`platform ${p} ${V}\n`));
+  for (const p of PLATFORMS) files.set(`opum-ai-context-${p}-${V}.tgz`, Buffer.from(`platform ${p} ${V}\n`));
   files.set(RC_FILE, launcher(RC));
   files.set(X_FILE, launcher(V));
   return files;
@@ -222,9 +222,9 @@ function world({
     if (command === "security") throw Object.assign(new Error("no keychain item"), { code: 44 });
     if (command === "gh" && args[0] === "api") {
       const path = args[args.length - 1] as string;
-      if (path === `repos/opum-ai/lore-cli/git/ref/tags/v${V}`)
+      if (path === `repos/opum-ai/opum-context/git/ref/tags/v${V}`)
         return { stdout: JSON.stringify({ ref: `refs/tags/v${V}`, object: { type: "tag", sha: TAG_OBJECT } }) };
-      if (path === `repos/opum-ai/lore-cli/git/tags/${TAG_OBJECT}`)
+      if (path === `repos/opum-ai/opum-context/git/tags/${TAG_OBJECT}`)
         return { stdout: JSON.stringify({ sha: TAG_OBJECT, object: { type: "commit", sha: COMMIT } }) };
       if (line === `gh ${changelogAtRefArgs(COMMIT).join(" ")}`) {
         if (changelogAtCommit === "fail")
@@ -234,7 +234,7 @@ function world({
       // The two receipts, read by ref from opum-cli-e2e (`?ref=main` on the contents path).
       if (path.includes("/opum-cli-e2e/contents/receipts/pair/")) return { stdout: JSON.stringify(pairReceipt()) };
       if (path.includes("/opum-cli-e2e/contents/receipts/lore/")) return { stdout: JSON.stringify(pass1Receipt()) };
-      if (path === `repos/opum-ai/lore-cli/actions/runs/${RUN}`)
+      if (path === `repos/opum-ai/opum-context/actions/runs/${RUN}`)
         return {
           stdout: JSON.stringify({
             id: Number(RUN),
@@ -242,12 +242,12 @@ function world({
             head_sha: COMMIT,
             conclusion: "success",
             event: "workflow_dispatch",
-            head_repository: { full_name: "opum-ai/lore-cli" },
+            head_repository: { full_name: "opum-ai/opum-context" },
           }),
         };
-      if (path === `repos/opum-ai/lore-cli/git/commits/${COMMIT}`)
+      if (path === `repos/opum-ai/opum-context/git/commits/${COMMIT}`)
         return { stdout: JSON.stringify({ sha: COMMIT, tree: { sha: ROOT_TREE } }) };
-      if (path === `repos/opum-ai/lore-cli/git/trees/${ROOT_TREE}`)
+      if (path === `repos/opum-ai/opum-context/git/trees/${ROOT_TREE}`)
         return {
           stdout: JSON.stringify({ sha: ROOT_TREE, tree: [{ path: "skills", type: "tree", sha: SKILLS_TREE }] }),
         };
@@ -357,7 +357,7 @@ function checkout({
   }
   if (githubRelease === "pre-change")
     writeFileSync(join(dir, "scripts", "github-release.mjs"), readFileSync(PRE_CHANGE));
-  writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "@opum-ai/lore", version: V }, null, 2)}\n`);
+  writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "@opum-ai/context", version: V }, null, 2)}\n`);
   writeFileSync(join(dir, "CHANGELOG.md"), WORKING_TREE_CHANGELOG);
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -421,7 +421,7 @@ const CONTENTS_ARGV = [
   "github.com",
   "-H",
   "Accept: application/vnd.github.raw",
-  `repos/opum-ai/lore-cli/contents/CHANGELOG.md?ref=${COMMIT}`,
+  `repos/opum-ai/opum-context/contents/CHANGELOG.md?ref=${COMMIT}`,
 ];
 
 describe("LCLI-639: the promote path reads the notes at the tagged commit, never the working tree", () => {
@@ -442,7 +442,7 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
       expect(contentsReads(w)).toEqual([CONTENTS_ARGV]);
       // The run the world served is the one the module asked for (its reader matches the exact
       // path), so a run id this test had merely chosen would have thrown instead of passing here.
-      expect(w.calls.some((c) => c.at(-1) === `repos/opum-ai/lore-cli/actions/runs/${RUN}`)).toBe(true);
+      expect(w.calls.some((c) => c.at(-1) === `repos/opum-ai/opum-context/actions/runs/${RUN}`)).toBe(true);
     } finally {
       c.cleanup();
     }
@@ -483,7 +483,7 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
         const r = await promote(c.dir, [mode], w, { recordPath: record(c.dir) });
         expect({ mode, code: r.code }).toEqual({ mode, code: 1 });
         expect(r.text).toContain(
-          `Refusing to promote ${V}: opum-ai/lore-cli@${COMMIT}:CHANGELOG.md could not be read (HTTP 502: Bad gateway)`,
+          `Refusing to promote ${V}: opum-ai/opum-context@${COMMIT}:CHANGELOG.md could not be read (HTTP 502: Bad gateway)`,
         );
         expect(r.text).toContain("Nothing has moved.");
       }
@@ -508,7 +508,7 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
       mkdirSync(join(c.dir, "CHANGELOG.md"));
       const r = await promote(c.dir, ["--promote"], w, { recordPath: record(c.dir) });
       expect(r.code).toBe(1);
-      expect(r.text).toContain(`opum-ai/lore-cli@${COMMIT}:CHANGELOG.md could not be read (HTTP 502: Bad gateway)`);
+      expect(r.text).toContain(`opum-ai/opum-context@${COMMIT}:CHANGELOG.md could not be read (HTTP 502: Bad gateway)`);
       expect(r.text).not.toContain("EISDIR");
       expect(r.text).not.toContain(c.dir);
       expect(w.notesSeen).toEqual([]);
@@ -550,8 +550,8 @@ describe("LCLI-639: the repair tool reads the notes at the tagged commit too", (
       // The order: the tag ref, then the tag object it names, then the contents AT that commit --
       // every one of them before the write.
       expect(w.calls.slice(0, 3)).toEqual([
-        ["gh", "api", "--hostname", "github.com", `repos/opum-ai/lore-cli/git/ref/tags/v${V}`],
-        ["gh", "api", "--hostname", "github.com", `repos/opum-ai/lore-cli/git/tags/${TAG_OBJECT}`],
+        ["gh", "api", "--hostname", "github.com", `repos/opum-ai/opum-context/git/ref/tags/v${V}`],
+        ["gh", "api", "--hostname", "github.com", `repos/opum-ai/opum-context/git/tags/${TAG_OBJECT}`],
         CONTENTS_ARGV,
       ]);
       expect(w.calls.filter((a) => a[0] === "gh" && a[1] === "release").map((a) => a[2])).toEqual(["view", "create"]);
@@ -607,7 +607,7 @@ describe("LCLI-639: the runbook's command is the argv the module sends", () => {
   const SAMPLE = "1f2e3d4c5b6a79887766554433221100ffeeddcc";
   /** The runbook's own words, as an operator would type them into a shell. */
   const RUNBOOK_COMMAND =
-    'gh api --hostname github.com -H "Accept: application/vnd.github.raw" repos/opum-ai/lore-cli/contents/CHANGELOG.md?ref=<that commit>';
+    'gh api --hostname github.com -H "Accept: application/vnd.github.raw" repos/opum-ai/opum-context/contents/CHANGELOG.md?ref=<that commit>';
 
   test("the runbook carries the command, and changelogAtRefArgs produces the same one", () => {
     const runbook = readFileSync(join(import.meta.dir, "..", "docs", "runbooks", "release-publishing.md"), "utf8");

@@ -96,7 +96,7 @@
 # being verified. That is a genuinely independent check: two artifacts from the same run
 # would have to agree for a substitution to pass.
 #
-# The ROOT LAUNCHER has no digest from lore-cli's own CI: it is `npm pack`'d inside that same
+# The ROOT LAUNCHER has no digest from opum-context's own CI: it is `npm pack`'d inside that same
 # job ("npm pack every package") and this repository records its sha256 nowhere. What binds it
 # instead is the QUALIFICATION RECEIPT (LCLI-578, below). opum-cli-e2e's receipt records a
 # sha256 for all seven tarballs, root included, and this script refuses unless every one
@@ -211,24 +211,24 @@ esac
 REPO_SLUG="${REPO_SLUG:-$(git -C "$REPO_ROOT" remote get-url origin 2>/dev/null \
   | sed -e 's#^ssh://git@github.com/##' -e 's#^git@github.com:##' \
         -e 's#^https://github.com/##' -e 's#\.git$##' -e 's#/$##')}"
-[ -n "$REPO_SLUG" ] || REPO_SLUG="opum-ai/lore-cli"
+[ -n "$REPO_SLUG" ] || REPO_SLUG="opum-ai/opum-context"
 
 # Platform packages FIRST, root LAST. Order is load-bearing, not cosmetic.
 PLATFORM_PKGS=(
-  "@opum-ai/lore-darwin-arm64:opum-ai-lore-darwin-arm64-${VERSION}.tgz"
-  "@opum-ai/lore-darwin-x64:opum-ai-lore-darwin-x64-${VERSION}.tgz"
-  "@opum-ai/lore-linux-arm64:opum-ai-lore-linux-arm64-${VERSION}.tgz"
-  "@opum-ai/lore-linux-x64:opum-ai-lore-linux-x64-${VERSION}.tgz"
-  "@opum-ai/lore-win32-arm64:opum-ai-lore-win32-arm64-${VERSION}.tgz"
-  "@opum-ai/lore-win32-x64:opum-ai-lore-win32-x64-${VERSION}.tgz"
+  "@opum-ai/context-darwin-arm64:opum-ai-context-darwin-arm64-${VERSION}.tgz"
+  "@opum-ai/context-darwin-x64:opum-ai-context-darwin-x64-${VERSION}.tgz"
+  "@opum-ai/context-linux-arm64:opum-ai-context-linux-arm64-${VERSION}.tgz"
+  "@opum-ai/context-linux-x64:opum-ai-context-linux-x64-${VERSION}.tgz"
+  "@opum-ai/context-win32-arm64:opum-ai-context-win32-arm64-${VERSION}.tgz"
+  "@opum-ai/context-win32-x64:opum-ai-context-win32-x64-${VERSION}.tgz"
 )
 # The launcher STAGED is the X-rc.N one, and its tarball name is only known once the artifact is
 # on disk: resolve_launcher_rc fills ROOT_PKG's filename and LAUNCHER_VERSION (LCLI-621). The X
 # launcher is carried alongside it and never published by this script.
-ROOT_NAME="@opum-ai/lore"
+ROOT_NAME="@opum-ai/context"
 ROOT_PKG="$ROOT_NAME:"
 LAUNCHER_VERSION=""
-FINAL_LAUNCHER_TARBALL="opum-ai-lore-${VERSION}.tgz"
+FINAL_LAUNCHER_TARBALL="opum-ai-context-${VERSION}.tgz"
 
 DRY_RUN=0
 VERIFY_ONLY=0
@@ -439,18 +439,18 @@ $(list_tarballs)"
   say "downloaded $have tarballs into $ARTIFACTS"
 }
 
-# Which launcher is staged (LCLI-621). Exactly one opum-ai-lore-<version>-rc.<N>.tgz, N a positive
+# Which launcher is staged (LCLI-621). Exactly one opum-ai-context-<version>-rc.<N>.tgz, N a positive
 # integer with no leading zero, and the carried <version> launcher beside it. Anything else is not
 # an artifact release.yml produces, and guessing which rc to stage would be choosing a version.
 resolve_launcher_rc() {
   local matches count base n
-  matches="$(find "$ARTIFACTS" -maxdepth 1 -type f -name "opum-ai-lore-${VERSION}-rc.*.tgz" 2>/dev/null | sort)"
+  matches="$(find "$ARTIFACTS" -maxdepth 1 -type f -name "opum-ai-context-${VERSION}-rc.*.tgz" 2>/dev/null | sort)"
   count="$(printf '%s' "$matches" | grep -c . || true)"
-  [ "$count" -eq 1 ] || die "expected exactly one launcher tarball opum-ai-lore-${VERSION}-rc.<N>.tgz in $ARTIFACTS, found $count:
+  [ "$count" -eq 1 ] || die "expected exactly one launcher tarball opum-ai-context-${VERSION}-rc.<N>.tgz in $ARTIFACTS, found $count:
 $(list_tarballs)
 release.yml packs one per dispatch (its launcher_rc input). Refusing to guess which to stage."
   base="$(basename "$matches")"
-  n="${base#"opum-ai-lore-${VERSION}-rc."}"
+  n="${base#"opum-ai-context-${VERSION}-rc."}"
   n="${n%.tgz}"
   case "$n" in
     ""|0*|*[!0-9]*) die "$base does not name a launcher version ${VERSION}-rc.<N> with N a positive integer" ;;
@@ -505,7 +505,7 @@ the digest check would be a local self-seal only, which is not what this script 
   rm -f "$gh_err"
   for entry in "${PLATFORM_PKGS[@]}"; do
     pkg="${entry%%:*}"; tarball="${entry#*:}"
-    name="${pkg#@opum-ai/lore-}"
+    name="${pkg#@opum-ai/context-}"
     # Located by search rather than by constructing the directory name, so this works whether
     # the artifact carries an attempt suffix or not. `find` rather than a bare glob because an
     # unmatched glob under `set -u` expands to itself and would produce a confusing error
@@ -669,7 +669,7 @@ RECEIPT_PATH="receipts/lore/${VERSION}.json"
 # `override: null` is absent. What it adds, from opum-cli-e2e receipts/README.md at 4f078e6b:
 # launcherVersion is required, ^<X>-rc\.[1-9][0-9]*$ and equal to this run's rc; launcherSubstitution
 # is required, verdict MATCH with no mismatches (no override waives it), and its finalTarball names
-# the BASENAME opum-ai-lore-<X>.tgz at the carried launcher's sha256; and `tarballs` holds EXACTLY
+# the BASENAME opum-ai-context-<X>.tgz at the carried launcher's sha256; and `tarballs` holds EXACTLY
 # the seven staged packages -- the carried X launcher as an eighth key refuses (opum-cli-e2e
 # receipts/README.md at e0021c7, which superseded 4f078e6b on this point). The receipt's `commit` is NOT bound here,
 # as before: lore tags at publish, so there is no v<version> to peel yet. Promotion binds it.
@@ -1050,7 +1050,7 @@ report_state() {
 
 # ── Registry propagation (LCLI-460) ─────────────────────────────────────────
 # npm's publish confirmation is authoritative; the registry's READ API is not immediately
-# consistent with it. Observed on @opum-ai/lore-linux-arm64 across three consecutive
+# consistent with it. Observed on @opum-ai/context-linux-arm64 across three consecutive
 # releases, and WORSENING rather than jittering: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25 MINUTES
 # (resolved 2026-09-08T14:49:18Z). Confirmed origin-side via cf-cache-status/age response
 # headers, not a stale CDN edge. On 0.5.0 the lag ran long enough that a sibling session
@@ -1479,11 +1479,11 @@ hr
 if [ "$all_visible" -eq 1 ]; then
   say "clean-registry install smoke (a fresh temp dir, nothing from this machine's caches)"
   # BY EXACT VERSION, and that is load-bearing since LCLI-613: the bare name resolves `latest`,
-  # which this script no longer moves, so `npx @opum-ai/lore` would smoke the PREVIOUS release
+  # which this script no longer moves, so `npx @opum-ai/context` would smoke the PREVIOUS release
   # and pass. Since LCLI-621 the staged launcher is X-rc.N, so that is the version asked for; the
   # binary it runs is the X platform package. A test pins the spec.
   SMOKE="$(mktemp -d)"
-  ( cd "$SMOKE" && npm init -y >/dev/null 2>&1 && npx --yes "@opum-ai/lore@$LAUNCHER_VERSION" --version )
+  ( cd "$SMOKE" && npm init -y >/dev/null 2>&1 && npx --yes "@opum-ai/context@$LAUNCHER_VERSION" --version )
   rc=$?
   rm -rf "$SMOKE"
   # Reaching HERE means every package was visible, so a failure now is NOT propagation --
@@ -1496,7 +1496,7 @@ else
   # die: dying here would attach a scary exit status to a release that is probably fine.
   say "SKIPPING the install smoke: the registry is not serving every package yet."
   say "Re-run with --verify-only once it settles, then smoke manually:"
-  say "    npx --yes @opum-ai/lore@$LAUNCHER_VERSION --version"
+  say "    npx --yes @opum-ai/context@$LAUNCHER_VERSION --version"
 fi
 
 print_closing_checklist

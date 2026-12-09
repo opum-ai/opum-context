@@ -46,8 +46,8 @@ const STALE_NPM_PACKAGE = "@salient-data/lore";
  * P3b renames the release machinery and P10 the prose, and neither needs this list flipped.
  */
 const CANONICAL_NPM_NAMES = [CANONICAL_NPM_PACKAGE, "@opum-ai/lore"];
-/** Release tarballs are still `opum-ai-lore-*` until P3b renames release.yml (OCTX-831 machinery). */
-const CANONICAL_NPM_TARBALL_PREFIX = "opum-ai-lore";
+/** P3b renamed release.yml's tarballs (OCTX-831 machinery); this is now the only prefix release tooling emits. */
+const CANONICAL_NPM_TARBALL_PREFIX = "opum-ai-context";
 const STALE_NPM_TARBALL_PREFIX = "salient-data-lore";
 
 const PLATFORM_PACKAGES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
