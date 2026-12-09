@@ -248,8 +248,9 @@ describe("release.yml publish job stays safely gated", () => {
 
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash array expansion in release.yml.
     expect(script).toContain("expected_platform_count=${#platform_names[@]}");
-    // Eight in the artifact since LCLI-621: the platforms, the X-rc.N launcher, the carried X one.
-    expect(script).toContain("expected_total_count=$((expected_platform_count + 2))");
+    // Ten in the artifact since OCTX-836: the platforms, the X-rc.N launcher, the carried X
+    // launcher, and the two alias tarballs (carried until P8b publishes the rc one).
+    expect(script).toContain("expected_total_count=$((expected_platform_count + 4))");
     expect(script).not.toMatch(/platform_tgz\[@\].*-ne\s+[0-9]/);
   });
 
@@ -761,7 +762,8 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
 
 // ── The launcher stages as X-rc.N; the X launcher is carried and never staged (LCLI-621) ───────
 // Constitution Article 3 clause 5 as amended by ODOC-302. The package job must produce and gate
-// eight tarballs, and the publish job must stage exactly seven of them. The publish step's REAL
+// ten tarballs, and the publish job must stage exactly seven of them (the two alias tarballs are
+// carried until P8b publishes the rc one). The publish step's REAL
 // `run:` block is executed below against a stub npm, because a static read of a selection loop
 // cannot show which tarballs it actually hands to `npm publish`.
 const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
@@ -810,7 +812,7 @@ describe("release.yml packs and gates both launchers (LCLI-621)", () => {
   });
 });
 
-describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI-621)", () => {
+describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-621, OCTX-836)", () => {
   const X = "7.8.9";
   const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
 
@@ -850,6 +852,8 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
     for (const p of PLATFORMS) pack(`opum-ai-context-${p}-${X}.tgz`, `@opum-ai/context-${p}`, X);
     pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", options.rcManifestVersion ?? rcVersion);
     pack(`opum-ai-context-${X}.tgz`, "@opum-ai/context", X);
+    pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", rcVersion);
+    pack(`opum-ai-lore-${X}.tgz`, "@opum-ai/lore", X);
     if (options.extra) pack(options.extra, "@opum-ai/context-extra", X);
     if (options.omit) rmSync(join(dist, options.omit));
     const log = join(root, "npm.log");
@@ -994,12 +998,17 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
     }
   });
 
-  refuses("refuses when the carried X launcher is absent", { omit: `opum-ai-context-${X}.tgz` }, "expected 8 tarballs");
   refuses(
-    "refuses an unexpected ninth tarball",
-    { extra: `opum-ai-context-freebsd-x64-${X}.tgz` },
-    "expected 8 tarballs",
+    "refuses when the carried X launcher is absent",
+    { omit: `opum-ai-context-${X}.tgz` },
+    "expected 10 tarballs",
   );
+  refuses(
+    "refuses an unexpected eleventh tarball",
+    { extra: `opum-ai-context-freebsd-x64-${X}.tgz` },
+    "expected 10 tarballs",
+  );
+  refuses("refuses when the carried X alias is absent", { omit: `opum-ai-lore-${X}.tgz` }, "expected 10 tarballs");
   refuses("refuses a launcher_rc of 0", {}, "launcher_rc must be a positive integer", "0");
   refuses(
     "refuses when the input names an rc the artifact does not carry",
