@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run } from "../src/cli";
+import { runMigrate } from "../src/commands/migrate";
+import { buildCodexSkillDoc, CODEX_SKILL_MARKER } from "../src/core/codex-bridge";
 import {
   leftoverSkillLines,
   leftoverSkillPaths,
@@ -13,6 +24,8 @@ import {
   rewriteSchemaPaths,
   rewriteSchemaPathValue,
 } from "../src/core/migrate";
+import { DOCS_DIR } from "../src/core/scaffold";
+import { LoreError } from "../src/errors";
 import { capture, gitRun } from "./helpers";
 
 /**
@@ -66,10 +79,35 @@ function gitWorkspace(): string {
     ".lore/stories/one.md",
     "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
   );
+  gitCommitAll(root);
+  return root;
+}
+
+/**
+ * A git worktree in the layout lore actually produces: the concept whose modeline points into the
+ * data directory is under `docs/`, not inside `.lore/` (OCTX-834 F2).
+ */
+function gitDocsWorkspace(): string {
+  const root = fixture();
+  write(root, ".gitignore", "node_modules/\n");
+  write(
+    root,
+    ".lore/stories/one.md",
+    "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+  );
+  write(
+    root,
+    `${DOCS_DIR}/adr/0001-x.md`,
+    "---\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\ntype: ADR\n---\n",
+  );
+  gitCommitAll(root);
+  return root;
+}
+
+function gitCommitAll(root: string): void {
   gitRun(root, ["init", "-q"]);
   gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "add", "-A"]);
   gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "base"]);
-  return root;
 }
 
 function headOf(root: string): string {
@@ -88,6 +126,8 @@ function emptyReport(): MigrationReport {
     rewrites: [],
     staged: false,
     leftovers: [],
+    dirty: [],
+    ignored: [],
     message: "Nothing to migrate.",
   };
 }
@@ -126,6 +166,32 @@ describe("migrate — the pure rewrites", () => {
     expect(rewriteSchemaPathValue("#/$defs/x", top)).toBe("#/$defs/x");
     // Windows separators survive.
     expect(rewriteSchemaPathValue("..\\..\\.lore\\schemas\\s.json", nested)).toBe("..\\schemas\\s.json");
+  });
+
+  test("TOML and YAML key forms are rewritten, and a value that is not a path is left alone (F9)", () => {
+    const location = { root: "/repo", from: "/repo/.lore/stories", to: "/repo/.opum/context/stories" };
+    // TOML: a bare key cannot contain `$`, so the key is quoted.
+    expect(rewriteSchemaPaths('"$schema" = "../../.lore/schemas/s.json"\n', location)).toBe(
+      '"$schema" = "../schemas/s.json"\n',
+    );
+    // YAML mapping key, unquoted and double-quoted values.
+    expect(rewriteSchemaPaths("$schema: ../../.lore/schemas/s.json\n", location)).toBe("$schema: ../schemas/s.json\n");
+    expect(rewriteSchemaPaths('$schema: "../../.lore/schemas/s.json"\n', location)).toBe(
+      '$schema: "../schemas/s.json"\n',
+    );
+    // `file:` and a protocol-relative `//` are not filesystem paths to translate.
+    const fileUrl = '"$schema": "file:///repo/.lore/schemas/s.json"\n';
+    expect(rewriteSchemaPaths(fileUrl, location)).toBe(fileUrl);
+    const protocolRelative = '"$schema": "//cdn.example/.lore/schema.json"\n';
+    expect(rewriteSchemaPaths(protocolRelative, location)).toBe(protocolRelative);
+    // A Windows drive path is absolute, not a one-letter URI scheme.
+    expect(
+      rewriteSchemaPathValue("C:/repo/.lore/schemas/s.json", {
+        root: "C:/repo",
+        from: "C:/repo/.lore/stories",
+        to: "C:/repo/.opum/context/stories",
+      }),
+    ).toBe("C:/repo/.opum/context/schemas/s.json");
   });
 
   test("both $schema spellings are rewritten, and only the $schema values", () => {
@@ -183,10 +249,10 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     expect(headOf(root)).toBe(before);
   });
 
-  test("--dry-run prints the plan and writes nothing", async () => {
+  test("--dry-run prints the plan and writes nothing, and its outcome is `planned` (F8)", async () => {
     const root = legacyWorkspace();
     const report = await migrateDataDirectory(root, { dryRun: true });
-    expect(report.outcome).toBe("migrated");
+    expect(report.outcome).toBe("planned");
     expect(report.dryRun).toBe(true);
     expect(report.moves).toEqual([{ from: ".lore/", to: ".opum/context/" }]);
     expect(report.rewrites.some((r) => r.kind === "schema-path")).toBe(true);
@@ -262,6 +328,185 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     expect(readFileSync(join(root, ".opum/context/tasks/t.json"))).toEqual(bytes);
   });
 
+  test("a modeline in the docs bundle is rewritten to the moved schema — the layout lore produces (F2)", async () => {
+    const root = fixture();
+    write(root, ".lore/schemas/adr.schema.json", "{}\n");
+    write(
+      root,
+      `${DOCS_DIR}/adr/0001-x.md`,
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\ntype: ADR\n---\n",
+    );
+    // A docs modeline that resolves outside the legacy directory is not moved, so it must come out
+    // byte-identical — normalization alone is not a rewrite.
+    write(root, `${DOCS_DIR}/specs/own.md`, "---\n# yaml-language-server: $schema=../../schemas/own.json\n---\n");
+    const ownBefore = read(root, `${DOCS_DIR}/specs/own.md`);
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(read(root, `${DOCS_DIR}/adr/0001-x.md`)).toContain(
+      "# yaml-language-server: $schema=../../.opum/context/schemas/adr.schema.json",
+    );
+    expect(read(root, `${DOCS_DIR}/specs/own.md`)).toBe(ownBefore);
+    expect(report.rewrites).toContainEqual({ path: `${DOCS_DIR}/adr/0001-x.md`, kind: "schema-path" });
+    expect(report.rewrites.map((rewrite) => rewrite.path)).not.toContain(`${DOCS_DIR}/specs/own.md`);
+  });
+
+  test("the docs rewrite is staged with the move and refuses a dirty docs file (F2)", async () => {
+    const root = gitDocsWorkspace();
+    const report = await migrateDataDirectory(root, { dryRun: false });
+    expect(report.rewrites).toContainEqual({ path: `${DOCS_DIR}/adr/0001-x.md`, kind: "schema-path" });
+    const status = porcelain(root);
+    // The docs file did not move; its rewrite is staged as a modification of the same path.
+    expect(status).toContain(`M  ${DOCS_DIR}/adr/0001-x.md`);
+    for (const line of status.split("\n").filter((l) => l.length > 0)) expect(line[1]).toBe(" ");
+
+    const dirty = gitDocsWorkspace();
+    // Still carrying the modeline, so migrate WOULD rewrite it — that is what the dirty check is for.
+    write(
+      dirty,
+      `${DOCS_DIR}/adr/0001-x.md`,
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\ntype: ADR\n---\nedited\n",
+    );
+    await expect(migrateDataDirectory(dirty, { dryRun: false })).rejects.toThrow(/uncommitted changes/);
+    expect(existsSync(join(dirty, ".opum"))).toBe(false);
+  });
+
+  test("an injected short write restores the file being written (F3)", async () => {
+    const root = fixture();
+    write(root, ".lore/a/one.md", "---\n# yaml-language-server: $schema=../../.lore/schemas/s.json\n---\na\n");
+    write(root, ".lore/b/two.md", "---\n# yaml-language-server: $schema=../../.lore/schemas/s.json\n---\nb\n");
+    const firstBefore = read(root, ".lore/a/one.md");
+    const secondBefore = read(root, ".lore/b/two.md");
+    let calls = 0;
+
+    const error = await migrateDataDirectory(root, {
+      dryRun: false,
+      writeFile: async (path, content) => {
+        calls += 1;
+        if (calls === 1) {
+          writeFileSync(path, content);
+          return;
+        }
+        // A short write followed by ENOSPC: the in-progress file is truncated, then the write
+        // fails. This is the exact shape the review injected.
+        writeFileSync(path, content.slice(0, 5));
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      },
+    }).catch((thrown: unknown) => thrown);
+
+    expect((error as { code?: string }).code).toBe("ENOSPC");
+    expect(read(root, ".lore/a/one.md")).toBe(firstBefore);
+    expect(read(root, ".lore/b/two.md")).toBe(secondBefore);
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+  });
+
+  test("an ENOSPC write fault is a declared conflict, never the universal exit 1 (F3)", async () => {
+    const root = fixture();
+    write(root, ".lore/a/one.md", "---\n# yaml-language-server: $schema=../../.lore/schemas/s.json\n---\n");
+    const error = await runMigrate({
+      root,
+      output: { mode: "pretty", color: false },
+      args: [],
+      writeFile: async (path, content) => {
+        writeFileSync(path, content.slice(0, 5));
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      },
+    }).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(LoreError);
+    expect((error as LoreError).type).toBe("conflict");
+    expect(read(root, ".lore/a/one.md")).toContain("$schema=../../.lore/schemas/s.json");
+  });
+
+  test("a symlinked .opum or .opum/context destination is refused, naming it, before any write (F4)", async () => {
+    const root = fixture();
+    const outside = fixture();
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    symlinkSync(outside, join(root, ".opum"));
+
+    await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(
+      /^\.opum in this workspace is a symbolic link/,
+    );
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+    expect(readdirSync(outside)).toEqual([]);
+
+    rmSync(join(root, ".opum"));
+    mkdirSync(join(root, ".opum"));
+    symlinkSync(outside, join(root, ".opum/context"));
+    await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(
+      /^\.opum\/context in this workspace is a symbolic link/,
+    );
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  test("the walk skips .git and a nested repository or gitlink inside the data directory (F10)", async () => {
+    const root = fixture();
+    const modeline = "---\n# yaml-language-server: $schema=../../.lore/schemas/s.json\n---\n";
+    write(root, ".lore/stories/one.md", modeline);
+    write(root, ".lore/.git/config", "x\n");
+    write(root, ".lore/.git/inner.md", modeline);
+    write(root, ".lore/nested/checkout.md", modeline);
+    write(root, ".lore/nested/.git", "gitdir: ../../.git/modules/nested\n");
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.rewrites.map((rewrite) => rewrite.path).sort()).toEqual([".opum/context/stories/one.md"]);
+    // Both foreign trees moved with the directory, byte for byte — nobody else's modeline was edited.
+    expect(read(root, ".opum/context/.git/inner.md")).toBe(modeline);
+    expect(read(root, ".opum/context/nested/checkout.md")).toBe(modeline);
+  });
+
+  test("a dirty tree still prints the plan on a dry run, lists the entries, and exits 5 (F7)", async () => {
+    const root = gitWorkspace();
+    write(
+      root,
+      ".lore/stories/one.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\nedited\n",
+    );
+
+    const report = await migrateDataDirectory(root, { dryRun: true });
+    expect(report.outcome).toBe("planned");
+    expect(report.dirty).toEqual([".lore/stories/one.md"]);
+    expect(report.rewrites.length).toBeGreaterThan(0);
+
+    const result = await cli(root, "--dry-run", "--json");
+    expect(result.code).toBe(5);
+    const envelope = JSON.parse(result.stdout) as { kind: string; data: MigrationReport };
+    expect(envelope.kind).toBe("context.migrated");
+    expect(envelope.data.outcome).toBe("planned");
+    expect(envelope.data.dirty).toEqual([".lore/stories/one.md"]);
+    expect(envelope.data.rewrites.length).toBeGreaterThan(0);
+  });
+
+  test("a gitignored file the run would rewrite is refused before any write (F6)", async () => {
+    const root = fixture();
+    write(root, ".gitignore", ".lore/cache/\n");
+    write(root, ".lore/stories/one.md", "---\n# yaml-language-server: $schema=../../.lore/schemas/s.json\n---\n");
+    const ignored = '{"$schema":"../../.lore/schemas/s.json"}\n';
+    write(root, ".lore/cache/generated.json", ignored);
+    gitCommitAll(root);
+
+    await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(
+      /gitignored.*\.lore\/cache\/generated\.json/s,
+    );
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+    expect(read(root, ".lore/cache/generated.json")).toBe(ignored);
+  });
+
+  test("an ignored .opum destination is refused, because the stated staging remedy could not work (F6)", async () => {
+    const root = gitWorkspace();
+    write(root, ".gitignore", "node_modules/\n.opum/\n");
+    gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "add", ".gitignore"]);
+    gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "ignore target"]);
+
+    await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(/gitignored/);
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+  });
+
   test("a rewrite failure puts every written file back and removes the directory it created", async () => {
     const root = legacyWorkspace();
     const before = read(root, ".lore/stories/one.md");
@@ -294,6 +539,25 @@ describe("migrate — the leftover skill line (DEC-317 (a3), Q1 ruled A)", () =>
     expect(await leftoverSkillPaths(root, [".claude/skills/lore/SKILL.md"], [".claude/skills/lore/SKILL.md"])).toEqual(
       [],
     );
+  });
+
+  test("the pre-rename Codex path is reported from the module's own defaults, and the current one is not (F5)", async () => {
+    const legacy = fixture();
+    write(legacy, ".codex/skills/lore/SKILL.md", `# lore\n${CODEX_SKILL_MARKER}\n`);
+    expect(await leftoverSkillPaths(legacy)).toEqual([".codex/skills/lore/SKILL.md"]);
+
+    const current = fixture();
+    write(current, ".agents/skills/lore/SKILL.md", `# lore\n${CODEX_SKILL_MARKER}\n`);
+    expect(await leftoverSkillPaths(current)).toEqual([]);
+
+    const unmarked = fixture();
+    write(unmarked, ".codex/skills/lore/SKILL.md", "# my own notes about lore\n");
+    expect(await leftoverSkillPaths(unmarked)).toEqual([]);
+  });
+
+  test("the Codex footer is imported from its generator, not copied (F5)", () => {
+    // A copy can drift from the template; the marker must be the bytes the generator writes.
+    expect(buildCodexSkillDoc()).toContain(CODEX_SKILL_MARKER);
   });
 
   test("an unmarked file at a path the module no longer writes is NOT reported", async () => {

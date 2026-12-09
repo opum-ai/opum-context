@@ -26,6 +26,8 @@ export interface MigrateCommandOptions {
   readonly args: readonly string[];
   /** stdout sink; defaults to `process.stdout`. */
   readonly stdout?: Writer;
+  /** Test seam only: forwarded to the core so an injected short write can prove the restore path. */
+  readonly writeFile?: (path: string, content: string) => Promise<void>;
 }
 
 /** Run `lore migrate`: parse `[--dry-run]`, migrate, emit the report, and return `0`. */
@@ -36,7 +38,10 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
   }
   let report: MigrationReport;
   try {
-    report = await migrateDataDirectory(options.root, { dryRun: parsed.flags.has("dry-run") });
+    report = await migrateDataDirectory(options.root, {
+      dryRun: parsed.flags.has("dry-run"),
+      ...(options.writeFile === undefined ? {} : { writeFile: options.writeFile }),
+    });
   } catch (error) {
     if (error instanceof MigrationConflict) throw new LoreError("conflict", error.message);
     if (error instanceof MigrationStagingFailure) throw new LoreError("drift", error.message);
@@ -54,7 +59,9 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
     plain: () => renderReport(report),
   };
   emit(renderable, options.output, options.stdout);
-  return 0;
+  // A dry run prints the full plan even when a real run would refuse (OCTX-834 F7), but its exit
+  // code still says "would refuse": 5, the same code the real run's conflict carries.
+  return report.dryRun && (report.dirty.length > 0 || report.ignored.length > 0) ? 5 : 0;
 }
 
 /**
@@ -65,9 +72,13 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
  */
 function filesystemError(error: unknown): LoreError | null {
   const message = error instanceof Error ? error.message : String(error);
-  switch (errnoCode(error)) {
+  const code = errnoCode(error);
+  // Not an errno at all: a programming fault, which the universal exit-1 catch-all is for.
+  if (code === undefined) return null;
+  switch (code) {
     case "EACCES":
     case "EPERM":
+    case "EROFS":
       return new LoreError("denied", message);
     case "EEXIST":
     case "ENOTEMPTY":
@@ -78,14 +89,27 @@ function filesystemError(error: unknown): LoreError | null {
     case "ENOENT":
       return new LoreError("not_found", message);
     default:
-      return null;
+      // ENOSPC, EDQUOT, EIO, EMFILE and any other errno a filesystem can raise. The manifest
+      // declares this command's exit-code set, so nothing may escape as exit 1; a write that ran
+      // out of space or hit an I/O fault is a `conflict` (5) — the run refused, and the restore
+      // path has put the workspace back (OCTX-834 F3).
+      return new LoreError(
+        "conflict",
+        `${message} (${code})`,
+        "Check free space and filesystem health, then re-run `lore migrate`.",
+      );
   }
 }
 
-/** The human report: what happened, then one line per leftover skill file migrate will not touch. */
+/**
+ * The human report: what happened, the entries that would block a real run (a dry run still prints
+ * the plan around them, OCTX-834 F7), then one line per leftover skill file migrate will not touch.
+ */
 function renderReport(report: MigrationReport): string {
   const lines = [report.message];
   for (const rewrite of report.rewrites) lines.push(`  ${rewrite.kind}: ${rewrite.path}`);
+  for (const path of report.dirty) lines.push(`  dirty: ${path}`);
+  for (const path of report.ignored) lines.push(`  ignored: ${path}`);
   lines.push(...leftoverSkillLines(report));
   return lines.join("\n");
 }

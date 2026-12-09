@@ -248,6 +248,7 @@ build. It also carries the two **meta** envelopes emitted by the `--version` /
 | `graph.export` | `lore graph` | nodes, edges, per-doc/bundle token estimates |
 | `path.result` | `lore path` | normalized typed scope, selected edge kinds, effective limits, shortest exact edge chains, endpoint and edge provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-path-result/1`) |
 | `impact.result` | `lore impact` | normalized typed root, selected edge kinds, effective limits, direct/transitive impacts, exact evidence chains and provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-impact-result/1`) |
+| `context.migrated` | `lore migrate` | the data-directory migration report — `outcome` (`migrated`, `already-migrated`, `nothing-to-migrate`, or `planned` for a `--dry-run`), `dryRun`, `from`/`to`, `moves`, `rewrites` (each `schema-path` or `instruction-block`), `staged`, `leftovers`, `dirty` and `ignored` (the entries that make a real run refuse; both always present and empty when clean), and `message` |
 | `cache.result` | `lore cache` | `cleared` or `absent` action and the canonical `.lore/cache` path |
 | `snapshot.result` | `lore snapshot` | retained/unchanged/listed/deleted action, exact snapshot descriptors, count, maximum |
 | `changed.result` | `lore changed` | normalized filters/bounds, paired fact deltas, shown/total/scanned, truncation, completeness (schema `lore-changed-result/1`) |
