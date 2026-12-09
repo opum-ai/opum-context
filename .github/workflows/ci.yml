@@ -8,23 +8,32 @@ on:
     # campaign). `main` stays as the cross-OS + e2e integration checkpoint
     # (dev is fast-forwarded onto main).
     #
-    # THIS IS NOT A GAP TO FIX. dev's branch ruleset (require-ci-on-dev) requires
-    # a set of status contexts on every push -- read the live set with
-    # `gh api repos/opum-ai/opum-context/rulesets/22838594`; do not carry a count or a
-    # list forward from this comment (it said "3" read 2026-09-11, and the set has
-    # grown since) -- but a direct push to dev triggers no
-    # workflow run at all -- so those checks can never be satisfied and GitHub
-    # refuses the push outright (GH013, confirmed 2026-08-31 attempting exactly
-    # this). Read live 2026-09-11; main has NO ruleset, so it is ungated rather
-    # than gated-and-passing. An earlier revision of this comment named an
-    # "operating block digest" check that no longer exists -- it went with the
-    # fleet-operating content in #654, and Tracker integrity (LCLI-471/OPAG-79)
-    # took its place. Re-read the ruleset with `gh api repos/opum-ai/opum-context/
-    # rules/branches/dev` before trusting any of this; a context matches by
-    # RENDERED job name, and some contain U+00B7, not an ASCII period.
-    # That is not incidental: it is what makes landing on dev structurally
-    # impossible except through a PR (whose `pull_request` trigger below does
-    # run CI), in a fleet where PR-into-dev is otherwise only a convention.
+    # NO REQUIRED CHECKS ARE CONFIGURED HERE YET, ON EITHER REF. Measured
+    # 2026-12-09: `gh api repos/opum-ai/opum-context/rulesets` returns []; so do
+    # `.../rules/branches/dev` and `.../rules/branches/main`. Positive controls in
+    # the same read: opum-app's dev returns deletion, non_fast_forward and
+    # required_status_checks, and lore-cli's ruleset list returns
+    # 22838594:require-ci-on-dev. An earlier revision of this comment cited that
+    # 22838594 as dev's ruleset here; it is lore-cli's, and this repository has
+    # no ruleset today. dec-1hqkxsq, pending with the operator 2026-12-09,
+    # proposes the opposite state: the CI contexts this file produces required on
+    # BOTH dev and main, with zero bypass actors and `promotion is manual`
+    # excluded. Read the ruleset live and name no count carried forward from
+    # this comment; a context matches by RENDERED job name, and some contain
+    # U+00B7, not an ASCII period:
+    #   gh api repos/opum-ai/opum-context/rulesets
+    #   gh api repos/opum-ai/opum-context/rules/branches/dev
+    #   gh api repos/opum-ai/opum-context/rules/branches/main
+    #
+    # THIS SHAPE IS WHAT MAKES THAT PROPOSED GATE SAFE. Once dev is gated, a
+    # direct push to dev triggers no run at all -- this trigger is `branches:
+    # [main]` only -- so those checks could never be satisfied and GitHub would
+    # refuse the push outright. GH013 was confirmed on 2026-08-31 in lore-cli,
+    # the repository this file was imported from at daab2eb4 (opum-context dates
+    # from 2026-12-06), attempting exactly this. That is not incidental: it is
+    # what makes landing on dev structurally impossible except through a PR
+    # (whose `pull_request` trigger below does run CI), in a fleet where
+    # PR-into-dev is otherwise only a convention.
     # Do not copy this `branches: [main]`-only shape into a sibling repo
     # (opum-agent, opum-doc, quest-cli, opum-cli-e2e) without checking whether
     # that repo's own dev ruleset depends on it the same way -- for a repo that

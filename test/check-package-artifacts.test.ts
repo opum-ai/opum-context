@@ -92,6 +92,9 @@ function aliasManifest(): Record<string, unknown> {
     bin: { lore: "./bin/lore.cjs" },
     files: ["bin/lore.cjs", "README.md", "LICENSE"],
     engines: { node: ">=18" },
+    // DEC-331: every shipped manifest declares public access; the alias validator refuses it absent
+    // or scoped, so the clean fixture must carry it.
+    publishConfig: { access: "public" },
     dependencies: { "@opum-ai/context": FIXTURE_VERSION },
   };
 }

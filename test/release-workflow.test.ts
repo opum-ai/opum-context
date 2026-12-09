@@ -14,14 +14,14 @@
  * kind of policy drift) — this test is the guard for exactly that regression.
  *
  * LORE-268 adds one more assertion in the same spirit: the `publish` job must declare
- * `environment: release`. That declaration is an OUT-OF-FILE gate — it ties the job to
- * GitHub Environment protection rules (required reviewers / allowed deployment branches)
- * configured in repo Settings, not in this file — which is what keeps a wholesale-replaced
- * copy of release.yml on an attacker-controlled branch from bypassing every in-file guard
- * this suite already checks (repo write access + `workflow_dispatch` is enough to dispatch
- * *some* copy of this workflow on *some* ref; npm Trusted Publishing matches on repo +
- * workflow filename, not a ref). Removing the `environment:` line fails this file's new
- * test even though it would still pass `typecheck`/`lint`/`actionlint`.
+ * `environment: npm-release` (DEC-331; it was `release` under LCLI-268). That declaration is an
+ * OUT-OF-FILE gate — it ties the job to GitHub Environment protection rules (required reviewers /
+ * allowed deployment branches) configured in repo Settings, not in this file — which is what keeps
+ * a wholesale-replaced copy of release.yml on an attacker-controlled branch from bypassing every
+ * in-file guard this suite already checks. Under DEC-331 that gate carries more weight than it did:
+ * the job holds the environment's stage-only token, so the environment's branch restriction is the
+ * thing that keeps a forged copy from staging under it. Removing the `environment:` line fails this
+ * file's test even though it would still pass `typecheck`/`lint`/`actionlint`.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -33,6 +33,8 @@ import { delimiter, join, posix } from "node:path";
 import * as yaml from "js-yaml";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
+/** DEC-331's post-approval half: no credential, no environment, every consumer-side read. */
+const VERIFY_WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release-verify.yml");
 
 /** The handful of `release.yml` fields this file's assertions actually read. */
 interface WorkflowStep {
@@ -48,6 +50,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  name?: string;
   if?: string;
   env?: Record<string, string>;
   needs?: string[] | string;
@@ -76,9 +79,19 @@ interface WorkflowDoc {
 // JSON_SCHEMA (not the default schema): this repo's established YAML-safety idiom
 // (src/core/concept.ts) — rejects YAML 1.1 extras (e.g. `on`/`off` as booleans) that
 // would otherwise silently misparse a GitHub Actions workflow's `on:` top-level key.
-function loadWorkflow(): WorkflowDoc {
-  return yaml.load(readFileSync(WORKFLOW_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as WorkflowDoc;
+function loadWorkflow(path: string = WORKFLOW_PATH): WorkflowDoc {
+  return yaml.load(readFileSync(path, "utf8"), { schema: yaml.JSON_SCHEMA }) as WorkflowDoc;
 }
+const loadVerifyWorkflow = () => loadWorkflow(VERIFY_WORKFLOW_PATH);
+
+/**
+ * The one step that puts bytes on npm. DEC-331 renamed the command from `npm publish` to
+ * `npm stage publish`, so every assertion about the publish loop must find it by the new text --
+ * a finder that still looks for `npm publish` silently finds nothing and the tests below become
+ * vacuously true.
+ */
+const stagingStep = (doc: WorkflowDoc = loadWorkflow()) =>
+  doc.jobs.publish?.steps?.find((s) => s.run?.includes('npm stage publish "$tgz"'));
 
 /** An inline quest install, flagged or not: DEC-240 added --ignore-scripts, which the old literal pin no longer matched. */
 const INLINE_QUEST_INSTALL = /npm install(\s+-\S+)*\s+"?@opum-ai\/quest@/;
@@ -122,19 +135,40 @@ describe("release.yml publish job stays safely gated", () => {
     }
   });
 
-  test("the publish job requires the 'release' GitHub Environment — an out-of-file gate (LORE-268)", () => {
+  test("the publish job requires the 'npm-release' GitHub Environment — an out-of-file gate (LORE-268, DEC-331)", () => {
     const doc = loadWorkflow();
     // Regression this guards: `if:`/version/floor guards all live INSIDE release.yml, so an
     // actor with write access can push a branch carrying a copy of this file with every one
-    // of them stripped and dispatch it there — npm Trusted Publishing matches on repo +
-    // workflow FILENAME, not a ref, so that forged dispatch would still authenticate. Only a
-    // control configured OUTSIDE this file (GitHub Environment protection rules, evaluated
-    // from repo Settings, not from workflow content) can survive the file itself being
-    // replaced. This assertion only proves the job still NAMES the environment — the
-    // protection rules themselves are repo-admin configuration this test cannot see or
-    // enforce; see docs/runbooks/release-publishing.md for the required manual setup and the
-    // residual risk until it exists.
-    expect(doc.jobs.publish?.environment).toBe("release");
+    // of them stripped and dispatch it there. Only a control configured OUTSIDE this file
+    // (GitHub Environment protection rules, evaluated from repo Settings, not from workflow
+    // content) can survive the file itself being replaced. DEC-331 made that control carry MORE
+    // weight than LCLI-268 gave it: this job now holds the environment's stage-only granular
+    // token, so the environment's allowed-branch restriction is what keeps a forged copy from
+    // staging under it. This assertion only proves the job still NAMES the environment — the
+    // protection rules themselves are repo-admin configuration this test cannot see or enforce.
+    expect(doc.jobs.publish?.environment).toBe("npm-release");
+  });
+
+  test("the staging job holds no OIDC token and no token beyond the environment's one secret (DEC-331)", () => {
+    const doc = loadWorkflow();
+    // `id-token: write` STAYS: `npm stage publish --provenance` needs the runner's OIDC token to
+    // mint the attestation G3 later requires. What changed is the AUTH path -- the stage itself
+    // authenticates with the environment's granular token.
+    expect(doc.jobs.publish?.permissions?.["id-token"]).toBe("write");
+    const secrets = JSON.stringify(doc.jobs.publish).match(/secrets\.[A-Za-z0-9_]+/g) ?? [];
+    // Twice: the require-token step and the staging step's own env. One secret, named once.
+    expect([...new Set(secrets)]).toEqual(["secrets.NPM_STAGE_TOKEN"]);
+    // And the workflow CREATES no credential of its own: no `npm config set`, no `npm login`, no
+    // step writing an auth-token line. Comments that mention the mechanism are prose; the check is
+    // on what executes.
+    const text = readFileSync(WORKFLOW_PATH, "utf8");
+    expect(text).not.toContain("npm config set");
+    expect(text).not.toContain("npm login");
+    for (const job of Object.values(doc.jobs))
+      for (const step of job.steps ?? []) {
+        expect(step.run ?? "").not.toContain("_authToken");
+        expect(step.run ?? "").not.toContain(".npmrc");
+      }
   });
 
   test("the publish job publishes via npm (no unrelated registry)", () => {
@@ -146,7 +180,7 @@ describe("release.yml publish job stays safely gated", () => {
 
   test("the publish step publishes the root/launcher tarball LAST, after every platform tarball, not via a naive glob loop", () => {
     const doc = loadWorkflow();
-    const publishStep = doc.jobs.publish?.steps?.find((s) => s.run?.includes("npm publish"));
+    const publishStep = stagingStep(doc);
     expect(publishStep).toBeDefined();
     const script = publishStep?.run ?? "";
 
@@ -189,7 +223,7 @@ describe("release.yml publish job stays safely gated", () => {
 
   test("the publish step refuses to publish the pre-release placeholder version 0.0.0, before publishing anything", () => {
     const doc = loadWorkflow();
-    const publishStep = doc.jobs.publish?.steps?.find((s) => s.run?.includes("npm publish"));
+    const publishStep = stagingStep(doc);
     expect(publishStep).toBeDefined();
     const script = publishStep?.run ?? "";
 
@@ -216,7 +250,7 @@ describe("release.yml publish job stays safely gated", () => {
 
   test("publish_or_skip fails loud (not open) if a tarball's name/version extraction produces nothing", () => {
     const doc = loadWorkflow();
-    const publishStep = doc.jobs.publish?.steps?.find((s) => s.run?.includes("npm publish"));
+    const publishStep = stagingStep(doc);
     expect(publishStep).toBeDefined();
     const script = publishStep?.run ?? "";
 
@@ -243,7 +277,7 @@ describe("release.yml publish job stays safely gated", () => {
 
   test("the publish inventory derives its expected counts from the platform matrix", () => {
     const doc = loadWorkflow();
-    const publishStep = doc.jobs.publish?.steps?.find((s) => s.run?.includes("npm publish"));
+    const publishStep = stagingStep(doc);
     const script = publishStep?.run ?? "";
 
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash array expansion in release.yml.
@@ -258,6 +292,131 @@ describe("release.yml publish job stays safely gated", () => {
     const workflow = readFileSync(WORKFLOW_PATH, "utf8");
     expect(workflow).toContain("published launcher unexpectedly contains runtime dependencies");
     expect(workflow).toContain("published launcher unexpectedly installed @ladybugdb/core");
+  });
+});
+
+// ── DEC-331: staging, under the npm-release environment's stage-only token ────────────────────
+describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
+  const text = () => readFileSync(WORKFLOW_PATH, "utf8");
+
+  test("the publish job is renamed, because its old name described a command it no longer runs", () => {
+    // condition (1): the name is now matched by release-verify.yml and by scripts/promote-latest.mjs,
+    // so an edit here has to reach both deliberately. The old name said "OIDC trusted publishing"
+    // while the job stages under a token.
+    expect(loadWorkflow().jobs.publish?.name).toBe("publish (npm stage, DEC-331)");
+  });
+
+  test("the npm pin is EXACT and `npm stage` is proved by PRESENCE, never a version comparison (G2)", () => {
+    const doc = loadWorkflow();
+    const steps = doc.jobs.publish?.steps ?? [];
+    const install = steps.findIndex((s) => (s.run ?? "").trim() === "npm install -g npm@12.2.3 --ignore-scripts");
+    expect(install).toBeGreaterThan(-1);
+    // The old floor assertion parsed a version string; DEC-331 (a1) refuses that proof, because a
+    // version string can name two different byte-sets.
+    expect(text()).not.toContain("npm install -g npm@^11");
+    expect(text()).not.toContain("trusted-publishing floor");
+    const presence = steps.findIndex((s) => (s.run ?? "").includes("npm stage publish --help"));
+    expect(presence).toBeGreaterThan(install);
+    // and before anything can put bytes on npm
+    const staging = steps.findIndex((s) => (s.run ?? "").includes('npm stage publish "$tgz"'));
+    expect(presence).toBeLessThan(staging);
+    // A presence check that cannot fail is not a check.
+    expect(steps[presence]?.run).toContain("exit 1");
+  });
+
+  test("the job requires the npm-release environment's stage-only token, and refuses a missing one", () => {
+    const doc = loadWorkflow();
+    const steps = doc.jobs.publish?.steps ?? [];
+    const requireToken = steps.findIndex((s) => s.env?.NODE_AUTH_TOKEN === "${{ secrets.NPM_STAGE_TOKEN }}");
+    expect(requireToken).toBeGreaterThan(-1);
+    const run = steps[requireToken]?.run ?? "";
+    // Empty, setup-node's placeholder and the string "undefined" are the three ways a secret can be
+    // "present" and useless; all three refuse, and the refusal never prints the value.
+    expect(run).toContain('""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)');
+    expect(run).toContain("exit 2");
+    expect(run).not.toContain('echo "$token"');
+    expect(run).not.toContain("echo ${token}");
+    // The staging step itself carries the same secret, or the command would authenticate with
+    // nothing.
+    const staging = steps.findIndex((s) => (s.run ?? "").includes('npm stage publish "$tgz"'));
+    expect(steps[staging]?.env?.NODE_AUTH_TOKEN).toBe("${{ secrets.NPM_STAGE_TOKEN }}");
+    // And it is the ONLY secret this job reads (twice: the require step and the staging step's env).
+    expect([...new Set(JSON.stringify(doc.jobs.publish).match(/secrets\.[A-Za-z0-9_]+/g))]).toEqual([
+      "secrets.NPM_STAGE_TOKEN",
+    ]);
+  });
+
+  test("the staged-list read is PACKAGE-LEVEL, matched by version — a version specifier is refused", () => {
+    const script = stagingStep()?.run ?? "";
+    // MEASURED on npm 12.2.3: `npm stage list <name@version>` exits with EUSAGE "Version
+    // specifiers are not supported for listing staged packages". The spec-scoped form must not
+    // appear anywhere, or the check takes its error path on every release -- a gate that can
+    // never pass. Matched as the literal, because an argued-about spelling is how it comes back.
+    expect(script).not.toContain('npm stage list "${name}@${version}"');
+    expect(script).not.toMatch(/npm stage list "\$\{name\}@\$\{version\}"/);
+    expect(script).toContain('npm stage list "$name" --json');
+    // The name-level list is read before the version probe, so the pre-flight over all seven
+    // refuses before the first write.
+    const stageList = script.indexOf('npm stage list "$name" --json');
+    const view = script.indexOf('npm view "${name}@${version}" version');
+    const group = script.indexOf("::group::npm stage publish");
+    expect(stageList).toBeGreaterThan(-1);
+    expect(stageList).toBeLessThan(view);
+    expect(view).toBeLessThan(group);
+    // Matching is by `version`, with the id read tolerantly: `id ?? stageId`. The ANSWER SHAPE is
+    // strict (leader review of this PR, 2026-12-09): a JSON array of objects each carrying a STRING
+    // version; any other shape (an object, {"x":{}}, null, a number, an array of non-objects) is
+    // unreadable and refuses, because the old object-of-arrays tolerance turned it into [] and []
+    // means "nothing staged, proceed and stage".
+    expect(script).toContain("entry.version === want");
+    expect(script).toContain("hit.id ?? hit.stageId");
+    expect(script).toContain('typeof entry.version === "string"');
+    // A match -> refuse with the operator's remedy, and never re-stage.
+    expect(script).toContain("is ALREADY STAGED");
+    expect(script).toContain("approve or reject it there, do not re-stage it");
+    // Unreadable -> fail closed (a guess of "nothing staged" is the one that re-stages).
+    expect(script).toContain("'npm stage list ${name} --json' exited 0 but its output is not a JSON list");
+    expect(script).toContain("'npm stage list ${name} --json' exited ${staged_rc}");
+    // NO first_publication input, and no account-wide fallback: DEC-325 ruling A puts a 0.0.0
+    // stub under every name before G1, so a missing NAME is a missing stub and refuses.
+    expect(readFileSync(WORKFLOW_PATH, "utf8")).not.toContain("first_publication");
+    expect(script).not.toContain("npm stage list --json");
+    expect(script).toContain("the registry has no package named ${name}");
+    expect(script).toContain("DEC-325 ruling A");
+  });
+
+  test("the stage command carries every DEC-331 flag, and nothing sets latest", () => {
+    const script = stagingStep()?.run ?? "";
+    expect(script).toContain(
+      'npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate',
+    );
+  });
+
+  test("NO consumer-side registry read happens after the stage step (DEC-331 a1(1))", () => {
+    const doc = loadWorkflow();
+    const steps = doc.jobs.publish?.steps ?? [];
+    const staging = steps.findIndex((s) => s.run?.includes('npm stage publish "$tgz"'));
+    expect(staging).toBeGreaterThan(-1);
+    for (const step of steps.slice(staging + 1)) expect(step.run ?? "").not.toContain("npm view");
+    // The three deliberate deletions, pinned so a revert has to be argued for.
+    expect(doc.jobs["provenance-post"]).toBeUndefined();
+    expect(text()).not.toContain("Verify the registry serves what was published");
+    expect(text()).not.toContain("Refuse a malformed window before the first publish");
+  });
+
+  test("the job ends by naming the exact verify dispatch", () => {
+    const doc = loadWorkflow();
+    const steps = doc.jobs.publish?.steps ?? [];
+    const notice = steps.find((s) => (s.run ?? "").includes("gh workflow run release-verify.yml"));
+    expect(notice).toBeDefined();
+    const run = notice?.run ?? "";
+    expect(run).toContain("--repo ${GITHUB_REPOSITORY}");
+    expect(run).toContain("--ref ${GITHUB_REF_NAME}");
+    expect(run).toContain("-f run_id=${GITHUB_RUN_ID}");
+    expect(run).toContain("-f launcher_rc=${LAUNCHER_RC}");
+    // It is the LAST step of the job: nothing runs after a staging run that could be mistaken for
+    // a post-stage check.
+    expect(steps.at(-1)).toBe(notice);
   });
 });
 
@@ -312,76 +471,97 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
     expect(input?.default).toBe("");
   });
 
-  test("the post-publish provenance check runs even when publish FAILED", () => {
-    const doc = loadWorkflow();
-    const job = doc.jobs["provenance-post"];
-    expect(job?.needs).toBe("publish");
-    // A bare `needs:` would skip this job whenever publish failed — and a partial publish is
-    // exactly the case that produces one version carrying two different pinned commits
-    // (release.yml's publish_or_skip is resumable across dispatches, by design). The literal is
-    // asserted rather than merely "an if exists" so any edit to it has to be deliberate.
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml, not a JS template placeholder.
-    expect(job?.if).toBe("${{ !cancelled() && needs.publish.result != 'skipped' }}");
-    expect(job?.["continue-on-error"]).toBeUndefined();
-    const run = provenanceStep(job)?.run ?? "";
-    expect(run).toContain("--post");
-    for (const pattern of NEUTERING_RUN_PATTERNS) expect(run).not.toMatch(pattern);
+  test("the post-approval provenance check lives in release-verify.yml, not the staging workflow (DEC-331)", () => {
+    // Under staging there is nothing on the registry to read until the operator approves, so the
+    // --post run moved out of release.yml entirely. Both halves are pinned: the staging workflow
+    // must not read the registry after its stage step, and the verify workflow must be the only
+    // place --post runs.
+    const release = loadWorkflow();
+    expect(release.jobs["provenance-post"]).toBeUndefined();
+    for (const job of Object.values(release.jobs))
+      for (const step of job.steps ?? []) expect(step.run ?? "").not.toContain("--post");
+    const verify = loadVerifyWorkflow();
+    const steps = verify.jobs.verify?.steps ?? [];
+    const post = steps.filter((s) => (s.run ?? "").includes("--post"));
+    expect(post).toHaveLength(1);
+    expect(post[0]?.run).toContain("--post");
+    for (const pattern of NEUTERING_RUN_PATTERNS) expect(post[0]?.run ?? "").not.toMatch(pattern);
   });
 
-  test("the post-publish check is told which X-rc.N launcher this dispatch staged (LCLI-625)", () => {
-    // A Release run publishes the launcher at X-rc.N, never at X, and the script refuses --post
-    // without --launcher-rc. N must come from THIS dispatch's launcher_rc input — the same input
-    // the package and publish jobs stage with — never from a literal, which would check rc.1 on
-    // every re-stage that published rc.2.
-    const doc = loadWorkflow();
-    const step = provenanceStep(doc.jobs["provenance-post"]);
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml, not a JS template placeholder.
+  test("the post-approval check is told which X-rc.N launcher this release staged (LCLI-625)", () => {
+    // A staging run stages the launcher at X-rc.N, never at X, and the script refuses --post
+    // without --launcher-rc. N must come from THIS dispatch's launcher_rc input -- never from a
+    // literal, which would check rc.1 on every re-stage that staged rc.2.
+    const verify = loadVerifyWorkflow();
+    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("--post"));
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml, not a JS template placeholder.
     expect(step?.env?.LAUNCHER_RC).toBe("${{ inputs.launcher_rc }}");
     const run = step?.run ?? "";
     expect(run).toContain('--launcher-rc "$LAUNCHER_RC"');
     expect(run.replace('--launcher-rc "$LAUNCHER_RC"', "")).not.toContain("--launcher-rc");
     // --pre scans published history and must not be handed an rc (the script refuses it).
-    expect(provenanceStep(doc.jobs["provenance-pre"])?.run ?? "").not.toContain("--launcher-rc");
+    expect(provenanceStep(loadWorkflow().jobs["provenance-pre"])?.run ?? "").not.toContain("--launcher-rc");
   });
 
-  test("the post-publish check is told whether THIS run's publish job succeeded (LCLI-635)", () => {
+  test("the post-approval check is told the staging run's publish conclusion, and that conclusion is PROVEN (LCLI-635, DEC-331 condition (1))", () => {
     // A not-published finding has two explanations -- a partial publish, or the registry read API
-    // lagging a publish that succeeded (LCLI-460) -- and only this job's own result distinguishes
-    // them: if publish succeeded, only lag remains, and the warning must not lead with a partial
-    // publish or prescribe "Re-run failed jobs". The expression is asserted, never a literal: a
-    // literal would describe some other run's publish, and the context is `needs.publish.result`,
-    // not a string that could drift from the job it is about.
-    const doc = loadWorkflow();
-    const step = provenanceStep(doc.jobs["provenance-post"]);
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml, not a JS template placeholder.
-    expect(step?.env?.PUBLISH_RESULT).toBe("${{ needs.publish.result }}");
+    // lagging a publish that succeeded (LCLI-460) -- and only the staging run's own result
+    // distinguishes them. Under DEC-331 that result is not `needs.<job>.result` (a different
+    // workflow) but a value the resolution step wrote after checking it: an empty value must never
+    // reach the script, which refuses anything outside its four-word vocabulary.
+    const verify = loadVerifyWorkflow();
+    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("--post"));
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml, not a JS template placeholder.
+    expect(step?.env?.PUBLISH_RESULT).toBe("${{ steps.staging.outputs.publish_result }}");
     const run = step?.run ?? "";
     expect(run).toContain('--publish-result "$PUBLISH_RESULT"');
     expect(run.replace('--publish-result "$PUBLISH_RESULT"', "")).not.toContain("--publish-result");
+    // The only place `publish_result` is written, and it is written only after the conclusion was
+    // checked: a literal `success` in the env would describe a run nobody read.
+    const resolution = (verify.jobs.verify?.steps ?? []).find((s) => s.id === "staging");
+    expect(resolution?.run).toContain('console.log("publish_result=success")');
+    expect(resolution?.run).toContain('if (conclusion !== "success") die(');
     // --pre has no not-published branch for it to change, and the script refuses it there.
-    expect(provenanceStep(doc.jobs["provenance-pre"])?.run ?? "").not.toContain("--publish-result");
+    expect(provenanceStep(loadWorkflow().jobs["provenance-pre"])?.run ?? "").not.toContain("--publish-result");
   });
 
-  test("both provenance jobs are time-bounded", () => {
-    const doc = loadWorkflow();
-    // provenance-pre gates publish, so a hung connection would otherwise hold a runner for the
-    // 6-hour default with the release waiting behind it.
-    for (const name of ["provenance-pre", "provenance-post"]) {
-      const timeout = doc.jobs[name]?.["timeout-minutes"];
-      expect(typeof timeout).toBe("number");
-      expect(timeout).toBeGreaterThan(0);
-    }
+  test("the post-approval check REQUIRES attestations, with the 0.6.0 positive control in the same run (DEC-331 G3)", () => {
+    const verify = loadVerifyWorkflow();
+    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("--post"));
+    const run = step?.run ?? "";
+    expect(run).toContain("--require-attestations");
+    expect(run).toContain('--control "$CONTROL"');
+    // The control is a real, published package whose attestation is present (measured 2026-12-09:
+    // the registry's attestation endpoint answers 200 for it). It must not be a placeholder, and it
+    // must not be this repository's own package: a control that the release itself publishes cannot
+    // prove the reader works before the release exists.
+    expect(step?.env?.CONTROL).toBe("@opum-ai/lore@0.6.0");
+  });
+
+  test("the verify job is time-bounded", () => {
+    // A hung connection would otherwise hold a runner for the 6-hour default.
+    const timeout = loadVerifyWorkflow().jobs.verify?.["timeout-minutes"];
+    expect(typeof timeout).toBe("number");
+    expect(timeout).toBeGreaterThan(0);
   });
 
   test("neither provenance job is handed a registry credential line", () => {
-    const doc = loadWorkflow();
     // `actions/setup-node` writes `//registry.npmjs.org/:_authToken=...` into .npmrc whenever
     // `registry-url` is set. These jobs only GET public JSON; a publish-shaped credential in a
-    // job that never publishes is surface for nothing.
-    for (const job of ["provenance-pre", "provenance-post"]) {
-      const setupNode = doc.jobs[job]?.steps?.find((s) => s.uses?.startsWith("actions/setup-node@"));
+    // job that never publishes is surface for nothing. Both live in release.yml
+    // (`provenance-pre`) and release-verify.yml (`verify`, which must hold nothing at all).
+    for (const [doc, name] of [
+      [loadWorkflow(), "provenance-pre"],
+      [loadVerifyWorkflow(), "verify"],
+    ] as const) {
+      const setupNode = doc.jobs[name]?.steps?.find((s) => s.uses?.startsWith("actions/setup-node@"));
       expect(setupNode).toBeDefined();
       expect(setupNode?.with?.["registry-url"]).toBeUndefined();
+      expect(JSON.stringify(doc.jobs[name])).not.toContain("NODE_AUTH_TOKEN");
+      // provenance-pre reads `secrets.GITHUB_TOKEN` for the GitHub API, which is not a registry
+      // credential. What neither job may carry is an npm token.
+      expect(JSON.stringify(doc.jobs[name])).not.toMatch(/secrets\.[A-Z0-9_]*(?:NPM|TOKEN_TOKEN)/);
+      if (name === "verify") expect(JSON.stringify(doc.jobs[name])).not.toContain("secrets.");
     }
   });
 });
@@ -475,23 +655,46 @@ function publishSites(files: ScannedFile[]): PublishSite[] {
  * readme-readback.sh's two lines belong to LCLI-616's file: an edit there lands here too.
  */
 const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
-  { path: ".github/workflows/release.yml", text: "name: publish (npm, OIDC trusted publishing)" },
+  // release-verify.yml sorts before release.yml (git ls-files is by path bytes: "-" < ".").
+  {
+    path: ".github/workflows/release-verify.yml",
+    text: 'const NAME = "publish (npm stage, DEC-331)";',
+  },
+  {
+    path: ".github/workflows/release-verify.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."',
+  },
+  // The `publish` dispatch input's own description (DEC-331): prose in the workflow, not a command.
   {
     path: ".github/workflows/release.yml",
-    text: 'echo "::error::a registry auth token is configured for this job. npm still ATTEMPTS OIDC first, but this token becomes the silent fallback if the exchange fails -- publishing under the wrong identity without provenance, or returning an E404 that looks like a missing trust relationship. Remove the NPM_TOKEN secret / node-auth-token input from the publish job; trusted publishing needs no stored credential."',
+    text: 'description: "Stage every platform package and the launcher on npm with `npm stage publish` (DEC-331), under the npm-release environment\'s stage-only token. Nothing goes live: the operator approves the staged versions on npmjs.com, then dispatches release-verify.yml. Leave false to only build/package/dry-run."',
+  },
+  { path: ".github/workflows/release.yml", text: "name: publish (npm stage, DEC-331)" },
+  // G2's presence check and its refusal (DEC-331): neither runs a publish.
+  {
+    path: ".github/workflows/release.yml",
+    text: "if ! npm stage publish --help >/dev/null 2>&1; then",
+  },
+  {
+    path: ".github/workflows/release.yml",
+    text: "echo \"::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged.\"",
+  },
+  {
+    path: ".github/workflows/release.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::error::the registry has no package named ${name} (npm view exited ${pkg_rc} with npm\'s not-found; its output is above). DEC-325 ruling A has the operator publish a 0.0.0 stub for all seven @opum-ai/context names before G1, so a missing name means its stub is missing. Publish the 0.0.0 stub first; do NOT infer that this release should create the name. Nothing was staged."',
   },
   {
     path: ".github/workflows/release.yml",
     // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
     text: "echo \"::error::${name}@${version} is already on the registry with different bytes (registry dist.integrity '${got}', this run's ${tgz} ${want}). It was published outside this run. npm versions are immutable: for the X-rc.N launcher, re-dispatch with launcher_rc set to the next N; for an X platform package a new rc cannot help (every rc pins X), so re-run the failed publish job of the Release run whose platform tarballs are the registry's ('Re-run failed jobs', NOT 'Re-run all jobs', which re-runs package and overwrites npm-packages; a re-dispatch rebuilds and may not match), or, if those platforms were staged by scripts/publish-release.sh from a publish: false run that has no failed publish job, run 'scripts/publish-release.sh ${version} <that run id>'; otherwise cut a new version. Do NOT run npm unpublish.\"",
   },
-  { path: ".github/workflows/release.yml", text: 'echo "::group::npm publish $tgz ($name@$version)"' },
-  // RUNS: staging, under release-candidate.
-  { path: ".github/workflows/release.yml", text: 'npm publish "$tgz" --tag release-candidate' },
+  { path: ".github/workflows/release.yml", text: 'echo "::group::npm stage publish $tgz ($name@$version)"' },
+  // RUNS: staging, under release-candidate. THE ONLY LINE IN THIS WORKFLOW THAT PUTS BYTES ON NPM.
   {
     path: ".github/workflows/release.yml",
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
-    text: 'echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."',
+    text: 'npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate',
   },
   // OCTX-837 (P8b): the alias publish's own refusal and its staged publish. The held-version
   // refusal is a MESSAGE (it runs no publish), and the group/ publish lines are the eighth stage.
@@ -524,7 +727,7 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
   // A job NAME the DEC-204 (a4) excuse matches exactly (LCLI-744); it runs nothing.
   {
     path: "scripts/promote-latest.mjs",
-    text: 'const PUBLISH_JOB_NAME = "publish (npm, OIDC trusted publishing)";',
+    text: 'const PUBLISH_JOB_NAME = "publish (npm stage, DEC-331)";',
   },
   {
     path: "scripts/promote-latest.mjs",
@@ -561,6 +764,13 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
     // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
     text: "echo \"::error::A4 FAILED for package '${name}', release '${version}', read $(date -u +%FT%TZ) after ${attempt} attempt(s) over ${REGISTRY_WINDOW_SECONDS}s. The readme npm serves satisfies NEITHER ${version}'s assertions NOR ${prev:-the previous release}'s, so propagation lag has been ruled out -- this is not a replica catching up, it is a page that matches no release we published. The packed tarball passed the gate, so the divergence was introduced at or after publish. This page is IMMUTABLE: the fix is the next release, never an unpublish. Findings against ${version}:\"",
   },
+  // DEC-331's G3 failure message: prose about the stage command, not a command. Last, because
+  // `scripts/release-provenance.mjs` sorts after `readme-readback.sh`.
+  {
+    path: "scripts/release-provenance.mjs",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: "`::error::${unattested.length} package version(s) of this release did not DEMONSTRATE a provenance attestation: ${unattested.map((r) => `${r.spec} (${r.outcome})`).join(\", \")}. Every version here was staged with 'npm stage publish --provenance' (DEC-331), so under G3 this fails the run rather than being the LCLI-482 gap it was under trusted publishing: npm attempts the OIDC exchange first and silently falls back to the configured stage token when it fails, which stages the version WITHOUT provenance and exits 0. One exception is honest but still red: a version the registry does not list yet may be the read API lagging a publish that did succeed (LCLI-460), so re-dispatch THIS verify run once propagation completes. Until then, 'latest' must not move: scripts/promote-latest.mjs is what would move it.`,",
+  },
 ];
 
 describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
@@ -571,7 +781,7 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
   test("the publish job gates on lore/quest version parity BEFORE its first npm publish", () => {
     const steps = publishSteps();
     const gate = parityIndex(steps);
-    const firstPublish = steps.findIndex((s) => /^\s*npm publish\b/m.test(s.run ?? ""));
+    const firstPublish = steps.findIndex((s) => /^\s*npm stage publish\b/m.test(s.run ?? ""));
     expect(gate).toBeGreaterThan(-1);
     expect(firstPublish).toBeGreaterThan(-1);
     expect(gate).toBeLessThan(firstPublish);
@@ -640,24 +850,28 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
     expect(doc.jobs.publish?.needs).toContain("version-parity");
   });
 
-  test("every npm publish in release.yml stages under release-candidate, and nothing writes latest", () => {
+  test("every package put on npm by release.yml is STAGED under release-candidate, and no bare `npm publish` remains (DEC-331)", () => {
     const doc = loadWorkflow();
     const commands: string[] = [];
     for (const job of Object.values(doc.jobs))
       for (const step of job.steps ?? [])
         for (const line of (step.run ?? "").split("\n"))
-          if (/^\s*npm (publish|dist-tag)\b/.test(line)) commands.push(line.trim());
+          if (/^\s*npm (stage publish|publish|dist-tag)\b/.test(line)) commands.push(line.trim());
     // Positive control: the loop below must have something to check, or it passes vacuously.
-    expect(commands.filter((c) => c.startsWith("npm publish")).length).toBeGreaterThanOrEqual(1);
+    expect(commands.filter((c) => c.startsWith("npm stage publish")).length).toBeGreaterThanOrEqual(1);
     // NO EXCEPTION IN THIS FILE (LCLI-621). The paired design settled with quest-cli (QCLI-399,
     // refinement iv) admits exactly one publish without --tag release-candidate anywhere: the X
     // launcher's fresh publish with --tag latest, in the promote script only -- pinned repository-
     // wide by the next test. release.yml stages; the X launcher it packs is carried and never
     // published here, which the executed test of the publish step below pins.
     for (const command of commands) {
-      if (command.startsWith("npm publish")) expect(command).toContain("--tag release-candidate");
+      if (command.startsWith("npm stage publish")) expect(command).toContain("--tag release-candidate");
       expect(command.split(/\s+/)).not.toContain("latest");
     }
+    // DEC-331's first acceptance criterion, as a pin: NO `npm publish` LINE REMAINS anywhere in the
+    // workflow. Under staging a bare publish would put bytes on npm without deferring 2FA, which is
+    // the whole property DEC-331 chose staging for.
+    expect(commands.filter((c) => c.startsWith("npm publish"))).toEqual([]);
   });
 
   // LCLI-621, the paired design's refinement iv: EXACTLY ONE `npm publish` in this repository omits
@@ -799,7 +1013,7 @@ describe("release.yml packs and gates both launchers (LCLI-621)", () => {
     expect(doc.on.workflow_dispatch?.inputs?.launcher_rc?.type).toBe("number");
     expect(doc.on.workflow_dispatch?.inputs?.launcher_rc?.default).toBe(1);
     const rcStep = packageSteps().find((s) => s.run?.includes("shipped-readme-version.mjs --write"));
-    const publishStep = doc.jobs.publish?.steps?.find((s) => s.run?.includes("npm publish"));
+    const publishStep = stagingStep(doc);
     for (const step of [rcStep, publishStep]) {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml.
       expect(step?.env?.LAUNCHER_RC).toBe("${{ inputs.launcher_rc }}");
@@ -851,7 +1065,7 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
   const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
 
   function publishRun(): string {
-    const step = loadWorkflow().jobs.publish?.steps?.find((s) => s.run?.includes("npm publish"));
+    const step = stagingStep();
     expect(step?.run).toBeDefined();
     return step?.run ?? "";
   }
@@ -867,6 +1081,13 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
       preexisting?: Record<string, "same" | "other">;
       /** Tarball file whose `npm view <name@version> version` fails with a NON-404 error. */
       broken?: string;
+      /**
+       * `npm stage list <name> --json` answer: a staged entry for this version, or garbage that
+       * exits 0 (an unreadable answer). Absent -> a readable empty list.
+       */
+      stageList?: { stagedVersion: string } | { garbage: string } | { json: string };
+      /** Package name whose PACKUMENT read (`npm view <name> version`) answers npm's E404. */
+      missingPackage?: string;
     } = {},
   ) {
     const root = mkdtempSync(join(tmpdir(), "release-publish-step-"));
@@ -906,10 +1127,29 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
       const value = held === "same" ? sri(readFileSync(join(dist, file))) : sri(Buffer.from("other bytes"));
       cases.push(`  "${spec}") [ "\${3:-}" = dist.integrity ] && echo "${value}" || echo "${version}"; exit 0 ;;`);
     }
+    // DEC-331's staged-list read is PACKAGE-LEVEL (`npm stage list <name> --json`): a version
+    // specifier is refused by npm with EUSAGE. The default answer is a readable empty list.
+    const stageListBranch = (() => {
+      if (!options.stageList) return `if [ "$1" = stage ] && [ "$2" = list ]; then echo "[]"; exit 0; fi`;
+      if ("json" in options.stageList)
+        return `if [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' '${options.stageList.json}'; exit 0; fi`;
+      if ("garbage" in options.stageList)
+        return `if [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' '${options.stageList.garbage}'; exit 0; fi`;
+      return `if [ "$1" = stage ] && [ "$2" = list ]; then echo '[{"id":"stg_7","version":"${options.stageList.stagedVersion}"}]'; exit 0; fi`;
+    })();
+    // A PACKAGE-level `npm view <name> version` (two args, no version in the spec) is the stub
+    // read: every name exists with the DEC-325 0.0.0 stub, except the one asked to be missing.
+    // The version-document reads (`npm view <name@version> version`) carry a spec with an "@"
+    // after the first character, which is how the two are told apart for a scoped name.
+    const packageBranch = `if [ "$1" = view ]; then rest="\${2#?}"; case "$rest" in *@*) ;; *) ${
+      options.missingPackage
+        ? `if [ "$2" = "${options.missingPackage}" ]; then echo "npm error code E404" >&2; exit 1; fi; `
+        : ""
+    }echo "0.0.0"; exit 0 ;; esac; fi`;
     // Anything else is not on the registry, answered as npm does: exit 1 with its E404.
     writeFileSync(
       join(bin, "npm"),
-      `#!/usr/bin/env bash\necho "$*" >> "${log}"\n[ "$1" = view ] || exit 0\ncase "$2" in\n${cases.join("\n")}\nesac\necho "npm error code E404" >&2\necho "npm error 404 No match found for version" >&2\nexit 1\n`,
+      `#!/usr/bin/env bash\necho "$*" >> "${log}"\n${stageListBranch}\n[ "$1" = view ] || exit 0\n${packageBranch}\ncase "$2" in\n${cases.join("\n")}\nesac\necho "npm error code E404" >&2\necho "npm error 404 No match found for version" >&2\nexit 1\n`,
     );
     chmodSync(join(bin, "npm"), 0o755);
     const run = (launcherRc = String(options.rc ?? 1)) => {
@@ -928,7 +1168,8 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
       return {
         code: result.exitCode,
         out: result.stdout.toString() + result.stderr.toString(),
-        publishes: calls.filter((c) => c.startsWith("publish ")),
+        // DEC-331: the command is `npm stage publish`, so the recorded argv starts "stage publish".
+        publishes: calls.filter((c) => c.startsWith("stage publish ")),
         staged: existsSync(staged) ? readFileSync(staged, "utf8").split("\n").filter(Boolean) : [],
       };
     };
@@ -941,13 +1182,107 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
       const r = ws.run();
       expect(r.code).toBe(0);
       expect(r.publishes).toEqual([
-        ...PLATFORMS.map((p) => `publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --tag release-candidate`),
-        `publish ./dist-npm/opum-ai-context-${X}-rc.3.tgz --tag release-candidate`,
+        ...PLATFORMS.map(
+          (p) =>
+            `stage publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
+        ),
+        `stage publish ./dist-npm/opum-ai-context-${X}-rc.3.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
       ]);
       // The carried X launcher is never handed to npm, and never recorded as staged.
       expect(r.publishes.join("\n")).not.toContain(`opum-ai-context-${X}.tgz`);
       expect(r.staged).toHaveLength(7);
       expect(r.staged).not.toContain(`./dist-npm/opum-ai-context-${X}.tgz`);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  // ── DEC-331: the staged-name check, executed against a stub npm ─────────────────────────────
+  test("a version already STAGED is refused, by name, before anything is staged", () => {
+    const ws = workspace({ stageList: { stagedVersion: `${X}-rc.1` } });
+    try {
+      const r = ws.run();
+      expect(r.code).not.toBe(0);
+      // The launcher's staged version matches; the six platform reads answer the same list and
+      // match nothing, so the refusal lands on the launcher -- the one the list named.
+      expect(r.out).toContain(`@opum-ai/context@${X}-rc.1 is ALREADY STAGED (stage stg_7)`);
+      expect(r.out).toContain("approve or reject it there, do not re-stage it");
+      expect(r.publishes).toEqual([]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("a readable list with NO matching version proceeds and stages all seven", () => {
+    // The control for the refusal above: the same stub, empty list. This is the ordinary case, and
+    // it must not be mistaken for the refusal.
+    const ws = workspace();
+    try {
+      const r = ws.run();
+      expect(r.code).toBe(0);
+      expect(r.publishes).toHaveLength(7);
+      expect(r.out).not.toContain("ALREADY STAGED");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("an UNREADABLE staged list refuses rather than staging blind", () => {
+    const ws = workspace({ stageList: { garbage: "npm notice nothing useful here" } });
+    try {
+      const r = ws.run();
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("its output is not a JSON list");
+      expect(r.publishes).toEqual([]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("VALID JSON in an unrecognised SHAPE is unreadable, never 'nothing staged'", () => {
+    // Leader review of this PR, 2026-12-09: the earlier object-of-arrays tolerance turned every
+    // shape it did not recognise into [], and [] means "nothing staged, proceed and stage" -- the
+    // refusal failed OPEN on exactly the answer it could not read. Each fixture below parses as
+    // JSON, so only the shape gate can refuse it. `[]` is the one shape that stays readable: it is
+    // what npm answers for a name with nothing staged, and the control below shows it proceeds.
+    for (const shape of ["{}", '{"x":{}}', "null", "5", '["a","b"]', "[null]", '[{"version":7}]', '{"items":[]}']) {
+      const ws = workspace({ stageList: { json: shape } });
+      try {
+        const r = ws.run();
+        expect(`${shape} -> ${r.code}`).not.toBe(`${shape} -> 0`);
+        expect(r.out).toContain("its output is not a JSON list");
+        expect(r.publishes).toEqual([]);
+      } finally {
+        ws.cleanup();
+      }
+    }
+  });
+
+  test("positive control: a JSON array of staged entries is read, and its absence proceeds", () => {
+    for (const json of ["[]", '[{"id":"stg_1","version":"9.9.9"}]']) {
+      const ws = workspace({ stageList: { json } });
+      try {
+        const r = ws.run();
+        expect(`${json} -> ${r.code}`).toBe(`${json} -> 0`);
+        expect(r.publishes).toHaveLength(7);
+      } finally {
+        ws.cleanup();
+      }
+    }
+  });
+
+  test("a PACKUMENT E404 for a name in the release set REFUSES, naming the missing 0.0.0 stub", () => {
+    // DEC-325 ruling A: every one of the seven names carries a 0.0.0 stub before G1, so a missing
+    // name is a missing stub, not a new package this release may create. Refused in the pre-flight,
+    // before the first write.
+    const ws = workspace({ missingPackage: "@opum-ai/context-darwin-arm64" });
+    try {
+      const r = ws.run();
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("the registry has no package named @opum-ai/context-darwin-arm64");
+      expect(r.out).toContain("DEC-325 ruling A");
+      expect(r.out).toContain("Publish the 0.0.0 stub first");
+      expect(r.publishes).toEqual([]);
     } finally {
       ws.cleanup();
     }
@@ -975,9 +1310,10 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
       expect(r.out).toContain(`@opum-ai/context-darwin-arm64@${X} already published as this run's bytes`);
       expect(r.publishes).toEqual([
         ...PLATFORMS.filter((p) => p !== "darwin-arm64").map(
-          (p) => `publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --tag release-candidate`,
+          (p) =>
+            `stage publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
         ),
-        `publish ./dist-npm/opum-ai-context-${X}-rc.1.tgz --tag release-candidate`,
+        `stage publish ./dist-npm/opum-ai-context-${X}-rc.1.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
       ]);
     } finally {
       ws.cleanup();

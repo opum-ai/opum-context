@@ -1,0 +1,418 @@
+name: Release verify
+
+# THE POST-APPROVAL HALF OF A RELEASE (DEC-331, superseding DEC-251). release.yml builds, qualifies
+# and STAGES a release with `npm stage publish`; nothing is live when it ends. The operator approves
+# the staged versions on npmjs.com with 2FA, and only then is there anything worth verifying: every
+# consumer-side registry read, both window waits, and the attestation gate (G3) run HERE, against
+# the approved release.
+#
+# WHY A SEPARATE WORKFLOW, AND WHY IT HOLDS NO CREDENTIAL. This file has no `environment`, no
+# `id-token` and no secret, in any job: it therefore cannot stage or publish by construction, not
+# by a guard someone could delete. That is DEC-331 (a1)(1) -- "all consumer-side reads go to a
+# post-approval verify run, the staging run ends at the stage step".
+#
+# DEC-331 (a1)(2) puts the alias STAGE here later: #42 adds ONE SIBLING JOB, `stage-alias`, with
+# `needs: verify`, its own `environment: npm-release` and `id-token: write` scoped to that job.
+# Nothing in `verify` is to be touched to add it -- see the note above that job.
+#
+# DISPATCHED FROM `main` ONLY (DEC-331 (a1)(4); see the ref gate). `release.yml` prints the exact
+# command after its stage step; do not reconstruct it by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "The id of the Release run that staged the versions (release.yml prints the exact dispatch after its stage step)."
+        type: string
+        required: true
+      launcher_rc:
+        description: "N in the launcher version X-rc.N that run staged (a positive integer, no leading zero)."
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # THIS JOB HOLDS NO CREDENTIAL AND NO ENVIRONMENT, BY CONSTRUCTION: no id-token, no environment,
+  # no secret. It cannot stage or publish. That is the point of DEC-331 (a1)(1).
+  #
+  # DEC-331 (a1)(2) puts the alias STAGE here later: #42 adds ONE SIBLING JOB, `stage-alias`, with
+  # `needs: verify`, its own `environment: npm-release` and `id-token: write` scoped to that job.
+  # Nothing in this job may need touching to add it: it takes no alias input, produces no alias
+  # output, and reads only the release's own package set (package.json plus launcher_rc).
+  verify:
+    name: verify the approved release (no credential, no environment)
+    runs-on: ubuntu-latest
+    # Bounded: PROVENANCE_WAIT_SECONDS (180) per package that could still be propagating, over six
+    # packages, plus the shared visibility window (1800) in front of it.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # `gh run view` and `gh run download` read the staging run and its artifact.
+      actions: read
+    steps:
+      # DEC-331 (a1)(4): the npm-release environment is restricted to `main`, and the later
+      # `stage-alias` sibling needs that environment. THIS job needs nothing from it, so the gate is
+      # not about this job's credentials -- it is about the ref the sibling will be dispatched from.
+      # Refusing here makes a wrong-ref dispatch fail with its cause, instead of with an
+      # environment-protection error after the whole verify has run and found nothing wrong.
+      - name: Refuse any ref but main (DEC-331 a1(4))
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          shown="$(printf '%q' "$REF")"
+          if [ "$REF" != "refs/heads/main" ]; then
+            printf '::error::release-verify.yml is dispatched from main only: its later stage-alias job needs the npm-release environment, which is restricted to the branch main, so a verify run from any other ref could not be followed by that stage. It was dispatched from %s. Nothing was verified; re-dispatch with --ref main.\n' "${shown//%/%25}"
+            exit 2
+          fi
+      # LCLI-634, the same refusal the staging run's always-run `release-window` job makes, carried
+      # here as well because this is a SEPARATE workflow that one cannot gate. Both variables are
+      # read below, and neither of this workflow's jobs declares an environment, so the repository
+      # and organisation scopes refused here are exactly the scopes they read.
+      #
+      # Exit 2, like every other refusal in this file. Nothing was verified: this runs before any
+      # registry read.
+      - name: Refuse a malformed REGISTRY_WINDOW_SECONDS or PROVENANCE_WAIT_SECONDS (LCLI-634)
+        env:
+          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+          PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+        run: |
+          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
+          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
+          # 0 to 999999999, no leading zero, nothing but digits.
+          # test/lcli634-release-window-preflight.test.ts holds this literal to REGISTRY_WINDOW.source
+          # and runs this block.
+          #
+          # The value is shown only through printf %q, so a newline or control character prints as an
+          # escape on the one ::error:: line, and every % in that is then written %25, because
+          # workflow-command escaping decodes %0A, %0D and %25 in a message. One line, one annotation.
+          window_re='^(0|[1-9][0-9]{0,8})$'
+          refuse_unless_whole_seconds() {
+            if ! [[ $2 =~ $window_re ]]; then
+              shown="$(printf '%q' "$2")"
+              printf '::error::%s must be a whole number of seconds (0 to 999999999, no leading zero); got %s. %s Nothing was verified: this refused before the registry was read (LCLI-634).\n' "$1" "${shown//%/%25}" "$3"
+              exit 2
+            fi
+          }
+          refuse_unless_whole_seconds REGISTRY_WINDOW_SECONDS "$REGISTRY_WINDOW_SECONDS" "It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. This workflow declares no environment, so only the repository and organisation values are read here."
+          refuse_unless_whole_seconds PROVENANCE_WAIT_SECONDS "$PROVENANCE_WAIT_SECONDS" "It comes from vars.PROVENANCE_WAIT_SECONDS, read at the repository or organisation level: this workflow declares no environment, so an environment-level value is never read. Correct it where it is set, or delete it for the 180s default."
+      # DEC-331 condition (1). The publish job was RENAMED with DEC-331 -- it no longer publishes
+      # under OIDC trusted publishing, it stages -- so a lookup by the old name would find nothing.
+      # This step therefore requires EXACTLY ONE job under the new name AND a `success` conclusion,
+      # and exits 2 naming which failed. An empty publish conclusion must never reach the
+      # attestation gate: `--publish-result` decides which cause a not-published warning leads with,
+      # and "" is not one of its four accepted values.
+      #
+      # IT ALSO PROVES *WHICH* RUN (leader review of this PR, 2026-12-09). A run id is not an
+      # identity, and opum-context is PUBLIC. A fork PR's run sits in THIS repository's run list
+      # carrying the fork's job names, artifact and head commit; so does a same-repo run of a
+      # modified release.yml from a branch, and a branch dispatch of release.yml itself. Dispatched
+      # with such a run id, this workflow would download that run's artifact and CHECK OUT its head
+      # commit and EXECUTE its scripts/release-provenance.mjs, making the G3 verdict foreign code;
+      # as a main-scoped workflow it can also write the Actions cache. Only then does it become the
+      # gate for #42's credentialed sibling. So the run is read through the Actions API and refused
+      # unless it is THIS repository's dispatched main run of release.yml whose head commit is on
+      # main -- each clause named on refusal, the compare failing CLOSED on any API error.
+      - name: Resolve the staging run, prove it is this repository's release run, and its publish job succeeded (DEC-331 condition (1))
+        id: staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          case "$RUN_ID" in
+            ""|*[!0-9]*)
+              printf '::error::run_id must be the numeric id of the staging Release run (release.yml prints the exact dispatch after its stage step); got %q. Nothing was verified.\n' "$RUN_ID"
+              exit 2 ;;
+          esac
+          if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > staging-run.json; then
+            printf '::error::could not read run %s in %s with the Actions API. Nothing was verified.\n' "$RUN_ID" "$REPOSITORY"
+            exit 2
+          fi
+          if ! gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs" --jq '.jobs[] | {name: .name, conclusion: .conclusion}' > staging-jobs.ndjson; then
+            printf '::error::could not read the jobs of run %s in %s with the Actions API. Nothing was verified.\n' "$RUN_ID" "$REPOSITORY"
+            exit 2
+          fi
+          out="$(node -e '
+            const fs = require("node:fs");
+            const NAME = "publish (npm stage, DEC-331)";
+            const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            const shown = (value) => JSON.stringify(value ?? null);
+            let run;
+            try { run = JSON.parse(fs.readFileSync("staging-run.json", "utf8")); }
+            catch (error) { die(`the Actions API answer for run ${process.env.RUN_ID} was not JSON (${error.message}). Nothing was verified.`); }
+            // WHICH RUN, CLAUSE BY CLAUSE. Each refusal names the field it read and why that field
+            // is the one that matters here.
+            if (run.path !== ".github/workflows/release.yml") die(`run ${process.env.RUN_ID} was started from ${shown(run.path)}, not ".github/workflows/release.yml": only that workflow stages a DEC-331 release set. Nothing was verified.`);
+            if (run.event !== "workflow_dispatch") die(`run ${process.env.RUN_ID} has event ${shown(run.event)}, not "workflow_dispatch": only a dispatched Release run stages a set the operator can approve. Nothing was verified.`);
+            if (run.head_branch !== "main") die(`run ${process.env.RUN_ID} ran from branch ${shown(run.head_branch)}, not "main": the npm-release environment is restricted to main, so a run from any other branch cannot be the one this workflow verifies. Nothing was verified.`);
+            const headRepository = run.head_repository?.full_name;
+            if (typeof headRepository !== "string" || headRepository.toLowerCase() !== String(process.env.REPOSITORY).toLowerCase()) die(`run ${process.env.RUN_ID} has head repository ${shown(headRepository)}, not ${shown(process.env.REPOSITORY)}: a fork run carries the fork commit, and this workflow would check out and execute that commit'"'"'s scripts/release-provenance.mjs. Nothing was verified.`);
+            if (typeof run.head_sha !== "string" || !/^[0-9a-f]{40}$/.test(run.head_sha)) die(`run ${process.env.RUN_ID} has no readable head_sha. Nothing was verified.`);
+            let jobs;
+            try {
+              jobs = fs.readFileSync("staging-jobs.ndjson", "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
+            } catch (error) { die(`the Actions API answer for the jobs of run ${process.env.RUN_ID} was not readable NDJSON (${error.message}). Nothing was verified.`); }
+            const named = jobs.filter((job) => job?.name === NAME);
+            if (named.length !== 1) die(`run ${process.env.RUN_ID} carries ${named.length} job(s) named "${NAME}", not exactly one. A run dispatched before DEC-331 renamed that job carries none, and its publish conclusion must never reach the attestation gate as an empty value. Nothing was verified.`);
+            const conclusion = named[0].conclusion;
+            if (conclusion !== "success") die(`the publish job of run ${process.env.RUN_ID} concluded ${JSON.stringify(conclusion)}, not "success": only a run whose publish job finished green staged a complete set, so this run is not the set to verify. Nothing was verified.`);
+            if (typeof run.created_at !== "string" || Number.isNaN(Date.parse(run.created_at))) die(`run ${process.env.RUN_ID} has no readable created_at, so the artifact age cannot be checked against the npm-packages retention. Nothing was verified.`);
+            console.log(`head_sha=${run.head_sha}`);
+            console.log(`created_at=${run.created_at}`);
+            console.log("publish_result=success");
+          ')"
+          head_sha="$(printf '%s\n' "$out" | sed -n 's/^head_sha=//p')"
+          if [ -z "$head_sha" ]; then
+            printf '::error::the resolution step produced no head_sha for run %s. Nothing was verified.\n' "$RUN_ID"
+            exit 2
+          fi
+          # THE HEAD COMMIT IS ON MAIN (.github surface). `compare/<sha>...main` reports "ahead"
+          # when main is ahead of the sha (the sha is an ancestor) and "identical" when they are
+          # the same commit; anything else means the commit is not on main. An API error is a
+          # REFUSAL, not an empty answer: an unreadable compare proves nothing.
+          compare_rc=0
+          compare_status="$(gh api "repos/${REPOSITORY}/compare/${head_sha}...main" --jq .status 2>&1)" || compare_rc=$?
+          if [ "$compare_rc" -ne 0 ]; then
+            printf '::error::could not ask whether the staging run head %s is on main: repos/%s/compare/%s...main exited %s. A compare that cannot be read proves nothing, so this refuses rather than assuming. Its answer is above. Nothing was verified.\n' "$head_sha" "$REPOSITORY" "$head_sha" "$compare_rc"
+            printf '%s\n' "$compare_status"
+            exit 2
+          fi
+          case "$compare_status" in
+            identical|ahead) ;;
+            *)
+              printf '::error::the staging run head %s is NOT on main: compare/%s...main reports %q. Only a commit main holds can be a release the npm-release environment approved, so this run is not the set to verify. Nothing was verified.\n' "$head_sha" "$head_sha" "$compare_status"
+              exit 2 ;;
+          esac
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$out" | sed -n 's/^head_sha=/staging head: /p; s/^created_at=/staging created: /p'
+          printf 'staging publish job: success (run %s), head %s is on main\n' "$RUN_ID" "$head_sha"
+      # The staging run's OWN commit, not this workflow's ref: the gate above pinned the ref this
+      # workflow is dispatched from, and what gets verified is the tree those bytes were built
+      # from. Sparse, and with no persisted credentials.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.staging.outputs.head_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Anchored with a leading "/": in non-cone mode a bare "package.json" matches at ANY
+          # depth (LCLI-613 N1). scripts/release-provenance.mjs imports node built-ins only, so
+          # these two are the whole set.
+          sparse-checkout: |
+            /package.json
+            /scripts/release-provenance.mjs
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          # No `registry-url:`: with it, setup-node writes an `_authToken` line into .npmrc. This
+          # job reads public JSON and must not be handed a registry credential of any kind.
+      # DEC-331 condition (2). The tarballs the staging run packed are what the visibility and
+      # content checks compare against, and the operator's approval may come days after the run,
+      # so release.yml uploads npm-packages with `retention-days: 30` (pinned by
+      # test/release-verify-workflow.test.ts). Past that, the artifact is gone and no re-run
+      # recovers it: the refusal below says so and names the remedy, rather than leaving a generic
+      # "could not download".
+      - name: Download the tarballs the staging run uploaded (DEC-331 condition (2))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          CREATED_AT: ${{ steps.staging.outputs.created_at }}
+          RETENTION_DAYS: "30"
+        run: |
+          if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name npm-packages --dir dist-npm; then
+            ls -1 dist-npm
+          else
+            age_days="$(node -e 'const created = Date.parse(process.env.CREATED_AT); const days = Math.floor((Date.now() - created) / 86400000); process.stdout.write(Number.isFinite(days) && days >= 0 ? String(days) : "unknown");')"
+            if [ "$age_days" = "unknown" ]; then
+              printf '%s\n' "::error::could not download the npm-packages artifact from run ${RUN_ID}, and the run's age could not be read, so artifact expiry cannot be ruled out. release.yml uploads npm-packages with retention-days: ${RETENTION_DAYS}; after that period GitHub deletes it and no re-run recovers it: reject the staged versions on npmjs.com and re-dispatch the Release run with the next launcher_rc. Nothing was verified."
+            elif [ "$age_days" -ge "$RETENTION_DAYS" ]; then
+              printf '%s\n' "::error::the npm-packages artifact of run ${RUN_ID} has EXPIRED: the run is ${age_days} day(s) old and release.yml uploads that artifact with retention-days: ${RETENTION_DAYS}, so GitHub has deleted it. This is not transient and no re-run recovers it: reject the staged versions on npmjs.com and re-dispatch the Release run (launcher_rc takes the next N). Nothing was verified."
+            else
+              printf '%s\n' "::error::gh run download failed for the npm-packages artifact of run ${RUN_ID} for a reason other than expiry: the run is ${age_days} day(s) old, inside the ${RETENTION_DAYS}-day retention release.yml sets. Nothing was verified."
+            fi
+            exit 2
+          fi
+      # The staged set, derived the way runPost derives its own (LCLI-625): every optionalDependency
+      # of the checked-out package.json at X, then the launcher at X-rc.N. The X launcher and the
+      # two alias tarballs are in the artifact but were never staged, so they are not written here:
+      # polling for them would burn the whole window and report a false lag.
+      - name: Derive the staged set from package.json and launcher_rc
+        env:
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          case "$LAUNCHER_RC" in
+            ""|0*|*[!0-9]*)
+              printf '::error::launcher_rc must be a positive integer with no leading zero; got %q. Nothing was verified.\n' "$LAUNCHER_RC"
+              exit 2 ;;
+          esac
+          node -e '
+            const fs = require("node:fs");
+            const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+$/.test(pkg.version)) die(`package.json names version ${JSON.stringify(pkg.version)}, which is not an X.Y.Z release; nothing to verify.`);
+            const platforms = Object.keys(pkg.optionalDependencies ?? {});
+            if (platforms.length === 0) die("package.json declares no optionalDependencies, so there are no platform packages to verify.");
+            const file = (name, version) => `./dist-npm/${name.replace(/^@/u, "").replaceAll("/", "-")}-${version}.tgz`;
+            const staged = [...platforms.map((name) => file(name, pkg.version)), file(pkg.name, `${pkg.version}-rc.${process.env.LAUNCHER_RC}`)];
+            const missing = staged.filter((path) => !fs.existsSync(path));
+            if (missing.length > 0) die(`the npm-packages artifact of the staging run does not carry ${missing.length} tarball(s) this release staged: ${missing.join(", ")}. Nothing was verified.`);
+            fs.writeFileSync("staged-tarballs.txt", `${staged.join("\n")}\n`);
+            console.log(`${staged.length} package(s) staged by this release: ${pkg.name}@${pkg.version}-rc.${process.env.LAUNCHER_RC} and ${platforms.length} platform package(s) at ${pkg.version}`);
+          '
+          cat staged-tarballs.txt
+      # MOVED VERBATIM FROM release.yml (LCLI-460, LCLI-630), except for its `staged-tarballs.txt`
+      # source: the staging job no longer reads the registry, so the list is derived above from the
+      # approved release itself.
+      #
+      # npm's publish confirmation is authoritative; the registry's READ API is not immediately
+      # consistent with it, BEFORE approval it cannot see a staged version at all, and AFTER
+      # approval it is the only thing that can. Observed on @opum-ai/context-linux-arm64 across
+      # three consecutive releases and WORSENING rather than jittering: 0.4.5 ~15s, 0.4.6 ~35s,
+      # 0.5.0 ~25 MINUTES (resolved 2026-09-08T14:49:18Z), confirmed origin-side via
+      # cf-cache-status/age headers rather than a stale CDN edge.
+      #
+      # TWO DISTINCT FAILURES, and collapsing them is what turns a slow release into a false alarm:
+      #   NOT VISIBLE YET  -> propagation. Not a defect. Waiting fixes it.
+      #   VISIBLE, WRONG BYTES -> a real failure. Waiting never fixes it.
+      # A version-string check cannot tell them apart, and would pass against a registry serving the
+      # right version with the wrong tarball. So the content assertion compares the registry's
+      # dist.shasum against the sha1 of the tarball THIS RELEASE staged.
+      #
+      # ONE SHARED WINDOW, NOT ONE PER PACKAGE. The deadline is wall-clock and starts once; every
+      # package still missing is re-polled each round against that same deadline. Total wait is
+      # bounded at REGISTRY_WINDOW_SECONDS however many packages are outstanding. 30 minutes
+      # because the worst observed was 25 and the trend is up.
+      #
+      # This step NEVER fails for propagation alone -- it reports and exits 0 -- because the bytes
+      # are published and failing here would attach a red X to a release that is fine, inviting
+      # someone to "fix" it destructively. It DOES fail on a content mismatch.
+      - name: Verify the registry serves what this release staged (LCLI-460)
+        env:
+          REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+        run: |
+          # THE WINDOW IS CHECKED FIRST (LCLI-630), before any registry read or wait. Unchecked, the
+          # value went straight into $(( )) below, and on the runner's bash 5.2 abc or an empty value
+          # is read as a variable name, so the window was silently 0s and a lagging package got a
+          # green step and no content check; 30m or 08 is an arithmetic error that aborts only its
+          # own line, bash -e carries on with `deadline` EMPTY, every deadline test fails with
+          # "integer expression expected", and against a lagging package the loop NEVER EXITS.
+          #
+          # ONE GRAMMAR, the one scripts/publish-release.sh and scripts/readme-readback.sh refuse by
+          # the same `window_re` literal and scripts/promote-latest.mjs exports as REGISTRY_WINDOW:
+          # 0 to 999999999, no leading zero, nothing but digits.
+          # test/lcli630-release-window-guard.test.ts holds this literal to REGISTRY_WINDOW.source
+          # and runs this block. The `|| 1800` in `env:` above is where the default lives, so an
+          # unset or empty variable never reaches here as empty: an empty value is refused too.
+          #
+          # Exit 2, like the scripts' refusals.
+          window_re='^(0|[1-9][0-9]{0,8})$'
+          if ! [[ $REGISTRY_WINDOW_SECONDS =~ $window_re ]]; then
+            shown="$(printf '%q' "$REGISTRY_WINDOW_SECONDS")"
+            printf '::error::REGISTRY_WINDOW_SECONDS must be a whole number of seconds (0 to 999999999, no leading zero); got %s. It comes from vars.REGISTRY_WINDOW_SECONDS, which can be set as a release-environment, repository or organisation variable, the most specific one winning: correct it there, or delete it at every level for the 1800s default. Nothing was verified: the registry was not read and no dist.shasum was compared (LCLI-630). The publish itself is not in question -- do NOT unpublish.\n' "${shown//%/%25}"
+            exit 2
+          fi
+
+          # No associative array on purpose: `declare -A` needs bash 4+, which the runner has but a
+          # maintainer's macOS /bin/bash (3.2) does not -- and code in a release path that cannot be
+          # run locally cannot be tested locally.
+          spec_of_tgz() {
+            tar -xzOf "$1" package/package.json | node -e '
+              let d=""; process.stdin.on("data",c=>d+=c);
+              process.stdin.on("end",()=>{const p=JSON.parse(d);console.log(p.name+"@"+p.version);});
+            '
+          }
+
+          # EXACTLY WHAT WAS STAGED (LCLI-621): the carried X launcher and the two alias tarballs are
+          # in dist-npm but were never staged, so polling for them would burn the whole window and
+          # report a false lag. An absent or empty list fails, rather than verifying nothing and
+          # reporting clean.
+          if [ ! -s staged-tarballs.txt ]; then
+            echo "::error::staged-tarballs.txt is missing or empty; the derivation step did not record what this release staged"
+            exit 1
+          fi
+          staged=()
+          while IFS= read -r line; do staged+=("$line"); done < staged-tarballs.txt
+          pending=""
+          for tgz in "${staged[@]}"; do
+            spec="$(spec_of_tgz "$tgz")"
+            case "$spec" in
+              ""|"@"|*"@") echo "::error::could not read name/version from $tgz"; exit 1 ;;
+            esac
+            pending="$pending $spec"
+          done
+          pending="${pending# }"
+
+          started=$(date +%s)
+          deadline=$(( started + REGISTRY_WINDOW_SECONDS ))
+          delay=5
+          visible=""
+          while : ; do
+            next=""; missing=0
+            for spec in $pending; do
+              if npm view "$spec" version >/dev/null 2>&1; then
+                echo "visible  $spec after $(( $(date +%s) - started ))s"
+                visible="$visible $spec"
+              else
+                next="$next $spec"; missing=$(( missing + 1 ))
+              fi
+            done
+            pending="${next# }"
+            [ -z "$pending" ] && break
+            now=$(date +%s)
+            [ "$now" -ge "$deadline" ] && break
+            nap="$delay"
+            [ $(( now + nap )) -gt "$deadline" ] && nap=$(( deadline - now ))
+            echo "waiting  ${missing} package(s) not visible yet; $(( deadline - now ))s of the shared window left"
+            sleep "$nap"
+            if [ "$delay" -lt 60 ]; then
+              delay=$(( delay * 2 ))
+              if [ "$delay" -gt 60 ]; then delay=60; fi
+            fi
+          done
+
+          # CONTENT. Only meaningful for what is actually visible; a package still propagating has no
+          # bytes to compare yet.
+          rc=0
+          for tgz in "${staged[@]}"; do
+            spec="$(spec_of_tgz "$tgz")"
+            case " ${visible# } " in *" $spec "*) ;; *) continue ;; esac
+            want="$(sha1sum "$tgz" | cut -d" " -f1)"
+            got="$(npm view "$spec" dist.shasum 2>/dev/null | tr -d "[:space:]")"
+            if [ "$want" = "$got" ]; then
+              echo "content  $spec matches the tarball this release staged (sha1 $want)"
+            else
+              echo "::error::$spec is on the registry but serves DIFFERENT BYTES than this release staged (staged sha1 $want, registry dist.shasum ${got:-<none>}). This is not propagation and waiting will not fix it."
+              rc=1
+            fi
+          done
+
+          if [ -n "$pending" ]; then
+            echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."
+          fi
+          exit "$rc"
+      # G3 (DEC-331): the approved release's attestations, read from the registry, with a POSITIVE
+      # CONTROL in the same run. `--require-attestations` makes a version that carries no attestation
+      # a FAILURE, not the LCLI-482 warning it was under trusted publishing (which is broken for this
+      # repository): every version here was staged with `--provenance`, so an absent attestation
+      # means the stage went out without it -- the one thing DEC-331 exists to make visible.
+      #
+      # `--control @opum-ai/lore@0.6.0` is a published version whose attestation IS present
+      # (measured 2026-12-09: the registry's attestation endpoint answers 200). It proves the
+      # reader still works in THIS run, so an `absent` verdict on our packages is a finding about
+      # the release rather than about a broken endpoint. The script checks presence only and never
+      # resolves the control's pinned commit: 0.6.0 is at or below KNOWN_DANGLING_THROUGH, so its
+      # commit is a known, accepted loss and would fail the run for a reason that has nothing to do
+      # with this release.
+      #
+      # `--publish-result` is the `success` the resolution step PROVED, never a literal invented
+      # here: the script uses it to choose which cause a not-published warning leads with.
+      - name: Verify the approved release's attestations (DEC-331 G3)
+        env:
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          PUBLISH_RESULT: ${{ steps.staging.outputs.publish_result }}
+          PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+          # The positive control, named here rather than defaulted in the script so the release path
+          # says which package proves the reader.
+          CONTROL: "@opum-ai/lore@0.6.0"
+        run: node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS"

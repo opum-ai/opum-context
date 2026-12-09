@@ -23,8 +23,10 @@ import { delimiter, join } from "node:path";
 import * as yaml from "js-yaml";
 import { REGISTRY_WINDOW } from "../scripts/promote-latest.mjs";
 
-const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
-const STEP_NAME = "Verify the registry serves what was published (LCLI-460)";
+// DEC-331 moved the wait, with the rest of the consumer-side reads, out of the staging workflow and
+// into the post-approval verify workflow. The block is otherwise unchanged; this file follows it.
+const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release-verify.yml");
+const STEP_NAME = "Verify the registry serves what this release staged (LCLI-460)";
 
 interface Step {
   name?: string;
@@ -39,7 +41,7 @@ interface Workflow {
 
 function waitStep(): Step {
   const doc = yaml.load(readFileSync(WORKFLOW_PATH, "utf8")) as Workflow;
-  const matches = (doc.jobs.publish?.steps ?? []).filter((s) => s.name === STEP_NAME);
+  const matches = (doc.jobs.verify?.steps ?? []).filter((s) => s.name === STEP_NAME);
   expect(matches).toHaveLength(1);
   return matches[0] as Step;
 }
@@ -66,7 +68,7 @@ describe("release.yml's visibility wait: the window grammar (LCLI-630)", () => {
     const doc = yaml.load(readFileSync(WORKFLOW_PATH, "utf8")) as Workflow;
     expect(waitStep().shell).toBeUndefined();
     expect(doc.defaults).toBeUndefined();
-    expect(doc.jobs.publish?.defaults).toBeUndefined();
+    expect(doc.jobs.verify?.defaults).toBeUndefined();
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml.
     expect(waitStep().env?.REGISTRY_WINDOW_SECONDS).toBe("${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}");
   });
@@ -212,7 +214,7 @@ describeOnPosix("release.yml's visibility wait, executed (LCLI-630)", () => {
         const r = run(value, "visible");
         expect(r.code).toBe(0);
         expect(r.out).not.toContain("::error::");
-        expect(r.out).toContain(`content  ${SPEC} matches the published tarball`);
+        expect(r.out).toContain(`content  ${SPEC} matches the tarball this release staged`);
         expect(r.npm).toEqual([`view ${SPEC} version`, `view ${SPEC} dist.shasum`]);
       },
       EXEC_TIMEOUT_MS,
