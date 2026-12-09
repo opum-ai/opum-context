@@ -6,14 +6,15 @@ name: Release verify
 # consumer-side registry read, both window waits, and the attestation gate (G3) run HERE, against
 # the approved release.
 #
-# WHY A SEPARATE WORKFLOW, AND WHY IT HOLDS NO CREDENTIAL. This file has no `environment`, no
-# `id-token` and no secret, in any job: it therefore cannot stage or publish by construction, not
-# by a guard someone could delete. That is DEC-331 (a1)(1) -- "all consumer-side reads go to a
-# post-approval verify run, the staging run ends at the stage step".
-#
-# DEC-331 (a1)(2) puts the alias STAGE here later: #42 adds ONE SIBLING JOB, `stage-alias`, with
-# `needs: verify`, its own `environment: npm-release` and `id-token: write` scoped to that job.
-# Nothing in `verify` is to be touched to add it -- see the note above that job.
+# WHY A SEPARATE WORKFLOW, AND WHERE THE CREDENTIAL LIVES. DEC-331 (a1)(1) moved every
+# consumer-side read here -- "all consumer-side reads go to a post-approval verify run, the staging
+# run ends at the stage step". The `verify` job still holds no `environment`, no `id-token` and no
+# secret, so it cannot stage or publish by construction rather than by a guard someone could
+# delete. DEC-331 (a1)(2) then puts the alias STAGE here too, as ONE SIBLING JOB, `stage-alias`:
+# it is the only credentialed job in this file, it has `needs: verify` (so it runs only after
+# verify's which-run proof, registry reads and attestation gate all passed), its own
+# `environment: npm-release`, and `id-token: write` scoped to that job. Nothing else in this file
+# reads a secret.
 #
 # DISPATCHED FROM `main` ONLY (DEC-331 (a1)(4); see the ref gate). `release.yml` prints the exact
 # command after its stage step; do not reconstruct it by hand.
@@ -37,13 +38,21 @@ jobs:
   # THIS JOB HOLDS NO CREDENTIAL AND NO ENVIRONMENT, BY CONSTRUCTION: no id-token, no environment,
   # no secret. It cannot stage or publish. That is the point of DEC-331 (a1)(1).
   #
-  # DEC-331 (a1)(2) puts the alias STAGE here later: #42 adds ONE SIBLING JOB, `stage-alias`, with
-  # `needs: verify`, its own `environment: npm-release` and `id-token: write` scoped to that job.
-  # Nothing in this job may need touching to add it: it takes no alias input, produces no alias
-  # output, and reads only the release's own package set (package.json plus launcher_rc).
+  # DEC-331 (a1)(2) puts the alias STAGE in `stage-alias`, the sibling below: `needs: verify`, its
+  # own `environment: npm-release` and `id-token: write` scoped to that job. This job takes no
+  # alias input and reads only the release's own package set (package.json plus launcher_rc); the
+  # outputs it exposes are what lets the sibling point only at bytes THIS job read.
   verify:
     name: verify the approved release (no credential, no environment)
     runs-on: ubuntu-latest
+    outputs:
+      # The verified commit, so the sibling can check out exactly what was read if it ever needs
+      # code, never a ref.
+      sha: ${{ steps.staging.outputs.head_sha }}
+      # The staging run's age, so the sibling's download refusal names expiry the same way.
+      created_at: ${{ steps.staging.outputs.created_at }}
+      # X-rc.N, derived and confirmed here; the sibling refuses an alias pinned to anything else.
+      launcher_version: ${{ steps.derive.outputs.launcher_version }}
     # Bounded: PROVENANCE_WAIT_SECONDS (180) per package that could still be propagating, over six
     # packages, plus the shared visibility window (1800) in front of it.
     timeout-minutes: 60
@@ -238,6 +247,7 @@ jobs:
       # two alias tarballs are in the artifact but were never staged, so they are not written here:
       # polling for them would burn the whole window and report a false lag.
       - name: Derive the staged set from package.json and launcher_rc
+        id: derive
         env:
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
         run: |
@@ -261,6 +271,11 @@ jobs:
             console.log(`${staged.length} package(s) staged by this release: ${pkg.name}@${pkg.version}-rc.${process.env.LAUNCHER_RC} and ${platforms.length} platform package(s) at ${pkg.version}`);
           '
           cat staged-tarballs.txt
+          # X-rc.N, the version THIS run derived and the registry verification below confirmed.
+          # The alias sibling compares the alias tarball's pin against exactly this string, so an
+          # alias can only ever point at the module bytes this job read.
+          version="$(node -p "require('./package.json').version")"
+          printf 'launcher_version=%s-rc.%s\n' "$version" "$LAUNCHER_RC" >> "$GITHUB_OUTPUT"
       # MOVED VERBATIM FROM release.yml (LCLI-460, LCLI-630), except for its `staged-tarballs.txt`
       # source: the staging job no longer reads the registry, so the list is derived above from the
       # approved release itself.
@@ -416,3 +431,224 @@ jobs:
           # says which package proves the reader.
           CONTROL: "@opum-ai/lore@0.6.0"
         run: node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS"
+
+  # DEC-331 (a1)(2), OCTX-837 (P8b): THE ALIAS STAGE, AFTER THE MODULE AND ATTESTATION READS.
+  #
+  # The alias is @opum-ai/lore pinned at the module's own version, so it may not reach the
+  # registry until the module's bytes there have been read and confirmed. `needs: verify` IS that
+  # gate: verify refuses a run that is not this repository's dispatched main run of release.yml
+  # whose head is on main, proves the registry serves the bytes this release staged, and reads the
+  # approved attestations. This job therefore does not repeat the module `npm view` read; it
+  # proves the one thing that read cannot: that the alias tarball pins the module at EXACTLY the
+  # version verify confirmed, via `needs.verify.outputs.launcher_version`.
+  #
+  # IT IS THE ONLY CREDENTIALED JOB IN THIS FILE: `environment: npm-release` and `id-token: write`
+  # are scoped here, and NPM_STAGE_TOKEN is read only by the steps that must authenticate. It
+  # stages the eighth package of the release; the X alias and the X launcher stay carried and are
+  # never handed to npm here. A HELD VERSION IS A REFUSAL, NEVER A RESUME: @opum-ai/lore already
+  # holds every version the pre-alias package published, so a version npm already holds carries
+  # the OLD lore's bytes, and skipping would stage this run's qualification under them.
+  stage-alias:
+    name: stage the @opum-ai/lore alias at X-rc.N (DEC-317 Q11 a1, OCTX-837)
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # `gh run download` reads the verified run's artifact.
+      actions: read
+      # `--provenance` mints the attestation under OIDC. Nothing here publishes.
+      id-token: write
+    steps:
+      # The npm-release environment is restricted to main, and the alias may only follow a verify
+      # run for main. This refuses a wrong-ref dispatch on its cause, before the token is read.
+      - name: Refuse any ref but main (DEC-331 a1(4))
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          shown="$(printf '%q' "$REF")"
+          if [ "$REF" != "refs/heads/main" ]; then
+            printf '::error::stage-alias runs from main only: the npm-release environment is restricted to the branch main, and the alias may only follow a verify run for main. It was dispatched from %s. Nothing was staged.\n' "${shown//%/%25}"
+            exit 2
+          fi
+      # A missing or placeholder token must stop the job before it writes anything, and the value
+      # is never printed -- the same refusal the staging job makes.
+      - name: Require the npm-release environment's stage-only token (DEC-331)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          token="$NODE_AUTH_TOKEN"
+          case "$token" in
+            ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
+              echo "::error::secrets.NPM_STAGE_TOKEN is missing or a placeholder; the npm-release environment must provide the DEC-325 stage-only token. Nothing was staged."
+              exit 2 ;;
+          esac
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          # DELIBERATELY `registry-url` HERE, unlike verify: setup-node writes
+          # `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into this job's .npmrc, which is
+          # how `npm stage publish` and `npm stage list` authenticate. It writes the VARIABLE
+          # REFERENCE, never a secret; the value still reaches only the steps that set
+          # NODE_AUTH_TOKEN.
+          registry-url: https://registry.npmjs.org
+      - name: Upgrade npm to the exact pin that carries `npm stage` (DEC-331, G2)
+        run: npm install -g npm@12.2.3 --ignore-scripts
+      - name: Assert `npm stage` is present, before anything touches the registry (DEC-331, G2)
+        run: |
+          echo "npm $(npm --version) on PATH at $(command -v npm)"
+          if ! npm stage publish --help >/dev/null 2>&1; then
+            echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
+            exit 2
+          fi
+      # The SAME run_id verify proved, and the same artifact. The age is verify's own reading, so
+      # the expiry refusal names the same cause rather than a generic download failure.
+      - name: Download the tarballs the verified run uploaded (DEC-331 condition (2))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          CREATED_AT: ${{ needs.verify.outputs.created_at }}
+          RETENTION_DAYS: "30"
+        run: |
+          if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name npm-packages --dir dist-npm; then
+            ls -1 dist-npm
+          else
+            age_days="$(node -e 'const created = Date.parse(process.env.CREATED_AT); const days = Math.floor((Date.now() - created) / 86400000); process.stdout.write(Number.isFinite(days) && days >= 0 ? String(days) : "unknown");')"
+            if [ "$age_days" = "unknown" ]; then
+              printf '%s\n' "::error::could not download the npm-packages artifact from run ${RUN_ID}, and the run's age could not be read, so artifact expiry cannot be ruled out. release.yml uploads npm-packages with retention-days: ${RETENTION_DAYS}; after that period GitHub deletes it and no re-run recovers it: reject the staged versions on npmjs.com and re-dispatch the Release run with the next launcher_rc. Nothing was staged."
+            elif [ "$age_days" -ge "$RETENTION_DAYS" ]; then
+              printf '%s\n' "::error::the npm-packages artifact of run ${RUN_ID} has EXPIRED: the run is ${age_days} day(s) old and release.yml uploads that artifact with retention-days: ${RETENTION_DAYS}, so GitHub has deleted it. This is not transient and no re-run recovers it: reject the staged versions on npmjs.com and re-dispatch the Release run (launcher_rc takes the next N). Nothing was staged."
+            else
+              printf '%s\n' "::error::gh run download failed for the npm-packages artifact of run ${RUN_ID} for a reason other than expiry: the run is ${age_days} day(s) old, inside the ${RETENTION_DAYS}-day retention release.yml sets. Nothing was staged."
+            fi
+            exit 2
+          fi
+      # THE EQUALITY PROOF (leader ruling, 2026-12-09). verify read the module at X-rc.N and
+      # exposed it as an output; this step refuses unless the alias tarball's own manifest names
+      # @opum-ai/lore at that version AND pins @opum-ai/context at EXACTLY it. So the alias can
+      # only ever point at bytes verify read, and the check needs no source checkout -- it reads
+      # the tarball, never a ref.
+      - name: Prove the alias tarball pins the verified module version (DEC-331 condition (1))
+        env:
+          LAUNCHER_VERSION: ${{ needs.verify.outputs.launcher_version }}
+        run: |
+          # EXACTLY the shape verify produces: X.Y.Z-rc.N. Anchored, so no substring, separator
+          # or shell metacharacter can ride along in a value used to name a file. DELIBERATELY not
+          # a leading-zero refusal: this repository's releases are 0.x today (0.15.1-rc.2), and a
+          # `0*` guard would refuse every one of them.
+          if ! [[ "$LAUNCHER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            printf '::error::verify exposed no usable launcher version (%q); the alias stage cannot prove what module version it points at. Nothing was staged.\n' "$LAUNCHER_VERSION"
+            exit 2
+          fi
+          alias_tgz="./dist-npm/opum-ai-lore-${LAUNCHER_VERSION}.tgz"
+          if [ ! -f "$alias_tgz" ]; then
+            echo "::error::$alias_tgz is missing from the bundle"
+            ls -la dist-npm
+            exit 2
+          fi
+          read -r name got_version pinned <<< "$(tar -xzOf "$alias_tgz" package/package.json | node -e '
+            let data = "";
+            process.stdin.on("data", (chunk) => { data += chunk; });
+            process.stdin.on("end", () => {
+              const pkg = JSON.parse(data);
+              const pin = pkg.dependencies && pkg.dependencies["@opum-ai/context"];
+              console.log(pkg.name, pkg.version, typeof pin === "string" ? pin : "");
+            });
+          ')"
+          if [ "$name" != "@opum-ai/lore" ] || [ -z "$got_version" ]; then
+            echo "::error::$alias_tgz did not yield @opum-ai/lore and a version (read '${name} ${got_version}')"
+            exit 2
+          fi
+          if [ "$got_version" != "$LAUNCHER_VERSION" ]; then
+            echo "::error::refusing to stage: the alias tarball names version ${got_version}, not the verified ${LAUNCHER_VERSION}; the alias stages at its module's rc. Nothing was staged."
+            exit 2
+          fi
+          if [ "$pinned" != "$LAUNCHER_VERSION" ]; then
+            echo "::error::refusing to stage: the alias pins @opum-ai/context at ${pinned:-<nothing>}, not the verified ${LAUNCHER_VERSION}. verify read the module at exactly ${LAUNCHER_VERSION}; an alias pointing anywhere else installs a module version those bytes were not confirmed at. Nothing was staged."
+            exit 2
+          fi
+          echo "alias pins @opum-ai/context at the verified ${LAUNCHER_VERSION}"
+      # ALREADY STAGED IS NOT ALREADY PUBLISHED, the same refusal the staging job makes, read the
+      # same way: PACKAGE-LEVEL (`npm stage list <name@version>` is refused by npm with EUSAGE),
+      # matched by version, and STRICT about the answer shape -- only a JSON array of objects each
+      # carrying a string version is readable, and anything else refuses.
+      - name: Refuse a version that is already staged (DEC-331)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          LAUNCHER_VERSION: ${{ needs.verify.outputs.launcher_version }}
+        run: |
+          staged_rc=0
+          staged_json="$(npm stage list "@opum-ai/lore" --json 2>&1)" || staged_rc=$?
+          if [ "$staged_rc" -ne 0 ]; then
+            printf '%s\n' "$staged_json"
+            echo "::error::could not read whether @opum-ai/lore@${LAUNCHER_VERSION} is already staged: 'npm stage list @opum-ai/lore --json' exited ${staged_rc}; its output is above. A re-stage of an unapproved version is not a resume, so this step stops rather than guessing. Nothing was staged."
+            exit 2
+          fi
+          staged_match="$(printf '%s' "$staged_json" | node -e '
+            let data = "";
+            process.stdin.on("data", (chunk) => { data += chunk; });
+            process.stdin.on("end", () => {
+              const want = process.argv[1];
+              let parsed;
+              try { parsed = JSON.parse(data); } catch { process.stdout.write("unreadable"); return; }
+              const shaped =
+                Array.isArray(parsed) &&
+                parsed.every(
+                  (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && typeof entry.version === "string",
+                );
+              if (!shaped) { process.stdout.write("unreadable"); return; }
+              const hit = parsed.find((entry) => entry.version === want);
+              if (!hit) { process.stdout.write("none"); return; }
+              process.stdout.write(`match:${hit.id ?? hit.stageId ?? "an unpublished id"}`);
+            });
+          ' "$LAUNCHER_VERSION")"
+          if [ "$staged_match" = unreadable ]; then
+            printf '%s\n' "$staged_json"
+            echo "::error::'npm stage list @opum-ai/lore --json' exited 0 but its output is not a JSON list (shown above). Whether this version is already staged rests on that answer, so the step stops rather than staging blind. Nothing was staged."
+            exit 2
+          fi
+          case "$staged_match" in
+            match:*)
+              echo "::error::@opum-ai/lore@${LAUNCHER_VERSION} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve or reject it there, do not re-stage it. If it was rejected, the launcher takes the next X-rc.N; a platform package needs a new X; do NOT run npm unpublish. Nothing was staged."
+              exit 2 ;;
+          esac
+      # A version npm already holds is the pre-alias lore, not these bytes, and npm versions are
+      # immutable. MEASURED 2026-12-09 (npm 12.2.1; the job pins 12.2.3): an absent version answers
+      # E404 with exit 1 -- and some npm versions instead answer exit 0 with EMPTY stdout -- so
+      # "not published" is accepted ONLY on one of those two recognised forms. A version, an empty
+      # answer with a non-zero exit, or any other error refuses: the answer decides whether to
+      # write bytes, so an unreadable answer must never be read as licence.
+      - name: Refuse a version npm already holds (DEC-331)
+        env:
+          LAUNCHER_VERSION: ${{ needs.verify.outputs.launcher_version }}
+        run: |
+          probe_rc=0
+          probe="$(npm view "@opum-ai/lore@${LAUNCHER_VERSION}" version 2>&1)" || probe_rc=$?
+          if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
+            echo "::error::refusing to stage: @opum-ai/lore@${LAUNCHER_VERSION} is already on the registry. A held version there is the pre-alias lore, not these bytes, and npm versions are immutable: re-dispatch with launcher_rc set to the next N. Nothing was staged."
+            exit 2
+          fi
+          if [ "$probe_rc" -eq 0 ]; then
+            echo "not published (npm view: exit 0 with empty output, a measured absent form): @opum-ai/lore@${LAUNCHER_VERSION}"
+          elif grep -qE 'E404|No match found for version' <<< "$probe"; then
+            echo "not published (npm view: npm's E404, the other measured absent form): @opum-ai/lore@${LAUNCHER_VERSION}"
+          else
+            printf '%s\n' "$probe"
+            echo "::error::could not tell whether @opum-ai/lore@${LAUNCHER_VERSION} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404) and without an empty successful answer; its output is above. Whether to stage rests on that answer, so the step stops. Re-run once npm view answers. Nothing was staged."
+            exit 2
+          fi
+      - name: Stage the @opum-ai/lore alias at X-rc.N (DEC-317 Q11 a1, OCTX-837)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          LAUNCHER_VERSION: ${{ needs.verify.outputs.launcher_version }}
+          # The same diagnostic the staging job carries: if the OIDC exchange fails, npm falls
+          # back to the token and stages WITHOUT provenance, which G3 then refuses; verbose logs
+          # the one line that names the refusal. Safe here for the reasons recorded in release.yml
+          # (oidc.js never logs the token, registry auth is a header, redactLog covers the rest).
+          NPM_CONFIG_LOGLEVEL: verbose
+        run: |
+          alias_tgz="./dist-npm/opum-ai-lore-${LAUNCHER_VERSION}.tgz"
+          echo "::group::npm stage publish $alias_tgz (@opum-ai/lore@${LAUNCHER_VERSION})"
+          npm stage publish "$alias_tgz" --provenance --access public --ignore-scripts --tag release-candidate
+          echo "::endgroup::"
