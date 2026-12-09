@@ -1399,7 +1399,7 @@ jobs:
         # `node-version: 24` above resolves to whatever the latest 24.x ships, which is not
         # guaranteed to carry `npm stage`; installing the pin makes the capability a property of
         # this step rather than of a future Node release.
-        run: npm install -g npm@12.2.3
+        run: npm install -g npm@12.2.3 --ignore-scripts
       - name: Assert `npm stage` is present, before anything touches the registry (DEC-331, G2)
         # THE FAILURE THIS PREVENTS IS A RELEASE THAT DIES ON ITS FIRST STAGE, after the platform
         # qualification has run for an hour. Presence, not version: the subcommand answering for
@@ -1592,12 +1592,19 @@ jobs:
                 const want = process.argv[1];
                 let parsed;
                 try { parsed = JSON.parse(data); } catch { process.stdout.write("unreadable"); return; }
-                const entries = Array.isArray(parsed)
-                  ? parsed
-                  : parsed && typeof parsed === "object"
-                    ? Object.values(parsed).flatMap((value) => (Array.isArray(value) ? value : []))
-                    : [];
-                const hit = entries.find((entry) => entry && typeof entry === "object" && String(entry.version) === want);
+                // ONE SHAPE, THE ONE G1 MEASURES (leader review of the OCTX-850 PR): a JSON array
+                // whose every element is an object carrying a STRING version. Anything else -- an
+                // object, {"x":{}}, null, a number, an array of non-objects -- is UNREADABLE, and
+                // unreadable refuses. The earlier object-of-arrays tolerance turned every
+                // unexpected shape into [], and [] means "nothing staged, proceed and stage":
+                // the refusal failed OPEN on exactly the answer it could not recognise.
+                const shaped =
+                  Array.isArray(parsed) &&
+                  parsed.every(
+                    (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && typeof entry.version === "string",
+                  );
+                if (!shaped) { process.stdout.write("unreadable"); return; }
+                const hit = parsed.find((entry) => entry.version === want);
                 if (!hit) { process.stdout.write("none"); return; }
                 process.stdout.write(`match:${hit.id ?? hit.stageId ?? "an unpublished id"}`);
               });

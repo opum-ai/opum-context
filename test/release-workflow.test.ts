@@ -309,7 +309,7 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
   test("the npm pin is EXACT and `npm stage` is proved by PRESENCE, never a version comparison (G2)", () => {
     const doc = loadWorkflow();
     const steps = doc.jobs.publish?.steps ?? [];
-    const install = steps.findIndex((s) => (s.run ?? "").trim() === "npm install -g npm@12.2.3");
+    const install = steps.findIndex((s) => (s.run ?? "").trim() === "npm install -g npm@12.2.3 --ignore-scripts");
     expect(install).toBeGreaterThan(-1);
     // The old floor assertion parsed a version string; DEC-331 (a1) refuses that proof, because a
     // version string can name two different byte-sets.
@@ -363,9 +363,14 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
     expect(stageList).toBeGreaterThan(-1);
     expect(stageList).toBeLessThan(view);
     expect(view).toBeLessThan(group);
-    // Matching is by `version`, with the id read tolerantly: `id ?? stageId`.
-    expect(script).toContain("String(entry.version) === want");
+    // Matching is by `version`, with the id read tolerantly: `id ?? stageId`. The ANSWER SHAPE is
+    // strict (leader review of this PR, 2026-12-09): a JSON array of objects each carrying a STRING
+    // version; any other shape (an object, {"x":{}}, null, a number, an array of non-objects) is
+    // unreadable and refuses, because the old object-of-arrays tolerance turned it into [] and []
+    // means "nothing staged, proceed and stage".
+    expect(script).toContain("entry.version === want");
     expect(script).toContain("hit.id ?? hit.stageId");
+    expect(script).toContain('typeof entry.version === "string"');
     // A match -> refuse with the operator's remedy, and never re-stage.
     expect(script).toContain("is ALREADY STAGED");
     expect(script).toContain("approve or reject it there, do not re-stage it");
@@ -477,7 +482,7 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
       for (const step of job.steps ?? []) expect(step.run ?? "").not.toContain("--post");
     const verify = loadVerifyWorkflow();
     const steps = verify.jobs.verify?.steps ?? [];
-    const post = steps.filter((s) => (s.run ?? "").includes("release-provenance.mjs"));
+    const post = steps.filter((s) => (s.run ?? "").includes("--post"));
     expect(post).toHaveLength(1);
     expect(post[0]?.run).toContain("--post");
     for (const pattern of NEUTERING_RUN_PATTERNS) expect(post[0]?.run ?? "").not.toMatch(pattern);
@@ -488,7 +493,7 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
     // without --launcher-rc. N must come from THIS dispatch's launcher_rc input -- never from a
     // literal, which would check rc.1 on every re-stage that staged rc.2.
     const verify = loadVerifyWorkflow();
-    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("release-provenance.mjs"));
+    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("--post"));
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml, not a JS template placeholder.
     expect(step?.env?.LAUNCHER_RC).toBe("${{ inputs.launcher_rc }}");
     const run = step?.run ?? "";
@@ -505,7 +510,7 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
     // workflow) but a value the resolution step wrote after checking it: an empty value must never
     // reach the script, which refuses anything outside its four-word vocabulary.
     const verify = loadVerifyWorkflow();
-    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("release-provenance.mjs"));
+    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("--post"));
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml, not a JS template placeholder.
     expect(step?.env?.PUBLISH_RESULT).toBe("${{ steps.staging.outputs.publish_result }}");
     const run = step?.run ?? "";
@@ -522,7 +527,7 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
 
   test("the post-approval check REQUIRES attestations, with the 0.6.0 positive control in the same run (DEC-331 G3)", () => {
     const verify = loadVerifyWorkflow();
-    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("release-provenance.mjs"));
+    const step = (verify.jobs.verify?.steps ?? []).find((s) => (s.run ?? "").includes("--post"));
     const run = step?.run ?? "";
     expect(run).toContain("--require-attestations");
     expect(run).toContain('--control "$CONTROL"');
@@ -1058,7 +1063,7 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
        * `npm stage list <name> --json` answer: a staged entry for this version, or garbage that
        * exits 0 (an unreadable answer). Absent -> a readable empty list.
        */
-      stageList?: { stagedVersion: string } | { garbage: string };
+      stageList?: { stagedVersion: string } | { garbage: string } | { json: string };
       /** Package name whose PACKUMENT read (`npm view <name> version`) answers npm's E404. */
       missingPackage?: string;
     } = {},
@@ -1104,6 +1109,8 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
     // specifier is refused by npm with EUSAGE. The default answer is a readable empty list.
     const stageListBranch = (() => {
       if (!options.stageList) return `if [ "$1" = stage ] && [ "$2" = list ]; then echo "[]"; exit 0; fi`;
+      if ("json" in options.stageList)
+        return `if [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' '${options.stageList.json}'; exit 0; fi`;
       if ("garbage" in options.stageList)
         return `if [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' '${options.stageList.garbage}'; exit 0; fi`;
       return `if [ "$1" = stage ] && [ "$2" = list ]; then echo '[{"id":"stg_7","version":"${options.stageList.stagedVersion}"}]'; exit 0; fi`;
@@ -1207,6 +1214,38 @@ describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-6
       expect(r.publishes).toEqual([]);
     } finally {
       ws.cleanup();
+    }
+  });
+
+  test("VALID JSON in an unrecognised SHAPE is unreadable, never 'nothing staged'", () => {
+    // Leader review of this PR, 2026-12-09: the earlier object-of-arrays tolerance turned every
+    // shape it did not recognise into [], and [] means "nothing staged, proceed and stage" -- the
+    // refusal failed OPEN on exactly the answer it could not read. Each fixture below parses as
+    // JSON, so only the shape gate can refuse it. `[]` is the one shape that stays readable: it is
+    // what npm answers for a name with nothing staged, and the control below shows it proceeds.
+    for (const shape of ["{}", '{"x":{}}', "null", "5", '["a","b"]', "[null]", '[{"version":7}]', '{"items":[]}']) {
+      const ws = workspace({ stageList: { json: shape } });
+      try {
+        const r = ws.run();
+        expect(`${shape} -> ${r.code}`).not.toBe(`${shape} -> 0`);
+        expect(r.out).toContain("its output is not a JSON list");
+        expect(r.publishes).toEqual([]);
+      } finally {
+        ws.cleanup();
+      }
+    }
+  });
+
+  test("positive control: a JSON array of staged entries is read, and its absence proceeds", () => {
+    for (const json of ["[]", '[{"id":"stg_1","version":"9.9.9"}]']) {
+      const ws = workspace({ stageList: { json } });
+      try {
+        const r = ws.run();
+        expect(`${json} -> ${r.code}`).toBe(`${json} -> 0`);
+        expect(r.publishes).toHaveLength(7);
+      } finally {
+        ws.cleanup();
+      }
     }
   });
 

@@ -103,41 +103,91 @@ jobs:
       # and exits 2 naming which failed. An empty publish conclusion must never reach the
       # attestation gate: `--publish-result` decides which cause a not-published warning leads with,
       # and "" is not one of its four accepted values.
-      - name: Resolve the staging run and prove its publish job succeeded (DEC-331 condition (1))
+      #
+      # IT ALSO PROVES *WHICH* RUN (leader review of this PR, 2026-12-09). A run id is not an
+      # identity, and opum-context is PUBLIC. A fork PR's run sits in THIS repository's run list
+      # carrying the fork's job names, artifact and head commit; so does a same-repo run of a
+      # modified release.yml from a branch, and a branch dispatch of release.yml itself. Dispatched
+      # with such a run id, this workflow would download that run's artifact and CHECK OUT its head
+      # commit and EXECUTE its scripts/release-provenance.mjs, making the G3 verdict foreign code;
+      # as a main-scoped workflow it can also write the Actions cache. Only then does it become the
+      # gate for #42's credentialed sibling. So the run is read through the Actions API and refused
+      # unless it is THIS repository's dispatched main run of release.yml whose head commit is on
+      # main -- each clause named on refusal, the compare failing CLOSED on any API error.
+      - name: Resolve the staging run, prove it is this repository's release run, and its publish job succeeded (DEC-331 condition (1))
         id: staging
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           case "$RUN_ID" in
             ""|*[!0-9]*)
               printf '::error::run_id must be the numeric id of the staging Release run (release.yml prints the exact dispatch after its stage step); got %q. Nothing was verified.\n' "$RUN_ID"
               exit 2 ;;
           esac
-          if ! gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha,createdAt,jobs > staging-run.json; then
-            printf '::error::could not read Release run %s in %s with gh run view. Nothing was verified.\n' "$RUN_ID" "$GITHUB_REPOSITORY"
+          if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > staging-run.json; then
+            printf '::error::could not read run %s in %s with the Actions API. Nothing was verified.\n' "$RUN_ID" "$REPOSITORY"
+            exit 2
+          fi
+          if ! gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs" --jq '.jobs[] | {name: .name, conclusion: .conclusion}' > staging-jobs.ndjson; then
+            printf '::error::could not read the jobs of run %s in %s with the Actions API. Nothing was verified.\n' "$RUN_ID" "$REPOSITORY"
             exit 2
           fi
           out="$(node -e '
             const fs = require("node:fs");
             const NAME = "publish (npm stage, DEC-331)";
             const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            const shown = (value) => JSON.stringify(value ?? null);
             let run;
             try { run = JSON.parse(fs.readFileSync("staging-run.json", "utf8")); }
-            catch (error) { die(`the gh run view answer for run ${process.env.RUN_ID} was not JSON (${error.message}). Nothing was verified.`); }
-            if (typeof run?.headSha !== "string" || !/^[0-9a-f]{40}$/.test(run.headSha)) die(`run ${process.env.RUN_ID} has no readable headSha. Nothing was verified.`);
-            const jobs = Array.isArray(run.jobs) ? run.jobs.filter((job) => job?.name === NAME) : [];
-            if (jobs.length !== 1) die(`run ${process.env.RUN_ID} carries ${jobs.length} job(s) named "${NAME}", not exactly one. A run dispatched before DEC-331 renamed that job carries none, and its publish conclusion must never reach the attestation gate as an empty value. Nothing was verified.`);
-            const conclusion = jobs[0].conclusion;
+            catch (error) { die(`the Actions API answer for run ${process.env.RUN_ID} was not JSON (${error.message}). Nothing was verified.`); }
+            // WHICH RUN, CLAUSE BY CLAUSE. Each refusal names the field it read and why that field
+            // is the one that matters here.
+            if (run.path !== ".github/workflows/release.yml") die(`run ${process.env.RUN_ID} was started from ${shown(run.path)}, not ".github/workflows/release.yml": only that workflow stages a DEC-331 release set. Nothing was verified.`);
+            if (run.event !== "workflow_dispatch") die(`run ${process.env.RUN_ID} has event ${shown(run.event)}, not "workflow_dispatch": only a dispatched Release run stages a set the operator can approve. Nothing was verified.`);
+            if (run.head_branch !== "main") die(`run ${process.env.RUN_ID} ran from branch ${shown(run.head_branch)}, not "main": the npm-release environment is restricted to main, so a run from any other branch cannot be the one this workflow verifies. Nothing was verified.`);
+            const headRepository = run.head_repository?.full_name;
+            if (typeof headRepository !== "string" || headRepository.toLowerCase() !== String(process.env.REPOSITORY).toLowerCase()) die(`run ${process.env.RUN_ID} has head repository ${shown(headRepository)}, not ${shown(process.env.REPOSITORY)}: a fork run carries the fork commit, and this workflow would check out and execute that commit'"'"'s scripts/release-provenance.mjs. Nothing was verified.`);
+            if (typeof run.head_sha !== "string" || !/^[0-9a-f]{40}$/.test(run.head_sha)) die(`run ${process.env.RUN_ID} has no readable head_sha. Nothing was verified.`);
+            let jobs;
+            try {
+              jobs = fs.readFileSync("staging-jobs.ndjson", "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
+            } catch (error) { die(`the Actions API answer for the jobs of run ${process.env.RUN_ID} was not readable NDJSON (${error.message}). Nothing was verified.`); }
+            const named = jobs.filter((job) => job?.name === NAME);
+            if (named.length !== 1) die(`run ${process.env.RUN_ID} carries ${named.length} job(s) named "${NAME}", not exactly one. A run dispatched before DEC-331 renamed that job carries none, and its publish conclusion must never reach the attestation gate as an empty value. Nothing was verified.`);
+            const conclusion = named[0].conclusion;
             if (conclusion !== "success") die(`the publish job of run ${process.env.RUN_ID} concluded ${JSON.stringify(conclusion)}, not "success": only a run whose publish job finished green staged a complete set, so this run is not the set to verify. Nothing was verified.`);
-            if (typeof run.createdAt !== "string" || Number.isNaN(Date.parse(run.createdAt))) die(`run ${process.env.RUN_ID} has no readable createdAt, so the artifact age cannot be checked against the npm-packages retention. Nothing was verified.`);
-            console.log(`head_sha=${run.headSha}`);
-            console.log(`created_at=${run.createdAt}`);
+            if (typeof run.created_at !== "string" || Number.isNaN(Date.parse(run.created_at))) die(`run ${process.env.RUN_ID} has no readable created_at, so the artifact age cannot be checked against the npm-packages retention. Nothing was verified.`);
+            console.log(`head_sha=${run.head_sha}`);
+            console.log(`created_at=${run.created_at}`);
             console.log("publish_result=success");
           ')"
+          head_sha="$(printf '%s\n' "$out" | sed -n 's/^head_sha=//p')"
+          if [ -z "$head_sha" ]; then
+            printf '::error::the resolution step produced no head_sha for run %s. Nothing was verified.\n' "$RUN_ID"
+            exit 2
+          fi
+          # THE HEAD COMMIT IS ON MAIN (.github surface). `compare/<sha>...main` reports "ahead"
+          # when main is ahead of the sha (the sha is an ancestor) and "identical" when they are
+          # the same commit; anything else means the commit is not on main. An API error is a
+          # REFUSAL, not an empty answer: an unreadable compare proves nothing.
+          compare_rc=0
+          compare_status="$(gh api "repos/${REPOSITORY}/compare/${head_sha}...main" --jq .status 2>&1)" || compare_rc=$?
+          if [ "$compare_rc" -ne 0 ]; then
+            printf '::error::could not ask whether the staging run head %s is on main: repos/%s/compare/%s...main exited %s. A compare that cannot be read proves nothing, so this refuses rather than assuming. Its answer is above. Nothing was verified.\n' "$head_sha" "$REPOSITORY" "$head_sha" "$compare_rc"
+            printf '%s\n' "$compare_status"
+            exit 2
+          fi
+          case "$compare_status" in
+            identical|ahead) ;;
+            *)
+              printf '::error::the staging run head %s is NOT on main: compare/%s...main reports %q. Only a commit main holds can be a release the npm-release environment approved, so this run is not the set to verify. Nothing was verified.\n' "$head_sha" "$head_sha" "$compare_status"
+              exit 2 ;;
+          esac
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$out" | sed -n 's/^head_sha=/staging head: /p; s/^created_at=/staging created: /p'
-          printf 'staging publish job: success (run %s)\n' "$RUN_ID"
+          printf 'staging publish job: success (run %s), head %s is on main\n' "$RUN_ID" "$head_sha"
       # The staging run's OWN commit, not this workflow's ref: the gate above pinned the ref this
       # workflow is dispatched from, and what gets verified is the tree those bytes were built
       # from. Sparse, and with no persisted credentials.
