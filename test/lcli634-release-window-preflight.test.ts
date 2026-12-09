@@ -265,9 +265,9 @@ const WELL_FORMED = ["0", "1", "180", "1800", "999999999"];
 
 describeOnPosix("release.yml's pre-publish window refusal, executed (LCLI-634)", () => {
   test("CONTROL: the stub npm records an invocation, so 'no publish happened' is evidence", () => {
-    const r = runBlock("npm view @opum-ai/lore version\n", {});
+    const r = runBlock("npm view @opum-ai/context version\n", {});
     expect(r.code).toBe(0);
-    expect(r.npm).toEqual(["view @opum-ai/lore version"]);
+    expect(r.npm).toEqual(["view @opum-ai/context version"]);
   });
 
   describe(`the always-run job refuses both variables (${JOB})`, () => {

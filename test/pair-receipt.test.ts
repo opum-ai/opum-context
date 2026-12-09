@@ -81,7 +81,7 @@ function goodObserved(): Observed {
   return {
     integrities: Object.fromEntries(expectedTarballNames(V, RC).map((name) => [name, integrity(name)])),
     commit: LORE_COMMIT,
-    commitSource: `opum-ai/lore-cli tag v${V}`,
+    commitSource: `opum-ai/opum-context tag v${V}`,
     gitHead: null,
   };
 }
@@ -110,11 +110,11 @@ function gitObjects(
     expect([file, ...args.slice(0, 3)]).toEqual(["gh", "api", "--hostname", "github.com"]);
     expect(args.length).toBe(4);
     const path = args[3] as string;
-    if (path === `repos/opum-ai/lore-cli/git/ref/tags/v${version}`) {
+    if (path === `repos/opum-ai/opum-context/git/ref/tags/v${version}`) {
       if (ref === "missing") throw Object.assign(new Error("Command failed"), { stderr: "gh: Not Found (HTTP 404)" });
       return { stdout: JSON.stringify({ ref: refName ?? `refs/tags/v${version}`, object: ref }) };
     }
-    const tag = /^repos\/opum-ai\/lore-cli\/git\/tags\/([0-9a-f]{40})$/.exec(path);
+    const tag = /^repos\/opum-ai\/opum-context\/git\/tags\/([0-9a-f]{40})$/.exec(path);
     const target = tag ? tags[tag[1] as string] : undefined;
     if (target)
       return {
@@ -132,20 +132,20 @@ function gitObjects(
 describe("scripts/pair-receipt.mjs: a good receipt", () => {
   test("names the seven archives npm pack produces, platforms and launcher", () => {
     expect(RELEASE_PACKAGES).toEqual([
-      "@opum-ai/lore-darwin-arm64",
-      "@opum-ai/lore-darwin-x64",
-      "@opum-ai/lore-linux-arm64",
-      "@opum-ai/lore-linux-x64",
-      "@opum-ai/lore-win32-arm64",
-      "@opum-ai/lore-win32-x64",
-      "@opum-ai/lore",
+      "@opum-ai/context-darwin-arm64",
+      "@opum-ai/context-darwin-x64",
+      "@opum-ai/context-linux-arm64",
+      "@opum-ai/context-linux-x64",
+      "@opum-ai/context-win32-arm64",
+      "@opum-ai/context-win32-x64",
+      "@opum-ai/context",
     ]);
-    expect(tarballName("@opum-ai/lore-linux-x64", V)).toBe(`opum-ai-lore-linux-x64-${V}.tgz`);
-    expect(tarballName("@opum-ai/lore", V)).toBe(`opum-ai-lore-${V}.tgz`);
+    expect(tarballName("@opum-ai/context-linux-x64", V)).toBe(`opum-ai-context-linux-x64-${V}.tgz`);
+    expect(tarballName("@opum-ai/context", V)).toBe(`opum-ai-context-${V}.tgz`);
     // LCLI-621: what a release STAGES is the launcher at its rc, so that is the seventh name.
     expect(expectedTarballNames(V, RC)).toEqual([
-      ...PLATFORMS.map((p) => `opum-ai-lore-${p}-${V}.tgz`),
-      `opum-ai-lore-${RC}.tgz`,
+      ...PLATFORMS.map((p) => `opum-ai-context-${p}-${V}.tgz`),
+      `opum-ai-context-${RC}.tgz`,
     ]);
     expect(() => expectedTarballNames(V, V)).toThrow(`the launcher version must be ${V}-rc.<N>`);
   });
@@ -261,7 +261,7 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
     [
       "a lore commit the tag does not peel to",
       (d) => ({ ...d, pair: { ...d.pair, lore: { ...d.pair.lore, commit: "e".repeat(40) } } }),
-      `opum-ai/lore-cli tag v${V} resolves to "${LORE_COMMIT}"`,
+      `opum-ai/opum-context tag v${V} resolves to "${LORE_COMMIT}"`,
     ],
     ["a missing v<version> tag", (d) => d, "resolves to null (HTTP 422)", { commit: null, commitError: "HTTP 422" }],
     ["an npm gitHead that disagrees", (d) => d, `npm records gitHead "${"f".repeat(40)}"`, { gitHead: "f".repeat(40) }],
@@ -276,10 +276,10 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
       "a missing platform archive",
       (d) => {
         const tarballs = { ...(d.pair.lore.tarballs as Record<string, unknown>) };
-        delete tarballs[`opum-ai-lore-win32-arm64-${V}.tgz`];
+        delete tarballs[`opum-ai-context-win32-arm64-${V}.tgz`];
         return { ...d, pair: { ...d.pair, lore: { ...d.pair.lore, tarballs } } };
       },
-      `opum-ai-lore-win32-arm64-${V}.tgz: not in the pair receipt, so it was never qualified`,
+      `opum-ai-context-win32-arm64-${V}.tgz: not in the pair receipt, so it was never qualified`,
     ],
     [
       "an extra archive",
@@ -291,12 +291,12 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
             ...d.pair.lore,
             tarballs: {
               ...(d.pair.lore.tarballs as object),
-              [`opum-ai-lore-freebsd-x64-${V}.tgz`]: { distIntegrity: "sha512-x" },
+              [`opum-ai-context-freebsd-x64-${V}.tgz`]: { distIntegrity: "sha512-x" },
             },
           },
         },
       }),
-      `opum-ai-lore-freebsd-x64-${V}.tgz: named in the pair receipt but not part of this release`,
+      `opum-ai-context-freebsd-x64-${V}.tgz: named in the pair receipt but not part of this release`,
     ],
     [
       "an inherited-looking key (own-property lookup)",
@@ -315,7 +315,7 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
     [
       "a digest npm does not serve",
       (d) => {
-        const name = `opum-ai-lore-${RC}.tgz`;
+        const name = `opum-ai-context-${RC}.tgz`;
         return {
           ...d,
           pair: {
@@ -327,12 +327,12 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
           },
         };
       },
-      `opum-ai-lore-${RC}.tgz: qualified sha512-other, npm serves ${integrity(`opum-ai-lore-${RC}.tgz`)}`,
+      `opum-ai-context-${RC}.tgz: qualified sha512-other, npm serves ${integrity(`opum-ai-context-${RC}.tgz`)}`,
     ],
     [
       "an archive with no distIntegrity",
       (d) => {
-        const name = `opum-ai-lore-linux-x64-${V}.tgz`;
+        const name = `opum-ai-context-linux-x64-${V}.tgz`;
         return {
           ...d,
           pair: {
@@ -344,16 +344,16 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
           },
         };
       },
-      `opum-ai-lore-linux-x64-${V}.tgz: pair receipt records no distIntegrity`,
+      `opum-ai-context-linux-x64-${V}.tgz: pair receipt records no distIntegrity`,
     ],
     [
       "a package npm serves nothing for",
       (d) => d,
-      `opum-ai-lore-darwin-x64-${V}.tgz: qualified ${integrity(`opum-ai-lore-darwin-x64-${V}.tgz`)}, npm serves nothing`,
+      `opum-ai-context-darwin-x64-${V}.tgz: qualified ${integrity(`opum-ai-context-darwin-x64-${V}.tgz`)}, npm serves nothing`,
       {
         integrities: Object.fromEntries(
           expectedTarballNames(V, RC)
-            .filter((n) => n !== `opum-ai-lore-darwin-x64-${V}.tgz`)
+            .filter((n) => n !== `opum-ai-context-darwin-x64-${V}.tgz`)
             .map((n) => [n, integrity(n)]),
         ),
       },
@@ -381,11 +381,11 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
       "the launcher keyed at X, not at its rc (the pre-amendment key)",
       (d) => {
         const tarballs = { ...(d.pair.lore.tarballs as Record<string, unknown>) };
-        tarballs[`opum-ai-lore-${V}.tgz`] = tarballs[`opum-ai-lore-${RC}.tgz`];
-        delete tarballs[`opum-ai-lore-${RC}.tgz`];
+        tarballs[`opum-ai-context-${V}.tgz`] = tarballs[`opum-ai-context-${RC}.tgz`];
+        delete tarballs[`opum-ai-context-${RC}.tgz`];
         return { ...d, pair: { ...d.pair, lore: { ...d.pair.lore, tarballs } } };
       },
-      `opum-ai-lore-${RC}.tgz: not in the pair receipt, so it was never qualified`,
+      `opum-ai-context-${RC}.tgz: not in the pair receipt, so it was never qualified`,
     ],
   ];
 
@@ -466,7 +466,7 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
         const [name, at] = (args[1] as string).split(/@(?=[^@]*$)/);
         const meta = { name, version: at, dist: { integrity: integrity(tarballName(name as string, at as string)) } };
         // npm 12 answers an exact-version view with a one-element array; an older npm, the object.
-        return { stdout: JSON.stringify(name === "@opum-ai/lore" ? [{ ...meta, gitHead: LORE_COMMIT }] : meta) };
+        return { stdout: JSON.stringify(name === "@opum-ai/context" ? [{ ...meta, gitHead: LORE_COMMIT }] : meta) };
       },
     });
     expect(observed.integrities).toEqual(goodObserved().integrities);
@@ -475,11 +475,11 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
     // The launcher is read at its rc: the X launcher is not on the registry until promotion.
     expect(calls.filter((c) => c[0] === "npm")).toEqual(
       // Anonymous against the public registry, like every other read (review F6).
-      RELEASE_PACKAGES.map((name) => ["npm", ...viewVersionArgs(`${name}@${name === "@opum-ai/lore" ? RC : V}`)]),
+      RELEASE_PACKAGES.map((name) => ["npm", ...viewVersionArgs(`${name}@${name === "@opum-ai/context" ? RC : V}`)]),
     );
     expect(calls.filter((c) => c[0] === "gh")).toEqual([
-      ["gh", "api", "--hostname", "github.com", `repos/opum-ai/lore-cli/git/ref/tags/v${V}`],
-      ["gh", "api", "--hostname", "github.com", `repos/opum-ai/lore-cli/git/tags/${tagSha}`],
+      ["gh", "api", "--hostname", "github.com", `repos/opum-ai/opum-context/git/ref/tags/v${V}`],
+      ["gh", "api", "--hostname", "github.com", `repos/opum-ai/opum-context/git/tags/${tagSha}`],
     ]);
     expect(observed.peel).toEqual([`tag ${tagSha}`, `commit ${LORE_COMMIT}`]);
   });
@@ -489,8 +489,8 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
       launcherVersion: RC,
       execFile: async (file, args) => {
         if (file === "gh") return gitObjects(V, "missing").execFile(file, args);
-        if ((args[1] as string).startsWith("@opum-ai/lore-win32-x64@")) throw new Error("E404");
-        if ((args[1] as string).startsWith("@opum-ai/lore-linux-x64@")) return { stdout: "[1, 2]" };
+        if ((args[1] as string).startsWith("@opum-ai/context-win32-x64@")) throw new Error("E404");
+        if ((args[1] as string).startsWith("@opum-ai/context-linux-x64@")) return { stdout: "[1, 2]" };
         const [name, at] = (args[1] as string).split(/@(?=[^@]*$)/);
         return {
           stdout: JSON.stringify({ dist: { integrity: integrity(tarballName(name as string, at as string)) } }),
@@ -503,8 +503,8 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
     expect(observed.gitHead).toBeNull();
     const verdict = evaluate(goodReceipt(), observed);
     expect(verdict.ok).toBe(false);
-    expect(verdict.problems.join("\n")).toContain(`opum-ai-lore-win32-x64-${V}.tgz: qualified`);
-    expect(verdict.problems.join("\n")).toContain(`opum-ai-lore-linux-x64-${V}.tgz: qualified`);
+    expect(verdict.problems.join("\n")).toContain(`opum-ai-context-win32-x64-${V}.tgz: qualified`);
+    expect(verdict.problems.join("\n")).toContain(`opum-ai-context-linux-x64-${V}.tgz: qualified`);
   });
 
   test("observeRelease with no launcherVersion leaves the launcher unread, and the verdict refuses it", async () => {
@@ -519,7 +519,7 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
         };
       },
     });
-    expect(reads.some((spec) => spec.startsWith("@opum-ai/lore@"))).toBe(false);
+    expect(reads.some((spec) => spec.startsWith("@opum-ai/context@"))).toBe(false);
     expect(Object.keys(observed.integrities).length).toBe(6);
   });
 
@@ -556,8 +556,8 @@ describe("scripts/pair-receipt.mjs: resolveTagCommit peels to a commit or refuse
     expect(peeled).toEqual({ commit: COMMIT_093, chain: [`tag ${TAG_093}`, `commit ${COMMIT_093}`] });
     expect(peeled.commit).not.toBe(TAG_093);
     expect(git.calls.map((c) => c[4])).toEqual([
-      "repos/opum-ai/lore-cli/git/ref/tags/v0.9.3",
-      `repos/opum-ai/lore-cli/git/tags/${TAG_093}`,
+      "repos/opum-ai/opum-context/git/ref/tags/v0.9.3",
+      `repos/opum-ai/opum-context/git/tags/${TAG_093}`,
     ]);
   });
 
@@ -643,7 +643,7 @@ describe("scripts/pair-receipt.mjs: resolveTagCommit peels to a commit or refuse
       expect(peeled.commit).toBeNull();
       expect(peeled.error).toContain(reason);
       // Never a fallback: nothing but the tag ref and tag objects was ever read.
-      for (const c of git.calls) expect(c[4]).toMatch(/^repos\/opum-ai\/lore-cli\/git\/(ref\/tags\/v|tags\/)/);
+      for (const c of git.calls) expect(c[4]).toMatch(/^repos\/opum-ai\/opum-context\/git\/(ref\/tags\/v|tags\/)/);
       const verdict = evaluate(goodReceipt(), { ...goodObserved(), commit: peeled.commit, commitError: peeled.error });
       expect(verdict.ok).toBe(false);
       expect(verdict.problems.join("\n")).toContain(reason);
@@ -704,7 +704,7 @@ describe("scripts/pair-receipt.mjs: resolveTagCommit review nits (N5, N6)", () =
 describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt at promotion)", () => {
   const RUN = "36291717192";
   const sha = (name: string) => Buffer.from(name).toString("hex").padEnd(64, "0").slice(0, 64);
-  const FINAL = { filename: `opum-ai-lore-${V}.tgz`, sha256: "f".repeat(64) };
+  const FINAL = { filename: `opum-ai-context-${V}.tgz`, sha256: "f".repeat(64) };
   const staged = () => Object.fromEntries(expectedTarballNames(V, RC).map((name) => [name, sha(name)]));
 
   type Pass1 = Record<string, unknown> & {
@@ -763,18 +763,18 @@ describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt a
     [
       "a staged tarball missing",
       (d) => {
-        delete d.tarballs[`opum-ai-lore-${RC}.tgz`];
+        delete d.tarballs[`opum-ai-context-${RC}.tgz`];
         return d;
       },
-      `tarballs has no entry for opum-ai-lore-${RC}.tgz`,
+      `tarballs has no entry for opum-ai-context-${RC}.tgz`,
     ],
     [
       "a staged digest that is not the artifact's",
       (d) => {
-        d.tarballs[`opum-ai-lore-linux-x64-${V}.tgz`] = "0".repeat(64);
+        d.tarballs[`opum-ai-context-linux-x64-${V}.tgz`] = "0".repeat(64);
         return d;
       },
-      `sha256 MISMATCH for opum-ai-lore-linux-x64-${V}.tgz`,
+      `sha256 MISMATCH for opum-ai-context-linux-x64-${V}.tgz`,
     ],
     [
       "an EIGHTH key, the X launcher, even at its true digest (e0021c7: never eight)",
@@ -787,10 +787,10 @@ describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt a
     [
       "an extra tarball",
       (d) => {
-        d.tarballs[`opum-ai-lore-${V}-rc.1.tgz`] = "2".repeat(64);
+        d.tarballs[`opum-ai-context-${V}-rc.1.tgz`] = "2".repeat(64);
         return d;
       },
-      `tarballs names "opum-ai-lore-${V}-rc.1.tgz", which this release does not publish`,
+      `tarballs names "opum-ai-context-${V}-rc.1.tgz", which this release does not publish`,
     ],
     [
       "no launcherVersion (pre-amendment)",
@@ -841,7 +841,7 @@ describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt a
         ...d,
         launcherSubstitution: {
           ...d.launcherSubstitution,
-          finalTarball: { ...FINAL, filename: `opum-ai-lore-${RC}.tgz` },
+          finalTarball: { ...FINAL, filename: `opum-ai-context-${RC}.tgz` },
         },
       }),
       "launcherSubstitution.finalTarball.filename is",
@@ -920,7 +920,7 @@ describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt a
 describe("scripts/pair-receipt.mjs --check-release-receipt (the staging gate)", () => {
   const RUN = "4242";
   const staged = expectedTarballNames(V, RC);
-  const carried = `opum-ai-lore-${V}.tgz`;
+  const carried = `opum-ai-context-${V}.tgz`;
   const hex = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
   type Receipt = Record<string, unknown> & { launcherVersion?: string; launcherSubstitution?: unknown };
@@ -1010,9 +1010,9 @@ describe("scripts/pair-receipt.mjs --check-release-receipt (the staging gate)", 
   });
 
   test("viewVersionArgs is anonymous and pinned to the public registry", () => {
-    expect(viewVersionArgs("@opum-ai/lore@1.2.3")).toEqual([
+    expect(viewVersionArgs("@opum-ai/context@1.2.3")).toEqual([
       "view",
-      "@opum-ai/lore@1.2.3",
+      "@opum-ai/context@1.2.3",
       "--json",
       "--prefer-online",
       expect.stringMatching(/^--userconfig=/),
@@ -1036,7 +1036,7 @@ describe("scripts/pair-receipt.mjs --check-release-receipt (the staging gate)", 
     }
     const x = workspace();
     try {
-      writeFileSync(join(x.artifacts, `opum-ai-lore-${V}-rc.1.tgz`), "stray");
+      writeFileSync(join(x.artifacts, `opum-ai-context-${V}-rc.1.tgz`), "stray");
       expect(checkReleaseReceiptFile(x.args).stderr.join("\n")).toContain(
         "not exactly the tarballs this script publishes plus the carried launcher",
       );

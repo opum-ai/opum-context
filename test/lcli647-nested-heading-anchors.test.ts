@@ -116,7 +116,7 @@ function writeProfile(name: string, sources: readonly string[]): void {
   );
 }
 
-/** Drive the real CLI router, the same seam `bin/lore.cjs` wraps. */
+/** Drive the real CLI router, the same seam `bin/opum-context.cjs` wraps. */
 async function runCli(args: readonly string[]): Promise<{ code: number; out: string; err: string }> {
   const stdout = capture();
   const stderr = capture();

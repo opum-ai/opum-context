@@ -417,7 +417,7 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     // LCLI-571: the quickstart ships in the npm tarball and sat broken through three
     // releases because nothing ran it. The script needs the quest binary, so assert both.
     const steps = loadWorkflow().jobs["build"]?.steps ?? [];
-    expect(steps.some((step) => step.run === "scripts/readme-quickstart.sh dist/lore")).toBe(true);
+    expect(steps.some((step) => step.run === "scripts/readme-quickstart.sh dist/opum-context")).toBe(true);
     expect(steps.some((step) => step.uses === "./.github/actions/setup-quest")).toBe(true);
   });
 
@@ -598,7 +598,7 @@ describe("ci.yml docs gate (LCLI-504)", () => {
 });
 
 /**
- * LCLI-714, from the blocking finding in opum-doc's DEC-182 review of opum-ai/lore-cli#620.
+ * LCLI-714, from the blocking finding in opum-doc's DEC-182 review of opum-ai/opum-context#620.
  *
  * `setup-quest` now runs from release.yml's probe matrix, which includes two WINDOWS runners,
  * and its source fallback refuses Windows BY DESIGN. Before a version is promoted, its exact

@@ -3,7 +3,7 @@
 // Article 3 clause 5 as amended by ODOC-302).
 //
 // THE RULE, as ratified (opum-doc f322cfff, docs/reference/opum-project-constitution.md): the
-// root launcher @opum-ai/lore stages as prerelease X-rc.N under `release-candidate`, is
+// root launcher @opum-ai/context stages as prerelease X-rc.N under `release-candidate`, is
 // qualified by opum-cli-e2e, and reaches `latest` by a FRESH publish of X. "The qualified
 // X-rc.N and the published X must be identical once X-rc.N is substituted for X throughout,
 // checked mechanically in CI: the version string is the only permitted difference, including

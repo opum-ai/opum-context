@@ -380,7 +380,7 @@ function assertOptionalPlatformPackages(report: Partial<PackageQualificationRepo
   if (evidence === undefined || !Array.isArray(evidence.installed) || !Array.isArray(evidence.registryReads)) {
     throw new Error("package qualification report carries no global-install package evidence (DEC-240 a5)");
   }
-  const expected = ["lore", `lore-${distribution}`].sort();
+  const expected = ["context", `context-${distribution}`].sort();
   const installed = [...evidence.installed].sort();
   if (installed.join(",") !== expected.join(",")) {
     throw new Error(
@@ -397,7 +397,8 @@ function assertOptionalPlatformPackages(report: Partial<PackageQualificationRepo
     .filter((read) => read?.kind === "packument")
     .map((read) => String(read.url ?? ""));
   const missing = others.filter(
-    (name) => !packuments.some((url) => new RegExp(`@opum-ai(?:/|%2f)lore-${name}(?:$|[^A-Za-z0-9-])`, "i").test(url)),
+    (name) =>
+      !packuments.some((url) => new RegExp(`@opum-ai(?:/|%2f)context-${name}(?:$|[^A-Za-z0-9-])`, "i").test(url)),
   );
   if (missing.length > 0) {
     throw new Error(
@@ -432,7 +433,7 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
   const node = requireExecutable("node");
   const rootPackage = readJson(join(REPOSITORY_ROOT, "package.json"));
   const expectedVersion = stringField(rootPackage, "version", "root package");
-  const platformPackageName = `@opum-ai/lore-${input.name}`;
+  const platformPackageName = `@opum-ai/context-${input.name}`;
   const installRoot = join(scratch, "install");
   const fixtureRoot = join(scratch, "fixture");
   const rootStage = join(scratch, "root-package");
@@ -455,8 +456,8 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
     progress("packing root launcher and matching platform package");
     await run(npm, ["pack", "--pack-destination", artifactRoot, "."], { cwd: rootStage, env: npmEnvironment });
     await run(npm, ["pack", "--pack-destination", artifactRoot, "."], { cwd: platformStage, env: npmEnvironment });
-    const rootTarball = join(artifactRoot, `opum-ai-lore-${expectedVersion}.tgz`);
-    const platformTarball = join(artifactRoot, `opum-ai-lore-${input.name}-${expectedVersion}.tgz`);
+    const rootTarball = join(artifactRoot, `opum-ai-context-${expectedVersion}.tgz`);
+    const platformTarball = join(artifactRoot, `opum-ai-context-${input.name}-${expectedVersion}.tgz`);
     assertRegularFile(rootTarball, "root launcher tarball");
     assertRegularFile(platformTarball, "platform tarball");
     // The flagless helper refuses any tarball that is not a file under its own scratch root, so the two packed
@@ -496,7 +497,7 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
     ]);
     assertNoInstallScriptApproval(globalInstall);
     const globalRoot = globalPackageRoot(join(scratch, "npm-global"), input.os);
-    const globalLauncher = join(globalRoot, "@opum-ai", "lore", "bin", "lore.cjs");
+    const globalLauncher = join(globalRoot, "@opum-ai", "context", "bin", "opum-context.cjs");
     assertRegularFile(globalLauncher, "globally installed Lore launcher");
     const optionalPlatformPackages = optionalPlatformEvidence(globalRoot, platformPackageName, globalInstall);
     if (existsSync(join(globalRoot, "@ladybugdb", "core"))) {
@@ -510,7 +511,7 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
         `globally installed Lore reported ${globalVersion || "no version"}, expected ${expectedVersion}\nstderr:\n${globalVersionResult.stderr}`,
       );
     }
-    await run(npm, ["uninstall", "--global", "@opum-ai/lore", platformPackageName], {
+    await run(npm, ["uninstall", "--global", "@opum-ai/context", platformPackageName], {
       cwd: scratch,
       env: npmEnvironment,
       timeoutMs: 300_000,
@@ -530,9 +531,9 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
       env: npmEnvironment,
       timeoutMs: 600_000,
     });
-    const installedRoot = join(installRoot, "node_modules", "@opum-ai", "lore");
-    const installedPlatform = join(installRoot, "node_modules", "@opum-ai", `lore-${input.name}`);
-    const launcher = join(installedRoot, "bin", "lore.cjs");
+    const installedRoot = join(installRoot, "node_modules", "@opum-ai", "context");
+    const installedPlatform = join(installRoot, "node_modules", "@opum-ai", `opum-context-${input.name}`);
+    const launcher = join(installedRoot, "bin", "opum-context.cjs");
     assertRegularFile(launcher, "installed Node launcher");
     assertRegularFile(join(installedPlatform, "bin", input.binary), "installed platform binary");
     const installedCore = join(installRoot, "node_modules", "@ladybugdb", "core");
@@ -580,7 +581,7 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
     writeFileSync(cacheMarker, "repository-local user cache survives package uninstall\n");
 
     progress("uninstalling packages and auditing launcher, addon, cache, source, and global cleanup");
-    await run(npm, ["uninstall", "@opum-ai/lore", platformPackageName], {
+    await run(npm, ["uninstall", "@opum-ai/context", platformPackageName], {
       cwd: installRoot,
       env: npmEnvironment,
       timeoutMs: 300_000,
@@ -623,7 +624,7 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
         embeddedNativeIndexVerified,
       },
       package: {
-        root: "@opum-ai/lore",
+        root: "@opum-ai/context",
         platform: platformPackageName,
         rootTarballSha256: sha256File(rootTarball),
         platformTarballSha256: sha256File(platformTarball),
@@ -681,7 +682,7 @@ function assertHost(input: PackageQualificationInput): void {
   if (input.name !== `${input.os}-${input.cpu}`) {
     throw new Error(`distribution ${input.name} does not match host ${input.os}-${input.cpu}`);
   }
-  if (input.binary !== (input.os === "win32" ? "lore.exe" : "lore")) {
+  if (input.binary !== (input.os === "win32" ? "opum-context.exe" : "opum-context")) {
     throw new Error(`distribution ${input.name} declares the wrong binary filename`);
   }
   const expectedLadybugPackage = `@ladybugdb/core-${input.os}-${input.cpu}`;
@@ -823,7 +824,7 @@ function stageRootPackage(root: string, sourcePackage: Record<string, unknown>):
   cpSync(join(REPOSITORY_ROOT, "README.md"), join(root, "README.md"));
   cpSync(join(REPOSITORY_ROOT, "LICENSE"), join(root, "LICENSE"));
   const packageCopy = structuredClone(sourcePackage);
-  packageCopy.bin = { lore: "bin/lore.cjs" };
+  packageCopy.bin = { "opum-context": "bin/opum-context.cjs" };
   writeFileSync(join(root, "package.json"), `${JSON.stringify(packageCopy, null, 2)}\n`);
 }
 
@@ -1393,7 +1394,7 @@ function sourceInventoryDigest(root: string): string {
 
 function launcherPaths(installRoot: string): string[] {
   const bin = join(installRoot, "node_modules", ".bin");
-  return [join(bin, "lore"), join(bin, "lore.cmd"), join(bin, "lore.ps1")];
+  return [join(bin, "opum-context"), join(bin, "opum-context.cmd"), join(bin, "opum-context.ps1")];
 }
 
 function findFiles(root: string, filename: string): string[] {
@@ -1706,7 +1707,7 @@ export function optionalPlatformEvidence(
 ): OptionalPlatformPackageEvidence {
   const scope = join(globalRoot, "@opum-ai");
   const installed = existsSync(scope) ? readdirSync(scope).sort() : [];
-  const expected = ["lore", platformPackageName.replace("@opum-ai/", "")].sort();
+  const expected = ["context", platformPackageName.replace("@opum-ai/", "")].sort();
   if (installed.join(",") !== expected.join(",")) {
     throw new Error(
       `the global @opum-ai scope holds ${JSON.stringify(installed)}, expected exactly ${JSON.stringify(expected)}`,
@@ -1750,12 +1751,16 @@ function assertIsolatedGlobalClean(root: string, platform: NodeJS.Platform): tru
     throw new Error("isolated npm global prefix contains a Ladybug addon");
   }
   const packageRoot = globalPackageRoot(root, platform);
-  for (const fragment of ["@opum-ai/lore", "@ladybugdb/core"]) {
+  for (const fragment of ["@opum-ai/context", "@ladybugdb/core"]) {
     if (existsSync(join(packageRoot, ...fragment.split("/")))) {
       throw new Error(`isolated npm global prefix contains ${fragment}`);
     }
   }
-  for (const path of [join(root, "bin", "lore"), join(root, "lore.cmd"), join(root, "lore.ps1")]) {
+  for (const path of [
+    join(root, "bin", "opum-context"),
+    join(root, "opum-context.cmd"),
+    join(root, "opum-context.ps1"),
+  ]) {
     if (existsSync(path)) throw new Error(`isolated npm global prefix contains a Lore launcher: ${path}`);
   }
   return true;

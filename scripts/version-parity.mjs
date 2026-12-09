@@ -30,7 +30,7 @@
 // number and neither could ever go first. Not a quest tag, because that forces
 // a tag order across repositories. `main` reading the same number on both
 // sides is a state a paired release already has to reach before either side
-// tags. quest-cli runs the mirror of this against lore-cli.
+// tags. quest-cli runs the mirror of this against opum-context.
 //
 // Fail closed: a read that fails (404, network, no gh), answers something that
 // is not a package.json, names another package, or carries no version refuses
@@ -132,7 +132,7 @@ export async function requireVersionParity({ version, versionSource, read = () =
 /** Names the ref lore's own package.json was read at. Best effort: it labels, it never decides. */
 async function ownRef() {
   if (process.env.GITHUB_SHA)
-    return `${process.env.GITHUB_REPOSITORY ?? "opum-ai/lore-cli"}@${process.env.GITHUB_REF_NAME ?? "?"} (${process.env.GITHUB_SHA.slice(0, 12)})`;
+    return `${process.env.GITHUB_REPOSITORY ?? "opum-ai/opum-context"}@${process.env.GITHUB_REF_NAME ?? "?"} (${process.env.GITHUB_SHA.slice(0, 12)})`;
   try {
     const { stdout } = await execFile("git", ["rev-parse", "--short=12", "HEAD"], { cwd: root });
     return `this checkout (${stdout.trim()})`;

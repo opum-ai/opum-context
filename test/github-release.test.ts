@@ -36,7 +36,7 @@ import {
   releaseTitle,
 } from "../scripts/github-release.mjs";
 
-const REPO = "github.com/opum-ai/lore-cli";
+const REPO = "github.com/opum-ai/opum-context";
 /** The annotated tag the stub resolves: refs/tags/v<version> -> tag object -> this commit. */
 const TAG_OBJECT = "9".repeat(40);
 const COMMIT = "a".repeat(40);
@@ -45,9 +45,9 @@ const tagRefArgs = (version: string) => [
   "api",
   "--hostname",
   "github.com",
-  `repos/opum-ai/lore-cli/git/ref/tags/v${version}`,
+  `repos/opum-ai/opum-context/git/ref/tags/v${version}`,
 ];
-const tagObjectArgs = ["api", "--hostname", "github.com", `repos/opum-ai/lore-cli/git/tags/${TAG_OBJECT}`];
+const tagObjectArgs = ["api", "--hostname", "github.com", `repos/opum-ai/opum-context/git/tags/${TAG_OBJECT}`];
 
 const CHANGELOG = [
   "# Changelog",
@@ -83,8 +83,8 @@ const CHANGELOG = [
   "",
   "The first.",
   "",
-  "[Unreleased]: https://github.com/opum-ai/lore-cli/commits/dev",
-  "[0.0.1]: https://github.com/opum-ai/lore-cli/releases/tag/v0.0.1",
+  "[Unreleased]: https://github.com/opum-ai/opum-context/commits/dev",
+  "[0.0.1]: https://github.com/opum-ai/opum-context/releases/tag/v0.0.1",
   "",
 ].join("\n");
 
@@ -178,7 +178,7 @@ describe("changelogSection: Keep a Changelog headings (LCLI-622)", () => {
       "",
       "Older.",
       "",
-      "[0.5.0]: https://github.com/opum-ai/lore-cli/releases/tag/v0.5.0",
+      "[0.5.0]: https://github.com/opum-ai/opum-context/releases/tag/v0.5.0",
       "",
     ].join("\n");
     const body = changelogSection(unclosed, "1.0.0")?.body ?? "";
@@ -313,7 +313,7 @@ describe("the notes' source is a commit, never a ref that can move (LCLI-639)", 
       "github.com",
       "-H",
       "Accept: application/vnd.github.raw",
-      `repos/opum-ai/lore-cli/contents/CHANGELOG.md?ref=${COMMIT}`,
+      `repos/opum-ai/opum-context/contents/CHANGELOG.md?ref=${COMMIT}`,
     ]);
   });
 
@@ -328,7 +328,7 @@ describe("the notes' source is a commit, never a ref that can move (LCLI-639)", 
         return { stdout: CHANGELOG };
       },
     });
-    expect(read).toEqual({ changelog: CHANGELOG, source: `opum-ai/lore-cli@${COMMIT}:CHANGELOG.md` });
+    expect(read).toEqual({ changelog: CHANGELOG, source: `opum-ai/opum-context@${COMMIT}:CHANGELOG.md` });
     expect(seen).toEqual([changelogAtRefArgs(COMMIT)]);
   });
 
@@ -340,7 +340,7 @@ describe("the notes' source is a commit, never a ref that can move (LCLI-639)", 
     });
     expect(failed.changelog).toBeNull();
     expect(failed.error).toBe("HTTP 502: Bad gateway");
-    expect(failed.source).toBe(`opum-ai/lore-cli@${COMMIT}:CHANGELOG.md`);
+    expect(failed.source).toBe(`opum-ai/opum-context@${COMMIT}:CHANGELOG.md`);
     const empty = await readChangelogAtCommit(COMMIT, { execFile: async () => ({ stdout: "  \n" }) });
     expect({ changelog: empty.changelog, error: empty.error }).toEqual({
       changelog: null,

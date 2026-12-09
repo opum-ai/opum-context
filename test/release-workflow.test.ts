@@ -152,11 +152,11 @@ describe("release.yml publish job stays safely gated", () => {
 
     // The regression this guards: `for tgz in dist-npm/*.tgz; do ... npm publish
     // "$tgz" ... done` publishes in filesystem-collation order, which sorts the root
-    // launcher tarball (`opum-ai-lore-<version>.tgz`) BEFORE its platform
-    // optionalDependencies (`opum-ai-lore-<platform>-<version>.tgz`) — a digit
+    // launcher tarball (`opum-ai-context-<version>.tgz`) BEFORE its platform
+    // optionalDependencies (`opum-ai-context-<platform>-<version>.tgz`) — a digit
     // sorts before a letter. That inverts the required publish order for this
     // distribution shape (root's optionalDependencies pin the platform packages
-    // exactly; bin/lore.cjs require.resolve()s them at runtime) and, combined with
+    // exactly; bin/opum-context.cjs require.resolve()s them at runtime) and, combined with
     // `run:` executing under `bash -e`, makes a mid-loop failure leave the root
     // published with no working binaries — a version that can never be republished.
     expect(script).not.toMatch(/for\s+\w+\s+in\s+dist-npm\/\*\.tgz;\s*do\b/);
@@ -692,9 +692,9 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
     expect(owner).toBe("export function launcherPublishArgs(tarball, { otp } = {}) {");
     const promote = await import("../scripts/promote-latest.mjs");
     expect(promote.PROMOTE_TAG).toBe("latest");
-    expect(promote.launcherPublishArgs("/artifact/opum-ai-lore-1.2.3.tgz")).toEqual([
+    expect(promote.launcherPublishArgs("/artifact/opum-ai-context-1.2.3.tgz")).toEqual([
       "publish",
-      "/artifact/opum-ai-lore-1.2.3.tgz",
+      "/artifact/opum-ai-context-1.2.3.tgz",
       "--tag",
       "latest",
       "--registry=https://registry.npmjs.org/",
@@ -839,7 +839,7 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
     mkdirSync(dist, { recursive: true });
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(root, "parity"), { recursive: true });
-    writeFileSync(join(root, "parity", "package.json"), JSON.stringify({ name: "@opum-ai/lore", version: X }));
+    writeFileSync(join(root, "parity", "package.json"), JSON.stringify({ name: "@opum-ai/context", version: X }));
     const rcVersion = `${X}-rc.${options.rc ?? 1}`;
     const pack = (file: string, name: string, version: string) => {
       const stage = mkdtempSync(join(root, "stage-"));
@@ -847,18 +847,18 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
       writeFileSync(join(stage, "package", "package.json"), JSON.stringify({ name, version }));
       execFileSync("tar", ["-czf", join(dist, file), "package"], { cwd: stage });
     };
-    for (const p of PLATFORMS) pack(`opum-ai-lore-${p}-${X}.tgz`, `@opum-ai/lore-${p}`, X);
-    pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", options.rcManifestVersion ?? rcVersion);
-    pack(`opum-ai-lore-${X}.tgz`, "@opum-ai/lore", X);
-    if (options.extra) pack(options.extra, "@opum-ai/lore-extra", X);
+    for (const p of PLATFORMS) pack(`opum-ai-context-${p}-${X}.tgz`, `@opum-ai/context-${p}`, X);
+    pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", options.rcManifestVersion ?? rcVersion);
+    pack(`opum-ai-context-${X}.tgz`, "@opum-ai/context", X);
+    if (options.extra) pack(options.extra, "@opum-ai/context-extra", X);
     if (options.omit) rmSync(join(dist, options.omit));
     const log = join(root, "npm.log");
     writeFileSync(log, "");
     const sri = (bytes: Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
     const specOf = (file: string) => {
-      const m = /^opum-ai-lore-(?:([a-z0-9]+-[a-z0-9]+)-)?(\d+\.\d+\.\d+(?:-rc\.\d+)?)\.tgz$/.exec(file);
+      const m = /^opum-ai-context-(?:([a-z0-9]+-[a-z0-9]+)-)?(\d+\.\d+\.\d+(?:-rc\.\d+)?)\.tgz$/.exec(file);
       if (!m) throw new Error(`unrecognised tarball name ${file}`);
-      return { spec: `@opum-ai/lore${m[1] ? `-${m[1]}` : ""}@${m[2]}`, version: m[2] as string };
+      return { spec: `@opum-ai/context${m[1] ? `-${m[1]}` : ""}@${m[2]}`, version: m[2] as string };
     };
     const cases: string[] = [];
     if (options.broken)
@@ -903,13 +903,13 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
       const r = ws.run();
       expect(r.code).toBe(0);
       expect(r.publishes).toEqual([
-        ...PLATFORMS.map((p) => `publish ./dist-npm/opum-ai-lore-${p}-${X}.tgz --tag release-candidate`),
-        `publish ./dist-npm/opum-ai-lore-${X}-rc.3.tgz --tag release-candidate`,
+        ...PLATFORMS.map((p) => `publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --tag release-candidate`),
+        `publish ./dist-npm/opum-ai-context-${X}-rc.3.tgz --tag release-candidate`,
       ]);
       // The carried X launcher is never handed to npm, and never recorded as staged.
-      expect(r.publishes.join("\n")).not.toContain(`opum-ai-lore-${X}.tgz`);
+      expect(r.publishes.join("\n")).not.toContain(`opum-ai-context-${X}.tgz`);
       expect(r.staged).toHaveLength(7);
-      expect(r.staged).not.toContain(`./dist-npm/opum-ai-lore-${X}.tgz`);
+      expect(r.staged).not.toContain(`./dist-npm/opum-ai-context-${X}.tgz`);
     } finally {
       ws.cleanup();
     }
@@ -930,16 +930,16 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
 
   // LCLI-621 review: a skip is a resume only when the registry holds THIS run's bytes, platforms included.
   test("an already-published package holding this run's bytes is skipped, and the rest still stage", () => {
-    const ws = workspace({ preexisting: { [`opum-ai-lore-darwin-arm64-${X}.tgz`]: "same" } });
+    const ws = workspace({ preexisting: { [`opum-ai-context-darwin-arm64-${X}.tgz`]: "same" } });
     try {
       const r = ws.run();
       expect(r.code).toBe(0);
-      expect(r.out).toContain(`@opum-ai/lore-darwin-arm64@${X} already published as this run's bytes`);
+      expect(r.out).toContain(`@opum-ai/context-darwin-arm64@${X} already published as this run's bytes`);
       expect(r.publishes).toEqual([
         ...PLATFORMS.filter((p) => p !== "darwin-arm64").map(
-          (p) => `publish ./dist-npm/opum-ai-lore-${p}-${X}.tgz --tag release-candidate`,
+          (p) => `publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --tag release-candidate`,
         ),
-        `publish ./dist-npm/opum-ai-lore-${X}-rc.1.tgz --tag release-candidate`,
+        `publish ./dist-npm/opum-ai-context-${X}-rc.1.tgz --tag release-candidate`,
       ]);
     } finally {
       ws.cleanup();
@@ -948,29 +948,29 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
 
   refuses(
     "refuses an X platform package already on the registry with other bytes",
-    { preexisting: { [`opum-ai-lore-darwin-arm64-${X}.tgz`]: "other" } },
-    `::error::@opum-ai/lore-darwin-arm64@${X} is already on the registry with different bytes`,
+    { preexisting: { [`opum-ai-context-darwin-arm64-${X}.tgz`]: "other" } },
+    `::error::@opum-ai/context-darwin-arm64@${X} is already on the registry with different bytes`,
   );
 
   // The pre-flight (LCLI-621 review): win32-x64 is the LAST platform in the loop and the rc launcher
   // comes after all six, so without it each of these would refuse only after earlier publishes.
   refuses(
     "the pre-flight refuses the LAST platform package with other bytes before anything publishes",
-    { preexisting: { [`opum-ai-lore-win32-x64-${X}.tgz`]: "other" } },
-    `::error::@opum-ai/lore-win32-x64@${X} is already on the registry with different bytes`,
+    { preexisting: { [`opum-ai-context-win32-x64-${X}.tgz`]: "other" } },
+    `::error::@opum-ai/context-win32-x64@${X} is already on the registry with different bytes`,
   );
   refuses(
     "the pre-flight refuses an X-rc.N launcher already on the registry with other bytes before anything publishes",
-    { rc: 2, preexisting: { [`opum-ai-lore-${X}-rc.2.tgz`]: "other" } },
-    `::error::@opum-ai/lore@${X}-rc.2 is already on the registry with different bytes`,
+    { rc: 2, preexisting: { [`opum-ai-context-${X}-rc.2.tgz`]: "other" } },
+    `::error::@opum-ai/context@${X}-rc.2 is already on the registry with different bytes`,
   );
 
   // Only npm's own not-found (E404) is "absent" (LCLI-621 review); the positive control above is
   // the 404 case, where every package still publishes.
   refuses(
     "a NON-404 failure on the pre-flight's probe of the X-rc.N launcher fails the step before anything publishes",
-    { broken: `opum-ai-lore-${X}-rc.1.tgz` },
-    `::error::could not tell whether @opum-ai/lore@${X}-rc.1 is already on the registry`,
+    { broken: `opum-ai-context-${X}-rc.1.tgz` },
+    `::error::could not tell whether @opum-ai/context@${X}-rc.1 is already on the registry`,
   );
 
   test("the pre-flight runs the publish step's own comparison, in check mode, before the publish loop", () => {
@@ -981,12 +981,12 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
     const publishLoop = script.search(/for tgz in "\$\{platform_tgz\[@\]\}"; do\s+publish_or_skip "\$tgz"\n/);
     expect(preflight).toBeGreaterThan(-1);
     expect(publishLoop).toBeGreaterThan(preflight);
-    const ws = workspace({ preexisting: { [`opum-ai-lore-linux-x64-${X}.tgz`]: "same" } });
+    const ws = workspace({ preexisting: { [`opum-ai-context-linux-x64-${X}.tgz`]: "same" } });
     try {
       const r = ws.run();
       expect(r.code).toBe(0);
       expect(r.out).toContain(
-        `pre-flight: @opum-ai/lore-linux-x64@${X} is already on the registry as this run's bytes`,
+        `pre-flight: @opum-ai/context-linux-x64@${X} is already on the registry as this run's bytes`,
       );
       expect(r.publishes).toHaveLength(6);
     } finally {
@@ -994,8 +994,12 @@ describeOnPosix("release.yml's publish step stages seven of eight tarballs (LCLI
     }
   });
 
-  refuses("refuses when the carried X launcher is absent", { omit: `opum-ai-lore-${X}.tgz` }, "expected 8 tarballs");
-  refuses("refuses an unexpected ninth tarball", { extra: `opum-ai-lore-freebsd-x64-${X}.tgz` }, "expected 8 tarballs");
+  refuses("refuses when the carried X launcher is absent", { omit: `opum-ai-context-${X}.tgz` }, "expected 8 tarballs");
+  refuses(
+    "refuses an unexpected ninth tarball",
+    { extra: `opum-ai-context-freebsd-x64-${X}.tgz` },
+    "expected 8 tarballs",
+  );
   refuses("refuses a launcher_rc of 0", {}, "launcher_rc must be a positive integer", "0");
   refuses(
     "refuses when the input names an rc the artifact does not carry",
@@ -1087,7 +1091,7 @@ function checkoutBrings(step: WorkflowStep, path: string): boolean {
   // A checkout of ANOTHER repository brings none of this repository's files.
   const repository = String(step.with?.repository ?? "").trim();
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the GitHub Actions expression, not a JS template.
-  if (repository && repository !== "opum-ai/lore-cli" && repository !== "${{ github.repository }}") return false;
+  if (repository && repository !== "opum-ai/opum-context" && repository !== "${{ github.repository }}") return false;
   const root = String(step.with?.path ?? "")
     .replace(/^\.\/?/, "")
     .replace(/\/$/, "");
@@ -1154,7 +1158,7 @@ function loadSet(repoRoot: string, entry: string): string[] {
       // workflow text, which always uses "/". Node's `join`/`normalize` emit "\" on Windows, so the
       // resolved import never matched the sparse listing there and this gate reported a sibling
       // that really was listed -- three tests red on windows-latest and green everywhere else
-      // (measured on opum-ai/lore-cli#389's run 36505443110).
+      // (measured on opum-ai/opum-context#389's run 36505443110).
       const resolved = posix.normalize(posix.join(posix.dirname(current), specifier));
       if (seen.has(resolved) || !existsSync(join(repoRoot, resolved))) continue;
       seen.add(resolved);
@@ -1312,7 +1316,7 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
     // A checkout of another repository brings nothing of this one's; naming this one is a checkout.
     const other = (repository: string): WorkflowStep => ({ uses: CHECKOUT, with: { repository } });
     expect(uncheckedOutScripts(withSteps([other("opum-ai/quest-cli"), { run: "bash scripts/x.sh" }]))).toHaveLength(1);
-    expect(uncheckedOutScripts(withSteps([other("opum-ai/lore-cli"), { run: "bash scripts/x.sh" }]))).toEqual([]);
+    expect(uncheckedOutScripts(withSteps([other("opum-ai/opum-context"), { run: "bash scripts/x.sh" }]))).toEqual([]);
     expect(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the GitHub Actions expression, not a JS template.
       uncheckedOutScripts(withSteps([other("${{ github.repository }}"), { run: "bash scripts/x.sh" }])),

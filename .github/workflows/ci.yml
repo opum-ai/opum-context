@@ -10,7 +10,7 @@ on:
     #
     # THIS IS NOT A GAP TO FIX. dev's branch ruleset (require-ci-on-dev) requires
     # a set of status contexts on every push -- read the live set with
-    # `gh api repos/opum-ai/lore-cli/rulesets/22838594`; do not carry a count or a
+    # `gh api repos/opum-ai/opum-context/rulesets/22838594`; do not carry a count or a
     # list forward from this comment (it said "3" read 2026-09-11, and the set has
     # grown since) -- but a direct push to dev triggers no
     # workflow run at all -- so those checks can never be satisfied and GitHub
@@ -19,7 +19,7 @@ on:
     # than gated-and-passing. An earlier revision of this comment named an
     # "operating block digest" check that no longer exists -- it went with the
     # fleet-operating content in #654, and Tracker integrity (LCLI-471/OPAG-79)
-    # took its place. Re-read the ruleset with `gh api repos/opum-ai/lore-cli/
+    # took its place. Re-read the ruleset with `gh api repos/opum-ai/opum-context/
     # rules/branches/dev` before trusting any of this; a context matches by
     # RENDERED job name, and some contain U+00B7, not an ASCII period.
     # That is not incidental: it is what makes landing on dev structurally
@@ -192,9 +192,9 @@ jobs:
       # recovered that way for this very task, four hours and one green
       # re-run later.
       #
-      #   gh api "repos/opum-ai/lore-cli/actions/runs/<run_id>/attempts/1/jobs" \
+      #   gh api "repos/opum-ai/opum-context/actions/runs/<run_id>/attempts/1/jobs" \
       #     -q '.jobs[] | "\(.id) \(.name) \(.conclusion)"'
-      #   gh api "repos/opum-ai/lore-cli/actions/jobs/<that_id>/logs" \
+      #   gh api "repos/opum-ai/opum-context/actions/jobs/<that_id>/logs" \
       #     --allow-escape-sequences > failing.log
       #
       # `--allow-escape-sequences` is not optional: without it `gh` writes
@@ -753,11 +753,11 @@ jobs:
           # do not redirect it to a separately-mounted volume/tmpfs: a cross-device rename
           # during `bun build --compile` can silently produce a 0-byte binary at exit 0
           # (see docs/reference/tech-stack.md §1, LCLI-14).
-          bun build --compile src/compiled.ts --outfile dist/lore
+          bun build --compile src/compiled.ts --outfile dist/opum-context
           # Assert the binary WORKS, not merely that it exits 0. A broken compile
           # (e.g. the 0-byte binary `bun build --compile` silently emits on some
           # filesystems) exits 0 with empty output, so an exit-code-only smoke is blind.
-          version="$(./dist/lore --version)"
+          version="$(./dist/opum-context --version)"
           expected="$(bun -e 'console.log(require("./package.json").version)')"
           echo "lore --version => '${version}' (package.json: '${expected}')"
           if [ -z "${version}" ]; then
@@ -767,7 +767,7 @@ jobs:
             echo "::error::version mismatch: binary='${version}' package.json='${expected}'"; exit 1
           fi
           # --help exercises the other output path; assert it emits the banner too.
-          ./dist/lore --help | grep -q "OKF-native documentation CLI"
+          ./dist/opum-context --help | grep -q "OKF-native documentation CLI"
       # README quickstart, run verbatim against the binary just compiled (LCLI-571). The README
       # ships in the npm tarball, and its quickstart sat broken through three releases because
       # nothing ran it: `lore new spec --story` never existed, and step 3 coupled Backlog.md
@@ -790,7 +790,7 @@ jobs:
           version: ${{ steps.quest.outputs.version }}
           source-ref: ${{ env.QUEST_SOURCE_REF }}
       - name: README quickstart runs verbatim and its examples match real output
-        run: scripts/readme-quickstart.sh dist/lore
+        run: scripts/readme-quickstart.sh dist/opum-context
 
   explorer-browser-qualification:
     name: explorer browser qualification (chromium · firefox · webkit)

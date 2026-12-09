@@ -63,7 +63,7 @@ function makeWorkspace(
 
   const digests = new Map<string, string>();
   for (const name of PLATFORMS) {
-    const file = `opum-ai-lore-${name}-${VERSION}.tgz`;
+    const file = `opum-ai-context-${name}-${VERSION}.tgz`;
     const bytes = Buffer.from(`fake platform tarball for ${name} @ ${VERSION}\n`);
     writeFileSync(resolve(source, file), bytes);
     digests.set(name, sha256(bytes));
@@ -83,9 +83,9 @@ function makeWorkspace(
   const manifestFor = (version: string) =>
     JSON.stringify(
       {
-        name: "@opum-ai/lore",
+        name: "@opum-ai/context",
         version,
-        optionalDependencies: Object.fromEntries(PLATFORMS.map((name) => [`@opum-ai/lore-${name}`, VERSION])),
+        optionalDependencies: Object.fromEntries(PLATFORMS.map((name) => [`@opum-ai/context-${name}`, VERSION])),
       },
       null,
       2,
@@ -122,8 +122,8 @@ function makeWorkspace(
     execFileSync("tar", ["-czf", file, "package"], { cwd: rootStage });
     writeFileSync(resolve(source, file), readFileSync(resolve(rootStage, file)));
   };
-  const rootTarball = `opum-ai-lore-${LAUNCHER_RC}.tgz`;
-  const finalTarball = `opum-ai-lore-${VERSION}.tgz`;
+  const rootTarball = `opum-ai-context-${LAUNCHER_RC}.tgz`;
+  const finalTarball = `opum-ai-context-${VERSION}.tgz`;
   packLauncher(LAUNCHER_RC, rootTarball, options.staleRootReadme === true);
   packLauncher(VERSION, finalTarball, false);
 
@@ -144,7 +144,7 @@ function makeWorkspace(
         mode: "qualification",
         platform: { distribution: name },
         repository: { commit: COMMIT },
-        package: { platform: `@opum-ai/lore-${name}`, platformTarballSha256: `sha256:${recorded}` },
+        package: { platform: `@opum-ai/context-${name}`, platformTarballSha256: `sha256:${recorded}` },
       }),
     );
   }
@@ -156,7 +156,7 @@ function makeWorkspace(
   const tarballs: Record<string, string> = {
     [rootTarball]: sha256(readFileSync(resolve(source, rootTarball))),
   };
-  for (const name of PLATFORMS) tarballs[`opum-ai-lore-${name}-${VERSION}.tgz`] = digests.get(name) as string;
+  for (const name of PLATFORMS) tarballs[`opum-ai-context-${name}-${VERSION}.tgz`] = digests.get(name) as string;
   const receiptFile = resolve(root, "receipt.json");
   const baseReceipt = (): Record<string, unknown> => ({
     schemaVersion: 1,
@@ -405,7 +405,7 @@ describeOnPosix("scripts/publish-release.sh", () => {
     try {
       const r = runScript(ws, ws.root, ws.artifacts);
       expect(r.out).toContain("DIGEST MISMATCH");
-      expect(r.out).toContain("@opum-ai/lore-linux-x64");
+      expect(r.out).toContain("@opum-ai/context-linux-x64");
       expect(r.out).not.toContain("STUB PUBLISH");
       expect(r.code).not.toBe(0);
     } finally {
@@ -417,7 +417,7 @@ describeOnPosix("scripts/publish-release.sh", () => {
     const ws = makeWorkspace();
     try {
       mkdirSync(ws.artifacts, { recursive: true });
-      writeFileSync(resolve(ws.artifacts, `opum-ai-lore-linux-x64-${VERSION}.tgz`), "stale");
+      writeFileSync(resolve(ws.artifacts, `opum-ai-context-linux-x64-${VERSION}.tgz`), "stale");
       const r = runScript(ws, ws.root, ws.artifacts);
       expect(r.out).toContain("INCOMPLETE: 1 of 8");
       expect(r.out).toContain("6/6 platform tarballs match");
@@ -664,7 +664,7 @@ describeOnPosix("scripts/publish-release.sh", () => {
           mode: "qualification",
           platform: { distribution: "linux-x64" },
           repository: { commit: COMMIT },
-          package: { platform: "@opum-ai/lore-linux-x64", platformTarballSha256: `sha256:${"1".repeat(64)}` },
+          package: { platform: "@opum-ai/context-linux-x64", platformTarballSha256: `sha256:${"1".repeat(64)}` },
         }),
       );
 
@@ -751,7 +751,7 @@ describeOnPosix("scripts/publish-release.sh", () => {
     const ws = makeWorkspace();
     try {
       expect(runScript(ws, ws.root, ws.artifacts).code).toBe(0);
-      writeFileSync(resolve(ws.artifacts, "opum-ai-lore-1.2.3.tgz"), "a tarball from another release");
+      writeFileSync(resolve(ws.artifacts, "opum-ai-context-1.2.3.tgz"), "a tarball from another release");
       const r = runScript(ws, ws.root, ws.artifacts);
       expect(r.out).toContain("MORE than the 8");
       expect(r.out).not.toContain("STUB PUBLISH");
@@ -822,7 +822,7 @@ describeOnPosix("scripts/publish-release.sh", () => {
       const log = resolve(ws.root, "npm-calls.log");
       const state = resolve(ws.root, "npm-state");
       writeFileSync(log, "");
-      const delayed = "@opum-ai/lore-linux-x64";
+      const delayed = "@opum-ai/context-linux-x64";
 
       // Overwrite the shared npm stub for this one test only. `view` reports a package MISSING
       // until this stub's OWN `publish` branch has recorded it (a marker file) — a package can
@@ -919,7 +919,7 @@ esac
       const platformPublished = firstIndex((l) => l === `PUBLISH ${delayed}`);
       const lagObserved = firstIndex((l) => l.includes(`VIEW-MISS ${delayed} (staged-visibility-lag`));
       const lagResolved = firstIndex((l) => l.startsWith(`VIEW-HIT ${delayed}`));
-      const rootPublished = firstIndex((l) => l === "PUBLISH @opum-ai/lore");
+      const rootPublished = firstIndex((l) => l === "PUBLISH @opum-ai/context");
 
       expect(platformPublished).toBeGreaterThanOrEqual(0);
       expect(lagObserved).toBeGreaterThanOrEqual(0);
@@ -961,7 +961,7 @@ esac
       // exhaustion here is purely a READ-API visibility failure, NOT a publish failure), but no
       // visible-marker is ever recorded for it -- so every `npm view` keeps taking the not-found
       // branch, however many times the bounded poll retries, and the poll can never resolve it.
-      const invisible = "@opum-ai/lore-linux-x64";
+      const invisible = "@opum-ai/context-linux-x64";
 
       // Overwrite the shared npm stub for this one test only. Markers are the stub's own record of
       // what the registry read WOULD show: a package reports visible only after its `publish` ran
@@ -1045,12 +1045,12 @@ esac
       // (2) The root wrapper is NEVER published. Its `npm publish` never fires, so the registry can
       // never hold a root launcher whose optionalDependencies point at a platform package that is
       // not there. `lines` is for the stub's argv log, so this is exact-string element matching, not
-      // a substring: the platform lines ("PUBLISH @opum-ai/lore-linux-x64") do NOT satisfy it.
-      expect(lines).not.toContain("PUBLISH @opum-ai/lore");
+      // a substring: the platform lines ("PUBLISH @opum-ai/context-linux-x64") do NOT satisfy it.
+      expect(lines).not.toContain("PUBLISH @opum-ai/context");
       // A NEGATIVE is only meaningful against a positive control in the SAME invocation: the
       // platform packages WERE published (so the gate had something to wait for and did not exit
       // early for an unrelated reason), and the poll genuinely MISSED the invisible package.
-      expect(lines.some((l) => l.startsWith("PUBLISH @opum-ai/lore-"))).toBe(true);
+      expect(lines.some((l) => l.startsWith("PUBLISH @opum-ai/context-"))).toBe(true);
       expect(lines.some((l) => l === `VIEW-MISS ${invisible} (not yet published)`)).toBe(true);
 
       // (3) The operator is told the two documented, load-bearing things: the TIMEOUT block's
@@ -1158,7 +1158,7 @@ describeOnPosix("scripts/publish-release.sh qualification receipt (LCLI-578)", (
   });
 
   test("one tarball's sha256 wrong refuses, naming the tarball and both digests", () => {
-    const bad = `opum-ai-lore-linux-arm64-${VERSION}.tgz`;
+    const bad = `opum-ai-context-linux-arm64-${VERSION}.tgz`;
     refuses(
       (r) => {
         (r.tarballs as Record<string, string>)[bad] = "0".repeat(64);
@@ -1168,14 +1168,14 @@ describeOnPosix("scripts/publish-release.sh qualification receipt (LCLI-578)", (
   });
 
   test("a tarball key missing refuses (own-property lookup)", () => {
-    const gone = `opum-ai-lore-win32-x64-${VERSION}.tgz`;
+    const gone = `opum-ai-context-win32-x64-${VERSION}.tgz`;
     refuses((r) => {
       delete (r.tarballs as Record<string, string>)[gone];
     }, `tarballs has no entry for ${gone}`);
   });
 
   test("an extra tarball key refuses (set equality)", () => {
-    const extra = `opum-ai-lore-freebsd-x64-${VERSION}.tgz`;
+    const extra = `opum-ai-context-freebsd-x64-${VERSION}.tgz`;
     refuses((r) => {
       (r.tarballs as Record<string, string>)[extra] = "a".repeat(64);
     }, `tarballs names "${extra}", which this release does not publish`);
@@ -1219,7 +1219,7 @@ describeOnPosix("scripts/publish-release.sh qualification receipt (LCLI-578)", (
     refuses((r) => {
       const sub = r.launcherSubstitution as { finalTarball: { filename: string } };
       sub.finalTarball.filename = `final/${sub.finalTarball.filename}`;
-    }, `launcherSubstitution.finalTarball.filename is "final/opum-ai-lore-${VERSION}.tgz", not the basename`);
+    }, `launcherSubstitution.finalTarball.filename is "final/opum-ai-context-${VERSION}.tgz", not the basename`);
   });
 
   test("a finalTarball sha256 that is not the carried launcher's refuses", () => {
@@ -1227,7 +1227,7 @@ describeOnPosix("scripts/publish-release.sh qualification receipt (LCLI-578)", (
       (r) => {
         (r.launcherSubstitution as { finalTarball: { sha256: string } }).finalTarball.sha256 = "9".repeat(64);
       },
-      `launcherSubstitution.finalTarball.sha256 is "${"9".repeat(64)}", the artifact's opum-ai-lore-${VERSION}.tgz is`,
+      `launcherSubstitution.finalTarball.sha256 is "${"9".repeat(64)}", the artifact's opum-ai-context-${VERSION}.tgz is`,
     );
   });
 
@@ -1400,7 +1400,7 @@ exec "${realNode}" "$@"
 // genuinely reaches its pre-publish point, and the positive control below proves it publishes all
 // seven when nothing is swapped.
 describeOnPosix("scripts/publish-release.sh re-hash before publish (LCLI-586)", () => {
-  const platformFile = (name: string) => `opum-ai-lore-${name}-${VERSION}.tgz`;
+  const platformFile = (name: string) => `opum-ai-context-${name}-${VERSION}.tgz`;
 
   function swapStubNpm(ws: ReturnType<typeof makeWorkspace>, swap: { target: string; bytes: Buffer; on: string }) {
     const log = resolve(ws.root, "npm-calls.log");
@@ -1410,7 +1410,7 @@ describeOnPosix("scripts/publish-release.sh re-hash before publish (LCLI-586)", 
     mkdirSync(state, { recursive: true });
     writeFileSync(replacement, swap.bytes);
     // `on` is "publish:<basename>" (swap while that tarball is being published) or
-    // "view-root-3" (swap on the third `npm view @opum-ai/lore@<v> version`: the first is
+    // "view-root-3" (swap on the third `npm view @opum-ai/context@<v> version`: the first is
     // report_state's, the second the pre-flight's `published` probe (LCLI-621 review), the third
     // publish_one's own `published` probe for the root, the last read before its re-hash). The count
     // is kept, and the dry-run case asserts it ends at exactly 3, so a read added anywhere before the
@@ -1432,7 +1432,7 @@ case "\${1:-}" in
   view)
     spec="$2"; field="\${3:-}"
     case "$field" in dist-tags.*) name="$spec" ;; *) name="\${spec%@*}" ;; esac
-    if [ "$ON" = "view-root-3" ] && [ "$name" = "@opum-ai/lore" ] && [ "$field" = "version" ]; then
+    if [ "$ON" = "view-root-3" ] && [ "$name" = "@opum-ai/context" ] && [ "$field" = "version" ]; then
       n=$(( $(cat "$STATE/root-views" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STATE/root-views"
       [ "$n" -eq 3 ] && do_swap
     fi
@@ -1639,7 +1639,7 @@ esac
         writeFileSync(
           resolve(ws.bin, "shasum"),
           `#!/usr/bin/env bash
-if [ -f "${state}/published-@opum-ai_lore-win32-x64" ] && [ "\${@: -1}" = "${resolve(ws.artifacts, ws.rootTarball)}" ] \\
+if [ -f "${state}/published-@opum-ai_context-win32-x64" ] && [ "\${@: -1}" = "${resolve(ws.artifacts, ws.rootTarball)}" ] \\
    && [ ! -f "${signalled}" ]; then
   script="$(ps -o ppid= -p "$PPID" | tr -d ' ')"
   ps -o command= -p "$script" > "${signalled}"
@@ -1696,7 +1696,7 @@ exec "${realNode}" "$@"
   }
 
   for (const [mode, reason] of [
-    ["strip", `receipt tarballs has no entry for opum-ai-lore-${LAUNCHER_RC}.tgz`],
+    ["strip", `receipt tarballs has no entry for opum-ai-context-${LAUNCHER_RC}.tgz`],
     ["silent", "The reader said:\n    (nothing)"],
   ] as const) {
     test(`a receipt value that cannot be read (${mode}) refuses before the root publish, and the kept receipt is removed on exit`, () => {
@@ -1913,8 +1913,8 @@ describeOnPosix("scripts/publish-release.sh version parity (LCLI-613, Article 3 
 
     test(`${mode}: a package.json naming another package refuses`, () => {
       parityRefuses(
-        (ws) => ws.writeQuestManifest({ name: "@opum-ai/lore", version: VERSION }),
-        'names package "@opum-ai/lore", not @opum-ai/quest',
+        (ws) => ws.writeQuestManifest({ name: "@opum-ai/context", version: VERSION }),
+        'names package "@opum-ai/context", not @opum-ai/quest',
         flags,
       );
     });
@@ -1989,9 +1989,9 @@ describeOnPosix("scripts/publish-release.sh stages under release-candidate only 
       if (rc !== null) writeFileSync(resolve(state, `tag-${safe(name)}-release-candidate`), rc);
       // A resume: the registry holds exactly this run's bytes (LCLI-621 review), so the skip is one.
       const file =
-        name === "@opum-ai/lore"
+        name === "@opum-ai/context"
           ? ws.rootTarball
-          : `opum-ai-lore-${name.slice("@opum-ai/lore-".length)}-${VERSION}.tgz`;
+          : `opum-ai-context-${name.slice("@opum-ai/context-".length)}-${VERSION}.tgz`;
       writeFileSync(resolve(state, `integrity-${safe(name)}`), integrity(readFileSync(resolve(ws.source, file))));
     }
     writeFileSync(
@@ -2041,7 +2041,7 @@ esac
     return { argv, tag, npx: () => (existsSync(npxLog) ? readFileSync(npxLog, "utf8") : "") };
   }
 
-  const ALL = [...PLATFORMS.map((p) => `@opum-ai/lore-${p}`), "@opum-ai/lore"];
+  const ALL = [...PLATFORMS.map((p) => `@opum-ai/context-${p}`), "@opum-ai/context"];
   const writes = (argv: string[]) => argv.filter((a) => a.startsWith("publish ") || a.startsWith("dist-tag "));
 
   test("every npm publish carries --tag release-candidate, and no argv this script builds writes latest", () => {
@@ -2053,7 +2053,7 @@ esac
       const publishes = npm.argv().filter((a) => a.startsWith("publish "));
       expect(publishes).toEqual([
         ...PLATFORMS.map(
-          (p) => `publish ${resolve(ws.artifacts, `opum-ai-lore-${p}-${VERSION}.tgz`)} --tag release-candidate`,
+          (p) => `publish ${resolve(ws.artifacts, `opum-ai-context-${p}-${VERSION}.tgz`)} --tag release-candidate`,
         ),
         `publish ${resolve(ws.artifacts, ws.rootTarball)} --tag release-candidate`,
       ]);
@@ -2062,7 +2062,7 @@ esac
       // And the registry agrees: release-candidate on all seven (X-rc.N on the launcher, X on the
       // platforms), latest on none.
       for (const name of ALL) {
-        expect(npm.tag(name, "release-candidate")).toBe(name === "@opum-ai/lore" ? LAUNCHER_RC : VERSION);
+        expect(npm.tag(name, "release-candidate")).toBe(name === "@opum-ai/context" ? LAUNCHER_RC : VERSION);
         expect(npm.tag(name, "latest")).toBeNull();
       }
       // The carried X launcher is never handed to npm at all.
@@ -2080,18 +2080,18 @@ esac
       // darwin-arm64 went out on an earlier attempt that left release-candidate on an older
       // version; darwin-x64 went out already tagged. Only the first needs the repair.
       const npm = recordingNpm(ws, {
-        "@opum-ai/lore-darwin-arm64": "9.9.8",
-        "@opum-ai/lore-darwin-x64": VERSION,
+        "@opum-ai/context-darwin-arm64": "9.9.8",
+        "@opum-ai/context-darwin-x64": VERSION,
       });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(0);
       expect(npm.argv().filter((a) => a.startsWith("publish ")).length).toBe(5);
       expect(npm.argv().filter((a) => a.startsWith("dist-tag "))).toEqual([
-        `dist-tag add @opum-ai/lore-darwin-arm64@${VERSION} release-candidate`,
+        `dist-tag add @opum-ai/context-darwin-arm64@${VERSION} release-candidate`,
       ]);
       for (const w of writes(npm.argv())) expect(w.split(" ")).not.toContain("latest");
       for (const name of ALL)
-        expect(npm.tag(name, "release-candidate")).toBe(name === "@opum-ai/lore" ? LAUNCHER_RC : VERSION);
+        expect(npm.tag(name, "release-candidate")).toBe(name === "@opum-ai/context" ? LAUNCHER_RC : VERSION);
     } finally {
       ws.cleanup();
     }
@@ -2100,17 +2100,17 @@ esac
   test("the dry run prints each publish's full argv, tag included, and writes nothing", () => {
     const ws = makeWorkspace();
     try {
-      const npm = recordingNpm(ws, { "@opum-ai/lore-linux-x64": "9.9.8" });
+      const npm = recordingNpm(ws, { "@opum-ai/context-linux-x64": "9.9.8" });
       const r = runScript(ws, ws.root, ws.artifacts);
       expect(r.code).toBe(0);
       for (const p of PLATFORMS.filter((p) => p !== "linux-x64"))
         expect(r.out).toContain(
-          `would    npm publish ${resolve(ws.artifacts, `opum-ai-lore-${p}-${VERSION}.tgz`)} --tag release-candidate\n`,
+          `would    npm publish ${resolve(ws.artifacts, `opum-ai-context-${p}-${VERSION}.tgz`)} --tag release-candidate\n`,
         );
       expect(r.out).toContain(
         `would    npm publish ${resolve(ws.artifacts, ws.rootTarball)} --tag release-candidate\n`,
       );
-      expect(r.out).toContain(`would    npm dist-tag add @opum-ai/lore-linux-x64@${VERSION} release-candidate`);
+      expect(r.out).toContain(`would    npm dist-tag add @opum-ai/context-linux-x64@${VERSION} release-candidate`);
       expect(writes(npm.argv())).toEqual([]);
     } finally {
       ws.cleanup();
@@ -2124,7 +2124,7 @@ esac
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(0);
       // The staged launcher is X-rc.N (LCLI-621), so that is the exact version smoked.
-      expect(npm.npx().trim()).toBe(`--yes @opum-ai/lore@${LAUNCHER_RC} --version`);
+      expect(npm.npx().trim()).toBe(`--yes @opum-ai/context@${LAUNCHER_RC} --version`);
     } finally {
       ws.cleanup();
     }
@@ -2165,7 +2165,7 @@ esac
           run: async (cmd: string, args: string[]) => {
             const line = [cmd, ...args].join(" ");
             calls.push(line);
-            if (line.endsWith(`repos/opum-ai/lore-cli/git/ref/tags/v${VERSION}`))
+            if (line.endsWith(`repos/opum-ai/opum-context/git/ref/tags/v${VERSION}`))
               return {
                 stdout: JSON.stringify({ ref: `refs/tags/v${VERSION}`, object: { type: "commit", sha: COMMIT } }),
               };
@@ -2176,7 +2176,7 @@ esac
           readPackageVersion: async () => "0.0.0-not-this",
         });
         expect({ command, code }).toEqual({ command, code: 1 });
-        expect(calls[1]).toBe(`gh api --hostname github.com repos/opum-ai/lore-cli/actions/runs/${RUN_ID}`);
+        expect(calls[1]).toBe(`gh api --hostname github.com repos/opum-ai/opum-context/actions/runs/${RUN_ID}`);
         expect(err.join("\n")).toContain(`Release run ${RUN_ID} could not be read`);
         expect(existsSync(resolve(dir, "record.json"))).toBe(false);
       }
@@ -2269,10 +2269,12 @@ esac
       const published = registryNpm(ws);
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(0);
-      expect(r.out).toContain(`launcher: staging @opum-ai/lore@${LAUNCHER_RC}; carrying @opum-ai/lore@${VERSION}`);
+      expect(r.out).toContain(
+        `launcher: staging @opum-ai/context@${LAUNCHER_RC}; carrying @opum-ai/context@${VERSION}`,
+      );
       expect(r.out).toContain(`byte-identical once ${LAUNCHER_RC} -> ${VERSION}`);
       expect(published()).toEqual([
-        ...PLATFORMS.map((p) => resolve(ws.artifacts, `opum-ai-lore-${p}-${VERSION}.tgz`)),
+        ...PLATFORMS.map((p) => resolve(ws.artifacts, `opum-ai-context-${p}-${VERSION}.tgz`)),
         resolve(ws.artifacts, ws.rootTarball),
       ]);
     } finally {
@@ -2311,11 +2313,11 @@ esac
     const ws = makeWorkspace();
     try {
       rmSync(resolve(ws.source, ws.finalTarball));
-      writeFileSync(resolve(ws.source, `opum-ai-lore-${VERSION}-extra.tgz`), "not a launcher");
+      writeFileSync(resolve(ws.source, `opum-ai-context-${VERSION}-extra.tgz`), "not a launcher");
       const published = registryNpm(ws);
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
-      expect(r.out).toContain(`the carried launcher opum-ai-lore-${VERSION}.tgz is missing`);
+      expect(r.out).toContain(`the carried launcher opum-ai-context-${VERSION}.tgz is missing`);
       expect(published()).toEqual([]);
     } finally {
       ws.cleanup();
@@ -2327,13 +2329,13 @@ esac
     try {
       rmSync(resolve(ws.source, ws.finalTarball));
       writeFileSync(
-        resolve(ws.source, `opum-ai-lore-${VERSION}-rc.2.tgz`),
+        resolve(ws.source, `opum-ai-context-${VERSION}-rc.2.tgz`),
         readFileSync(resolve(ws.source, ws.rootTarball)),
       );
       const published = registryNpm(ws);
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
-      expect(r.out).toContain(`expected exactly one launcher tarball opum-ai-lore-${VERSION}-rc.<N>.tgz`);
+      expect(r.out).toContain(`expected exactly one launcher tarball opum-ai-context-${VERSION}-rc.<N>.tgz`);
       expect(r.out).toContain("found 2");
       expect(published()).toEqual([]);
     } finally {
@@ -2371,7 +2373,7 @@ esac
   test("an X-rc.N already on the registry with OTHER bytes refuses and names the next N; the same bytes resume", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore@${LAUNCHER_RC}`;
+      const spec = `@opum-ai/context@${LAUNCHER_RC}`;
       let published = registryNpm(ws, { [spec]: integrity(Buffer.from("an earlier run's launcher")) });
       const taken = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(taken.code).toBe(1);
@@ -2401,7 +2403,7 @@ esac
   test("an X platform package already on the registry with OTHER bytes refuses, and names why a new rc cannot fix it", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore-darwin-arm64@${VERSION}`;
+      const spec = `@opum-ai/context-darwin-arm64@${VERSION}`;
       const published = registryNpm(ws, { [spec]: integrity(Buffer.from("an earlier Release run's platform")) });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
@@ -2420,15 +2422,15 @@ esac
   test("an X platform package already on the registry as THIS run's bytes is skipped, and the rest stage", () => {
     const ws = makeWorkspace();
     try {
-      const file = `opum-ai-lore-darwin-arm64-${VERSION}.tgz`;
-      const spec = `@opum-ai/lore-darwin-arm64@${VERSION}`;
+      const file = `opum-ai-context-darwin-arm64-${VERSION}.tgz`;
+      const spec = `@opum-ai/context-darwin-arm64@${VERSION}`;
       const published = registryNpm(ws, { [spec]: integrity(readFileSync(resolve(ws.source, file))) });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(0);
       expect(r.out).toContain(`skip     ${spec} (already on the registry as this run's bytes)`);
       expect(published()).toEqual([
         ...PLATFORMS.filter((p) => p !== "darwin-arm64").map((p) =>
-          resolve(ws.artifacts, `opum-ai-lore-${p}-${VERSION}.tgz`),
+          resolve(ws.artifacts, `opum-ai-context-${p}-${VERSION}.tgz`),
         ),
         resolve(ws.artifacts, ws.rootTarball),
       ]);
@@ -2442,7 +2444,7 @@ esac
     // after five publishes. The pre-flight must see it first.
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore-win32-x64@${VERSION}`;
+      const spec = `@opum-ai/context-win32-x64@${VERSION}`;
       const published = registryNpm(ws, { [spec]: integrity(Buffer.from("an earlier Release run's platform")) });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
@@ -2457,8 +2459,8 @@ esac
   test("the pre-flight reports a matching package as held, and the dry run makes the same check", () => {
     const ws = makeWorkspace();
     try {
-      const file = `opum-ai-lore-linux-x64-${VERSION}.tgz`;
-      const spec = `@opum-ai/lore-linux-x64@${VERSION}`;
+      const file = `opum-ai-context-linux-x64-${VERSION}.tgz`;
+      const spec = `@opum-ai/context-linux-x64@${VERSION}`;
       registryNpm(ws, { [spec]: integrity(readFileSync(resolve(ws.source, file))) });
       const held = runScript(ws, ws.root, ws.artifacts);
       expect(held.code).toBe(0);
@@ -2476,7 +2478,7 @@ esac
   test("an already-published package whose integrity cannot be read refuses rather than skipping unverified", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore-darwin-arm64@${VERSION}`;
+      const spec = `@opum-ai/context-darwin-arm64@${VERSION}`;
       const published = registryNpm(ws, { [spec]: "" });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
@@ -2493,11 +2495,11 @@ esac
   test("a NON-404 failure on the pre-flight's probe refuses with zero publishes, and the report says UNREADABLE", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore@${LAUNCHER_RC}`;
+      const spec = `@opum-ai/context@${LAUNCHER_RC}`;
       const published = registryNpm(ws, {}, { broken: { [spec]: "etimedout" } });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
-      expect(r.out).toMatch(new RegExp(`@opum-ai/lore +${LAUNCHER_RC.replaceAll(".", "\\.")} UNREADABLE`));
+      expect(r.out).toMatch(new RegExp(`@opum-ai/context +${LAUNCHER_RC.replaceAll(".", "\\.")} UNREADABLE`));
       expect(r.out).toContain(`could not tell whether ${spec} is already on the registry`);
       expect(r.out).toContain("npm error code ETIMEDOUT");
       expect(r.out).not.toContain("publishing platform packages first");
@@ -2510,7 +2512,7 @@ esac
   test("an exit-0 probe that prints nothing is unreadable too, not present and not absent", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore-darwin-x64@${VERSION}`;
+      const spec = `@opum-ai/context-darwin-x64@${VERSION}`;
       const published = registryNpm(ws, {}, { broken: { [spec]: "empty" } });
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(1);
@@ -2527,7 +2529,7 @@ esac
       const published = registryNpm(ws);
       const r = runScript(ws, ws.root, ws.artifacts, REAL_RUN, []);
       expect(r.code).toBe(0);
-      expect(r.out).toMatch(new RegExp(`@opum-ai/lore-darwin-arm64 +${VERSION.replaceAll(".", "\\.")} ABSENT`));
+      expect(r.out).toMatch(new RegExp(`@opum-ai/context-darwin-arm64 +${VERSION.replaceAll(".", "\\.")} ABSENT`));
       expect(r.out).not.toContain("could not tell whether");
       expect(published()).toHaveLength(7);
     } finally {
@@ -2538,7 +2540,7 @@ esac
   test("the visibility POLL still retries a non-404 failure rather than dying (its semantics are unchanged)", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore-linux-arm64@${VERSION}`;
+      const spec = `@opum-ai/context-linux-arm64@${VERSION}`;
       const published = registryNpm(ws, {}, { flaky: spec });
       // A real window, so the poll has room to retry once (one 5s backoff).
       const r = runScript(ws, ws.root, ws.artifacts, { ...REAL_RUN, REGISTRY_WINDOW_SECONDS: "60" }, []);
@@ -2559,7 +2561,7 @@ esac
   test("the post-publish registry-state table is taken AFTER the visibility gate, so a lagging launcher is not ABSENT", () => {
     const ws = makeWorkspace();
     try {
-      const spec = `@opum-ai/lore@${LAUNCHER_RC}`;
+      const spec = `@opum-ai/context@${LAUNCHER_RC}`;
       const published = registryNpm(ws, {}, { lag: { spec, reads: 1 } });
       // A real window, so the poll has room to re-read once (one 5s backoff).
       const r = runScript(ws, ws.root, ws.artifacts, { ...REAL_RUN, REGISTRY_WINDOW_SECONDS: "60" }, []);
@@ -2572,7 +2574,7 @@ esac
       const tableAt = r.out.lastIndexOf(`registry state for ${VERSION} (launcher ${LAUNCHER_RC})`);
       const table = r.out.slice(tableAt, r.out.indexOf("────", tableAt + 1));
       expect(table).not.toContain("ABSENT");
-      expect(table).toMatch(new RegExp(`@opum-ai/lore +${LAUNCHER_RC.replaceAll(".", "\\.")} present`));
+      expect(table).toMatch(new RegExp(`@opum-ai/context +${LAUNCHER_RC.replaceAll(".", "\\.")} present`));
       expect(visibleAt).toBeGreaterThan(-1);
       expect(tableAt).toBeGreaterThan(visibleAt);
       // And the lag was the poll's to wait out, not the table's to absorb.
@@ -2595,8 +2597,8 @@ esac
         `#!/usr/bin/env bash
 [ "$1" = view ] || exit 0
 case "$2 \${3:-}" in
-  "@opum-ai/lore dist-tags.release-candidate") echo "${LAUNCHER_RC}" ;;
-  "@opum-ai/lore@${LAUNCHER_RC} version") echo "${LAUNCHER_RC}" ;;
+  "@opum-ai/context dist-tags.release-candidate") echo "${LAUNCHER_RC}" ;;
+  "@opum-ai/context@${LAUNCHER_RC} version") echo "${LAUNCHER_RC}" ;;
   *) ${NPM_404} ;;
 esac
 `,
@@ -2605,7 +2607,7 @@ esac
       const r = runScript(ws, ws.root, resolve(ws.root, "absent"), { GH_FAIL_ALL: "1" }, ["--verify-only"]);
       expect(r.code).toBe(0);
       expect(r.out).toContain(`registry state for ${VERSION} (launcher ${LAUNCHER_RC})`);
-      expect(r.out).toMatch(new RegExp(`@opum-ai/lore +${LAUNCHER_RC.replaceAll(".", "\\.")} present`));
+      expect(r.out).toMatch(new RegExp(`@opum-ai/context +${LAUNCHER_RC.replaceAll(".", "\\.")} present`));
     } finally {
       ws.cleanup();
     }
@@ -2797,7 +2799,7 @@ esac
     }
     const ws = makeWorkspace();
     try {
-      const npm = loggedNpm(ws, `@opum-ai/lore-linux-arm64@${VERSION}`);
+      const npm = loggedNpm(ws, `@opum-ai/context-linux-arm64@${VERSION}`);
       // The cushion is zeroed here so the run does not sleep its 20s default; the window stays unset.
       const r = runScript(ws, ws.root, ws.artifacts, { ...unset, PROPAGATION_CUSHION_SECONDS: "0" }, [], BASH);
       expect(r.code).toBe(0);
@@ -2805,7 +2807,7 @@ esac
       // crossed during that poll prints 1799s (measured: 3 of 51 runs). Any value in
       // 1701..1800 still proves the 1800 default rather than another window.
       expect(r.out).toMatch(/waiting {2}1 package\(s\) not visible yet; (1800|17\d\d)s of the shared window left/);
-      expect(npm.published()).toEqual([...PLATFORMS.map((p) => `opum-ai-lore-${p}-${VERSION}.tgz`), ws.rootTarball]);
+      expect(npm.published()).toEqual([...PLATFORMS.map((p) => `opum-ai-context-${p}-${VERSION}.tgz`), ws.rootTarball]);
     } finally {
       ws.cleanup();
     }
@@ -2836,8 +2838,8 @@ esac
         BASH,
       );
       expect(r.code).toBe(0);
-      expect(r.out).toContain(`visible  @opum-ai/lore-linux-arm64@${VERSION}`);
-      expect(npm.published()).toEqual([...PLATFORMS.map((p) => `opum-ai-lore-${p}-${VERSION}.tgz`), ws.rootTarball]);
+      expect(r.out).toContain(`visible  @opum-ai/context-linux-arm64@${VERSION}`);
+      expect(npm.published()).toEqual([...PLATFORMS.map((p) => `opum-ai-context-${p}-${VERSION}.tgz`), ws.rootTarball]);
     } finally {
       ws.cleanup();
     }

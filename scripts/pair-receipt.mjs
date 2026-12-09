@@ -47,11 +47,11 @@
 //
 // ONE PLACE THIS CANNOT MIRROR QUEST, measured rather than assumed. quest binds
 // step 3's commit to the `gitHead` npm records for the version. npm records NO
-// gitHead for any @opum-ai/lore package: lore publishes the Release run's .tgz
+// gitHead for any @opum-ai/context package: lore publishes the Release run's .tgz
 // FILES, and a file publish carries none (read 2026-09-26 with npm 12.0.2:
-// @opum-ai/lore@0.9.3 and 0.9.2 and their platform packages return
+// @opum-ai/context@0.9.3 and 0.9.2 and their platform packages return
 // dist.integrity alone, where @opum-ai/quest@0.10.0 returns both). So what
-// lore's version resolves to is its `v<version>` tag on opum-ai/lore-cli,
+// lore's version resolves to is its `v<version>` tag on opum-ai/opum-context,
 // peeled to a commit -- the same derivation opum-cli-e2e's receipts/README.md
 // "Fields" row gives for a lore receipt's `commit` ("re-derived by peeling the
 // v<version> tag"). If npm ever does record a gitHead for the version, it must
@@ -80,7 +80,7 @@ export const PAIR_RECEIPT_KIND = "opum.pair-qualification-receipt.v1";
 export const RECEIPT_HOST = "github.com";
 export const RECEIPT_REPOSITORY = "opum-ai/opum-cli-e2e";
 export const RECEIPT_REF = "main";
-export const OWN_REPOSITORY = "opum-ai/lore-cli";
+export const OWN_REPOSITORY = "opum-ai/opum-context";
 
 /**
  * The public npm registry, and the flags that pin every npm call these scripts make to it (LCLI-621
@@ -103,10 +103,13 @@ export const PLATFORMS = Object.freeze([
 ]);
 
 /** The root launcher: package.json, README.md, LICENSE, bin/. Staged as X-rc.N, published as X. */
-export const LAUNCHER = "@opum-ai/lore";
+export const LAUNCHER = "@opum-ai/context";
 
 /** Platforms first, launcher last: the order publish-release.sh writes in. */
-export const RELEASE_PACKAGES = Object.freeze([...PLATFORMS.map((platform) => `@opum-ai/lore-${platform}`), LAUNCHER]);
+export const RELEASE_PACKAGES = Object.freeze([
+  ...PLATFORMS.map((platform) => `@opum-ai/context-${platform}`),
+  LAUNCHER,
+]);
 
 const OVERRIDE_FIELDS = Object.freeze(["by", "reason", "task", "adr"]);
 
@@ -117,7 +120,7 @@ export function pairReceiptPath(version) {
   return `receipts/pair/${version}.json`;
 }
 
-/** `@opum-ai/lore-linux-x64` -> `opum-ai-lore-linux-x64-<v>.tgz`, as npm pack names it. */
+/** `@opum-ai/context-linux-x64` -> `opum-ai-context-linux-x64-<v>.tgz`, as npm pack names it. */
 export function tarballName(pkgName, version) {
   return `${pkgName.replace("@", "").replace("/", "-")}-${version}.tgz`;
 }
@@ -184,8 +187,8 @@ export function evaluateVerdict(doc) {
 /**
  * Pure verdict over a pair receipt and what lore's release resolves to now.
  * `observed.integrities` is keyed by tarball name; `observed.commit` is the
- * commit `v<version>` peels to on lore-cli; `observed.gitHead` is what npm
- * records for the staged launcher, @opum-ai/lore@<launcherVersion>, or null
+ * commit `v<version>` peels to on opum-context; `observed.gitHead` is what npm
+ * records for the staged launcher, @opum-ai/context@<launcherVersion>, or null
  * when it records none. `launcherVersion`, when given, is the rc the Release
  * run's artifact stages; the receipt must have qualified exactly that one.
  */
@@ -241,7 +244,7 @@ export function evaluatePairReceipt(doc, { version, observed, launcherVersion = 
   const expected = qualifiedRc
     ? expectedTarballNames(version, qualifiedRc)
     : expectedTarballNames(version, `${version}-rc.1`).filter(
-        (name) => !name.startsWith(`opum-ai-lore-${version}-rc.`),
+        (name) => !name.startsWith(`opum-ai-context-${version}-rc.`),
       );
   for (const name of expected) {
     if (!Object.hasOwn(recorded, name)) {
@@ -317,7 +320,7 @@ export async function fetchPairReceipt(version, { execFile: execFileFn = execFil
 //     (receipts/README.md "Fields"), and by promotion it has one, which must peel to that commit;
 //   - launcherVersion is required, an rc of exactly <version>, and the artifact's rc;
 //   - launcherSubstitution is MATCH with no mismatches, its finalTarball.filename is the BASENAME
-//     opum-ai-lore-<version>.tgz, and its sha256 is the artifact's X launcher.
+//     opum-ai-context-<version>.tgz, and its sha256 is the artifact's X launcher.
 
 export const RELEASE_RECEIPT_KIND = "opum.qualification-receipt.v1";
 
@@ -508,13 +511,13 @@ export async function observeRelease(
 export const MAX_PEEL_DEPTH = 8;
 const SHA1_HEX = /^[0-9a-f]{40}$/;
 
-/** The argv that reads one git object on lore-cli, pinned to github.com. Exported so a test can pin it. */
+/** The argv that reads one git object on opum-context, pinned to github.com. Exported so a test can pin it. */
 export function ownRepoReadArgs(path) {
   return ["api", "--hostname", RECEIPT_HOST, `repos/${OWN_REPOSITORY}/${path}`];
 }
 
 /**
- * The commit `v<version>` peels to on lore-cli, dereferenced EXPLICITLY (opum-agent ruling on
+ * The commit `v<version>` peels to on opum-context, dereferenced EXPLICITLY (opum-agent ruling on
  * LCLI-613, 2026-09-27). lore's release tags are ANNOTATED: refs/tags/v0.9.3 names a tag object
  * (c07b0ea4), which names the commit (819a682c) -- measured 2026-09-26. Comparing the receipt with
  * the ref's own sha would therefore never match, and is the mistake this function exists to rule

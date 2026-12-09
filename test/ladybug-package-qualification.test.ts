@@ -221,8 +221,8 @@ describe("matching-host Ladybug package qualification", () => {
       "--outfile=/scratch/lore",
       `--entrypoint=${join("/repo", "src", "compiled.ts")}`,
     ]);
-    const windowsConfig = packageBuildConfig("src/compiled.ts", "bun-windows-x64-baseline", "dist/lore.exe");
-    const nativeConfig = packageBuildConfig("src/compiled.ts", "bun-linux-arm64", "dist/lore");
+    const windowsConfig = packageBuildConfig("src/compiled.ts", "bun-windows-x64-baseline", "dist/opum-context.exe");
+    const nativeConfig = packageBuildConfig("src/compiled.ts", "bun-linux-arm64", "dist/opum-context");
     expect(windowsConfig.plugins).toEqual([windowsReferenceOnlyLadybugPlugin]);
     expect(nativeConfig.plugins).toEqual([]);
     expect(readFileSync(PACKAGE_BUILD_PATH, "utf8")).toContain("Ladybug native indexing is unavailable");
@@ -233,7 +233,7 @@ describe("matching-host Ladybug package qualification", () => {
       scripts?: { build?: string };
     };
     expect(rootPackage.scripts?.build).toContain("src/compiled.ts");
-    expect(readFileSync(CI_PATH, "utf8")).toContain("bun build --compile src/compiled.ts --outfile dist/lore");
+    expect(readFileSync(CI_PATH, "utf8")).toContain("bun build --compile src/compiled.ts --outfile dist/opum-context");
     expect(readFileSync(DOCKER_E2E_PATH, "utf8")).toContain(
       "bun build --compile src/compiled.ts --outfile /usr/local/bin/lore",
     );
@@ -306,7 +306,14 @@ describe("matching-host Ladybug package qualification", () => {
       "bun-windows-arm64",
       "bun-windows-x64-baseline",
     ]);
-    expect(matrix.map((entry) => entry.binary)).toEqual(["lore", "lore", "lore", "lore", "lore.exe", "lore.exe"]);
+    expect(matrix.map((entry) => entry.binary)).toEqual([
+      "opum-context",
+      "opum-context",
+      "opum-context",
+      "opum-context",
+      "opum-context.exe",
+      "opum-context.exe",
+    ]);
   });
 
   test("every host records the exact Ladybug addon, or its explicit Windows ARM64 absence", () => {
@@ -512,11 +519,11 @@ describe("matching-host Ladybug package qualification", () => {
 
   /** DEC-240 (a5) item 4: the report's evidence for an install on one host: five packuments, no tarball. */
   const platformEvidence = (distribution: string) => ({
-    installed: ["lore", `lore-${distribution}`],
+    installed: ["context", `context-${distribution}`],
     registryReads: QUALIFICATION_DISTRIBUTIONS.filter((name) => name !== distribution).map((name) => ({
       status: 200,
       kind: "packument" as const,
-      url: `https://registry.npmjs.org/@opum-ai%2flore-${name}`,
+      url: `https://registry.npmjs.org/@opum-ai%2fcontext-${name}`,
     })),
   });
   const scriptApprovalConfig = {
@@ -631,7 +638,7 @@ describe("matching-host Ladybug package qualification", () => {
         ...report,
         package: {
           ...report.package,
-          optionalPlatformPackages: { ...platformEvidence("linux-x64"), installed: ["lore", "lore-linux-arm64"] },
+          optionalPlatformPackages: { ...platformEvidence("linux-x64"), installed: ["context", "context-linux-arm64"] },
         },
       }),
     ).toThrow("expected exactly");
@@ -647,7 +654,7 @@ describe("matching-host Ladybug package qualification", () => {
               {
                 status: 200,
                 kind: "tarball" as const,
-                url: "https://registry.npmjs.org/@opum-ai/lore-darwin-x64/-/x.tgz",
+                url: "https://registry.npmjs.org/@opum-ai/context-darwin-x64/-/x.tgz",
               },
             ],
           },
@@ -662,7 +669,7 @@ describe("matching-host Ladybug package qualification", () => {
           optionalPlatformPackages: {
             ...platformEvidence("linux-x64"),
             registryReads: platformEvidence("linux-x64").registryReads.filter(
-              (read) => !read.url.includes("lore-darwin-x64"),
+              (read) => !read.url.includes("context-darwin-x64"),
             ),
           },
         },
@@ -1208,7 +1215,7 @@ describe("DEC-240 (a4) condition 2: the flagless global install env carries no t
       try {
         const npm = stub(root);
         const cases: [string, string][] = [
-          ["@opum-ai/lore-linux-x64@0.14.1", "registry spec or a relative path"],
+          ["@opum-ai/context-linux-x64@0.14.1", "registry spec or a relative path"],
           ["./lore-linux-x64-0.14.1.tgz", "registry spec or a relative path"],
           [tarballUnder(outside), "is outside it"],
           [join(root, "notes.txt"), "is not one"],
@@ -1320,29 +1327,29 @@ describe("DEC-240 (a4) condition 2: the flagless global install env carries no t
     const root = mkdtempSync(join(tmpdir(), "lcli768-optional-"));
     try {
       const scope = join(root, "@opum-ai");
-      mkdirSync(join(scope, "lore"), { recursive: true });
-      mkdirSync(join(scope, "lore-linux-x64"), { recursive: true });
+      mkdirSync(join(scope, "context"), { recursive: true });
+      mkdirSync(join(scope, "context-linux-x64"), { recursive: true });
       const reads = [
-        "npm http fetch GET 404 https://registry.npmjs.org/@opum-ai%2flore-darwin-arm64 40ms (cache skip)",
+        "npm http fetch GET 404 https://registry.npmjs.org/@opum-ai%2fcontext-darwin-arm64 40ms (cache skip)",
         "npm http fetch GET 200 https://registry.npmjs.org/lodash 9ms",
       ].join("\n");
-      const evidence = optionalPlatformEvidence(root, "@opum-ai/lore-linux-x64", { stdout: "", stderr: reads });
-      expect(evidence.installed).toEqual(["lore", "lore-linux-x64"]);
+      const evidence = optionalPlatformEvidence(root, "@opum-ai/context-linux-x64", { stdout: "", stderr: reads });
+      expect(evidence.installed).toEqual(["context", "context-linux-x64"]);
       expect(evidence.registryReads).toEqual([
-        { status: 404, kind: "packument", url: "https://registry.npmjs.org/@opum-ai%2flore-darwin-arm64" },
+        { status: 404, kind: "packument", url: "https://registry.npmjs.org/@opum-ai%2fcontext-darwin-arm64" },
       ]);
       const tarball =
-        "npm http fetch GET 200 https://registry.npmjs.org/@opum-ai/lore-darwin-arm64/-/lore-darwin-arm64-0.14.1.tgz 5ms";
-      expect(() => optionalPlatformEvidence(root, "@opum-ai/lore-linux-x64", { stdout: "", stderr: tarball })).toThrow(
-        "fetched @opum-ai tarballs",
-      );
+        "npm http fetch GET 200 https://registry.npmjs.org/@opum-ai/context-darwin-arm64/-/lore-darwin-arm64-0.14.1.tgz 5ms";
+      expect(() =>
+        optionalPlatformEvidence(root, "@opum-ai/context-linux-x64", { stdout: "", stderr: tarball }),
+      ).toThrow("fetched @opum-ai tarballs");
       // A log with no fetch line at all means the parser saw nothing: that install's evidence is unmeasured, and
       // every statement it could support would be vacuous. It is a failure, not a clean install.
-      expect(() => optionalPlatformEvidence(root, "@opum-ai/lore-linux-x64", { stdout: "", stderr: "" })).toThrow(
+      expect(() => optionalPlatformEvidence(root, "@opum-ai/context-linux-x64", { stdout: "", stderr: "" })).toThrow(
         "no fetch line",
       );
       mkdirSync(join(scope, "lore-darwin-arm64"));
-      expect(() => optionalPlatformEvidence(root, "@opum-ai/lore-linux-x64", { stdout: "", stderr: reads })).toThrow(
+      expect(() => optionalPlatformEvidence(root, "@opum-ai/context-linux-x64", { stdout: "", stderr: reads })).toThrow(
         "expected exactly",
       );
     } finally {

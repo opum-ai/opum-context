@@ -75,10 +75,10 @@ function tarball(entries: Entry[]): Buffer {
 function manifest(version: string, pin: string = X): string {
   return `${JSON.stringify(
     {
-      name: "@opum-ai/lore",
+      name: "@opum-ai/context",
       version,
-      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/lore-${p}`, pin])),
-      bin: { lore: "bin/lore.cjs" },
+      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/context-${p}`, pin])),
+      bin: { lore: "bin/opum-context.cjs" },
     },
     null,
     2,
@@ -88,12 +88,12 @@ function manifest(version: string, pin: string = X): string {
 // The README carries the version inside its generated regions, rendered for the launcher's OWN
 // version, exactly as scripts/shipped-readme-version.mjs renders it (tag line included).
 const readme = (version: string) =>
-  `# lore\n\n- Published on npm as **\`@opum-ai/lore@${version}\`** (bin \`lore\`)\n\n> **Status: ${version} released.** Tag \`v${version}\`\n`;
+  `# lore\n\n- Published on npm as **\`@opum-ai/context@${version}\`** (bin \`lore\`)\n\n> **Status: ${version} released.** Tag \`v${version}\`\n`;
 
 function launcher(version: string, overrides: { drop?: string; add?: Entry; change?: Partial<Entry> } = {}) {
   let entries: Entry[] = [
     { path: "package/LICENSE", content: "MIT\n" },
-    { path: "package/bin/lore.cjs", content: "#!/usr/bin/env node\nrequire('./x');\n", mode: 0o755 },
+    { path: "package/bin/opum-context.cjs", content: "#!/usr/bin/env node\nrequire('./x');\n", mode: 0o755 },
     { path: "package/package.json", content: manifest(version) },
     { path: "package/README.md", content: readme(version) },
   ];
@@ -137,21 +137,21 @@ describe("launcher equivalence (LCLI-621)", () => {
   });
 
   test("RED: a mode difference with identical bytes", () => {
-    const rc = launcher(RC, { change: { path: "package/bin/lore.cjs", mode: 0o644 } });
+    const rc = launcher(RC, { change: { path: "package/bin/opum-context.cjs", mode: 0o644 } });
     const result = compare(rc);
     expect(result.ok).toBe(false);
-    expect(result.problems).toEqual(["package/bin/lore.cjs: mode 0644 in the rc, 0755 in the final"]);
+    expect(result.problems).toEqual(["package/bin/opum-context.cjs: mode 0644 in the rc, 0755 in the final"]);
   });
 
   test("RED: an entry whose TYPE differs, with the same path, mode and (empty) content", () => {
     // A directory carries no data, so an empty regular file at the same path with the same mode
     // matches it on content and mode: only the type comparison can see it. Both types are allowed,
     // so this is the type comparison alone (a symlink would also trip the allowed-types check).
-    const asFile: Partial<Entry> = { path: "package/bin/lore.cjs", content: "", mode: 0o755, type: "0" };
+    const asFile: Partial<Entry> = { path: "package/bin/opum-context.cjs", content: "", mode: 0o755, type: "0" };
     const asDir: Partial<Entry> = { ...asFile, type: "5" };
     const result = compare(launcher(RC, { change: asFile }), launcher(X, { change: asDir }));
     expect(result.ok).toBe(false);
-    expect(result.problems).toEqual(["package/bin/lore.cjs: type file in the rc, directory in the final"]);
+    expect(result.problems).toEqual(["package/bin/opum-context.cjs: type file in the rc, directory in the final"]);
     // The same two entries, same type on both sides, compare equal: the difference above is the type.
     expect(compare(launcher(RC, { change: asFile }), launcher(X, { change: asFile })).ok).toBe(true);
   });
@@ -213,7 +213,7 @@ describe("launcher equivalence (LCLI-621)", () => {
     const entries = readTarEntries(launcher(RC));
     expect(entries.map((e) => [e.path, e.type, e.mode])).toEqual([
       ["package/LICENSE", "file", 0o644],
-      ["package/bin/lore.cjs", "file", 0o755],
+      ["package/bin/opum-context.cjs", "file", 0o755],
       ["package/package.json", "file", 0o644],
       ["package/README.md", "file", 0o644],
     ]);
@@ -225,7 +225,7 @@ describe("launcher equivalence (LCLI-621)", () => {
   // stopped at the first zero block would never compare it (LCLI-621 review).
   const LAUNCHER_ENTRIES = (version: string): Entry[] => [
     { path: "package/LICENSE", content: "MIT\n" },
-    { path: "package/bin/lore.cjs", content: "#!/usr/bin/env node\nrequire('./x');\n", mode: 0o755 },
+    { path: "package/bin/opum-context.cjs", content: "#!/usr/bin/env node\nrequire('./x');\n", mode: 0o755 },
     { path: "package/package.json", content: manifest(version) },
     { path: "package/README.md", content: readme(version) },
   ];

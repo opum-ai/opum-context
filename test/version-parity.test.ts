@@ -156,8 +156,8 @@ describe("scripts/version-parity.mjs: the read, with a stubbed gh", () => {
     ["a JSON array", answering("[]"), "names package undefined, not @opum-ai/quest"],
     [
       "another package's manifest",
-      answering(JSON.stringify({ name: "@opum-ai/lore", version: "0.11.0" })),
-      'names package "@opum-ai/lore", not @opum-ai/quest',
+      answering(JSON.stringify({ name: "@opum-ai/context", version: "0.11.0" })),
+      'names package "@opum-ai/context", not @opum-ai/quest',
     ],
     ["an unscoped quest", answering(JSON.stringify({ name: "quest", version: "0.11.0" })), 'names package "quest"'],
     ["a missing version", answering(JSON.stringify({ name: "@opum-ai/quest" })), "carries no version"],
@@ -212,7 +212,7 @@ describe("scripts/version-parity.mjs is quest-cli's rule (Article 3: ONE mechani
     // accepts and refuses exactly what lore's does.
     const bodies = [
       JSON.stringify({ name: "@opum-ai/quest", version: "0.11.0" }),
-      JSON.stringify({ name: "@opum-ai/lore", version: "0.11.0" }),
+      JSON.stringify({ name: "@opum-ai/context", version: "0.11.0" }),
       JSON.stringify({ name: "@opum-ai/quest" }),
       JSON.stringify({ name: "@opum-ai/quest", version: "" }),
       JSON.stringify({ name: "@opum-ai/quest", version: 1 }),
@@ -280,10 +280,10 @@ describe("scripts/version-parity.mjs as a command", () => {
         const r = gh.run(["--require"], {
           GITHUB_SHA: "a".repeat(40),
           GITHUB_REF_NAME: "v-test",
-          GITHUB_REPOSITORY: "opum-ai/lore-cli",
+          GITHUB_REPOSITORY: "opum-ai/opum-context",
         });
         expect(r.code).toBe(0);
-        expect(r.stdout).toContain(`lore ${own} (package.json at opum-ai/lore-cli@v-test (${"a".repeat(12)}))`);
+        expect(r.stdout).toContain(`lore ${own} (package.json at opum-ai/opum-context@v-test (${"a".repeat(12)}))`);
       } finally {
         gh.cleanup();
       }

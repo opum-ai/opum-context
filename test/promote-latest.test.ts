@@ -85,9 +85,9 @@ const RUN = "4242";
 const COMMIT = "a".repeat(40);
 const TAG_OBJECT = "9".repeat(40);
 const GIT = "git";
-const LAUNCHER = "@opum-ai/lore";
-const RC_FILE = `opum-ai-lore-${RC}.tgz`;
-const X_FILE = `opum-ai-lore-${V}.tgz`;
+const LAUNCHER = "@opum-ai/context";
+const RC_FILE = `opum-ai-context-${RC}.tgz`;
+const X_FILE = `opum-ai-context-${V}.tgz`;
 const integrity = (name: string) => `sha512-${Buffer.from(name).toString("base64")}==`;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const sri = (bytes: Uint8Array) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -139,8 +139,8 @@ function launcher(version: string, readmeExtra = "", level?: number): Buffer {
     {
       name: LAUNCHER,
       version,
-      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/lore-${p}`, V])),
-      bin: { lore: "bin/lore.cjs" },
+      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/context-${p}`, V])),
+      bin: { lore: "bin/opum-context.cjs" },
     },
     null,
     2,
@@ -148,7 +148,7 @@ function launcher(version: string, readmeExtra = "", level?: number): Buffer {
   return tarball(
     [
       { path: "package/LICENSE", content: "MIT\n" },
-      { path: "package/bin/lore.cjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
+      { path: "package/bin/opum-context.cjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
       { path: "package/package.json", content: manifest },
       {
         path: "package/README.md",
@@ -162,7 +162,7 @@ function launcher(version: string, readmeExtra = "", level?: number): Buffer {
 /** The Release run's npm-packages artifact: eight tarballs. */
 function artifact(): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
-  for (const p of PLATFORMS) files.set(`opum-ai-lore-${p}-${V}.tgz`, Buffer.from(`platform ${p} ${V}\n`));
+  for (const p of PLATFORMS) files.set(`opum-ai-context-${p}-${V}.tgz`, Buffer.from(`platform ${p} ${V}\n`));
   files.set(RC_FILE, launcher(RC));
   files.set(X_FILE, launcher(V));
   return files;
@@ -359,9 +359,9 @@ type WorldOptions = {
   /** Edits the eight artifact files before the download serves them. */
   artifact?: (files: Map<string, Buffer>) => void;
   downloadFails?: boolean;
-  /** What `npm pack @opum-ai/lore@<RC>` serves; default the artifact's rc. "fail" throws. */
+  /** What `npm pack @opum-ai/context@<RC>` serves; default the artifact's rc. "fail" throws. */
   servedRc?: Buffer | "fail";
-  /** @opum-ai/lore@V already on npm as these bytes (a resume), or unreadable. */
+  /** @opum-ai/context@V already on npm as these bytes (a resume), or unreadable. */
   xPublished?: Buffer | "unreadable";
   /** npm serves this integrity for X after the publish (step 7's mismatch). */
   publishedIntegrity?: string;
@@ -490,11 +490,17 @@ function world(options: WorldOptions = {}) {
       if (command === "gh" && line === receiptAt(`receipts/pair/${V}.json`)) return serve(receipt);
       if (command === "gh" && line === receiptAt(`receipts/lore/${V}.json`)) return serve(pass1);
       // lore's release tags are ANNOTATED: the ref names a tag object, which names the commit.
-      if (command === "gh" && line === `gh api --hostname github.com repos/opum-ai/lore-cli/${GIT}/ref/tags/v${V}`) {
+      if (
+        command === "gh" &&
+        line === `gh api --hostname github.com repos/opum-ai/opum-context/${GIT}/ref/tags/v${V}`
+      ) {
         if (commit === null) throw Object.assign(new Error("Command failed"), { stderr: "gh: Not Found (HTTP 404)" });
         return { stdout: JSON.stringify({ ref: `refs/tags/v${V}`, object: { type: "tag", sha: TAG_OBJECT } }) };
       }
-      if (command === "gh" && line === `gh api --hostname github.com repos/opum-ai/lore-cli/${GIT}/tags/${TAG_OBJECT}`)
+      if (
+        command === "gh" &&
+        line === `gh api --hostname github.com repos/opum-ai/opum-context/${GIT}/tags/${TAG_OBJECT}`
+      )
         return { stdout: JSON.stringify({ sha: TAG_OBJECT, object: { type: "commit", sha: commit } }) };
       // LCLI-639: the release notes are CHANGELOG.md's bytes AT the commit v<V> peels to, read with
       // this one call. The argv comes from the module's own exported builder, so a test cannot pin
@@ -512,7 +518,7 @@ function world(options: WorldOptions = {}) {
             head_sha: commit,
             conclusion: "success",
             event: "workflow_dispatch",
-            head_repository: { full_name: "opum-ai/lore-cli" },
+            head_repository: { full_name: "opum-ai/opum-context" },
             ...(options.run ?? {}),
           }),
         };
@@ -581,7 +587,7 @@ function world(options: WorldOptions = {}) {
       }
       // LCLI-622: the GitHub Release, host and repository pinned on every call.
       if (command === "gh" && args[0] === "release") {
-        expect(args.slice(2, 5)).toEqual([`v${V}`, "-R", "github.com/opum-ai/lore-cli"]);
+        expect(args.slice(2, 5)).toEqual([`v${V}`, "-R", "github.com/opum-ai/opum-context"]);
         if (args[1] === "view") {
           expect(args.slice(5)).toEqual(["--json", "tagName,body,isDraft,isPrerelease"]);
           const release = options.release;
@@ -720,7 +726,7 @@ const CHANGELOG_FIXTURE = [
   "",
   "- The prior release.",
   "",
-  "[Unreleased]: https://github.com/opum-ai/lore-cli/commits/dev",
+  "[Unreleased]: https://github.com/opum-ai/opum-context/commits/dev",
   "",
 ].join("\n");
 
@@ -948,7 +954,7 @@ refusalSuite("scripts/promote-latest.mjs: the tag and the Release run (LCLI-621)
   [
     "a run built from a fork",
     { run: { head_repository: { full_name: "fork/lore-cli" } } },
-    `run ${RUN} built "fork/lore-cli"'s code, not opum-ai/lore-cli's`,
+    `run ${RUN} built "fork/lore-cli"'s code, not opum-ai/opum-context's`,
   ],
   ["an artifact that cannot be downloaded", { downloadFails: true }, "artifact of run 4242 could not be downloaded"],
 ]);
@@ -970,28 +976,28 @@ refusalSuite(
     ],
     [
       "two rc launchers",
-      { artifact: (f) => f.set(`opum-ai-lore-${V}-rc.3.tgz`, launcher(`${V}-rc.3`)) },
+      { artifact: (f) => f.set(`opum-ai-context-${V}-rc.3.tgz`, launcher(`${V}-rc.3`)) },
       "must hold exactly one launcher",
     ],
     [
       "an rc with a leading-zero N",
       {
         artifact: (f) => {
-          f.set(`opum-ai-lore-${V}-rc.02.tgz`, f.get(RC_FILE) as Buffer);
+          f.set(`opum-ai-context-${V}-rc.02.tgz`, f.get(RC_FILE) as Buffer);
           f.delete(RC_FILE);
         },
       },
-      `opum-ai-lore-${V}-rc.02.tgz does not name a launcher ${V}-rc.<N>`,
+      `opum-ai-context-${V}-rc.02.tgz does not name a launcher ${V}-rc.<N>`,
     ],
     [
       "a platform missing",
-      { artifact: (f) => f.delete(`opum-ai-lore-win32-x64-${V}.tgz`) },
-      `the artifact is missing opum-ai-lore-win32-x64-${V}.tgz`,
+      { artifact: (f) => f.delete(`opum-ai-context-win32-x64-${V}.tgz`) },
+      `the artifact is missing opum-ai-context-win32-x64-${V}.tgz`,
     ],
     [
       "an extra tarball",
-      { artifact: (f) => f.set(`opum-ai-lore-freebsd-x64-${V}.tgz`, Buffer.from("x")) },
-      `the artifact carries opum-ai-lore-freebsd-x64-${V}.tgz`,
+      { artifact: (f) => f.set(`opum-ai-context-freebsd-x64-${V}.tgz`, Buffer.from("x")) },
+      `the artifact carries opum-ai-context-freebsd-x64-${V}.tgz`,
     ],
     [
       "an X launcher that differs from the rc beyond the version",
@@ -1149,18 +1155,18 @@ refusalSuite(
       {
         receipt: (() => {
           const r = goodReceipt() as { pair: { lore: { tarballs: Record<string, unknown> } } };
-          delete r.pair.lore.tarballs[`opum-ai-lore-linux-x64-${V}.tgz`];
+          delete r.pair.lore.tarballs[`opum-ai-context-linux-x64-${V}.tgz`];
           return r;
         })(),
       },
-      `opum-ai-lore-linux-x64-${V}.tgz: not in the pair receipt`,
+      `opum-ai-context-linux-x64-${V}.tgz: not in the pair receipt`,
     ],
     [
       "step 4: a digest npm does not serve",
       {
         receipt: (() => {
           const r = goodReceipt() as { pair: { lore: { tarballs: Record<string, unknown> } } };
-          r.pair.lore.tarballs[`opum-ai-lore-linux-arm64-${V}.tgz`] = { distIntegrity: "sha512-else" };
+          r.pair.lore.tarballs[`opum-ai-context-linux-arm64-${V}.tgz`] = { distIntegrity: "sha512-else" };
           return r;
         })(),
       },
@@ -1185,7 +1191,7 @@ refusalSuite(
             pair: { lore: { launcherVersion?: string; tarballs: Record<string, unknown> } };
           };
           r.pair.lore.launcherVersion = `${V}-rc.1`;
-          const rc1 = `opum-ai-lore-${V}-rc.1.tgz`;
+          const rc1 = `opum-ai-context-${V}-rc.1.tgz`;
           r.pair.lore.tarballs[rc1] = { distIntegrity: integrity(rc1) };
           delete r.pair.lore.tarballs[RC_FILE];
           return r;
@@ -1388,7 +1394,7 @@ describe("scripts/promote-latest.mjs: step 7 and the README read-back (LCLI-621,
       // F1: the verdict carried into the checklist is the script's VERDICT line -- not its last line,
       // which on this path is "... | wc -c" prose.
       const verdict =
-        "A4 VERDICT: FAILED no readme for @opum-ai/lore after 0s, and the packument already lists 5.6.7 (OPAG-474)";
+        "A4 VERDICT: FAILED no readme for @opum-ai/context after 0s, and the packument already lists 5.6.7 (OPAG-474)";
       if (process.platform !== "win32") {
         expect(realReadback("empty-listed").stdout.trimEnd().split("\n").at(-1)).toBe(verdict);
         expect(h.out).toContain(`         ${verdict}`);
@@ -1417,7 +1423,7 @@ describe("scripts/promote-latest.mjs: step 7 and the README read-back (LCLI-621,
         // Positive control on the premise: the combined output's last line is NOT the verdict.
         expect(`${real.stdout}${real.stderr}`.trimEnd().split("\n").at(-1)).not.toMatch(/^A4 VERDICT: /);
         expect(h.out).toContain(
-          `         A4 VERDICT: FAILED the package readme for @opum-ai/lore satisfies neither 5.6.7's assertions nor ${PRIOR}'s`,
+          `         A4 VERDICT: FAILED the package readme for @opum-ai/context satisfies neither 5.6.7's assertions nor ${PRIOR}'s`,
         );
       }
       expect(h.out.join("\n")).toContain("1. README read-back: DID NOT PASS");
@@ -1445,7 +1451,7 @@ describe("scripts/promote-latest.mjs: step 7 and the README read-back (LCLI-621,
       );
       if (process.platform !== "win32")
         expect(h.out).toContain(
-          "         A4 VERDICT: NOT-CONFIRMED lag not ruled out: 5.6.7 not yet in the packument, which serves no readme for @opum-ai/lore after 0s",
+          "         A4 VERDICT: NOT-CONFIRMED lag not ruled out: 5.6.7 not yet in the packument, which serves no readme for @opum-ai/context after 0s",
         );
       expect(w.writes).toEqual([...platformMoves(V), publishLine(w)]);
     } finally {
@@ -1605,7 +1611,7 @@ describe("scripts/promote-latest.mjs: step 7 and the README read-back (LCLI-621,
       });
       expect(result.state).toBe(READBACK_PASSED);
       expect(result.verdict).toMatch(
-        /^A4 VERDICT: PASSED the package readme for @opum-ai\/lore is byte-equal to 5\.6\.7's/,
+        /^A4 VERDICT: PASSED the package readme for @opum-ai\/context is byte-equal to 5\.6\.7's/,
       );
       const seen = readFileSync(join(bin, "seen-env"), "utf8").trim().split("\n");
       expect(seen).toEqual([
@@ -1621,7 +1627,7 @@ describe("scripts/promote-latest.mjs: step 7 and the README read-back (LCLI-621,
       expect(result.state).toBe(READBACK_FAILED);
       expect(result.code).toBe(1);
       expect(result.verdict).toBe(
-        "A4 VERDICT: FAILED no readme for @opum-ai/lore after 0s, and the packument already lists 5.6.7 (OPAG-474)",
+        "A4 VERDICT: FAILED no readme for @opum-ai/context after 0s, and the packument already lists 5.6.7 (OPAG-474)",
       );
     });
 
@@ -1670,7 +1676,7 @@ describe("scripts/promote-latest.mjs: resolveSkillsTree", () => {
       "api",
       "--hostname",
       "github.com",
-      `repos/opum-ai/lore-cli/git/commits/${COMMIT}`,
+      `repos/opum-ai/opum-context/git/commits/${COMMIT}`,
     ]);
   });
 
@@ -1759,7 +1765,7 @@ describe("scripts/promote-latest.mjs: resolveSkillsTree", () => {
 // printed here now, when --promote finishes, and the runbook item it cites must carry the same list.
 describe("scripts/promote-latest.mjs: the post-latest checklist (LCLI-618)", () => {
   const PASSED_VERDICT =
-    "A4 VERDICT: PASSED the package readme for @opum-ai/lore is byte-equal to 1.2.3's packed README.md (1 read(s))";
+    "A4 VERDICT: PASSED the package readme for @opum-ai/context is byte-equal to 1.2.3's packed README.md (1 read(s))";
   const args = {
     version: "1.2.3",
     releaseRunId: "777",
@@ -1795,7 +1801,7 @@ describe("scripts/promote-latest.mjs: the post-latest checklist (LCLI-618)", () 
       `         peeled commit  ${COMMIT}`,
       `         skills/ tree   ${SKILLS_TREE}`,
       "     The pin bump must also regenerate the consumer's committed OKF schemas: run lore schema export under",
-      "     this lore version (for example, npx --yes @opum-ai/lore@1.2.3 schema export) and commit the result",
+      "     this lore version (for example, npx --yes @opum-ai/context@1.2.3 schema export) and commit the result",
       "     with the pin bump, or the consumer's lore check goes red with exit 6.",
       "  5. Update docs/reference/lore-cli-release-truth.md: REPLACE its current-state claim so it states",
       "     1.2.3 is released, and record Release run 777, the promotion record /tmp/rec.json, the",
@@ -1886,7 +1892,7 @@ describe("scripts/promote-latest.mjs: the post-latest checklist (LCLI-618)", () 
 describe("scripts/promote-latest.mjs: the staging precondition, the record, and rollback", () => {
   test("refuses unless ALL seven are staged: the platforms at X, the launcher at X-rc.N", async () => {
     for (const [name, rc, reason] of [
-      ["@opum-ai/lore-win32-x64", "5.6.6", `@opum-ai/lore-win32-x64: release-candidate is "5.6.6", not ${V}`],
+      ["@opum-ai/context-win32-x64", "5.6.6", `@opum-ai/context-win32-x64: release-candidate is "5.6.6", not ${V}`],
       [LAUNCHER, V, `${LAUNCHER}: release-candidate is "${V}", not ${RC}`],
       [LAUNCHER, `${V}-rc.1`, `${LAUNCHER}: release-candidate is "${V}-rc.1", not ${RC}`],
     ] as const) {
@@ -1918,20 +1924,20 @@ describe("scripts/promote-latest.mjs: the staging precondition, the record, and 
 
   test("a partial failure restores every tag this run moved, and says to retry at the SAME version", async () => {
     const h = harness();
-    const w = world({ failAdd: "@opum-ai/lore-linux-arm64" });
+    const w = world({ failAdd: "@opum-ai/context-linux-arm64" });
     try {
       expect(await h.go(["--record", h.record, "--promote"], w)).toBe(1);
       expect(w.writes).toEqual([
-        `dist-tag add @opum-ai/lore-darwin-arm64@${V} latest`,
-        `dist-tag add @opum-ai/lore-darwin-x64@${V} latest`,
-        `dist-tag add @opum-ai/lore-linux-arm64@${V} latest`,
-        `dist-tag add @opum-ai/lore-darwin-arm64@${PRIOR} latest`,
-        `dist-tag add @opum-ai/lore-darwin-x64@${PRIOR} latest`,
+        `dist-tag add @opum-ai/context-darwin-arm64@${V} latest`,
+        `dist-tag add @opum-ai/context-darwin-x64@${V} latest`,
+        `dist-tag add @opum-ai/context-linux-arm64@${V} latest`,
+        `dist-tag add @opum-ai/context-darwin-arm64@${PRIOR} latest`,
+        `dist-tag add @opum-ai/context-darwin-x64@${PRIOR} latest`,
         // S2: the failed package is restored too; idempotent when its write did not land.
-        `dist-tag add @opum-ai/lore-linux-arm64@${PRIOR} latest`,
+        `dist-tag add @opum-ai/context-linux-arm64@${PRIOR} latest`,
       ]);
       for (const name of RELEASE_PACKAGES) expect(w.tags[name]?.latest).toBe(PRIOR);
-      expect(h.err.join("\n")).toContain("PROMOTION FAILED at @opum-ai/lore-linux-arm64");
+      expect(h.err.join("\n")).toContain("PROMOTION FAILED at @opum-ai/context-linux-arm64");
       expect(h.err.join("\n")).toContain("never skip to a different number (Article 3 clause 5)");
     } finally {
       h.cleanup();
@@ -1989,7 +1995,7 @@ describe("scripts/promote-latest.mjs: the staging precondition, the record, and 
       const first = h.readRecord();
       // Simulate a crash that left two moved: a fresh read would record V as their "prior".
       const w = world({
-        tags: { "@opum-ai/lore-darwin-arm64": { latest: V }, "@opum-ai/lore-darwin-x64": { latest: V } },
+        tags: { "@opum-ai/context-darwin-arm64": { latest: V }, "@opum-ai/context-darwin-x64": { latest: V } },
       });
       expect(await h.go(["--record", h.record, "--promote"], w)).toBe(0);
       expect(h.readRecord()).toEqual(first);
@@ -2012,7 +2018,7 @@ describe("scripts/promote-latest.mjs: the staging precondition, the record, and 
       const moved = { latest: V };
       const w = world({
         failPublish: true,
-        tags: { "@opum-ai/lore-darwin-arm64": moved, "@opum-ai/lore-darwin-x64": moved },
+        tags: { "@opum-ai/context-darwin-arm64": moved, "@opum-ai/context-darwin-x64": moved },
       });
       expect(await h.go(["--record", h.record, "--promote"], w)).toBe(1);
       expect(h.readRecord()).toEqual(first);
@@ -2134,7 +2140,7 @@ describe("scripts/promote-latest.mjs: arguments and credentials", () => {
     const w = world();
     try {
       expect(await h.go(["--record", h.record, "--promote", "--otp", "123456"], w)).toBe(0);
-      expect(w.writes[0]).toBe(`dist-tag add @opum-ai/lore-darwin-arm64@${V} latest --otp 123456`);
+      expect(w.writes[0]).toBe(`dist-tag add @opum-ai/context-darwin-arm64@${V} latest --otp 123456`);
       expect(w.writes.at(-1)).toBe(`${publishLine(w)} --otp 123456`);
     } finally {
       h.cleanup();
@@ -2162,9 +2168,9 @@ describe("scripts/promote-latest.mjs: arguments and credentials", () => {
   });
 
   test("launcherPublishArgs: the file, --tag latest, and nothing that stages", () => {
-    expect(launcherPublishArgs("/a/opum-ai-lore-1.2.3.tgz")).toEqual([
+    expect(launcherPublishArgs("/a/opum-ai-context-1.2.3.tgz")).toEqual([
       "publish",
-      "/a/opum-ai-lore-1.2.3.tgz",
+      "/a/opum-ai-context-1.2.3.tgz",
       "--tag",
       "latest",
       ...PINS,
@@ -2178,10 +2184,10 @@ describe("scripts/promote-latest.mjs: arguments and credentials", () => {
       "--otp",
       "1",
     ]);
-    expect(distTagAddArgs("@opum-ai/lore", "1.2.3", "latest")).toEqual([
+    expect(distTagAddArgs("@opum-ai/context", "1.2.3", "latest")).toEqual([
       "dist-tag",
       "add",
-      "@opum-ai/lore@1.2.3",
+      "@opum-ai/context@1.2.3",
       "latest",
       ...PINS,
     ]);
@@ -2196,7 +2202,7 @@ describe("scripts/promote-latest.mjs: units", () => {
       head_sha: COMMIT,
       conclusion: "success",
       event: "workflow_dispatch",
-      head_repository: { full_name: "opum-ai/lore-cli" },
+      head_repository: { full_name: "opum-ai/opum-context" },
     };
     expect(checkReleaseRun(good, { runId: "7", commit: COMMIT })).toEqual([]);
     expect(checkReleaseRun({ ...good, id: 8 }, { runId: "7", commit: COMMIT })).toEqual([
@@ -2208,9 +2214,9 @@ describe("scripts/promote-latest.mjs: units", () => {
     ]);
     expect(
       checkReleaseRun({ ...good, head_repository: { full_name: "someone/lore-cli" } }, { runId: "7", commit: COMMIT }),
-    ).toEqual([`run 7 built "someone/lore-cli"'s code, not opum-ai/lore-cli's`]);
+    ).toEqual([`run 7 built "someone/lore-cli"'s code, not opum-ai/opum-context's`]);
     expect(checkReleaseRun({ ...good, head_repository: undefined }, { runId: "7", commit: COMMIT })).toEqual([
-      "run 7 built null's code, not opum-ai/lore-cli's",
+      "run 7 built null's code, not opum-ai/opum-context's",
     ]);
     expect(checkReleaseRun(null, { runId: "7", commit: COMMIT })).toEqual(["run 7 did not read as a workflow run"]);
   });
@@ -2429,7 +2435,7 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
       recordFile(h);
       expect(await h.go(["--rollback", h.record], w)).toBe(1);
       expect(h.err.join("\n")).toContain(
-        `@opum-ai/lore-darwin-arm64: latest reads "5.6.8", neither this record's release ${V} nor its recorded prior ${PRIOR}`,
+        `@opum-ai/context-darwin-arm64: latest reads "5.6.8", neither this record's release ${V} nor its recorded prior ${PRIOR}`,
       );
       expect(w.writes).toEqual([]);
       for (const name of RELEASE_PACKAGES) expect(w.tags[name]?.latest).toBe("5.6.8");
@@ -2440,7 +2446,7 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
 
   test("ONE package moved on is enough to refuse the whole rollback", async () => {
     const h = harness();
-    const tags = { ...promotedTags(), "@opum-ai/lore": { latest: "5.6.8" } };
+    const tags = { ...promotedTags(), "@opum-ai/context": { latest: "5.6.8" } };
     const w = world({ receipt: undefined, tags });
     try {
       recordFile(h);
@@ -2453,7 +2459,7 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
 
   test("a rerun after a PARTIAL rollback is allowed: each package reads the release or its prior", async () => {
     const h = harness();
-    const tags = { ...promotedTags(), "@opum-ai/lore-darwin-arm64": { latest: PRIOR } };
+    const tags = { ...promotedTags(), "@opum-ai/context-darwin-arm64": { latest: PRIOR } };
     const w = world({ receipt: undefined, tags });
     try {
       recordFile(h);
@@ -2470,7 +2476,7 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
       kind: RECORD_KIND,
       version: V,
       recordedAt: "x",
-      packages: [{ name: "@opum-ai/lore", priorLatest: PRIOR }],
+      packages: [{ name: "@opum-ai/context", priorLatest: PRIOR }],
     };
     const state = await checkRollbackState({
       record,
@@ -2479,7 +2485,7 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
       },
     });
     expect(state.ok).toBe(false);
-    expect(state.problems).toEqual(["@opum-ai/lore: dist-tags unreadable (E503)"]);
+    expect(state.problems).toEqual(["@opum-ai/context: dist-tags unreadable (E503)"]);
   });
 
   test("the prior-value grammar is quest-cli's, exactly (QCLI-390): plain X.Y.Z only", () => {
@@ -2491,9 +2497,9 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
     // --version (N4) takes full semver, prereleases included; that is a different field.
     expect(SEMVER.test("1.0.0-rc.1+build.5")).toBe(true);
     expect(SEMVER.test("v1.0.0")).toBe(false);
-    const record = { kind: RECORD_KIND, version: V, packages: [{ name: "@opum-ai/lore", priorLatest: V }] };
-    expect(validateRecord(record, { packages: ["@opum-ai/lore"] }).problems).toEqual([
-      `@opum-ai/lore: recorded prior latest is the release itself (${V}); rolling back to it restores nothing`,
+    const record = { kind: RECORD_KIND, version: V, packages: [{ name: "@opum-ai/context", priorLatest: V }] };
+    expect(validateRecord(record, { packages: ["@opum-ai/context"] }).problems).toEqual([
+      `@opum-ai/context: recorded prior latest is the release itself (${V}); rolling back to it restores nothing`,
     ]);
   });
 
@@ -2517,13 +2523,13 @@ describe("scripts/promote-latest.mjs: --rollback moves latest only to what the r
 describe("scripts/promote-latest.mjs: the failed package is restored too (review S2)", () => {
   test("a write the registry APPLIED before the client failed is still put back, so no package stays moved", async () => {
     const h = harness();
-    const w = world({ failAfterApply: "@opum-ai/lore-linux-arm64" });
+    const w = world({ failAfterApply: "@opum-ai/context-linux-arm64" });
     try {
       expect(await h.go(["--record", h.record, "--promote"], w)).toBe(1);
       for (const name of RELEASE_PACKAGES) expect(w.tags[name]?.latest).toBe(PRIOR);
-      expect(w.writes).toContain(`dist-tag add @opum-ai/lore-linux-arm64@${PRIOR} latest`);
+      expect(w.writes).toContain(`dist-tag add @opum-ai/context-linux-arm64@${PRIOR} latest`);
       expect(h.err.join("\n")).toContain(
-        "and @opum-ai/lore-linux-arm64 itself (its write may have landed), were restored",
+        "and @opum-ai/context-linux-arm64 itself (its write may have landed), were restored",
       );
     } finally {
       h.cleanup();
@@ -2545,11 +2551,11 @@ describe("scripts/promote-latest.mjs: rollback() keeps going past a failed resto
       record,
       setTag: async (name) => {
         attempted.push(name);
-        if (name === "@opum-ai/lore-linux-x64") throw new Error("ETIMEDOUT");
+        if (name === "@opum-ai/context-linux-x64") throw new Error("ETIMEDOUT");
       },
     });
     expect(attempted).toEqual([...RELEASE_PACKAGES]);
-    expect(outcome).toEqual({ ok: false, failed: ["@opum-ai/lore-linux-x64"] });
+    expect(outcome).toEqual({ ok: false, failed: ["@opum-ai/context-linux-x64"] });
   });
 
   test("command: --rollback with one restore failing restores the other six and exits 1 naming it", async () => {
@@ -2558,13 +2564,15 @@ describe("scripts/promote-latest.mjs: rollback() keeps going past a failed resto
       expect(await h.go(["--record", h.record, "--promote"], world())).toBe(0);
       const w = world({
         receipt: undefined,
-        failRestore: "@opum-ai/lore-linux-x64",
+        failRestore: "@opum-ai/context-linux-x64",
         tags: Object.fromEntries(RELEASE_PACKAGES.map((n) => [n, { latest: V }])),
       });
       expect(await h.go(["--rollback", h.record], w)).toBe(1);
       for (const name of RELEASE_PACKAGES)
-        expect([name, w.tags[name]?.latest]).toEqual([name, name === "@opum-ai/lore-linux-x64" ? V : PRIOR]);
-      expect(h.err.join("\n")).toContain("NOT restored: @opum-ai/lore-linux-x64. Re-run --rollback; it is idempotent.");
+        expect([name, w.tags[name]?.latest]).toEqual([name, name === "@opum-ai/context-linux-x64" ? V : PRIOR]);
+      expect(h.err.join("\n")).toContain(
+        "NOT restored: @opum-ai/context-linux-x64. Re-run --rollback; it is idempotent.",
+      );
     } finally {
       h.cleanup();
     }
@@ -2710,7 +2718,7 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
           expect(await h.go(["--record", h.record, mode], w)).toBe(1);
           // The refusal names the source it read: the tagged commit, not this checkout (LCLI-639).
           expect(h.err.join("\n")).toContain(
-            `Refusing to promote ${V}: opum-ai/lore-cli@${COMMIT}:CHANGELOG.md has no non-empty "## [${V}]" section, and the v${V} GitHub Release is cut from those bytes`,
+            `Refusing to promote ${V}: opum-ai/opum-context@${COMMIT}:CHANGELOG.md has no non-empty "## [${V}]" section, and the v${V} GitHub Release is cut from those bytes`,
           );
           expect(h.err.join("\n")).toContain("Nothing has moved.");
           expectRefusedBeforeAnyWrite(h, w);
@@ -2729,7 +2737,7 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
       try {
         expect(await h.go(["--record", h.record, mode], w)).toBe(1);
         expect(h.err.join("\n")).toContain(
-          `Refusing to promote ${V}: opum-ai/lore-cli@${COMMIT}:CHANGELOG.md could not be read (HTTP 502: Bad gateway)`,
+          `Refusing to promote ${V}: opum-ai/opum-context@${COMMIT}:CHANGELOG.md could not be read (HTTP 502: Bad gateway)`,
         );
         expectRefusedBeforeAnyWrite(h, w);
       } finally {
@@ -2826,7 +2834,7 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
         "create",
         `v${V}`,
         "-R",
-        "github.com/opum-ai/lore-cli",
+        "github.com/opum-ai/opum-context",
         "--verify-tag",
         "--title",
         `Lore CLI ${V}`,
@@ -2855,7 +2863,7 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
         "edit",
         `v${V}`,
         "-R",
-        "github.com/opum-ai/lore-cli",
+        "github.com/opum-ai/opum-context",
         "--latest",
       ]);
       expect(h.out).toContain(`         release v${V} already existed; marked latest`);
@@ -3251,7 +3259,7 @@ describe("scripts/promote-latest.mjs: the Windows-probe excuse for a failed run 
 
   test("the job log is read with --allow-escape-sequences: gh refuses a coloured log without it (measured on 39366418979)", () => {
     expect(jobLogReadArgs(WIN_X64_ID)).toContain("--allow-escape-sequences");
-    expect(jobLogReadArgs(WIN_X64_ID).at(-1)).toBe(`repos/opum-ai/lore-cli/actions/jobs/${WIN_X64_ID}/logs`);
+    expect(jobLogReadArgs(WIN_X64_ID).at(-1)).toBe(`repos/opum-ai/opum-context/actions/jobs/${WIN_X64_ID}/logs`);
   });
 
   test("errorAnnotations: only a line that STARTS with the annotation counts, timestamp and BOM stripped", () => {
@@ -3325,7 +3333,7 @@ describe("scripts/promote-latest.mjs: STEP 7 waits out registry read lag (LCLI-6
     expect(code).toBe(0);
     expect(text).not.toContain("the registry does not serve");
     expect(text).toContain("STEP 7: re-reading latest on all 7 packages for up to 30s");
-    expect(text).toContain("STEP 7: re-reading @opum-ai/lore@");
+    expect(text).toContain("STEP 7: re-reading @opum-ai/context@");
     expect(w.calls.some((c) => c[0] === "gh" && c[1] === "release" && c[2] === "create")).toBe(true);
     expect(w.calls.some((c) => c[0] === "bash" && c[1] === README_READBACK_SCRIPT)).toBe(true);
   });
@@ -3355,7 +3363,7 @@ describe("scripts/promote-latest.mjs: STEP 7 waits out registry read lag (LCLI-6
     try {
       expect(await h.go(["--record", h.record, "--promote"], world({ failPublish: true }))).toBe(1);
       const w = world({
-        tags: { "@opum-ai/lore-darwin-arm64": { latest: V }, "@opum-ai/lore-darwin-x64": { latest: V } },
+        tags: { "@opum-ai/context-darwin-arm64": { latest: V }, "@opum-ai/context-darwin-x64": { latest: V } },
         ...options,
       });
       const code = await main(["--record", h.record, "--promote", "--release-run", RUN], {

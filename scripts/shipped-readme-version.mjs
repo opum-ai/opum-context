@@ -347,8 +347,8 @@ function splitBlocks(originalLines) {
  * Clause 3. A block outside the regions may not carry this package's own npm name alongside a
  * version token.
  *
- * The name pattern covers the launcher and its platform packages (`@opum-ai/lore`,
- * `@opum-ai/lore-darwin-arm64`, `@opum-ai/lore*`) but nothing wider: the bare word "lore" appears
+ * The name pattern covers the launcher and its platform packages (`@opum-ai/context`,
+ * `@opum-ai/context-darwin-arm64`, `@opum-ai/context*`) but nothing wider: the bare word "lore" appears
  * on most lines of this README and matching it would make the clause unusable, which is how a
  * check gets loosened until it measures nothing.
  */
