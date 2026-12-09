@@ -588,8 +588,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
   },
   {
     name: "schema",
-    summary:
-      "Export the profile's editor JSON Schemas to .lore/schemas/ (the fix for `lore check`'s schema-drift; commit the result)",
+    summary: "Export the profile's editor JSON schemas (the fix for `lore check`'s schema-drift; commit the result)",
     args: "export",
     flags: [
       { name: "out", takesValue: true, summary: "Output directory (default .lore/schemas/)" },
@@ -762,7 +761,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
   },
   {
     name: "cache",
-    summary: "Clear a checkout's read-only .lore/cache, which an outside recursive delete cannot remove",
+    summary: "Clear this checkout's read-only lore cache, which an outside recursive delete cannot remove",
     args: "clear <path>",
     flags: [],
     json: true,
