@@ -341,7 +341,8 @@ describe("check-package-artifacts.mjs refuses a broken @opum-ai/lore alias (OCTX
   test("the alias directory missing entirely names it", () => {
     const result = run(fixture({ alias: false }));
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("npm/lore-alias is missing, so the @opum-ai/lore alias package");
+    // Built with join(), like the message it matches: the script prints a platform path.
+    expect(result.stderr).toContain(`${join("npm", "lore-alias")} is missing, so the @opum-ai/lore alias package`);
   });
 
   test("an alias directory with no package.json names the file", () => {

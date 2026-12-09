@@ -283,36 +283,44 @@ function fromInstall(bin: string, argv: readonly string[]) {
   return spawnSync("node", [bin, ...argv], { encoding: "utf8", cwd: ROOT, timeout: 30_000, killSignal: "SIGKILL" });
 }
 
-test("the alias built into an install layout resolves and runs the module launcher", () => {
-  const { bin, base } = installAlias();
-  const root = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+// Windows cannot run this fixture: the module wrapper resolves `opum-context.exe` there, and the
+// only stand-in available is a shell script (the committed binaries predate the marker, so the
+// real one is not usable either). The marker's own behaviour is still covered on Windows by the
+// source-CLI tests above, which need no platform binary; what is lost there is only the
+// resolve-and-hand-over step, which the `npm pack` and manifest tests still pin.
+test.skipIf(process.platform === "win32")(
+  "the alias built into an install layout resolves and runs the module launcher",
+  () => {
+    const { bin, base } = installAlias();
+    const root = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 
-  const version = fromInstall(bin, ["--version", "--plain"]);
-  expect(version.status).toBe(0);
-  expect(version.stdout).toBe(`${root.version} (${MODULE_PACKAGE_NAME})\n`);
+    const version = fromInstall(bin, ["--version", "--plain"]);
+    expect(version.status).toBe(0);
+    expect(version.stdout).toBe(`${root.version} (${MODULE_PACKAGE_NAME})\n`);
 
-  // It runs the MODULE's command surface, plus the legacy verbs.
-  const manifest = fromInstall(bin, ["help", "--json"]);
-  expect(manifest.status).toBe(0);
-  const names = commandNames(manifest.stdout);
-  expect(names).toContain("pack");
-  for (const verb of LEGACY_ONLY_COMMANDS) expect(names).toContain(verb);
+    // It runs the MODULE's command surface, plus the legacy verbs.
+    const manifest = fromInstall(bin, ["help", "--json"]);
+    expect(manifest.status).toBe(0);
+    const names = commandNames(manifest.stdout);
+    expect(names).toContain("pack");
+    for (const verb of LEGACY_ONLY_COMMANDS) expect(names).toContain(verb);
 
-  // And it identifies as `lore`, not as the module's own binary name.
-  const help = fromInstall(bin, ["help", "init", "--plain"]);
-  expect(help.status).toBe(0);
-  expect(help.stdout).toContain("lore init");
+    // And it identifies as `lore`, not as the module's own binary name.
+    const help = fromInstall(bin, ["help", "init", "--plain"]);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("lore init");
 
-  // The module directory's own launcher does NOT expose the legacy verbs: the gate
-  // is the marker the alias adds, not the presence of the alias on disk.
-  const direct = fromInstall(join(base, "node_modules", "@opum-ai", "context", "bin", "opum-context.cjs"), [
-    "context",
-    "some-id",
-    "--json",
-  ]);
-  expect(direct.status).toBe(2);
-  expect(direct.stderr).toContain("unknown command");
-});
+    // The module directory's own launcher does NOT expose the legacy verbs: the gate
+    // is the marker the alias adds, not the presence of the alias on disk.
+    const direct = fromInstall(join(base, "node_modules", "@opum-ai", "context", "bin", "opum-context.cjs"), [
+      "context",
+      "some-id",
+      "--json",
+    ]);
+    expect(direct.status).toBe(2);
+    expect(direct.stderr).toContain("unknown command");
+  },
+);
 
 test("the alias package builds no binary of its own", () => {
   // Its published files are exactly the launcher, the README and the licence: an
