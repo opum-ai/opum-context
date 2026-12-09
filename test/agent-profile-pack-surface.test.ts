@@ -78,7 +78,7 @@ function writeProfile(name: string, toml: string): void {
   writeFileSync(join(root, ".opum/context/agents", `${name}.toml`), toml);
 }
 
-/** Drive the real CLI router (the seam `bin/lore.cjs` and the compiled binary wrap). */
+/** Drive the real CLI router (the seam `bin/opum-context.cjs` and the compiled binary wrap). */
 async function runCli(args: readonly string[]): Promise<{ code: number; out: string; err: string }> {
   const stdout = capture();
   const stderr = capture();
