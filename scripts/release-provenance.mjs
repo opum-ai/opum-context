@@ -212,7 +212,8 @@
  *           {url, provenance} object or an array of them) as well as the endpoint's
  *           {attestations: [...]}; every followed url is pinned by PARSED url (same scheme and
  *           host as the registry, no userinfo, the /-/npm/v1/attestations/ path prefix) and read
- *           with redirect: "error". A duplicate package spec, and a package carrying more than one
+ *           with redirect: "manual", so a 3xx is REFUSED rather than followed. A duplicate
+ *           package spec, and a package carrying more than one
  *           SLSA attestation, are refused.
  *
  *           With --require-attestations the propagation window also runs when NO package is
@@ -393,6 +394,12 @@ const OUTCOME = {
   MISMATCH: "mismatch",
   /** the network, not the artifact, is what could not be resolved */
   INCONCLUSIVE: "inconclusive",
+  /**
+   * --pre only (B1): the attestation endpoint answered a REDIRECT, which this check refuses to
+   * follow rather than reading whatever it points at. Fails the run: a redirect would move the
+   * provenance read off the endpoint the check pins, so the attestation behind it was never seen.
+   */
+  REDIRECTED: "redirected",
 };
 
 /** Thrown for a remote that would not answer — distinct from a bug in this script (exit 3). */
@@ -568,11 +575,28 @@ function groupReleases(versions) {
 /**
  * @param {string} url
  * @param {Record<string, string>} headers
- * @param {{redirect?: "error"}} [options]
+ * @param {{redirect?: "error" | "manual"}} [options]
  * @returns {Promise<Response>}
  */
 async function request(url, headers, options = {}) {
   return await fetch(url, { headers, redirect: options.redirect, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+}
+
+/** The statuses that are a redirect of the request, not a response to it. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Did the endpoint answer a REDIRECT? Read with `redirect: "manual"` so the redirect is returned
+ * rather than followed, and detected by status here instead of by parsing a runtime's thrown
+ * error: bun throws `UnexpectedRedirect` and node throws `fetch failed` with an "unexpected
+ * redirect" cause, so the error text differs by runtime. An opaque redirect (status 0) is the
+ * browser-shaped answer to the same mode and is treated the same way.
+ *
+ * @param {Response} response
+ * @returns {boolean}
+ */
+function isRedirectResponse(response) {
+  return response.type === "opaqueredirect" || REDIRECT_STATUSES.has(response.status);
 }
 
 // ---------------------------------------------------------------------------
@@ -643,8 +667,8 @@ function attestationEntriesOf(body) {
 /**
  * Resolve the entries a response names into signed attestation entries, following a
  * `dist.attestations` url when an entry is a pointer rather than a signed bundle. Every followed
- * url is pinned by PARSED url (see attestationUrlProblem) and read with redirect: "error", so a
- * redirect cannot move the read onto another origin.
+ * url is pinned by PARSED url (see attestationUrlProblem) and read with redirect: "manual", so a
+ * 3xx is REFUSED (its own `redirected` problem) and cannot move the read onto another origin.
  *
  * A BAD SIBLING NEVER ABORTS THE READ (fence review, B2). Base took the first SLSA entry and
  * ignored its siblings, so a dangling signed entry beside an unreadable one still failed the run.
@@ -653,15 +677,15 @@ function attestationEntriesOf(body) {
  * entry's commit is still resolved, and a dangling one still fails.
  *
  * @returns {Promise<{state: "found", entries: any[],
- *                    problems: {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} |
- *                    {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}>}
+ *                    problems: {state: "absent"|"error"|"unreadable"|"mismatch"|"redirected", detail: string}[]} |
+ *                    {state: "absent"|"error"|"unreadable"|"mismatch"|"redirected", detail: string}>}
  */
 async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
   if (depth > 4) return { state: "unreadable", detail: "attestation documents nest more than four levels deep" };
   const entries = attestationEntriesOf(body);
   if (!entries) return { state: "unreadable", detail: "the registry response names no attestations list" };
   const resolved = [];
-  /** @type {{state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} */
+  /** @type {{state: "absent"|"error"|"unreadable"|"mismatch"|"redirected", detail: string}[]} */
   const problems = [];
   for (const entry of entries) {
     // An attestation entry carries its own predicateType/bundle (npm's publish attestation is one
@@ -687,11 +711,20 @@ async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
       seen.add(target.href);
       let response;
       try {
-        response = await request(target.href, { accept: "application/json" }, { redirect: "error" });
+        response = await request(target.href, { accept: "application/json" }, { redirect: "manual" });
       } catch (error) {
         problems.push({
           state: "error",
           detail: `could not fetch the attestation document ${entry.url}: ${describeError(error)}`,
+        });
+        continue;
+      }
+      if (isRedirectResponse(response)) {
+        // A REDIRECT IS REFUSED, NEVER FOLLOWED (fence 5b). It is its own state so the caller can
+        // fail it in --pre rather than fold it into a generic unreadable/error sibling.
+        problems.push({
+          state: "redirected",
+          detail: `the attestation document ${entry.url} answered with a redirect (HTTP ${response.status}); this check refuses to follow it, so the document behind the redirect was never read`,
         });
         continue;
       }
@@ -735,8 +768,10 @@ async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
   }
   if (resolved.length === 0) {
     // Nothing signed was collected: report the first problem as the read's own answer. This is the
-    // old behaviour for a response with no usable entries at all.
-    const first = problems[0];
+    // old behaviour for a response with no usable entries at all. A REFUSED REDIRECT takes
+    // precedence over any other sibling problem, so it can never be downgraded to a generic error
+    // by an earlier entry (fence 5b).
+    const first = problems.find((problem) => problem.state === "redirected") ?? problems[0];
     if (first) return { state: first.state, detail: first.detail };
     return { state: "absent", detail: "no attestations published" };
   }
@@ -757,16 +792,23 @@ async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
  * alone is a warning outside the G3 gate.
  *
  * @param {any[]} entries directly-signed attestation entries
- * @param {{state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} [problems] sibling entries that could not be read
+ * @param {{state: "absent"|"error"|"unreadable"|"mismatch"|"redirected", detail: string}[]} [problems] sibling entries that could not be read
  * @returns {{state: "found", commit: string, repo: string, repoUrl: string, ref: string} |
- *           {state: "absent"|"unreadable", detail: string} |
- *           {state: "mismatch", detail: string,
+ *           {state: "absent"|"unreadable"|"redirected", detail: string} |
+ *           {state: "mismatch", detail: string, redirected?: boolean, redirectDetail?: string,
  *            sources: {repo: string, repoUrl: string, commits: string[]}[]}}
  */
 function summarizeAttestations(entries, problems = []) {
   if (entries.length === 0) return { state: "absent", detail: "no attestations published" };
+  // A REFUSED REDIRECT IS NEVER DOWNGRADED (fence 5b): it wins over "no SLSA entry" and over a
+  // generic unreadable answer, and a signed entry that survives beside it carries the flag.
+  const redirectedProblem = problems.find((problem) => problem.state === "redirected");
+  /** @returns {{state: "unreadable"|"redirected", detail: string}} */
+  const unreadable = (detail) =>
+    redirectedProblem ? { state: "redirected", detail: redirectedProblem.detail } : { state: "unreadable", detail };
   const slsa = entries.filter((entry) => entry?.predicateType === SLSA_PREDICATE_TYPE);
   if (slsa.length === 0) {
+    if (redirectedProblem) return { state: "redirected", detail: redirectedProblem.detail };
     // A sibling problem that is itself a MISMATCH (a bad dist url, say) is the more specific
     // answer: returning `absent` would hide a refusal behind "no SLSA attestation" (diagnostic).
     const problem = problems.find((entry) => entry.state === "mismatch");
@@ -790,7 +832,7 @@ function summarizeAttestations(entries, problems = []) {
       decodeFailure = `could not decode the DSSE payload: ${describeError(error)}`;
     }
   }
-  if (statements.length === 0) return { state: "unreadable", detail: decodeFailure };
+  if (statements.length === 0) return unreadable(decodeFailure);
 
   // One source per STATEMENT. `repo` is normalized for display and the existing package.json
   // mismatch warning; the BINDING compares the raw repoUrl, so a rewritten or forked url cannot
@@ -813,19 +855,27 @@ function summarizeAttestations(entries, problems = []) {
   });
 
   // A sibling problem is CARRIED as a mismatch, never a reason to drop the signed entries (B2).
+  // A refused redirect is the sibling named first, and the mismatch carries it as a flag so --pre
+  // can fail it even when a readable signed entry supplied the source values.
+  const notedProblem = redirectedProblem ?? problems[0];
   const problemDetail =
     problems.length > 0
-      ? `; the attestation list also carries an unreadable sibling: ${problems[0]?.detail ?? "an entry could not be read"}`
+      ? `; the attestation list also carries an unreadable sibling: ${notedProblem?.detail ?? "an entry could not be read"}`
       : "";
-  /** @returns {{state: "mismatch", detail: string, sources: {repo: string, repoUrl: string, commits: string[]}[]}} */
-  const mismatch = (detail) => ({ state: "mismatch", detail: `${detail}${problemDetail}`, sources });
+  /** @returns {{state: "mismatch", detail: string, redirected?: boolean, redirectDetail?: string, sources: {repo: string, repoUrl: string, commits: string[]}[]}} */
+  const mismatch = (detail) => ({
+    state: "mismatch",
+    detail: `${detail}${problemDetail}`,
+    sources,
+    ...(redirectedProblem ? { redirected: true, redirectDetail: redirectedProblem.detail } : {}),
+  });
 
   if (slsa.length !== 1) {
     return mismatch(`expected exactly one ${SLSA_PREDICATE_TYPE} attestation, found ${slsa.length}`);
   }
   const statement = statements[0];
   const source = sources[0];
-  if (!source) return { state: "unreadable", detail: "provenance names no readable source statement" };
+  if (!source) return unreadable("provenance names no readable source statement");
   if (statement?._type !== IN_TOTO_STATEMENT_TYPE) {
     return mismatch(
       `the decoded statement _type is ${JSON.stringify(statement?._type)}, not ${IN_TOTO_STATEMENT_TYPE}`,
@@ -836,20 +886,20 @@ function summarizeAttestations(entries, problems = []) {
       `the decoded statement predicateType is ${JSON.stringify(statement?.predicateType)}, not ${SLSA_PREDICATE_TYPE}`,
     );
   }
-  if (!source.repoUrl) return { state: "unreadable", detail: "provenance names no source repository" };
+  if (!source.repoUrl) return unreadable("provenance names no source repository");
   if (source.commits.length === 0) {
-    return { state: "unreadable", detail: "provenance carries no readable resolvedDependencies digest.gitCommit" };
+    return unreadable("provenance carries no readable resolvedDependencies digest.gitCommit");
   }
   if (source.commits.length !== 1) {
     return mismatch(`the attestation names ${source.commits.length} distinct gitCommits, expected exactly one`);
   }
   const commit = source.commits[0];
   if (typeof commit !== "string" || !ATTESTED_COMMIT.test(commit)) {
-    return { state: "unreadable", detail: `provenance names an unreadable gitCommit ${JSON.stringify(commit)}` };
+    return unreadable(`provenance names an unreadable gitCommit ${JSON.stringify(commit)}`);
   }
   if (problems.length > 0) {
     return mismatch(
-      `a readable SLSA attestation was found, but a sibling entry could not be read (${problems[0]?.detail ?? "an entry could not be read"})`,
+      `a readable SLSA attestation was found, but a sibling entry could not be read (${notedProblem?.detail ?? "an entry could not be read"})`,
     );
   }
   return { state: "found", commit, repo: source.repo, repoUrl: source.repoUrl, ref };
@@ -863,8 +913,8 @@ function summarizeAttestations(entries, problems = []) {
  * network failure or a refused redirect is NOT "absent", and the caller reports it as such (N4).
  *
  * @returns {Promise<{state: "found", entries: any[],
- *                    problems: {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} |
- *                    {state: "absent"|"unavailable"|"error"|"unreadable"|"mismatch", detail: string}>}
+ *                    problems: {state: "absent"|"error"|"unreadable"|"mismatch"|"redirected", detail: string}[]} |
+ *                    {state: "absent"|"unavailable"|"error"|"unreadable"|"mismatch"|"redirected", detail: string}>}
  */
 async function readDistAttestations(name, version) {
   let response;
@@ -872,11 +922,18 @@ async function readDistAttestations(name, version) {
     response = await request(
       `${REGISTRY}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
       { accept: "application/json" },
-      { redirect: "error" },
+      { redirect: "manual" },
     );
   } catch (error) {
-    // A refused redirect or a network failure is an ERROR, not "no attestations" (N4).
+    // A network failure is an ERROR, not "no attestations" (N4).
     return { state: "error", detail: describeError(error) };
+  }
+  if (isRedirectResponse(response)) {
+    // REFUSED, NEVER FOLLOWED (fence 5b): its own state, so --pre fails it rather than warning.
+    return {
+      state: "redirected",
+      detail: `the version document answered with a redirect (HTTP ${response.status}); this check refuses to follow it, so its dist.attestations was never read`,
+    };
   }
   // A 404 version document is the ordinary "not published" answer the existence read already
   // handles; the attestation endpoint's 404 plus this says nothing new.
@@ -904,17 +961,28 @@ async function readDistAttestations(name, version) {
  *
  * @param {string} name
  * @param {string} version
- * @returns {Promise<{state: "found", commit: string, repo: string, repoUrl: string, ref: string} |
- *                    {state: "absent"|"error"|"unreadable", detail: string} |
- *                    {state: "mismatch", detail: string,
+ * @returns {Promise<{state: "found", commit: string, repo: string, repoUrl: string, ref: string, detail?: string, redirected?: boolean, redirectDetail?: string} |
+ *                    {state: "absent"|"error"|"unreadable"|"redirected", detail: string, redirected?: boolean, redirectDetail?: string} |
+ *                    {state: "mismatch", detail: string, redirected?: boolean, redirectDetail?: string,
  *                     sources?: {repo: string, repoUrl: string, commits: string[]}[]}>}
  */
 async function readProvenance(name, version) {
   let response;
   try {
-    response = await request(attestationUrl(name, version), { accept: "application/json" }, { redirect: "error" });
+    // REFUSED, NEVER FOLLOWED (B1). A redirect here would move the provenance read off the
+    // endpoint this check pins, and following it is what made --pre weaker than base: base
+    // followed it, found a dangling commit and failed; this branch must also FAIL, not turn the
+    // refusal into an inconclusive warning. `manual` returns the 3xx so it is classified below,
+    // rather than throwing a runtime-specific error text.
+    response = await request(attestationUrl(name, version), { accept: "application/json" }, { redirect: "manual" });
   } catch (error) {
     return { state: "error", detail: `registry request failed: ${describeError(error)}` };
+  }
+  if (isRedirectResponse(response)) {
+    return {
+      state: "redirected",
+      detail: `registry request failed: the attestation endpoint answered with a redirect (HTTP ${response.status}); this check refuses to follow it, so the attestation behind the redirect was never read`,
+    };
   }
   // 404 is npm's answer for "this version has no attestations", which is the normal,
   // expected answer for every manually published version — AND, byte for byte, for a version
@@ -927,6 +995,14 @@ async function readProvenance(name, version) {
     const viaDocument = await readDistAttestations(name, version);
     if (viaDocument.state === "found") {
       return summarizeAttestations(viaDocument.entries, viaDocument.problems);
+    }
+    if (viaDocument.state === "redirected") {
+      // REFUSED, NEVER FOLLOWED (fence 5b): carried as its own state so --pre fails it, with the
+      // fallback's own detail naming what redirected.
+      return {
+        state: "redirected",
+        detail: `the attestation endpoint answered 404, and the version document's dist.attestations redirected: ${viaDocument.detail}`,
+      };
     }
     if (viaDocument.state === "mismatch") return { state: "mismatch", detail: viaDocument.detail };
     // error/unreadable AND a 5xx ("unavailable") are failures to check, never "no attestations".
@@ -1208,10 +1284,39 @@ async function checkControl(control) {
  */
 async function checkOne(name, version, expectedRepo, expectations = null) {
   const provenance = await readProvenance(name, version);
+  const result = await checkProvenanceOne(provenance, name, version, expectedRepo, expectations);
+  // B1 / fence 5b: a refused redirect ANYWHERE in the attestation read -- the primary endpoint, a
+  // dist.attestations document, or the version-document fallback -- travels with the verdict, so
+  // report() can fail it in --pre even when a readable signed entry supplied an outcome.
+  if (provenance.state === "redirected" || provenance.redirected) {
+    return {
+      ...result,
+      redirected: true,
+      redirectDetail: provenance.redirectDetail ?? provenance.detail ?? result.detail,
+    };
+  }
+  return result;
+}
+
+/**
+ * @param {any} provenance the readProvenance answer
+ * @param {string} name
+ * @param {string} version
+ * @param {string} expectedRepo the repository package.json names, for the mismatch warning only
+ * @param {{repo: string, commit: string} | null} expectations the releasing source to bind to
+ */
+async function checkProvenanceOne(provenance, name, version, expectedRepo, expectations) {
   const base = { name, version, spec: `${name}@${version}` };
 
   if (provenance.state === "absent") return { ...base, outcome: OUTCOME.ABSENT, detail: provenance.detail };
   if (provenance.state === "unreadable") return { ...base, outcome: OUTCOME.UNREADABLE, detail: provenance.detail };
+  // B1: carried as a flag, not a separate outcome, so --post (and the G3 gate) keeps base's
+  // handling -- inconclusive, which G3 already fails through `unattested` -- while report()
+  // promotes it to the failing `redirected` outcome in --pre, where base followed the redirect
+  // and failed and this check must not be weaker.
+  if (provenance.state === "redirected") {
+    return { ...base, outcome: OUTCOME.INCONCLUSIVE, detail: provenance.detail, redirected: true };
+  }
   if (provenance.state === "error") return { ...base, outcome: OUTCOME.INCONCLUSIVE, detail: provenance.detail };
   if (provenance.state === "mismatch") {
     const sources = provenance.sources ?? [];
@@ -1670,6 +1775,17 @@ function report(checked, mode, options) {
   const bindingExpected = Boolean(options.expectRepo && options.expectCommit);
   const controlFailed = Boolean(checked.control && !checked.control.found);
 
+  // B1 / fence 5b: in --pre a refused redirect on ANY attestation read is a FAILING finding, not
+  // the inconclusive warning it stays in --post. Promote an inconclusive one to its own outcome,
+  // and keep every redirected result in a failing set even when a readable signed entry supplied
+  // a more specific outcome (ok/dangling/mismatch). --post is unchanged: its redirect stays
+  // inconclusive and G3 still fails it through `unattested`.
+  if (mode === "pre") {
+    for (const r of results) {
+      if (r.redirected && r.outcome === OUTCOME.INCONCLUSIVE) r.outcome = OUTCOME.REDIRECTED;
+    }
+  }
+
   /** @type {string[]} */
   const summary = [];
   for (const r of results) {
@@ -1684,6 +1800,9 @@ function report(checked, mode, options) {
   const dangling = results.filter((r) => r.outcome === OUTCOME.DANGLING);
   const waived = results.filter((r) => r.outcome === OUTCOME.ACKNOWLEDGED);
   const absent = results.filter((r) => r.outcome === OUTCOME.ABSENT);
+  // B1 / fence 5b: --pre fails every redirected read; --post keeps base's handling (G3 fails it
+  // through `unattested`, and outside G3 it stays a warning).
+  const redirected = mode === "pre" ? results.filter((r) => r.redirected === true) : [];
   // DEC-331 (G3): under --require-attestations, a version that does not DEMONSTRATE a readable
   // attestation fails the run. That is `absent` (published, none), `not-published` (not on the
   // registry at all, so none to read), and `unreadable`/`inconclusive` (the check could not read
@@ -1695,7 +1814,8 @@ function report(checked, mode, options) {
           r.outcome === OUTCOME.ABSENT ||
           r.outcome === OUTCOME.NOT_PUBLISHED ||
           r.outcome === OUTCOME.UNREADABLE ||
-          r.outcome === OUTCOME.INCONCLUSIVE,
+          r.outcome === OUTCOME.INCONCLUSIVE ||
+          r.outcome === OUTCOME.REDIRECTED,
       )
     : [];
   const notPublished = results.filter((r) => r.outcome === OUTCOME.NOT_PUBLISHED);
@@ -1719,6 +1839,15 @@ function report(checked, mode, options) {
   for (const r of dangling) {
     console.log(
       `::error::${r.spec} carries SLSA provenance pinning commit ${r.commit}, which the live GitHub API says does not exist in ${r.repo}. That is the LCLI-481 failure mode: on npmjs.com this reads as tampering, and it cannot be repaired after the fact because the attestation is signed and the version cannot be republished. Something rewrote this repository's history after that release. THIS WILL NOT CLEAR ON ITS OWN and it blocks publish. The two sanctioned ways forward, both of which leave a record (deleting or neutering this job does not): (1) to release now, re-dispatch with the 'acknowledge_dangling_provenance' input set to the task id tracking this loss — a per-dispatch waiver, not a suppression; (2) once the loss is accepted and recorded on a task, raise KNOWN_DANGLING_THROUGH in scripts/release-provenance.mjs to cover these versions in a commit citing that task. Do not raise it merely to make this green.`,
+    );
+  }
+  for (const r of redirected) {
+    // DISTINCT FROM AN INCONCLUSIVE WARNING (B1 / fence 5b). An attestation read was redirected,
+    // and this check refused to follow it: following base's redirect is what let this check pass
+    // where base failed. A redirect is not "could not determine" -- it is a refusal, and in --pre
+    // it fails even when a readable entry supplied an outcome.
+    console.log(
+      `::error::${r.spec}: an attestation read was redirected, and this check REFUSES to follow a redirect (B1). ${r.redirectDetail ?? r.detail}. Following it would move the provenance read off the endpoint this check pins, so the attestation behind it was never read, and a run that never read it cannot certify the release. Re-run once the endpoint answers in place; do not treat this as propagation.`,
     );
   }
   if (waived.length > 0) {
@@ -1794,6 +1923,7 @@ function report(checked, mode, options) {
     absent,
     notPublished,
     mismatched,
+    redirected,
     bindingExpected,
     verifiedNothing,
     acknowledge: options.acknowledge,
@@ -1806,7 +1936,7 @@ function report(checked, mode, options) {
     unattested,
   });
 
-  return dangling.length > 0 || unattested.length > 0 || controlFailed || (bindingExpected && mismatched.length > 0)
+  return dangling.length > 0 || unattested.length > 0 || controlFailed || redirected.length > 0 || (bindingExpected && mismatched.length > 0)
     ? 1
     : 0;
 }
@@ -1823,7 +1953,9 @@ function writeStepSummary(mode, rows, state) {
         ? "**VERIFIED NOTHING** — zero package versions were in scope. Not a pass; see the job log."
         : state.dangling.length > 0
           ? `**FAILED** — ${state.dangling.length} attestation(s) pin a commit GitHub cannot resolve (LCLI-481).`
-          : state.mismatched.length > 0 && state.bindingExpected
+          : state.redirected.length > 0
+            ? `**FAILED** — ${state.redirected.length} package version(s) redirected the attestation read, and this check refuses to follow a redirect (B1): ${state.redirected.map((r) => `\`${r.spec}\``).join(", ")}.`
+            : state.mismatched.length > 0 && state.bindingExpected
             ? `**FAILED** — ${state.mismatched.length} package version(s) did not bind the expected source (DEC-331, a5): ${state.mismatched.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
             : state.unattested.length > 0
               ? `**FAILED** — ${state.unattested.length} package version(s) did not demonstrate a provenance attestation (DEC-331, G3): ${state.unattested.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
@@ -2033,6 +2165,14 @@ function parseArgs(argv) {
   if (options.requireAttestations && options.acknowledge) {
     throw new Error(
       "--acknowledge cannot be used with --require-attestations: a G3 source-binding refusal is not waivable",
+    );
+  }
+  // N2: --package narrows the set the gate reads. Under G3 that narrowing could certify a release
+  // whose unlisted packages were never read at all, which is a weaker gate than the one this flag
+  // turns on. Refused before any registry or GitHub request is made.
+  if (options.requireAttestations && options.packages.length > 0) {
+    throw new Error(
+      "--package cannot be used with --require-attestations: the G3 gate must read every package of the release, and a narrowed package set could certify a release whose other packages were never checked",
     );
   }
   // DEC-331 (a5): the expectations are part of the required-attestation gate and have ONE route.

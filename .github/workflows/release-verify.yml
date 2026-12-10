@@ -416,8 +416,9 @@ jobs:
       # (measured 2026-12-09: the registry's attestation endpoint answers 200). It proves the
       # reader still works in THIS run, so an `absent` verdict on our packages is a finding about
       # the release rather than about a broken endpoint. The script judges the control against ITS
-      # OWN recorded pinned source, and a mismatched-commit negative control runs in the same
-      # invocation. It never resolves the control's pinned commit: 0.6.0 is at or below
+      # OWN recorded pinned source, and TWO negative controls -- a mismatched commit and a
+      # mismatched repository -- run in the same invocation, each required to be refused by the
+      # comparison it targets. It never resolves the control's pinned commit: 0.6.0 is at or below
       # KNOWN_DANGLING_THROUGH, so its commit is a known, accepted loss and resolving it would fail
       # the run for a reason that has nothing to do with this release.
       #
