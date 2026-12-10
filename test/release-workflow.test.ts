@@ -656,6 +656,11 @@ function publishSites(files: ScannedFile[]): PublishSite[] {
  * readme-readback.sh's two lines belong to LCLI-616's file: an edit there lands here too.
  */
 const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
+  // OCTX-864: release-promote.yml's job-name constant -- a read of the publish job, not a publish site.
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: 'const NAME = "publish (npm stage, DEC-331)";',
+  },
   // release-verify.yml sorts before release.yml (git ls-files is by path bytes: "-" < ".").
   {
     path: ".github/workflows/release-verify.yml",
@@ -983,6 +988,22 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
     expect(PUBLISH_SITE_ALLOWLIST).not.toContainEqual(sites[0]);
     // A shell comment inside the block is a comment to bash too.
     expect(publishSites([{ path: QUICKSTART_PATH, text: "# npm publish x" }])).toEqual([]);
+  });
+
+  // OCTX-864 red control: the allowlist entry above admits release-promote.yml's job-name constant
+  // and nothing else in that file. A REAL publish line appended to the same file must still surface
+  // as a site the allowlist does not admit -- the entry covers one exact line, not the file.
+  test("the scanner still flags a real publish line in release-promote.yml beyond its job-name constant", () => {
+    const path = ".github/workflows/release-promote.yml";
+    const constant = 'const NAME = "publish (npm stage, DEC-331)";';
+    const real = 'npm stage publish "$tgz" --provenance --tag latest';
+    const text = `${readFileSync(join(import.meta.dir, "..", path), "utf8")}\n${real}\n`;
+    const sites = publishSites([{ path, text }]);
+    // Positive control: the file was read, and the admitted constant is seen beside the appended line.
+    expect(sites).toContainEqual({ path, text: constant });
+    expect(sites).toContainEqual({ path, text: real });
+    // The appended line is a real publish site, not the allowlisted constant.
+    expect(PUBLISH_SITE_ALLOWLIST).not.toContainEqual({ path, text: real });
   });
 
   test("the scanner skips full-line comments, and only full-line comments", () => {
