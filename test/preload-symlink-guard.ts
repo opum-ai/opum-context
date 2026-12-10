@@ -582,8 +582,9 @@ afterEach(() => {
 });
 
 // The ONE recursive check for this test FILE (Bun's --isolate reloads this preload per file): it
-// runs once, so `find` over a real cache costs nothing per test; any path newer than the file-start
-// marker is named in the failure (CI) or the warning (local).
+// runs once, so the check over a cache costs nothing per test; any path newer than the file-start
+// marker is named in the failure (CI) or the warning (local). The explicit budget matters: a local
+// ~/.npm with >100k entries takes ~3.4 s to walk here, which is close to Bun's default hook budget.
 afterAll(() => {
   if (!CHECK_HOST_RUNTIME) {
     rmSync(markerDir, { recursive: true, force: true });
@@ -601,4 +602,4 @@ afterAll(() => {
   if (verdict.warnings.length > 0) console.warn(formatNpmWarnings(verdict.warnings)!);
   rmSync(markerDir, { recursive: true, force: true });
   if (verdict.fatal.length > 0) throw new Error(verdict.fatal.join("\n"));
-});
+}, 60_000);

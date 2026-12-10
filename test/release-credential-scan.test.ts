@@ -59,12 +59,16 @@ function tmp(prefix: string): string {
   return dir;
 }
 // The host runtime and the home npm state are watched by test/preload-symlink-guard.ts, which is
-// installed before this file loads: a stat-gated mtime check after every test and one recursive
-// `/usr/bin/find ~/.npm -newer <suite marker>` at the end. This file does not repeat those checks;
-// it proves the guard's own installation and the find check explicitly below.
+// installed before this file loads: a stat-tuple check after every test and one recursive ~/.npm
+// check at the end. This file does not repeat those checks; it proves the guard's own installation
+// and the recursive check explicitly below.
+// OCTX-870: the cleanup removes every temp tree this file made, including the real npm 12.2.3
+// install trees. On the ubuntu runner that took 22.7 s (run 48671472289 attempt 2) and blew Bun's
+// 10 s hook budget, turning a clean 5956/1 run red on a hook timeout. Cleanup is not an assertion,
+// so it gets an explicit budget rather than the per-test one.
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
-});
+}, 120_000);
 
 const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 // The executed stage step runs npm 12.2.3's bundled pacote once per staged tarball; a suite that
