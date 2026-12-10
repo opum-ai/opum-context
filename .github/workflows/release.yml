@@ -1338,6 +1338,9 @@ jobs:
     # an OIDC token.
     permissions:
       contents: read
+      # The OCTX-853 preflight reads the npm-release environment policy through the
+      # API with the job token; read-only, and the only scope this adds.
+      actions: read
       id-token: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1370,6 +1373,40 @@ jobs:
             /package.json
             /scripts/version-parity.mjs
             /scripts/is-main.mjs
+      # OCTX-853, from opum-doc's review of opum-tasks#38 and the tightening at
+      # opum-tasks#43 (a33bed9): an environment GitHub creates implicitly the first
+      # time a job names it has no protection, so a dispatch against it silently
+      # turns a "protected" publish into an unguarded one. DEC-331 (a1)(3)
+      # configures a TAG restriction, which GitHub stores as a custom deployment
+      # branch policy; a wait timer or required reviewers alone leave every branch
+      # and tag deployable. This READS the policy and refuses before any other
+      # credential is read; it never creates, edits or bypasses the environment
+      # (that is the operator's DEC-325 setup). Placed after the parity checkout,
+      # which carries no credential, and before the parity gate, the job's first
+      # other token reader.
+      - name: Preflight -- npm-release has a custom deployment branch/tag policy (OCTX-853)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          policy="$RUNNER_TEMP/npm-release-environment.json"
+          err="$RUNNER_TEMP/npm-release-environment.err"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release" > "$policy" 2> "$err"; then
+            status=$(grep -oE 'HTTP [0-9]{3}' "$err" | tail -1 | cut -d' ' -f2 || true)
+            case "$status" in
+              404)
+                printf '%s\n' "::error::there is no npm-release environment in ${GITHUB_REPOSITORY} (HTTP 404). An absent environment is an unguarded one: create it with a custom deployment branch/tag policy before releasing. Refusing."
+                ;;
+              403)
+                printf '%s\n' "::error::the job token cannot read the npm-release environment (HTTP 403). Reading it needs repository read access (GitHub REST, Get an environment); if GITHUB_TOKEN is not granted that here, the guard cannot tell an unguarded environment from an unreadable one. Refusing rather than treating an unreadable policy as a configured one."
+                ;;
+              *)
+                printf '%s\n' "::error::could not read the npm-release environment (HTTP ${status:-unknown}: $(tail -1 "$err")). Refusing."
+                ;;
+            esac
+            exit 1
+          fi
+          node -e 'const fs=require("node:fs");let p;try{p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"))}catch(e){console.error("::error::could not read the npm-release environment response ("+e.message+"); an unreadable policy is not a configured policy, so refusing");process.exit(1)}if(p===null||typeof p!=="object"||Array.isArray(p)){console.error("::error::the npm-release environment response is not an object; an unreadable policy is not a configured policy, so refusing");process.exit(1)}const bp=p.deployment_branch_policy;const custom=bp!==null&&typeof bp==="object"&&!Array.isArray(bp)&&bp.custom_branch_policies===true;if(!custom){console.error("::error::the npm-release environment has no deployment branch/tag policy with custom_branch_policies: true. DEC-331 (a1)(3) configures a tag restriction, which GitHub stores as a custom deployment branch policy; a wait timer or required reviewers alone leave every branch and tag deployable, so a job dispatched from any ref publishes unguarded. Configure a custom deployment branch/tag policy before releasing. Refusing.");process.exit(1)}const rules=Array.isArray(p.protection_rules)?p.protection_rules.length:0;console.log("npm-release has a custom deployment branch/tag policy"+(rules===0?"":" and "+rules+" protection rule(s)")+"; proceeding.")' "$policy"
       # Refuse unless quest-cli's package.json on its main names this same version. The rule is
       # quest-cli's scripts/qualification/version-parity.mjs (QCLI-386), mirrored in
       # scripts/version-parity.mjs; quest-cli's release.yml runs the mirror against lore-cli.

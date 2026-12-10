@@ -472,6 +472,38 @@ jobs:
             printf '::error::stage-alias runs from main only: the npm-release environment is restricted to the branch main, and the alias may only follow a verify run for main. It was dispatched from %s. Nothing was staged.\n' "${shown//%/%25}"
             exit 2
           fi
+      # OCTX-853, from opum-doc's review of opum-tasks#38 and the tightening at
+      # opum-tasks#43 (a33bed9): an environment GitHub creates implicitly the first
+      # time a job names it has no protection, so a dispatch against it silently
+      # turns a "protected" publish into an unguarded one. DEC-331 (a1)(3)
+      # configures a TAG restriction, which GitHub stores as a custom deployment
+      # branch policy; a wait timer or required reviewers alone leave every branch
+      # and tag deployable. This READS the policy and refuses as this job's first
+      # credential-using step, after the ref guard; it never creates, edits or
+      # bypasses the environment (that is the operator's DEC-325 setup).
+      - name: Preflight -- npm-release has a custom deployment branch/tag policy (OCTX-853)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          policy="$RUNNER_TEMP/npm-release-environment.json"
+          err="$RUNNER_TEMP/npm-release-environment.err"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release" > "$policy" 2> "$err"; then
+            status=$(grep -oE 'HTTP [0-9]{3}' "$err" | tail -1 | cut -d' ' -f2 || true)
+            case "$status" in
+              404)
+                printf '%s\n' "::error::there is no npm-release environment in ${GITHUB_REPOSITORY} (HTTP 404). An absent environment is an unguarded one: create it with a custom deployment branch/tag policy before releasing. Refusing."
+                ;;
+              403)
+                printf '%s\n' "::error::the job token cannot read the npm-release environment (HTTP 403). Reading it needs repository read access (GitHub REST, Get an environment); if GITHUB_TOKEN is not granted that here, the guard cannot tell an unguarded environment from an unreadable one. Refusing rather than treating an unreadable policy as a configured one."
+                ;;
+              *)
+                printf '%s\n' "::error::could not read the npm-release environment (HTTP ${status:-unknown}: $(tail -1 "$err")). Refusing."
+                ;;
+            esac
+            exit 1
+          fi
+          node -e 'const fs=require("node:fs");let p;try{p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"))}catch(e){console.error("::error::could not read the npm-release environment response ("+e.message+"); an unreadable policy is not a configured policy, so refusing");process.exit(1)}if(p===null||typeof p!=="object"||Array.isArray(p)){console.error("::error::the npm-release environment response is not an object; an unreadable policy is not a configured policy, so refusing");process.exit(1)}const bp=p.deployment_branch_policy;const custom=bp!==null&&typeof bp==="object"&&!Array.isArray(bp)&&bp.custom_branch_policies===true;if(!custom){console.error("::error::the npm-release environment has no deployment branch/tag policy with custom_branch_policies: true. DEC-331 (a1)(3) configures a tag restriction, which GitHub stores as a custom deployment branch policy; a wait timer or required reviewers alone leave every branch and tag deployable, so a job dispatched from any ref publishes unguarded. Configure a custom deployment branch/tag policy before releasing. Refusing.");process.exit(1)}const rules=Array.isArray(p.protection_rules)?p.protection_rules.length:0;console.log("npm-release has a custom deployment branch/tag policy"+(rules===0?"":" and "+rules+" protection rule(s)")+"; proceeding.")' "$policy"
       # A missing or placeholder token must stop the job before it writes anything, and the value
       # is never printed -- the same refusal the staging job makes.
       - name: Require the npm-release environment's stage-only token (DEC-331)
