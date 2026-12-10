@@ -92,10 +92,11 @@ docs/.obsidian/*
 # local exclude is untouched; this is the copy biome actually reads.
 .claude/worktrees/
 
-# .claude/settings.json used to be committed, carrying OPUM_HOOK_ACTOR/
-# OPUM_HOOK_ACCOUNTABLE_HUMAN — per-operator identity that shouldn't be public.
-# Moved to .claude/settings.local.json (already below); both are now local-only.
-.claude/settings.json
+# .claude/settings.json is TRACKED again (OCTX-858, DEC-334 (a1) item 2): the reviewable
+# per-repository session facts live there (the hook actor pair, the shell-guard
+# registration, the plugin choice), the way opum-doc's own does. The actor pair is an
+# agent id and a login, not a secret. Per-session, user-owned state, permission allow
+# rules above all, stays in .claude/settings.local.json, which remains local-only.
 .claude/settings.local.json
 CLAUDE.local.md
 
