@@ -150,7 +150,7 @@ goes when those scripts are retired after G1.
 
    1. **The tag and the run.** `v<version>` peels to a commit, and
       `--release-run` is a successful `workflow_dispatch` run of `release.yml`,
-      built from `opum-ai/lore-cli` at exactly that commit. The one exception
+      built from `opum-ai/opum-context` at exactly that commit. The one exception
       is the Windows-probe exception above (DEC-204 (a4)).
    2. **The artifact.** It downloads `npm-packages` afresh into a private
       directory. It must hold exactly eight tarballs: six platforms at `X`,
@@ -216,7 +216,7 @@ goes when those scripts are retired after G1.
       re-point `v<version>` at a commit whose `CHANGELOG.md` carries the
       section, or cut that release by hand with notes you choose. Then
       `scripts/github-release.mjs` reads `v<version>` with
-      `gh release view v<version> -R github.com/opum-ai/lore-cli --json tagName,body,isDraft,isPrerelease`,
+      `gh release view v<version> -R github.com/opum-ai/opum-context --json tagName,body,isDraft,isPrerelease`,
       writing nothing. It refuses when gh cannot read the repository (not
       installed, logged out, offline, no access). It also refuses when
       `v<version>` already exists as a draft or a prerelease, or with notes
@@ -267,12 +267,12 @@ goes when those scripts are retired after G1.
    **Then it cuts the GitHub Release (LCLI-622, paired with quest-cli QCLI-398
    and QCLI-401).** It first deletes the private npmrc that held the npm token,
    so gh never runs while the token is on disk. If `v<version>` does not exist,
-   it creates it with `gh release create v<version> -R github.com/opum-ai/lore-cli
+   it creates it with `gh release create v<version> -R github.com/opum-ai/opum-context
    --verify-tag --title "Lore CLI <version>" --notes-file <the section> --latest=true`.
    The result is a non-draft, non-prerelease release marked latest, and
    `--verify-tag` means it never creates a tag. If `v<version>` already
    exists, published and with the same notes, it only marks it latest
-   (`gh release edit v<version> -R github.com/opum-ai/lore-cli --latest`), and never recreates or re-notes it.
+   (`gh release edit v<version> -R github.com/opum-ai/opum-context --latest`), and never recreates or re-notes it.
    A failure here does not undo anything. Promote prints `!!! THE GITHUB
    RELEASE FOR v<version> WAS NOT CUT ... !!!` with gh's reason, still runs
    the README read-back, and exits `3`. Fix the cause, then cut it by hand
