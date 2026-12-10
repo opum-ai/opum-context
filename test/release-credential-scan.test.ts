@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -6,18 +6,21 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  link,
   linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
+  symlink,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { symlink as symlinkPromise } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import {
@@ -32,44 +35,14 @@ import {
   hardLinkProblem,
   hostRuntimeProblem,
   linkTargetProblem,
-  treeProblem,
-  treeSnapshot,
+  npmTreeNewerProblems,
+  platformSupported,
+  preloadState,
 } from "./preload-symlink-guard";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
 const workflowText = () => readFileSync(WORKFLOW_PATH, "utf8");
 const workflow = () => Bun.YAML.parse(workflowText()) as any;
-
-// The host's own node and bun must be byte-identical when this file finishes (2026-12-10: a fixture
-// write once landed on them). Hashed at load, compared in afterAll; a binary under 4 KiB is a stub
-// from an earlier incident and refuses the run before any fixture is built.
-const hostBinaries = ["node", "bun"]
-  .map((name) => Bun.which(name))
-  .filter((path): path is string => path !== null)
-  .map((path) => ({ path: realpathSync(path), sha: createHash("sha256").update(readFileSync(path)).digest("hex") }));
-for (const { path } of hostBinaries)
-  if (readFileSync(path).length < 4096) throw new Error(`${path} is under 4 KiB: a stub, not a real binary; restore it before running`);
-// The host's own npm state must be untouched: the install test below points every npm path inside
-// its temp root, and this records ~/.npmrc and ~/.npm before the first test so afterEach can prove
-// nothing outside the temp dir changed. An entry that did not exist must still not exist.
-const hostNpmState = [join(homedir(), ".npmrc"), join(homedir(), ".npm")].map((path) => ({
-  path,
-  present: existsSync(path),
-  mtimeMs: existsSync(path) ? statSync(path).mtimeMs : null,
-}));
-// afterEach, so the FIRST offending test is the one that fails and names itself.
-afterEach(() => {
-  for (const { path, sha } of hostBinaries)
-    expect(createHash("sha256").update(readFileSync(path)).digest("hex"), `${path} changed during the test run`).toBe(sha);
-  for (const { path, present, mtimeMs } of hostNpmState) {
-    if (!present) {
-      expect(existsSync(path), `${path} appeared during the test run`).toBe(false);
-      continue;
-    }
-    expect(existsSync(path), `${path} disappeared during the test run`).toBe(true);
-    expect(existsSync(path) ? statSync(path).mtimeMs : null, `${path} changed during the test run`).toBe(mtimeMs);
-  }
-});
 
 const made: string[] = [];
 function tmp(prefix: string): string {
@@ -77,12 +50,10 @@ function tmp(prefix: string): string {
   made.push(dir);
   return dir;
 }
-// The production text pins `/usr/bin/sha256sum` (the job runs on ubuntu-latest). A POSIX host
-// where coreutils lives elsewhere (macOS: /sbin here, /opt/homebrew on ARM) would otherwise fail
-// every executed step at that absolute path. The scanner pins the REAL text; only the executed
-// fixtures substitute the host's binary, exactly as they already substitute the npm-cli path.
-const HOST_SHA256SUM = Bun.which("sha256sum") ?? "/usr/bin/sha256sum";
-const withHostSha256 = (text: string) => text.split("/usr/bin/sha256sum").join(HOST_SHA256SUM);
+// The host runtime and the home npm state are watched by test/preload-symlink-guard.ts, which is
+// installed before this file loads: a stat-gated mtime check after every test and one recursive
+// `/usr/bin/find ~/.npm -newer <suite marker>` at the end. This file does not repeat those checks;
+// it proves the guard's own installation and the find check explicitly below.
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
@@ -335,7 +306,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         /names the repository path \.\/package\.json/,
       ],
       [
-        "the manifest sha256 check is before sha512sum -c",
+        "the manifest sha256 check is before /usr/bin/shasum -a 512 -c",
         inPublish((job) =>
           job.replace('          if [ "$manifest_got" != "$MANIFEST_SHA256" ]; then', "          if false; then"),
         ),
@@ -630,6 +601,31 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         /invokes grep outside its absolute/,
       ],
     ];
+    // (d) every command is pinned by an absolute path: strip ALL of its prefixes in the publish
+    // job and the quote-stripped body scan must refuse the bare name, whatever position it holds.
+    for (const command of [
+      "shasum",
+      "awk",
+      "sed",
+      "find",
+      "sort",
+      "head",
+      "wc",
+      "dirname",
+      "env",
+      "mktemp",
+      "cat",
+      "cp",
+      "rm",
+      "ls",
+    ]) {
+      const absolute = ["cat", "cp", "rm", "ls"].includes(command) ? `/bin/${command}` : `/usr/bin/${command}`;
+      cases.push([
+        `bare ${command}`,
+        inPublish((job) => job.split(absolute).join(command)),
+        new RegExp(`invokes ${command} outside its absolute`),
+      ]);
+    }
     for (const [label, mutated, expected] of cases) {
       expect(mutated, `${label} did not change the file`).not.toBe(workflowText());
       expect(credentialJobProblems(mutated).join("\n"), label).toMatch(expected);
@@ -715,7 +711,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
       .filter(Boolean)
       .join(delimiter);
     const result = Bun.spawnSync({
-      cmd: ["bash", "--noprofile", "--norc", "-c", withHostSha256(PRELUDE).split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
+      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE.split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
       cwd: paths.checkout,
       env: {
         PATH,
@@ -793,7 +789,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
       { flag: "wx" },
     );
     const result = Bun.spawnSync({
-      cmd: ["bash", "--noprofile", "--norc", "-c", withHostSha256(PRELUDE).split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
+      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE.split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
       cwd: paths.checkout,
       env: {
         PATH: [paths.bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
@@ -841,6 +837,8 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     nodeShaOverride?: string;
     /** Add a file to the fixture's installed npm tree, so the tree proof must refuse. */
     npmTreeTamper?: boolean;
+    /** Add a hidden `.x` entry to node_modules/.bin; the nine-name check must see and refuse it. */
+    hiddenDotBin?: boolean;
     /** Point the npm-resolution check at a different file, so it must refuse before any npm call. */
     npmResolvedElsewhere?: boolean;
     /** Append a member after packing: a stray top-level package.json or a duplicate package/package.json. */
@@ -857,14 +855,21 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     manifestSha256Override?: string | "real";
     manifestMutate?: (manifest: string) => string;
     tamperTarball?: string;
-    /** Append a valid package/ member AFTER the manifest was built, so only sha512sum -c can notice. */
+    /** Append a valid package/ member AFTER the manifest was built, so only /usr/bin/shasum -a 512 -c can notice. */
     appendAfterManifest?: { file: string; member: string; body: string };
     /** Remove the verified npm tarball before the step runs, so the tree proof must refuse. */
     missingNpmTgz?: boolean;
+    /** Make the toolcache `bin` a symlink to a directory elsewhere and reach node through a lexical
+     * `..`, so the lexical npm root (path-normalised) and its canonical realpath are different
+     * trees. The proven tree holds pacote; the lexical tree holds a PLANTED marker and no pacote. */
+    binSymlinkTrap?: boolean;
+    /** With binSymlinkTrap, pass the lexical `$npm_root` instead of `$npm_root_real`; the step must
+     * refuse it as non-canonical before any npm call. */
+    passLexicalRoot?: boolean;
   }
 
   function sha512Line(workspace: string, file: string): string {
-    return Bun.spawnSync({ cmd: ["sha512sum", `./dist-npm/${file}`], cwd: workspace, env: process.env })
+    return Bun.spawnSync({ cmd: ["/usr/bin/shasum", "-a", "512", `./dist-npm/${file}`], cwd: workspace, env: process.env })
       .stdout.toString()
       .trim();
   }
@@ -964,8 +969,22 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     const npmRoot = join(nodeRoot, "lib", "node_modules", "npm");
     const home = join(root, "home");
     const temp = join(root, "temp");
-    for (const path of [workspace, dist, bin, home, temp, join(nodeRoot, "lib", "node_modules")])
+    const elsewhere = join(root, "elsewhere");
+    const realNpmRoot = options.binSymlinkTrap ? join(elsewhere, "lib", "node_modules", "npm") : npmRoot;
+    const realBin = options.binSymlinkTrap ? join(elsewhere, "bin") : bin;
+    for (const path of [workspace, dist, home, temp, join(nodeRoot, "lib", "node_modules")])
       mkdirSync(path, { recursive: true });
+    if (options.binSymlinkTrap) {
+      mkdirSync(realBin, { recursive: true });
+      mkdirSync(dirname(realNpmRoot), { recursive: true });
+      symlinkSync(realBin, bin);
+      // The LEXICAL root a lexically-normalised require would reach. It must never be loaded; it
+      // deliberately has no node_modules/pacote and carries a marker a wrong load would expose.
+      mkdirSync(npmRoot, { recursive: true });
+      writeFileSync(join(npmRoot, "PLANTED"), "the lexical npm root was loaded\n", { flag: "wx" });
+    } else {
+      mkdirSync(bin, { recursive: true });
+    }
     // The pinned toolcache tree: a real node, and npm 12.2.3's OWN tree (its bundled pacote/tar
     // required by absolute path), extracted from the verified tarball rather than copied from the
     // host's npm, which is a different major.
@@ -976,18 +995,19 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     // host's own npm modules or node (the 2026-12-10 incident, OCTX-870). Symlinks INSIDE the
     // extracted tree are copied as symlinks (dereference false), so `diff -r` compares like with
     // like.
-    cpSync(npmTree, npmRoot, { recursive: true, dereference: false });
+    cpSync(npmTree, realNpmRoot, { recursive: true, dereference: false });
     // A real global install adds exactly one directory to the tree before the proof runs:
     // node_modules/.bin, with the nine relative symlinks the leader measured. Mirror it, or the
     // bounded proof refuses the fixture itself.
-    const npmBinStubs = join(npmRoot, "node_modules", ".bin");
+    const npmBinStubs = join(realNpmRoot, "node_modules", ".bin");
     mkdirSync(npmBinStubs, { recursive: true });
     for (const name of NPM_BIN_NAMES) symlinkSync("../pacote/package.json", join(npmBinStubs, name));
-    copyFileSync(HOST_NODE, join(bin, "node"), constants.COPYFILE_EXCL);
-    chmodSync(join(bin, "node"), 0o755);
+    if (options.hiddenDotBin) symlinkSync("../pacote/package.json", join(npmBinStubs, ".x"));
+    copyFileSync(HOST_NODE, join(realBin, "node"), constants.COPYFILE_EXCL);
+    chmodSync(join(realBin, "node"), 0o755);
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
     if (options.missingNpmTgz) rmSync(join(temp, "npm-12.2.3.tgz"));
-    if (options.npmTreeTamper) writeFileSync(join(npmRoot, "TAMPER"), "x", { flag: "wx" });
+    if (options.npmTreeTamper) writeFileSync(join(realNpmRoot, "TAMPER"), "x", { flag: "wx" });
     writeFileSync(
       join(temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
@@ -1105,7 +1125,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
       : "";
     const npmPrefix = options.npmPrefix ?? realpathSync(workspace);
     writeFileSync(
-      join(bin, "npm"),
+      join(realBin, "npm"),
       `#!/usr/bin/env bash
 echo "$*" >> "${log}"
 if [ "$1" = prefix ]; then printf '%s' '${npmPrefix}'; exit 0; fi
@@ -1143,7 +1163,7 @@ exit 0
 `,
       { flag: "wx" },
     );
-    chmodSync(join(bin, "npm"), 0o755);
+    chmodSync(join(realBin, "npm"), 0o755);
     if (options.tamperTarball) {
       const tampered = `${readFileSync(join(dist, options.tamperTarball))}x`;
       rmSync(join(dist, options.tamperTarball));
@@ -1159,7 +1179,16 @@ exit 0
     const version = options.version ?? X;
     const launcherRcVersion = options.launcherRcVersion ?? rcVersion;
     const env: Record<string, string> = {
-      PATH: [bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
+      // The trap reaches node through `bin/../bin`: `bin` is a symlink to elsewhere/bin, so the OS
+      // resolves `..` after following it (elsewhere), while path normalisation would stay lexical.
+      PATH: [
+        options.binSymlinkTrap ? `${join(nodeRoot, "bin")}/../bin` : bin,
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+      ].join(delimiter),
       HOME: home,
       RUNNER_TEMP: temp,
       RUNNER_TOOL_CACHE: join(root, "toolcache"),
@@ -1185,13 +1214,19 @@ exit 0
       LAUNCHER_RC: String(rc),
       LAUNCHER_RC_VERSION: launcherRcVersion,
     };
-    const stageRun = withHostSha256(STAGE_RUN).split(NODE_SHA_PIN)
+    let stageRun = STAGE_RUN.split(NODE_SHA_PIN)
       .join(options.nodeShaOverride ?? HOST_NODE_SHA)
       // The fixture's npm is a recording script, not the tarball's bin/npm-cli.js, so the
       // resolution check's expected path is the fake's own path. The production text still pins
       // the real path; this substitution exists only in the fixture.
       .split('readlink -f "$npm_root/bin/npm-cli.js"')
       .join(`readlink -f "${options.npmResolvedElsewhere ? join(root, "elsewhere-npm-cli.js") : join(bin, "npm")}"`);
+    // The red case: hand the pacote check the LEXICAL $npm_root (the pre-fix invocation). The
+    // canonical-root guard must refuse it before pacote is required or any npm call runs.
+    if (options.passLexicalRoot)
+      stageRun = stageRun
+        .split('"$tgz_abs" "$ref_file" "$npm_root_real"')
+        .join('"$tgz_abs" "$ref_file" "$npm_root"');
     const result = Bun.spawnSync({ cmd: ["bash", "-c", stageRun], cwd: workspace, env });
     const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
     return {
@@ -1386,6 +1421,26 @@ exit 0
     expect(ws.code, ws.out).not.toBe(0);
     expect(ws.out).toContain("is missing from the runner temp directory");
     expect(ws.calls).toEqual([]);
+  });
+  test("red: a symlinked toolcache bin plus a lexical `..` cannot redirect pacote off the proven root", () => {
+    // Green: the production invocation passes npm_root_real, so pacote loads from the proven tree.
+    // The lexical tree has NO node_modules/pacote, so success is itself the assertion that the
+    // lexical path was not loaded.
+    const green = stageWorkspace({ binSymlinkTrap: true });
+    expect(green.code, green.out).toBe(0);
+    expect(green.publishes).toHaveLength(7);
+    // Red: the pre-fix invocation (the lexical $npm_root) is refused as non-canonical before any
+    // npm call, so no lexical tree and no pacote can be reached through the symlinked `bin`.
+    const red = stageWorkspace({ binSymlinkTrap: true, passLexicalRoot: true });
+    expect(red.code, red.out).not.toBe(0);
+    expect(red.out).toContain("refusing a non-canonical npm root");
+    expect(red.calls).toEqual([]);
+    expect(red.publishes).toEqual([]);
+  });
+  test("red: a hidden `.x` entry inside node_modules/.bin is listed and refused", () => {
+    const ws = stageWorkspace({ hiddenDotBin: true });
+    expect(ws.code, ws.out).not.toBe(0);
+    expect(ws.out).toContain("not the exact nine");
   });
   test("the npm resolution check refuses an npm that is not the pinned tree's CLI, before any npm call", () => {
     const ws = stageWorkspace({ npmResolvedElsewhere: true });
@@ -1638,7 +1693,7 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     mkdirSync(temp, { recursive: true });
     if (!npmTarball) throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
-    const script = ["set -euo pipefail", 'npm_root="$1"', 'RUNNER_TEMP="$2"', withHostSha256(treeProofText())].join("\n");
+    const script = ["set -euo pipefail", 'npm_root="$1"', 'RUNNER_TEMP="$2"', treeProofText()].join("\n");
     const result = Bun.spawnSync({
       cmd: ["bash", "--noprofile", "--norc", "-c", script, "proof", npmRoot, temp],
       cwd: temp,
@@ -1722,11 +1777,12 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
     const entry = join(npmRoot, "node_modules", ".bin", "semver");
     rmSync(entry);
-    // Created OUT OF PROCESS: the preload guard refuses an in-process link whose target sits
-    // outside the temp/repo roots, and this test legitimately needs an escaping link to prove
-    // the workflow's own containment check refuses it.
-    const linked = Bun.spawnSync({ cmd: ["ln", "-s", "/etc/passwd", entry] });
-    if (linked.exitCode !== 0) throw new Error(linked.stderr.toString());
+    // The link target must sit OUTSIDE npm_root to prove the workflow's own containment check,
+    // but INSIDE the temp root, so the preload guard allows it and no test bypasses that guard
+    // (a spawned `ln` used to, and is gone: the guard has no exception).
+    const outside = join(root, "outside-the-npm-tree");
+    writeFileSync(outside, "not in the npm tree\n", { flag: "wx" });
+    symlinkSync(outside, entry);
     const proof = prove(root, npmRoot);
     expect(
       proof.code,
@@ -1821,7 +1877,7 @@ describeOnPosix("the token step re-runs the proof before it reads the token", ()
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
       { flag: "wx" },
     );
-    const run = withHostSha256(TOKEN_RUN).split(NODE_SHA_PIN)
+    const run = TOKEN_RUN.split(NODE_SHA_PIN)
       .join(options.wrongNodeSha ? "0".repeat(64) : HOST_NODE_SHA)
       .split('readlink -f "$npm_root/bin/npm-cli.js"')
       .join(`readlink -f "${join(bin, "npm")}"`);
@@ -1949,7 +2005,7 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     const manifest = `${staged
       .map(
         (entry) =>
-          `${Bun.spawnSync({ cmd: ["sha512sum", `./dist-npm/${entry.file}`], cwd: workspace })
+          `${Bun.spawnSync({ cmd: ["/usr/bin/shasum", "-a", "512", `./dist-npm/${entry.file}`], cwd: workspace })
             .stdout.toString()
             .trim()}  ${entry.name}  ${entry.version}`,
       )
@@ -1958,7 +2014,7 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     const output = join(temp, "github-output.txt");
     writeFileSync(output, "", { flag: "wx" });
     const result = Bun.spawnSync({
-      cmd: ["bash", "-c", withHostSha256(STAGE_PLAN_MANIFEST_RUN)],
+      cmd: ["bash", "-c", STAGE_PLAN_MANIFEST_RUN],
       cwd: workspace,
       env: {
         PATH: [bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
@@ -1993,6 +2049,47 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
   const HOST_NODE = Bun.which("node");
   const HOST_NODE_REAL = HOST_NODE ? realpathSync(HOST_NODE) : "";
   if (HOST_NODE_REAL === "") throw new Error("node is not on PATH; the preload guard tests need a real node");
+
+  // NAMED ESM IMPORT PROBE. This file imports symlinkSync and linkSync BY NAME from "node:fs"
+  // (top of file). The preload replaces those functions on Node's module object before this file
+  // loads; if it silently failed to install, these are Node's originals and nothing below throws,
+  // so the suite goes red instead of quietly passing.
+  test("red: the NAMED ESM import of symlinkSync and linkSync is the preload install probe", () => {
+    const dir = tmp("octx870-esm-");
+    expect(() => symlinkSync(HOST_NODE_REAL, join(dir, "node-link"))).toThrow(/outside/);
+    expect(() => linkSync(HOST_NODE_REAL, join(dir, "node-hard"))).toThrow(/outside/);
+  });
+
+  test("red: the NAMED ESM import of symlink from node:fs/promises is the same probe", () => {
+    const dir = tmp("octx870-esm-promises-");
+    expect(() => symlinkPromise(HOST_NODE_REAL, join(dir, "node-link"))).toThrow(/outside/);
+  });
+
+  test("red: the CALLBACK fs.symlink is wrapped, not left to a later callback", () => {
+    const dir = tmp("octx870-callback-");
+    expect(() => symlink(HOST_NODE_REAL, join(dir, "node-link"), "file", () => {})).toThrow(/outside/);
+  });
+
+  test("red: the CALLBACK fs.link is wrapped, not left to a later callback", () => {
+    const dir = tmp("octx870-callback-");
+    expect(() => link(HOST_NODE_REAL, join(dir, "node-hard"), () => {})).toThrow(/outside/);
+  });
+
+  test("red: a RELATIVE hard-link target is resolved against process.cwd(), not the link's dir", () => {
+    const dir = tmp("octx870-hard-cwd-");
+    // `../..`-style relative to the test's cwd; it must resolve (and be refused) via cwd, exactly
+    // as linkSync itself does. Reading it as link-directory-relative would wrongly allow it.
+    expect(() => linkSync(relative(process.cwd(), "/etc/passwd"), join(dir, "node-hard"))).toThrow(/outside/);
+    const inside = join(dir, "real.md");
+    writeFileSync(inside, "x", { flag: "wx" });
+    expect(() => linkSync(relative(process.cwd(), inside), join(dir, "hard-ok"))).not.toThrow();
+  });
+
+  test("red: the preload is scoped to darwin/linux and skips win32 rather than crashing", () => {
+    expect(platformSupported("darwin")).toBe(true);
+    expect(platformSupported("linux")).toBe(true);
+    expect(platformSupported("win32")).toBe(false);
+  });
 
   test("red: an in-process symlink to the host node binary is refused", () => {
     const dir = tmp("octx870-guard-");
@@ -2030,20 +2127,19 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(hostRuntimeProblem(binary, "0".repeat(64))).toContain(binary);
   });
 
-  test("red: a RECURSIVE change under a fake ~/.npm is detected", () => {
-    const home = tmp("octx870-guard-home-");
-    const npm = join(home, ".npm");
-    mkdirSync(join(npm, "_cacache", "tmp"), { recursive: true });
-    writeFileSync(join(npm, "_cacache", "tmp", "a"), "a", { flag: "wx" });
-    const before = treeSnapshot(npm);
-    writeFileSync(join(npm, "_cacache", "tmp", "b"), "b", { flag: "wx" });
-    expect(treeProblem(before, treeSnapshot(npm))).toContain(npm);
+  // GLOBAL afterEach PROBE, in file order. The preload increments preloadState.afterEachRuns in
+  // its own afterEach. The first probe records it during a test; the next test must see it
+  // advanced, which can only happen if the preload's global hook actually ran for the previous
+  // test. If the hook is absent the count is unchanged and this goes red.
+  let afterEachSeenAtProbe = -1;
+  test("red when absent: the preload's global afterEach counter is readable", () => {
+    afterEachSeenAtProbe = preloadState.afterEachRuns;
+    expect(typeof afterEachSeenAtProbe).toBe("number");
+    expect(afterEachSeenAtProbe).toBeGreaterThanOrEqual(0);
   });
 
-  test("green: an absent ~/.npm that stays absent is not a change", () => {
-    const home = tmp("octx870-guard-home-");
-    const npm = join(home, ".npm");
-    expect(treeProblem(treeSnapshot(npm), treeSnapshot(npm))).toBeNull();
+  test("red when absent: the preload's global afterEach ran after the previous test", () => {
+    expect(preloadState.afterEachRuns).toBeGreaterThan(afterEachSeenAtProbe);
   });
 
   test("the predicates refuse an outside target and allow an in-temp one", () => {
@@ -2051,5 +2147,52 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(linkTargetProblem(HOST_NODE_REAL, join(dir, "x"))).toMatch(/outside/);
     expect(linkTargetProblem(join(dir, "real"), join(dir, "x"))).toBeNull();
     expect(hardLinkProblem(HOST_NODE_REAL)).toMatch(/outside/);
+  });
+});
+
+// ── The ONE recursive ~/.npm check (a global afterAll), red/green on a fixture dir ─────────────
+// The same exported function the preload's afterAll uses. It is given a FIXTURE directory, never
+// the real ~/.npm; mtimes are set explicitly so the red and green cases differ in one fact.
+describeOnPosix("the preload's recursive ~/.npm check runs once at the end", () => {
+  test("red: `/usr/bin/find -newer <marker>` names a fixture path written after the marker", () => {
+    const dir = tmp("octx870-guard-find-");
+    const root = join(dir, ".npm");
+    mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
+    const oldFile = join(root, "_cacache", "tmp", "old");
+    const newFile = join(root, "_cacache", "tmp", "new");
+    const marker = join(dir, "marker");
+    const now = Date.now();
+    const before = new Date(now - 120_000);
+    const after = new Date(now - 60_000);
+    writeFileSync(oldFile, "old", { flag: "wx" });
+    writeFileSync(marker, "", { flag: "wx" });
+    utimesSync(oldFile, before, before);
+    utimesSync(marker, after, after);
+    writeFileSync(newFile, "new", { flag: "wx" });
+    utimesSync(newFile, new Date(now), new Date(now));
+    const problems = npmTreeNewerProblems(root, marker);
+    expect(problems.join("\n")).toContain(newFile);
+    expect(problems.join("\n")).not.toContain(oldFile);
+  });
+
+  test("green: the same check is silent when nothing under the fixture is newer", () => {
+    const dir = tmp("octx870-guard-find-");
+    const root = join(dir, ".npm");
+    mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
+    const file = join(root, "_cacache", "tmp", "file");
+    const marker = join(dir, "marker");
+    const now = Date.now();
+    const before = new Date(now - 120_000);
+    const after = new Date(now + 60_000);
+    writeFileSync(file, "x", { flag: "wx" });
+    writeFileSync(marker, "", { flag: "wx" });
+    utimesSync(file, before, before);
+    utimesSync(marker, after, after);
+    expect(npmTreeNewerProblems(root, marker)).toEqual([]);
+  });
+
+  test("green: an absent fixture root is clean, not an error", () => {
+    const dir = tmp("octx870-guard-find-");
+    expect(npmTreeNewerProblems(join(dir, ".npm"), join(dir, "marker"))).toEqual([]);
   });
 });

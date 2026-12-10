@@ -23,5 +23,7 @@ coverageThreshold = 0.0
 # otherwise start the machine's real `claude` and `codex` CLIs to read the opum-lore plugin. Tests
 # that exercise detection inject a fake port or fake binaries instead.
 # OCTX-870: the second preload refuses in-process symlinks/hard links outside os.tmpdir() and the
-# repository root, and re-checks the host node/bun and ~/.npm (recursively) after every test.
+# repository root (no exception, and no test spawns a link to bypass it). After every test it
+# stat-gates the host node/bun and the mtimes of ~/.npm, ~/.npm/_cacache, ~/.npm/_cacache/tmp and
+# ~/.npmrc; ONE recursive `/usr/bin/find ~/.npm -newer <suite marker>` runs in its afterAll.
 preload = ["./test/preload-agent-plugins-off.ts", "./test/preload-symlink-guard.ts"]

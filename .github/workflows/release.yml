@@ -782,7 +782,7 @@ jobs:
           package_reports=()
           while IFS= read -r report; do
             package_reports+=(--package-report "$report")
-          done < <(find qualification-inputs/packages -type f -name 'ladybug-package-qualification-*.json' -print | sort)
+          done < <(find qualification-inputs/packages -type f -name 'ladybug-package-qualification-*.json' -print | /usr/bin/sort)
           bun benchmark/ladybug/qualification-evidence.ts \
             --linux-benchmark "$benchmark_report" \
             --gates "$gate_policy" \
@@ -938,7 +938,7 @@ jobs:
         run: |
           version="$(node -p "require('./package.json').version")"
           rc_version="${version}-rc.${LAUNCHER_RC}"
-          scratch="$(mktemp -d)"
+          scratch="$(/usr/bin/mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
           cp -R npm/lore-alias/. "$scratch/"
           VERSION="$version" RC="$rc_version" SCRATCH="$scratch" node --input-type=module -e '
@@ -961,8 +961,8 @@ jobs:
           # four entries npm packs, so a stray file copied into npm/lore-alias/ cannot ride along.
           assert_entries() {
             local tgz="$1" expected actual
-            expected="$(printf '%s\n' package/LICENSE package/README.md package/bin/lore.cjs package/package.json | sort)"
-            actual="$(tar -tzf "$tgz" | sort)"
+            expected="$(printf '%s\n' package/LICENSE package/README.md package/bin/lore.cjs package/package.json | /usr/bin/sort)"
+            actual="$(tar -tzf "$tgz" | /usr/bin/sort)"
             if [ "$actual" != "$expected" ]; then
               echo "::error::$tgz does not ship exactly the alias file list"
               echo "expected:"; printf '%s\n' "$expected"
@@ -1112,7 +1112,7 @@ jobs:
             "opum-ai-lore-${rc_version}.tgz" \
             "opum-ai-lore-${version}.tgz" >> "$expected"
           sort -o "$expected" "$expected"
-          ( cd dist-npm && printf '%s\n' *.tgz | sort ) > "$actual"
+          ( cd dist-npm && printf '%s\n' *.tgz | /usr/bin/sort ) > "$actual"
           if ! diff -u "$expected" "$actual"; then
             echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (six platforms at ${version}, the ${rc_version} launcher, the carried ${version} launcher and the two aliases); refusing before upload."
             exit 1
@@ -1129,7 +1129,7 @@ jobs:
               echo "::error::dist-npm is missing ${file}; refusing."
               exit 1
             fi
-            line="$(sha512sum "$path")"
+            line="$(/usr/bin/shasum -a 512 "$path")"
             read -r name pkg_version <<< "$(tar -xzOf "$path" package/package.json | node -e '
               let data = "";
               process.stdin.on("data", (chunk) => { data += chunk; });
@@ -1152,7 +1152,7 @@ jobs:
             append_manifest_line "opum-ai-context-${name}-${version}.tgz" "@opum-ai/context-${name}" "$version"
           done
           append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
-          echo "manifest_sha256=$(/usr/bin/sha256sum "$manifest" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "manifest_sha256=$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "the stage manifest names the seven staged tarballs; its sha256 is this job's output"
       - id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -1547,14 +1547,15 @@ jobs:
           manifest="$RUNNER_TEMP/stage-manifest.txt"
           : > "$manifest"
           node_bin="$(command -v node)"
-          node_root="$(dirname "$(dirname "$node_bin")")"
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
           npm_root="$node_root/lib/node_modules/npm"
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
           if [ ! -x /usr/bin/tar ] || [ ! -x /usr/bin/jq ] || [ ! -d "$npm_root/node_modules/pacote" ] || [ ! -d "$npm_root/node_modules/tar" ]; then
             echo "::error::the pinned tools or the node root's bundled pacote/tar are missing; refusing."
             exit 1
           fi
-          node_cwd="$(mktemp -d)"
-          trap 'rm -rf "$node_cwd"' EXIT
+          node_cwd="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$node_cwd"' EXIT
           # The same pacote read the credential job applies: here it is the pacote bundled with
           # the setup-node 24.24.0 toolchain's npm, while the credential job installs and uses
           # npm 12.2.3's own bundled pacote. A tarball that pacote (strip:1, LAST package.json
@@ -1580,15 +1581,15 @@ jobs:
               *)
                 echo "::error::${file} is not one of this release's staged tarballs; refusing."
                 exit 1 ;;
-            esac | sort > "$expected_file"
+            esac | /usr/bin/sort > "$expected_file"
             /usr/bin/tar -tzf "$path" > "$ref_file" || { echo "::error::could not list ${path}; refusing."; exit 1; }
-            sort "$ref_file" > "$actual_file"
+            /usr/bin/sort "$ref_file" > "$actual_file"
             if ! diff -u "$expected_file" "$actual_file"; then
               echo "::error::${file}'s member list is not the exact set this release's packer emits; refusing."
               exit 1
             fi
             tgz_abs="$(pwd -P)/${path#./}"
-            manifest_json="$(cd "$node_cwd" && env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
+            manifest_json="$(cd "$node_cwd" && /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
               const fs = require("node:fs");
               const path = require("node:path");
               const root = process.argv[3];
@@ -1596,6 +1597,17 @@ jobs:
               const referenceFile = process.argv[2];
               if (![root, tgz, referenceFile].every(path.isAbsolute)) {
                 console.error(`refusing a non-absolute path: root=${root} tgz=${tgz} referenceFile=${referenceFile}`);
+                process.exit(1);
+              }
+              let canonicalRoot;
+              try {
+                canonicalRoot = fs.realpathSync(root);
+              } catch (error) {
+                console.error(`refusing a missing or unreadable npm root ${root}: ${error.message}`);
+                process.exit(1);
+              }
+              if (canonicalRoot !== root) {
+                console.error(`refusing a non-canonical npm root: ${root} resolves to ${canonicalRoot}`);
                 process.exit(1);
               }
               const pacote = require(`${root}/node_modules/pacote`);
@@ -1639,8 +1651,8 @@ jobs:
                 console.error(error && error.stack ? error.stack : String(error));
                 process.exit(1);
               });
-            ' "$tgz_abs" "$ref_file" "$npm_root" </dev/null 2> "$err_file")" || {
-              cat "$err_file"
+            ' "$tgz_abs" "$ref_file" "$npm_root_real" </dev/null 2> "$err_file")" || {
+              /bin/cat "$err_file"
               echo "::error::${file} is not a tarball pacote reads as exactly one package/package.json under package/; refusing."
               exit 1
             }
@@ -1658,14 +1670,14 @@ jobs:
               echo "::error::${file} names ${name}@${pkg_version}, not ${want_name}@${want_version}; refusing."
               exit 1
             fi
-            line="$(sha512sum "$path")"
+            line="$(/usr/bin/shasum -a 512 "$path")"
             printf '%s  %s  %s\n' "$line" "$name" "$pkg_version" >> "$manifest"
           }
           for name in $PLATFORM_NAMES_SPACE; do
             append_manifest_line "opum-ai-context-${name}-${version}.tgz" "@opum-ai/context-${name}" "$version"
           done
           append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
-          got="$(/usr/bin/sha256sum "$manifest" | awk '{print $1}')"
+          got="$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')"
           if [ "$got" != "$EXPECTED_MANIFEST_SHA256" ]; then
             echo "::error::the manifest rebuilt from the downloaded artifact hashes to ${got}, not the package job's ${EXPECTED_MANIFEST_SHA256}. The artifact is not the bytes package built; refusing. Nothing was staged."
             exit 1
@@ -1677,7 +1689,7 @@ jobs:
           fi
           {
             printf 'manifest<<%s\n' "$delim"
-            cat "$manifest"
+            /bin/cat "$manifest"
             printf '\n'
             printf '%s\n' "$delim"
           } >> "$GITHUB_OUTPUT"
@@ -1757,7 +1769,7 @@ jobs:
           node_bin="$(command -v node)"
           # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
           # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
-          node_root="$(dirname "$(dirname "$node_bin")")"
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
           npm_root="$node_root/lib/node_modules/npm"
           toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
           case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
@@ -1780,7 +1792,7 @@ jobs:
           test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
           expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
           [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
-          globalconfig="$(dirname "$(dirname "$npm_bin")")/etc/npmrc"
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
           [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
           # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
           # entry; and the node that runs it is the pinned toolcache node. Both are checked before
@@ -1790,12 +1802,12 @@ jobs:
             echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
             exit 1
           fi
-          node_sha="$(/usr/bin/sha256sum "$node_bin" | awk '{print $1}')"
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
           if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
             echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
             exit 1
           fi
-          npm() { env -i PATH="$PATH" HOME="$HOME" "$npm_bin" "$@" </dev/null; }
+          npm() { /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$npm_bin" "$@" </dev/null; }
           # The pinned node is the official node-v24.24.0-linux-x64 distribution: its .tar.gz
           # archive (node-v24.24.0-linux-x64.tar.gz) has sha256
           # dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 (nodejs.org's
@@ -1805,7 +1817,7 @@ jobs:
           # sha512 is compared to the registry's pinned dist.integrity BEFORE it is installed, and
           # only that verified file is installed, with --ignore-scripts.
           [ -x /usr/bin/openssl ] || { echo "::error::/usr/bin/openssl is missing; refusing. Nothing was staged."; exit 1; }
-          npm_pin_dir="$(mktemp -d)"
+          npm_pin_dir="$(/usr/bin/mktemp -d)"
           npm pack npm@12.2.3 --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ --pack-destination "$npm_pin_dir" >/dev/null
           npm_pin_tgz="$npm_pin_dir/npm-12.2.3.tgz"
           [ -f "$npm_pin_tgz" ] || { echo "::error::npm pack did not produce ${npm_pin_tgz}; refusing. Nothing was staged."; exit 1; }
@@ -1816,8 +1828,8 @@ jobs:
           fi
           npm install -g "$npm_pin_tgz" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
           # Keep the verified tarball for the stage step's tree proof; the pin directory goes away.
-          cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"
-          rm -rf "$npm_pin_dir"
+          /bin/cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"
+          /bin/rm -rf "$npm_pin_dir"
           # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
           # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
           # comparing it against the installed tree proves the two are the same content. The comparison
@@ -1834,16 +1846,16 @@ jobs:
           # names are exactly the measured nine. Any other difference refuses fail-closed.
           npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
           [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
-          npm_pin_extract="$(mktemp -d)"
-          trap 'rm -rf "$npm_pin_extract"' EXIT
-          cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
-          npm_pin_got="sha512-$(sha512sum "$npm_pin_extract/npm-12.2.3.tgz" | awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
           if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
             echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
             exit 1
           fi
           /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
-          npm_tgz_bin_dirs="$(find "$npm_pin_extract/package" -name .bin -print)"
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
           if [ -n "$npm_tgz_bin_dirs" ]; then
             echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
             exit 1
@@ -1852,20 +1864,20 @@ jobs:
           npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
           if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
             printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
-            head -50 "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
             echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
             exit 1
           fi
-          npm_bin_dirs="$(find "$npm_root" -name .bin -print)"
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
           if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
             echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
             exit 1
           fi
-          if [ -n "$(find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
             echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
             exit 1
           fi
-          npm_bin_names="$(find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | sed 's#.*/##' | sort | /usr/bin/tr '\n' ' ')"
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
           if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
             echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
             exit 1
@@ -1877,8 +1889,8 @@ jobs:
               "$npm_root_real/node_modules"/*) ;;
               *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
             esac
-          done < <(find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
-          rm -rf "$npm_pin_extract"
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
           if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
             echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
             exit 1
@@ -1902,7 +1914,7 @@ jobs:
           node_bin="$(command -v node)"
           # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
           # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
-          node_root="$(dirname "$(dirname "$node_bin")")"
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
           npm_root="$node_root/lib/node_modules/npm"
           toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
           case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
@@ -1925,7 +1937,7 @@ jobs:
           test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
           expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
           [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
-          globalconfig="$(dirname "$(dirname "$npm_bin")")/etc/npmrc"
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
           [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
           # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
           # entry; and the node that runs it is the pinned toolcache node. Both are checked before
@@ -1935,7 +1947,7 @@ jobs:
             echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
             exit 1
           fi
-          node_sha="$(/usr/bin/sha256sum "$node_bin" | awk '{print $1}')"
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
           if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
             echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
             exit 1
@@ -1956,16 +1968,16 @@ jobs:
           # names are exactly the measured nine. Any other difference refuses fail-closed.
           npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
           [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
-          npm_pin_extract="$(mktemp -d)"
-          trap 'rm -rf "$npm_pin_extract"' EXIT
-          cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
-          npm_pin_got="sha512-$(sha512sum "$npm_pin_extract/npm-12.2.3.tgz" | awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
           if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
             echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
             exit 1
           fi
           /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
-          npm_tgz_bin_dirs="$(find "$npm_pin_extract/package" -name .bin -print)"
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
           if [ -n "$npm_tgz_bin_dirs" ]; then
             echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
             exit 1
@@ -1974,20 +1986,20 @@ jobs:
           npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
           if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
             printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
-            head -50 "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
             echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
             exit 1
           fi
-          npm_bin_dirs="$(find "$npm_root" -name .bin -print)"
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
           if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
             echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
             exit 1
           fi
-          if [ -n "$(find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
             echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
             exit 1
           fi
-          npm_bin_names="$(find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | sed 's#.*/##' | sort | /usr/bin/tr '\n' ' ')"
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
           if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
             echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
             exit 1
@@ -1999,8 +2011,8 @@ jobs:
               "$npm_root_real/node_modules"/*) ;;
               *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
             esac
-          done < <(find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
-          rm -rf "$npm_pin_extract"
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
           token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | /usr/bin/tr -d '[:space:]')"
           case "$token" in
             ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
@@ -2027,10 +2039,10 @@ jobs:
       #
       # THE CREDENTIAL JOB RUNS NO REPOSITORY CODE. The staged set arrives as the package job's
       # manifest text through stage-plan's validated output; its sha256 is checked before any
-      # tarball is read, and only `sha512sum -c` reads the files. Ten tarballs arrive (six platforms
+      # tarball is read, and only `/usr/bin/shasum -a 512 -c` reads the files. Ten tarballs arrive (six platforms
       # at X, the X-rc.N launcher, the carried X launcher and the two aliases); only the manifest's
       # seven are staged. The X launcher is CARRIED, NEVER STAGED, and the two aliases are staged
-      # later by release-verify.yml. `npm` is a function whose every call is `env -i` with an exact
+      # later by release-verify.yml. `npm` is a function whose every call is `/usr/bin/env -i` with an exact
       # pass-through list -- the variables npm 12.2.3's provenance path reads, cited in the function.
       - name: Stage platform binaries first, launcher LAST (resumable) with `npm stage` (DEC-331)
         shell: bash
@@ -2052,7 +2064,7 @@ jobs:
           node_bin="$(command -v node)"
           # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
           # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
-          node_root="$(dirname "$(dirname "$node_bin")")"
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
           npm_root="$node_root/lib/node_modules/npm"
           toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
           case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
@@ -2075,7 +2087,7 @@ jobs:
           test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
           expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
           [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
-          globalconfig="$(dirname "$(dirname "$npm_bin")")/etc/npmrc"
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
           [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
           # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
           # entry; and the node that runs it is the pinned toolcache node. Both are checked before
@@ -2085,7 +2097,7 @@ jobs:
             echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
             exit 1
           fi
-          node_sha="$(/usr/bin/sha256sum "$node_bin" | awk '{print $1}')"
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
           if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
             echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
             exit 1
@@ -2115,16 +2127,16 @@ jobs:
           # names are exactly the measured nine. Any other difference refuses fail-closed.
           npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
           [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
-          npm_pin_extract="$(mktemp -d)"
-          trap 'rm -rf "$npm_pin_extract"' EXIT
-          cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
-          npm_pin_got="sha512-$(sha512sum "$npm_pin_extract/npm-12.2.3.tgz" | awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
           if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
             echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
             exit 1
           fi
           /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
-          npm_tgz_bin_dirs="$(find "$npm_pin_extract/package" -name .bin -print)"
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
           if [ -n "$npm_tgz_bin_dirs" ]; then
             echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
             exit 1
@@ -2133,20 +2145,20 @@ jobs:
           npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
           if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
             printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
-            head -50 "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
             echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
             exit 1
           fi
-          npm_bin_dirs="$(find "$npm_root" -name .bin -print)"
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
           if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
             echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
             exit 1
           fi
-          if [ -n "$(find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
             echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
             exit 1
           fi
-          npm_bin_names="$(find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | sed 's#.*/##' | sort | /usr/bin/tr '\n' ' ')"
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
           if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
             echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
             exit 1
@@ -2158,21 +2170,21 @@ jobs:
               "$npm_root_real/node_modules"/*) ;;
               *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
             esac
-          done < <(find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
-          rm -rf "$npm_pin_extract"
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
           # (2) The ONE node invocation runs from an EMPTY temp directory outside the checkout, so
-          # no npm userconfig or package.json can be read, under env -i with no token.
-          node_cwd="$(mktemp -d)"
-          trap 'rm -rf "$node_cwd"' EXIT
+          # no npm userconfig or package.json can be read, under /usr/bin/env -i with no token.
+          node_cwd="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$node_cwd"' EXIT
           # npm 12.2.3's publish path reads the TARBALL through pacote (libnpmpublish/lib/publish.js
           # calls pacote.manifest) and flattens its publishConfig into npm options; pacote's
           # node-tar reads <strip:1>/package.json, the LAST package.json if a tarball carries more
           # than one, and its parser can diverge from /usr/bin/tar's (pax records, zero blocks,
           # signed checksums, GNU sparse names). A publishConfig carrying https-proxy, proxy,
           # strict-ssl: false, ca, cafile or registry would route the stage PUT (and its token)
-          # through a proxy env -i cannot stop, a second package.json is a different document from
+          # through a proxy /usr/bin/env -i cannot stop, a second package.json is a different document from
           # the one the manifest named, and a top-level `tag` key is read by publish.js:115. So
-          # every staged tarball is read by the SAME pacote the publish uses, under env -i with no
+          # every staged tarball is read by the SAME pacote the publish uses, under /usr/bin/env -i with no
           # token: its manifest must name the manifest's package@version with publishConfig exactly
           # {"access":"public"} and no tag key, and node-tar's strict member list must equal
           # /usr/bin/tar -tzf's list exactly, every member under package/, exactly one
@@ -2197,15 +2209,15 @@ jobs:
               *)
                 echo "::error::${tgz} is not one of this release's staged tarballs; refusing. Nothing was staged."
                 exit 1 ;;
-            esac | sort > "$expected_file"
+            esac | /usr/bin/sort > "$expected_file"
             /usr/bin/tar -tzf "$tgz" > "$ref_file" || { echo "::error::could not list ${tgz}; refusing. Nothing was staged."; exit 1; }
-            sort "$ref_file" > "$actual_file"
+            /usr/bin/sort "$ref_file" > "$actual_file"
             if ! diff -u "$expected_file" "$actual_file"; then
               echo "::error::${tgz}'s member list is not the exact set this release's packer emits; refusing. Nothing was staged."
               exit 1
             fi
             tgz_abs="$(pwd -P)/${tgz#./}"
-            manifest_json="$(cd "$node_cwd" && env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
+            manifest_json="$(cd "$node_cwd" && /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
               const fs = require("node:fs");
               const path = require("node:path");
               const root = process.argv[3];
@@ -2213,6 +2225,17 @@ jobs:
               const referenceFile = process.argv[2];
               if (![root, tgz, referenceFile].every(path.isAbsolute)) {
                 console.error(`refusing a non-absolute path: root=${root} tgz=${tgz} referenceFile=${referenceFile}`);
+                process.exit(1);
+              }
+              let canonicalRoot;
+              try {
+                canonicalRoot = fs.realpathSync(root);
+              } catch (error) {
+                console.error(`refusing a missing or unreadable npm root ${root}: ${error.message}`);
+                process.exit(1);
+              }
+              if (canonicalRoot !== root) {
+                console.error(`refusing a non-canonical npm root: ${root} resolves to ${canonicalRoot}`);
                 process.exit(1);
               }
               const pacote = require(`${root}/node_modules/pacote`);
@@ -2256,8 +2279,8 @@ jobs:
                 console.error(error && error.stack ? error.stack : String(error));
                 process.exit(1);
               });
-            ' "$tgz_abs" "$ref_file" "$npm_root" </dev/null 2> "$err_file")" || {
-              cat "$err_file"
+            ' "$tgz_abs" "$ref_file" "$npm_root_real" </dev/null 2> "$err_file")" || {
+              /bin/cat "$err_file"
               echo "::error::${tgz} is not a tarball npm 12.2.3 reads as exactly one package/package.json under package/; refusing. Nothing was staged."
               exit 1
             }
@@ -2269,7 +2292,7 @@ jobs:
           manifest_file="$RUNNER_TEMP/stage-manifest.txt"
           check_file="$RUNNER_TEMP/stage-manifest.check"
           printf '%s' "$MANIFEST" > "$manifest_file"
-          manifest_got="$(/usr/bin/sha256sum "$manifest_file" | awk '{print $1}')"
+          manifest_got="$(/usr/bin/shasum -a 256 "$manifest_file" | /usr/bin/awk '{print $1}')"
           if [ "$manifest_got" != "$MANIFEST_SHA256" ]; then
             echo "::error::the stage manifest hashes to ${manifest_got}, not the package job's ${MANIFEST_SHA256}; refusing before any registry read. Nothing was staged."
             exit 1
@@ -2283,7 +2306,7 @@ jobs:
             echo "::error::the staged launcher version ${LAUNCHER_RC_VERSION} is not ${VERSION}-rc.${LAUNCHER_RC}; refusing. Nothing was staged."
             exit 1
           fi
-          if [ "$(wc -l < "$manifest_file" | /usr/bin/tr -d '[:space:]')" != "7" ]; then
+          if [ "$(/usr/bin/wc -l < "$manifest_file" | /usr/bin/tr -d '[:space:]')" != "7" ]; then
             echo "::error::the stage manifest does not hold exactly seven lines (six platforms and the X-rc.N launcher); refusing. Nothing was staged."
             exit 1
           fi
@@ -2319,22 +2342,22 @@ jobs:
             esac
             check_staged_tarball "$tgz" "$name" "$version"
           done < "$manifest_file"
-          awk '{print $1"  "$2}' "$manifest_file" > "$check_file"
-          if ! sha512sum -c "$check_file" > "$RUNNER_TEMP/stage-manifest.check.log" 2>&1; then
-            cat "$RUNNER_TEMP/stage-manifest.check.log"
+          /usr/bin/awk '{print $1"  "$2}' "$manifest_file" > "$check_file"
+          if ! /usr/bin/shasum -a 512 -c "$check_file" > "$RUNNER_TEMP/stage-manifest.check.log" 2>&1; then
+            /bin/cat "$RUNNER_TEMP/stage-manifest.check.log"
             echo "::error::a downloaded tarball does not match the stage manifest's sha512 (a byte changed, a file is missing, or the manifest is malformed); refusing. Nothing was staged."
             exit 1
           fi
-          ( cd dist-npm && ls -1A | sort ) > "$RUNNER_TEMP/actual-tarballs.txt"
+          ( cd dist-npm && /bin/ls -1A | /usr/bin/sort ) > "$RUNNER_TEMP/actual-tarballs.txt"
           {
-            awk '{print $2}' "$manifest_file" | sed -e 's#^\./dist-npm/##'
+            /usr/bin/awk '{print $2}' "$manifest_file" | /usr/bin/sed -e 's#^\./dist-npm/##'
             printf '%s\n' "opum-ai-context-${VERSION}.tgz" "opum-ai-lore-${LAUNCHER_RC_VERSION}.tgz" "opum-ai-lore-${VERSION}.tgz" "alias-sha512.txt"
-          } | sort > "$RUNNER_TEMP/expected-tarballs.txt"
+          } | /usr/bin/sort > "$RUNNER_TEMP/expected-tarballs.txt"
           if ! diff -u "$RUNNER_TEMP/expected-tarballs.txt" "$RUNNER_TEMP/actual-tarballs.txt"; then
             echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (the seven staged ones, the carried X launcher and the two aliases) plus alias-sha512.txt; refusing. Nothing was staged."
             exit 1
           fi
-          # npm is a function so every invocation is `env -i` with THIS exact MINIMAL pass-through
+          # npm is a function so every invocation is `/usr/bin/env -i` with THIS exact MINIMAL pass-through
           # list. The list is what npm 12.2.3's provenance path reads, by file and line:
           #   lib/utils/oidc.js:136-139      ACTIONS_ID_TOKEN_REQUEST_* for the OIDC exchange
           #   lib/utils/oidc.js:122          NPM_ID_TOKEN is read first but is never set on GitHub
@@ -2355,7 +2378,7 @@ jobs:
           # plus PATH/HOME for the process, with NODE_AUTH_TOKEN and NPM_CONFIG_USERCONFIG for the
           # userconfig line, and nothing else.
           npm() {
-            env -i PATH="$PATH" HOME="$HOME" \
+            /usr/bin/env -i PATH="$PATH" HOME="$HOME" \
               NODE_AUTH_TOKEN="$NODE_AUTH_TOKEN" \
               NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \
               ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
@@ -2447,7 +2470,7 @@ jobs:
             # (5) IMMEDIATELY BEFORE THE WRITE: the SAME tarball path still hashes to the manifest's
             # bytes, so the file handed to the pinned npm is the file the checks read.
             local recheck
-            recheck="sha512-$(sha512sum "$tgz" | awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+            recheck="sha512-$(/usr/bin/shasum -a 512 "$tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
             if [ "$recheck" != "$want" ]; then
               echo "::error::${tgz} no longer hashes to the manifest's bytes immediately before npm stage publish (now ${recheck}); refusing. Nothing was staged."
               exit 1
@@ -2485,7 +2508,7 @@ jobs:
           node_bin="$(command -v node)"
           # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
           # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
-          node_root="$(dirname "$(dirname "$node_bin")")"
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
           npm_root="$node_root/lib/node_modules/npm"
           toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
           case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
@@ -2508,7 +2531,7 @@ jobs:
           test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
           expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
           [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
-          globalconfig="$(dirname "$(dirname "$npm_bin")")/etc/npmrc"
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
           [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
           # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
           # entry; and the node that runs it is the pinned toolcache node. Both are checked before
@@ -2518,7 +2541,7 @@ jobs:
             echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
             exit 1
           fi
-          node_sha="$(/usr/bin/sha256sum "$node_bin" | awk '{print $1}')"
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
           if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
             echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
             exit 1

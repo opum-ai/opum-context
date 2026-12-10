@@ -2,35 +2,47 @@
 //
 //  1. Refuse every IN-PROCESS symlink or hard link whose target sits outside realpath(os.tmpdir())
 //     or the repository root. On 2026-12-10 a fixture created `bin/node -> <host node>` and a
-//     later write went THROUGH the link, overwriting the host's node. A spawned `ln -s` still
-//     bypasses this (a child has its own module registry), which is why the host-runtime guard
-//     below exists as the backstop.
+//     later write went THROUGH the link, overwriting the host's node. This is the only link rule:
+//     it has no exception, and no test may spawn a link to bypass it (a child process has its own
+//     module registry); the host-runtime guard below is the backstop for a write that got through.
 //  2. Refuse to start when the host node or bun is under 4 KiB (a stub left by an earlier
 //     incident), and re-check both after EVERY test (stat first, re-hash on any change), naming the
 //     path on a mismatch.
-//  3. Watch ~/.npmrc and ~/.npm across every test. ~/.npm is compared by a RECURSIVE listing
-//     digest, so a write under ~/.npm/_cacache is caught, not just a top-level mtime. The real
-//     paths are only ever READ here; the red/green tests use fake fixtures through the exported
-//     helpers.
+//  3. Watch ~/.npmrc and the ~/.npm tree. Per test this is STAT-GATED: mtimes and existence of
+//     ~/.npm, ~/.npm/_cacache and ~/.npm/_cacache/tmp, plus the ~/.npmrc stat, so a recursive
+//     listing digest is never walked after every test. ONE recursive check runs in a global
+//     afterAll: `/usr/bin/find ~/.npm -newer <suite-start marker> -print` must print nothing. The
+//     real paths are only ever READ here; the red/green tests use fake fixtures through the
+//     exported helpers.
 //
 // Loaded by bunfig.toml's [test] preload list, before any test module, so the wrapped functions
 // are in place by the time a test file destructures them from node:fs.
 
-import { afterEach } from "bun:test";
+import { afterAll, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const require = createRequire(import.meta.url);
+// BUN SNAPSHOTS A BUILTIN'S NAMED EXPORTS at its first named import. If this preload wrote
+// `import { symlinkSync } from "node:fs"`, Bun would capture the UNPATCHED functions before
+// installLinkGuard below ran, and every later named import in a test file would see those frozen
+// copies. So node:fs and node:fs/promises are REQUIRED here, never imported by name, and their
+// module objects are patched in place. The test file's named-ESM-import red proves that a later
+// `import { symlinkSync, linkSync } from "node:fs"` does see the patch.
+const fs = require("node:fs") as typeof import("node:fs");
+const fsPromises = require("node:fs/promises") as typeof import("node:fs/promises");
+const {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} = fs;
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 
 /** Resolve symlinks in the deepest existing ancestor, then re-append the missing tail. Bun has no
@@ -72,9 +84,12 @@ export function linkTargetProblem(target: string, linkPath: string): string | nu
   return containmentProblem(resolved, `a link at ${linkPath}`);
 }
 
-/** The hard-link rule: the existing path (the inode being linked) must sit inside an allowed root. */
+/** The hard-link rule: the existing path (the inode being linked) must sit inside an allowed root.
+ * linkSync/link resolve the EXISTING path against process.cwd(), never against the new link's
+ * directory; only a SYMLINK's target is link-relative. Resolve cwd explicitly so a later reader
+ * cannot mistake this for the symlink rule. */
 export function hardLinkProblem(existingPath: string): string | null {
-  return containmentProblem(existingPath, `a hard link to ${existingPath}`);
+  return containmentProblem(resolve(existingPath), `a hard link to ${existingPath}`);
 }
 
 function sha256File(path: string): string {
@@ -88,53 +103,6 @@ export function hostRuntimeProblem(path: string, expectedSha: string): string | 
   if (size < 4096) return `${real} is under 4 KiB: a stub, not a real binary; restore it before running`;
   const sha = sha256File(real);
   if (sha !== expectedSha) return `${real} changed during the test run (sha256 ${sha}, expected ${expectedSha})`;
-  return null;
-}
-
-export interface TreeSnapshot {
-  path: string;
-  present: boolean;
-  digest: string | null;
-}
-
-/** A recursive LISTING digest: every entry's relative path and type, plus link targets. The
- * instruction allows a stat/mtime walk OR a listing digest; a listing digest avoids an lstat per
- * file, which matters because a real ~/.npm can hold tens of thousands of entries. */
-export function treeSnapshot(root: string): TreeSnapshot {
-  if (!existsSync(root)) return { path: root, present: false, digest: null };
-  const hash = createHash("sha256");
-  const walk = (dir: string) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-      hash.update(`!${dir}:${(error as { code?: string }).code ?? "error"}\0`);
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      const full = join(dir, entry.name);
-      const kind = entry.isDirectory() ? "d" : entry.isSymbolicLink() ? "l" : entry.isFile() ? "f" : "o";
-      hash.update(`${relative(root, full)}\0${kind}\0`);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isSymbolicLink()) {
-        try {
-          hash.update(`->${readlinkSync(full)}\0`);
-        } catch {
-          hash.update("->?\0");
-        }
-      }
-    }
-  };
-  walk(root);
-  return { path: root, present: true, digest: hash.digest("hex") };
-}
-
-export function treeProblem(before: TreeSnapshot, after: TreeSnapshot): string | null {
-  if (!before.present && after.present) return `${after.path} appeared during the test run`;
-  if (before.present && !after.present) return `${before.path} disappeared during the test run`;
-  if (before.present && after.present && before.digest !== after.digest)
-    return `${before.path} changed during the test run`;
   return null;
 }
 
@@ -169,26 +137,31 @@ function installLinkGuard(mod: any): void {
   const symlink = mod.symlink;
   const linkSync = mod.linkSync;
   const link = mod.link;
-  mod.symlinkSync = function (target: string, path: string, type?: unknown) {
-    const problem = linkTargetProblem(target, path);
-    if (problem !== null) throw new Error(problem);
-    return symlinkSync.call(mod, target, path, type);
-  };
-  mod.symlink = function (target: string, path: string, type: unknown, callback?: unknown) {
-    const problem = linkTargetProblem(target, path);
-    if (problem !== null) throw new Error(problem);
-    return symlink.call(mod, target, path, type, callback);
-  };
-  mod.linkSync = function (existingPath: string, newPath: string) {
-    const problem = hardLinkProblem(existingPath);
-    if (problem !== null) throw new Error(problem);
-    return linkSync.call(mod, existingPath, newPath);
-  };
-  mod.link = function (existingPath: string, newPath: string, callback?: unknown) {
-    const problem = hardLinkProblem(existingPath);
-    if (problem !== null) throw new Error(problem);
-    return link.call(mod, existingPath, newPath, callback);
-  };
+  // node:fs/promises has only the async pair; patch whichever functions this module carries.
+  if (typeof symlinkSync === "function")
+    mod.symlinkSync = function (target: string, path: string, type?: unknown) {
+      const problem = linkTargetProblem(target, path);
+      if (problem !== null) throw new Error(problem);
+      return symlinkSync.call(mod, target, path, type);
+    };
+  if (typeof symlink === "function")
+    mod.symlink = function (target: string, path: string, type: unknown, callback?: unknown) {
+      const problem = linkTargetProblem(target, path);
+      if (problem !== null) throw new Error(problem);
+      return symlink.call(mod, target, path, type, callback);
+    };
+  if (typeof linkSync === "function")
+    mod.linkSync = function (existingPath: string, newPath: string) {
+      const problem = hardLinkProblem(existingPath);
+      if (problem !== null) throw new Error(problem);
+      return linkSync.call(mod, existingPath, newPath);
+    };
+  if (typeof link === "function")
+    mod.link = function (existingPath: string, newPath: string, callback?: unknown) {
+      const problem = hardLinkProblem(existingPath);
+      if (problem !== null) throw new Error(problem);
+      return link.call(mod, existingPath, newPath, callback);
+    };
   const promises = mod.promises;
   if (promises !== null && typeof promises === "object" && !promises[WATCHED]) {
     promises[WATCHED] = true;
@@ -207,32 +180,82 @@ function installLinkGuard(mod: any): void {
   }
 }
 
-// Both Node's module views, so a test's `import { symlinkSync } from "node:fs"` and
-// `from "fs"` destructure the wrapper. This must run before any test module is loaded; a
-// preload does.
-installLinkGuard(require("node:fs"));
-installLinkGuard(require("fs"));
+// The two module objects a test can destructure from. `node:fs/promises` is a separate module
+// object from `fs.promises`, and both are patched before any test module loads: this is a preload.
+installLinkGuard(fs);
+installLinkGuard(fsPromises);
+
+// A FAILS-LOUD marker: a test file that never imports this module asserts it is already set, so a
+// preload that silently did not run is red rather than absent. See test/preload-installation.test.ts.
+(globalThis as any)[Symbol.for("octx.preload-guard")] = true;
 
 // ── job 2: the host runtime must be a real binary, before and after every test ─────────────────
-const hostBinaries = ["node", "bun"]
-  .map((name) => Bun.which(name))
-  .filter((path): path is string => path !== null)
-  .map((path) => {
-    const real = realpathSync(path);
-    const info = statSync(real);
-    if (info.size < 4096)
-      throw new Error(`${real} is under 4 KiB: a stub, not a real binary; restore it before running`);
-    return { path: real, size: info.size, mtimeMs: info.mtimeMs, sha: sha256File(real) };
-  });
+/** The host-runtime and home-npm checks are scoped to the POSIX hosts whose absolute tools they
+ * use. The link rule itself is portable and is installed on every platform. Exported so a test
+ * can prove win32 is skipped rather than crashed on. */
+export function platformSupported(platform: string): boolean {
+  return platform === "darwin" || platform === "linux";
+}
 
-// ── job 3: the home npm state, read-only, plus the whole ~/.npm tree ───────────────────────────
+const CHECK_HOST_RUNTIME = platformSupported(process.platform);
+if (!CHECK_HOST_RUNTIME)
+  console.error(
+    `octx870 preload: host-runtime and ~/.npm checks skipped on ${process.platform}; the link rule is still installed`,
+  );
+
+const hostBinaries = CHECK_HOST_RUNTIME
+  ? ["node", "bun"]
+      .map((name) => Bun.which(name))
+      .filter((path): path is string => path !== null)
+      .map((path) => {
+        const real = realpathSync(path);
+        const info = statSync(real);
+        if (info.size < 4096)
+          throw new Error(`${real} is under 4 KiB: a stub, not a real binary; restore it before running`);
+        return { path: real, size: info.size, mtimeMs: info.mtimeMs, sha: sha256File(real) };
+      })
+  : [];
+
+// ── job 3: the home npm state, read-only ──────────────────────────────────────────────────────
 const home = homedir();
 const npmrcPath = join(home, ".npmrc");
 const npmRoot = join(home, ".npm");
-const npmrcAtLoad = fileSnapshot(npmrcPath);
-const npmRootAtLoad = treeSnapshot(npmRoot);
+const npmrcAtLoad = CHECK_HOST_RUNTIME ? fileSnapshot(npmrcPath) : null;
+// Per test, these three paths only: a recursive listing digest after every test would dominate
+// the suite once ~/.npm/_cacache fills up. The mtime/existence snapshot is one stat per path.
+const npmStatPaths = [npmRoot, join(npmRoot, "_cacache"), join(npmRoot, "_cacache", "tmp")];
+const npmStatsAtLoad = CHECK_HOST_RUNTIME ? npmStatPaths.map(fileSnapshot) : [];
+const npmRootPresentAtLoad = CHECK_HOST_RUNTIME ? existsSync(npmRoot) : false;
+
+/** THE one recursive check: paths under `root` whose mtime is newer than `marker`. Exported so
+ * the red/green tests run the same `/usr/bin/find` against a fixture directory, never the real
+ * ~/.npm. An absent root is clean; a find that cannot run is a failure, not silence. */
+export function npmTreeNewerProblems(root: string, marker: string): string[] {
+  if (!existsSync(root)) return [];
+  const result = Bun.spawnSync({ cmd: ["/usr/bin/find", root, "-newer", marker, "-print"] });
+  if (result.exitCode !== 0)
+    return [`could not check ${root} for entries newer than ${marker}: ${result.stderr.toString().trim()}`];
+  return result.stdout
+    .toString()
+    .split("\n")
+    .filter((path) => path !== "")
+    .map((path) => `${path} is newer than the suite-start marker ${marker} (written during the test run)`);
+}
+
+// The suite-start marker lives in its own temp dir, removed by the same afterAll that reads it.
+// Setting its mtime explicitly makes "newer than the suite started" mean the marker's own instant.
+const markerDir = mkdtempSync(join(tmpdir(), "octx870-suite-marker-"));
+const markerFile = join(markerDir, "start");
+writeFileSync(markerFile, "", { flag: "wx" });
+utimesSync(markerFile, new Date(), new Date());
+
+/** Incremented by the global afterEach below. A test asserts it advanced for a PREVIOUS test, so
+ * a preload whose hook silently failed to register goes red instead of passing unnoticed. */
+export const preloadState = { afterEachRuns: 0 };
 
 afterEach(() => {
+  preloadState.afterEachRuns += 1;
+  if (!CHECK_HOST_RUNTIME) return;
   const problems: string[] = [];
   for (const binary of hostBinaries) {
     // Stat-gated re-hash: hashing a ~100 MB binary after every test would dominate the suite, but
@@ -243,9 +266,30 @@ afterEach(() => {
       if (problem !== null) problems.push(problem);
     }
   }
-  const npmrc = fileProblem(npmrcAtLoad, fileSnapshot(npmrcPath));
+  const npmrc = npmrcAtLoad === null ? null : fileProblem(npmrcAtLoad, fileSnapshot(npmrcPath));
   if (npmrc !== null) problems.push(npmrc);
-  const npm = treeProblem(npmRootAtLoad, treeSnapshot(npmRoot));
-  if (npm !== null) problems.push(npm);
+  npmStatPaths.forEach((path, index) => {
+    const problem = fileProblem(npmStatsAtLoad[index]!, fileSnapshot(path));
+    if (problem !== null) problems.push(problem);
+  });
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+});
+
+// The ONE recursive ~/.npm walk for the whole suite. It runs once, so `find` over a real cache
+// costs nothing per test; any path newer than the suite-start marker is named in the failure.
+afterAll(() => {
+  if (!CHECK_HOST_RUNTIME) {
+    rmSync(markerDir, { recursive: true, force: true });
+    return;
+  }
+  const problems: string[] = [];
+  if (!npmRootPresentAtLoad) {
+    if (existsSync(npmRoot)) problems.push(`${npmRoot} appeared during the test run`);
+  } else if (!existsSync(npmRoot)) {
+    problems.push(`${npmRoot} disappeared during the test run`);
+  } else {
+    problems.push(...npmTreeNewerProblems(npmRoot, markerFile));
+  }
+  rmSync(markerDir, { recursive: true, force: true });
   if (problems.length > 0) throw new Error(problems.join("\n"));
 });
