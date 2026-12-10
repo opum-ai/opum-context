@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlink,
   symlinkSync,
@@ -33,6 +34,8 @@ import {
 } from "./release-credential-scan";
 import {
   hardLinkProblem,
+  hostBinarySnapshot,
+  hostBinaryStatChanged,
   hostRuntimeProblem,
   linkTargetProblem,
   npmTreeNewerProblems,
@@ -354,7 +357,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       ],
       [
         "the install keeps the verified npm tarball for the tree proof",
-        inPublish((job) => job.replace('          cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"\n', "")),
+        inPublish((job) => job.replace('          /bin/cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"\n', "")),
         /does not keep the verified npm tarball/,
       ],
       [
@@ -669,8 +672,9 @@ describeOnPosix("the credential job's prelude, executed", () => {
     const other = join(dir, "other-bin");
     for (const path of [checkout, home, temp, bin, other]) mkdirSync(path, { recursive: true });
     // The prelude now proves the npm CLI is the pinned tree's own bin/npm-cli.js and that the
-    // toolcache node hashes to the pin. The fixture must satisfy both: a real node (symlinked, so
-    // the host binary is not copied per case) and a bin/npm that resolves to a tree npm-cli.js.
+    // toolcache node hashes to the pin. The fixture must satisfy both: a real node (COPIED, never
+    // symlinked, so no write through this fixture can reach the host binary) and a bin/npm that
+    // resolves to a tree npm-cli.js.
     const hostNode = Bun.which("node");
     if (!hostNode) throw new Error("node is not on PATH; the prelude tests need a real node");
     // A COPY, never a symlink: a fixture write or chmod through a link into the host tree once
@@ -1717,6 +1721,15 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
         proof.code,
         `the production tree proof refused the real install; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
       ).toBe(0);
+      // The global launcher must point at the SAME npm tree the proof just verified, not at the
+      // host's npm or a stale copy: readlink -f <prefix>/bin/npm == the installed npm-cli.js.
+      const prefix = dirname(dirname(dirname(real.npmRoot)));
+      const resolvedBin = Bun.spawnSync({ cmd: ["/usr/bin/readlink", "-f", join(prefix, "bin", "npm")] })
+        .stdout.toString()
+        .trim();
+      expect(resolvedBin, "the global bin/npm does not resolve to the installed tree's npm-cli.js").toBe(
+        realpathSync(join(real.npmRoot, "bin", "npm-cli.js")),
+      );
     },
     300_000,
   );
@@ -2096,7 +2109,9 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(() => symlinkSync(HOST_NODE_REAL, join(dir, "node-link"))).toThrow(/outside/);
   });
 
-  test("green: an in-temp symlink is allowed", () => {
+  // win32 needs Developer Mode (or elevation) for a file symlink, so the in-temp GREEN is skipped
+  // there; the refusal REDs above already throw in the preload, before the OS call is made.
+  test.skipIf(process.platform === "win32")("green: an in-temp symlink is allowed", () => {
     const dir = tmp("octx870-guard-");
     writeFileSync(join(dir, "real.md"), "x", { flag: "wx" });
     expect(() => symlinkSync(join(dir, "real.md"), join(dir, "link.md"))).not.toThrow();
@@ -2125,6 +2140,29 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     const binary = join(dir, "node");
     writeFileSync(binary, Buffer.alloc(5000), { flag: "wx" });
     expect(hostRuntimeProblem(binary, "0".repeat(64))).toContain(binary);
+  });
+
+  test("red: an INODE-ONLY change is detected by the four-field stat gate", () => {
+    const dir = tmp("octx870-inode-");
+    const binary = join(dir, "node");
+    const replacement = join(dir, "replacement");
+    const fixed = new Date(1710000000000);
+    writeFileSync(binary, Buffer.alloc(5000, 7), { flag: "wx" });
+    utimesSync(binary, fixed, fixed);
+    const before = hostBinarySnapshot(binary);
+    // A byte-identical copy renamed over the original: same bytes, same size, restored mtime, but
+    // a NEW inode (and ctime). The ruling's four-field gate must see it; size+mtime alone cannot.
+    writeFileSync(replacement, readFileSync(binary), { flag: "wx" });
+    utimesSync(replacement, fixed, fixed);
+    renameSync(replacement, binary);
+    const after = hostBinarySnapshot(binary);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.ino).not.toBe(before.ino);
+    expect(after.sha).toBe(before.sha);
+    expect(hostBinaryStatChanged(before, after)).toBe(true);
+    // The control: the old two-field gate would have reported "unchanged" here.
+    expect(before.size === after.size && before.mtimeMs === after.mtimeMs).toBe(true);
   });
 
   // GLOBAL afterEach PROBE, in file order. The preload increments preloadState.afterEachRuns in

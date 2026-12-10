@@ -6,8 +6,13 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// Captured at MODULE TOP, before any test in this file runs: a marker set later (by another test
+// module) cannot satisfy this capture, so it proves the preload ran before test modules loaded.
+const markerAtModuleLoad = (globalThis as any)[Symbol.for("octx.preload-guard")];
+
 describe("the global test preload is installed before any test module", () => {
   test("the preload's globalThis marker was already set at module load", () => {
+    expect(markerAtModuleLoad).toBe(true);
     expect((globalThis as any)[Symbol.for("octx.preload-guard")]).toBe(true);
   });
 

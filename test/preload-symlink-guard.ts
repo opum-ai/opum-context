@@ -120,6 +120,9 @@ function fileSnapshot(path: string): FileSnapshot {
 }
 
 function fileProblem(before: FileSnapshot, after: FileSnapshot): string | null {
+  // A path absent at load and still absent is UNCHANGED: a runner with no ~/.npm must not fail the
+  // per-test check merely for lacking the tree.
+  if (!before.present && !after.present) return null;
   if (!before.present && after.present) return `${after.path} appeared during the test run`;
   if (before.present && !after.present) return `${before.path} disappeared during the test run`;
   if (before.present && after.present && (before.mtimeMs !== after.mtimeMs || before.size !== after.size))
@@ -203,16 +206,49 @@ if (!CHECK_HOST_RUNTIME)
     `octx870 preload: host-runtime and ~/.npm checks skipped on ${process.platform}; the link rule is still installed`,
   );
 
-const hostBinaries = CHECK_HOST_RUNTIME
+/** The FOUR stat fields the ruling names. An inode swap can keep size and mtime, so the gate
+ * compares ctimeMs and ino too and re-hashes when ANY of the four differs. */
+export interface HostBinarySnapshot {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+  sha: string;
+}
+
+type HostBinaryStat = Pick<HostBinarySnapshot, "size" | "mtimeMs" | "ctimeMs" | "ino">;
+
+function statFields(path: string): HostBinaryStat {
+  const info = statSync(realpathSync(path));
+  return { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino };
+}
+
+/** Exported for the red test that replaces a file with a byte-identical copy (a new inode with
+ * the mtime restored), which only the four-field gate can see. */
+export function hostBinarySnapshot(path: string): HostBinarySnapshot {
+  const real = realpathSync(path);
+  return { path: real, ...statFields(real), sha: sha256File(real) };
+}
+
+export function hostBinaryStatChanged(before: HostBinaryStat, after: HostBinaryStat): boolean {
+  return (
+    before.size !== after.size ||
+    before.mtimeMs !== after.mtimeMs ||
+    before.ctimeMs !== after.ctimeMs ||
+    before.ino !== after.ino
+  );
+}
+
+const hostBinaries: HostBinarySnapshot[] = CHECK_HOST_RUNTIME
   ? ["node", "bun"]
       .map((name) => Bun.which(name))
       .filter((path): path is string => path !== null)
       .map((path) => {
-        const real = realpathSync(path);
-        const info = statSync(real);
-        if (info.size < 4096)
-          throw new Error(`${real} is under 4 KiB: a stub, not a real binary; restore it before running`);
-        return { path: real, size: info.size, mtimeMs: info.mtimeMs, sha: sha256File(real) };
+        const snapshot = hostBinarySnapshot(path);
+        if (snapshot.size < 4096)
+          throw new Error(`${snapshot.path} is under 4 KiB: a stub, not a real binary; restore it before running`);
+        return snapshot;
       })
   : [];
 
@@ -258,10 +294,11 @@ afterEach(() => {
   if (!CHECK_HOST_RUNTIME) return;
   const problems: string[] = [];
   for (const binary of hostBinaries) {
-    // Stat-gated re-hash: hashing a ~100 MB binary after every test would dominate the suite, but
-    // a write through a fixture link changes size or mtime, so only then do we read the bytes.
-    const info = statSync(binary.path);
-    if (info.size !== binary.size || info.mtimeMs !== binary.mtimeMs) {
+    // Stat-gated re-hash on FOUR fields, not two: replacing the binary (a rename over it) keeps
+    // size and mtime but changes the inode and ctime, so a two-field gate would miss it. Hashing a
+    // ~100 MB binary after every test would dominate the suite, so only a changed stat re-reads.
+    const info = statFields(binary.path);
+    if (hostBinaryStatChanged(binary, info)) {
       const problem = hostRuntimeProblem(binary.path, binary.sha);
       if (problem !== null) problems.push(problem);
     }

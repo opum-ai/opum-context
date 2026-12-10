@@ -483,6 +483,10 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
   test("proved with a real install: a dependency whose postinstall fails still installs under --ignore-scripts, and fails without it", () => {
     const work = mkdtempSync(join(tmpdir(), "lcli768-postinstall-"));
     try {
+      // npm writes ~/.npm/_logs on every run; keep its cache (and therefore its logs) inside the
+      // test's temp root so the global preload's ~/.npm watch sees no host-state change.
+      const npmCache = join(work, "npm-cache");
+      mkdirSync(npmCache);
       const dep = join(work, "dep");
       mkdirSync(dep);
       writeFileSync(
@@ -501,6 +505,7 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
         cwd: dep,
         encoding: "utf8",
         shell: onWindows,
+        env: { ...process.env, npm_config_cache: npmCache, npm_config_update_notifier: "false" },
       });
       expect(pack.status).toBe(0);
       const tarball = join(work, pack.stdout.trim().split("\n").pop() ?? "");
@@ -515,7 +520,12 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
           cwd: project,
           encoding: "utf8",
           shell: onWindows,
-          env: { ...process.env, LCLI768_SENTINEL: sentinel },
+          env: {
+            ...process.env,
+            LCLI768_SENTINEL: sentinel,
+            npm_config_cache: npmCache,
+            npm_config_update_notifier: "false",
+          },
         });
         return { status: result.status, err: result.stderr, sentinel };
       };

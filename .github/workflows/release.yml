@@ -1584,7 +1584,7 @@ jobs:
             esac | /usr/bin/sort > "$expected_file"
             /usr/bin/tar -tzf "$path" > "$ref_file" || { echo "::error::could not list ${path}; refusing."; exit 1; }
             /usr/bin/sort "$ref_file" > "$actual_file"
-            if ! diff -u "$expected_file" "$actual_file"; then
+            if ! /usr/bin/diff -u "$expected_file" "$actual_file"; then
               echo "::error::${file}'s member list is not the exact set this release's packer emits; refusing."
               exit 1
             fi
@@ -1833,13 +1833,13 @@ jobs:
           # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
           # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
           # comparing it against the installed tree proves the two are the same content. The comparison
-          # is `diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
           # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
           # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
           # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
           # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
           # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
-          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `diff -r` therefore false-refuses
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
           # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
           # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
           # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
@@ -1955,13 +1955,13 @@ jobs:
           # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
           # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
           # comparing it against the installed tree proves the two are the same content. The comparison
-          # is `diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
           # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
           # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
           # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
           # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
           # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
-          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `diff -r` therefore false-refuses
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
           # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
           # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
           # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
@@ -2114,13 +2114,13 @@ jobs:
           # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
           # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
           # comparing it against the installed tree proves the two are the same content. The comparison
-          # is `diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
           # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
           # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
           # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
           # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
           # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
-          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `diff -r` therefore false-refuses
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
           # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
           # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
           # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
@@ -2176,7 +2176,7 @@ jobs:
           # no npm userconfig or package.json can be read, under /usr/bin/env -i with no token.
           node_cwd="$(/usr/bin/mktemp -d)"
           trap '/bin/rm -rf "$node_cwd"' EXIT
-          # npm 12.2.3's publish path reads the TARBALL through pacote (libnpmpublish/lib/publish.js
+          # npm 12.2.3's publish path reads the TARBALL through pacote (npm's lib/commands/publish.js:313
           # calls pacote.manifest) and flattens its publishConfig into npm options; pacote's
           # node-tar reads <strip:1>/package.json, the LAST package.json if a tarball carries more
           # than one, and its parser can diverge from /usr/bin/tar's (pax records, zero blocks,
@@ -2212,7 +2212,7 @@ jobs:
             esac | /usr/bin/sort > "$expected_file"
             /usr/bin/tar -tzf "$tgz" > "$ref_file" || { echo "::error::could not list ${tgz}; refusing. Nothing was staged."; exit 1; }
             /usr/bin/sort "$ref_file" > "$actual_file"
-            if ! diff -u "$expected_file" "$actual_file"; then
+            if ! /usr/bin/diff -u "$expected_file" "$actual_file"; then
               echo "::error::${tgz}'s member list is not the exact set this release's packer emits; refusing. Nothing was staged."
               exit 1
             fi
@@ -2353,7 +2353,7 @@ jobs:
             /usr/bin/awk '{print $2}' "$manifest_file" | /usr/bin/sed -e 's#^\./dist-npm/##'
             printf '%s\n' "opum-ai-context-${VERSION}.tgz" "opum-ai-lore-${LAUNCHER_RC_VERSION}.tgz" "opum-ai-lore-${VERSION}.tgz" "alias-sha512.txt"
           } | /usr/bin/sort > "$RUNNER_TEMP/expected-tarballs.txt"
-          if ! diff -u "$RUNNER_TEMP/expected-tarballs.txt" "$RUNNER_TEMP/actual-tarballs.txt"; then
+          if ! /usr/bin/diff -u "$RUNNER_TEMP/expected-tarballs.txt" "$RUNNER_TEMP/actual-tarballs.txt"; then
             echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (the seven staged ones, the carried X launcher and the two aliases) plus alias-sha512.txt; refusing. Nothing was staged."
             exit 1
           fi
