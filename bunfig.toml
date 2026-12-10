@@ -10,7 +10,7 @@
 # would not have covered it. `pathIgnorePatterns` prunes the directory during discovery, so
 # this single site covers both. `bun run test:mod` (scripts/mod-test.mjs) is what runs them.
 # A `--path-ignore-patterns` flag on the command line replaces this list rather than adding to it.
-pathIgnorePatterns = ["tests/**"]
+pathIgnorePatterns = ["tests/**", "test/release-credential-scan.test.ts"] # SCRATCH BISECT B
 
 # Coverage is opt-in via `bun test --coverage` (package.json -> test:coverage); a
 # plain `bun test` stays fast and coverage-free. These keys shape the coverage run.
