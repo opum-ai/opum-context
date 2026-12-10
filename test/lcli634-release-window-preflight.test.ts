@@ -101,9 +101,12 @@ describe("release.yml: the new refusal is wired where it can act (LCLI-634)", ()
     expect([job?.needs ?? []].flat()).not.toContain("publish");
   });
 
-  test("the staging job cannot start without it", () => {
+  test("the staging plan cannot start without it, and the credential job needs the plan", () => {
     const doc = loadWorkflow();
-    expect([doc.jobs.publish?.needs ?? []].flat()).toContain(JOB);
+    // The credential job runs no repository code under DEC-331 (a7), so the release-window job
+    // gates stage-plan, which the credential job needs.
+    expect([doc.jobs["stage-plan"]?.needs ?? []].flat()).toContain(JOB);
+    expect([doc.jobs.publish?.needs ?? []].flat()).toContain("stage-plan");
   });
 
   test("the job is NOT tied to an environment, so a rehearsal cannot wait on a reviewer", () => {
