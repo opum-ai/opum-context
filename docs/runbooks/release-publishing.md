@@ -388,7 +388,7 @@ goes when those scripts are retired after G1.
       `v<version>` at a commit whose `CHANGELOG.md` carries the section, or cut
       the release by hand with `gh release create` and notes you choose;
       neither is something this tooling does for you.
-   3. **Tell quest-cli that lore is live on `latest`.** Tell opum-cli-e2e the
+   3. **Tell quest-cli that lore is live on `latest`.** Tell opum-e2e the
       same, for information, and opum-agent, whose go it was. Resolve each
       session with `ListAgents` and match on repository.
    4. **The LCLI-469 marketplace handshake, second message.**
