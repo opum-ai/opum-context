@@ -1,3 +1,7 @@
+// SCRATCH BISECT A (OCTX-870): this is the real preload with its PER-FILE WORK REMOVED — no
+// host-binary baseline load, no ~/.npm state, no global afterEach checks, no global afterAll.
+// The link rule, the pure predicates and the exported helpers are unchanged so the rest of the
+// suite still loads and the bisect measures only the preload's per-file activity.
 // OCTX-870 (opum-doc ruling; fleet finding 3). A global test preload with three jobs:
 //
 //  1. Refuse every IN-PROCESS symlink or hard link whose target sits outside realpath(os.tmpdir())
@@ -33,10 +37,10 @@
 // Loaded by bunfig.toml's [test] preload list, before any test module, so the wrapped functions
 // are in place by the time a test file destructures them from node:fs.
 
-import { afterAll, afterEach } from "bun:test";
+import { afterEach } from "bun:test";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const require = createRequire(import.meta.url);
@@ -48,19 +52,8 @@ const require = createRequire(import.meta.url);
 // `import { symlinkSync, linkSync } from "node:fs"` does see the patch.
 const fs = require("node:fs") as typeof import("node:fs");
 const fsPromises = require("node:fs/promises") as typeof import("node:fs/promises");
-const {
-  existsSync,
-  lstatSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} = fs;
+const { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } =
+  fs;
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 
 /** Resolve symlinks in the deepest existing ancestor, then re-append the missing tail. Bun has no
@@ -121,32 +114,6 @@ export function hostRuntimeProblem(path: string, expectedSha: string): string | 
   if (size < 4096) return `${real} is under 4 KiB: a stub, not a real binary; restore it before running`;
   const sha = sha256File(real);
   if (sha !== expectedSha) return `${real} changed during the test run (sha256 ${sha}, expected ${expectedSha})`;
-  return null;
-}
-
-interface FileSnapshot {
-  path: string;
-  present: boolean;
-  mtimeMs: number | null;
-  size: number | null;
-}
-
-function fileSnapshot(path: string): FileSnapshot {
-  if (!existsSync(path)) return { path, present: false, mtimeMs: null, size: null };
-  const info = statSync(path);
-  return { path, present: true, mtimeMs: info.mtimeMs, size: info.size };
-}
-
-function fileProblem(before: FileSnapshot, after: FileSnapshot): string | null {
-  // A path absent at load and still absent is UNCHANGED: a runner with no ~/.npm must not fail the
-  // per-test check merely for lacking the tree.
-  if (!before.present && !after.present) return null;
-  if (!before.present && after.present)
-    return `${after.path} appeared during the test run (mtime ${formatMtime(after.mtimeMs)})`;
-  if (before.present && !after.present)
-    return `${before.path} disappeared during the test run (no mtime: the path is gone)`;
-  if (before.present && after.present && (before.mtimeMs !== after.mtimeMs || before.size !== after.size))
-    return `${before.path} changed during the test run (mtime ${formatMtime(after.mtimeMs)})`;
   return null;
 }
 
@@ -272,12 +239,6 @@ installLinkGuard(fsPromises);
 export function platformSupported(platform: string): boolean {
   return platform === "darwin" || platform === "linux";
 }
-
-const CHECK_HOST_RUNTIME = platformSupported(process.platform);
-if (!CHECK_HOST_RUNTIME)
-  console.error(
-    `octx870 preload: host-runtime and ~/.npm checks skipped on ${process.platform}; the link rule is still installed`,
-  );
 
 /** The FOUR stat fields the ruling names. ctime cannot be set back from user space, so a write or
  * a replacement always trips at least one field; an inode swap can keep size and mtime. */
@@ -427,26 +388,7 @@ export function loadHostBaseline(whichPaths: string[], baselinePath: string): Ho
   return { binaries, hashedNow };
 }
 
-const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
-  ? loadHostBaseline(
-      ["node", "bun"].map((name) => Bun.which(name)).filter((path): path is string => path !== null),
-      hostBaselinePath(process.pid),
-    ).binaries
-  : [];
-
-// ── job 3: the home npm state, read-only ──────────────────────────────────────────────────────
-const home = homedir();
-const npmrcPath = join(home, ".npmrc");
-const npmRoot = join(home, ".npm");
-const npmrcAtLoad = CHECK_HOST_RUNTIME ? fileSnapshot(npmrcPath) : null;
-// Per test, these three paths only: a recursive listing digest after every test would dominate
-// the suite once ~/.npm/_cacache fills up. The mtime/existence snapshot is one stat per path.
-const npmStatPaths = [npmRoot, join(npmRoot, "_cacache"), join(npmRoot, "_cacache", "tmp")];
-// A `let`: a local warning re-baselines it so ONE external write is named once for this file, not
-// once for every later test in the file. Under CI the hook throws before any re-baseline matters.
-let npmStatBaseline = CHECK_HOST_RUNTIME ? npmStatPaths.map(fileSnapshot) : [];
-const npmRootPresentAtLoad = CHECK_HOST_RUNTIME ? existsSync(npmRoot) : false;
-const CI_MODE = ciMode();
+// SCRATCH BISECT A: no host-binary baseline load and no home-npm state on this arm.
 
 /** THE one recursive check: paths under `root` whose mtime is newer than `marker`. Exported so
  * the red/green tests run it against a fixture directory, never the real ~/.npm. An absent root is
@@ -519,87 +461,14 @@ function npmTreeNewerProblemsReadDir(root: string, marker: string): string[] {
   return problems;
 }
 
-// The suite-start marker lives in its own temp dir, removed by the same afterAll that reads it.
-// Setting its mtime explicitly makes "newer than the suite started" mean the marker's own instant.
-const markerDir = mkdtempSync(join(tmpdir(), "octx870-suite-marker-"));
-const markerFile = join(markerDir, "start");
-writeFileSync(markerFile, "", { flag: "wx" });
-utimesSync(markerFile, new Date(), new Date());
-
 /** Incremented by the global afterEach below. A test asserts it advanced for a PREVIOUS test, so
  * a preload whose hook silently failed to register goes red instead of passing unnoticed. */
 export const preloadState = { afterEachRuns: 0 };
 
+// SCRATCH BISECT A: the per-test stat/ctime gate is removed; the counter stays so its probe tests
+// still run, and so a preload that failed to register is still visible.
 afterEach(() => {
   preloadState.afterEachRuns += 1;
-  if (!CHECK_HOST_RUNTIME) return;
-  const fatal: string[] = [];
-  for (const binary of hostBinaries) {
-    // The stat tuple is the GATE, on the link Bun.which returned (lstat) and on the file it
-    // resolves to (stat). Any change fails: ctime cannot be set back from user space.
-    let linkNow: HostBinaryStat;
-    try {
-      linkNow = linkFields(binary.whichPath);
-    } catch {
-      fatal.push(`${binary.whichPath} disappeared during the test run`);
-      continue;
-    }
-    const linkField = statFieldChanged(binary.link, linkNow);
-    if (linkField !== null) fatal.push(statFieldProblem(binary.whichPath, binary.link, linkNow, linkField));
-
-    let fileNow: HostBinaryStat;
-    try {
-      fileNow = statFields(binary.realPath);
-    } catch {
-      fatal.push(`${binary.realPath} disappeared during the test run`);
-      continue;
-    }
-    const fileField = statFieldChanged(binary.file, fileNow);
-    if (fileField !== null) {
-      // The hash is the byte backstop and runs ONLY on a change: it says whether bytes moved.
-      const sha = sha256File(binary.realPath);
-      const bytes =
-        sha === binary.sha ? "bytes identical; the file was replaced or relinked" : `bytes differ (sha256 ${sha})`;
-      fatal.push(`${statFieldProblem(binary.realPath, binary.file, fileNow, fileField)}; ${bytes}`);
-    }
-  }
-  // RULING (c): ~/.npmrc is fatal EVERYWHERE — no tool outside the tests writes it.
-  const npmrc = npmrcAtLoad === null ? null : fileProblem(npmrcAtLoad, fileSnapshot(npmrcPath));
-  if (npmrc !== null) fatal.push(npmrc);
-  // RULING (a)/(b): ~/.npm is fatal under CI, a named warning locally.
-  const npmChanges: string[] = [];
-  npmStatBaseline.forEach((snapshot, index) => {
-    const problem = fileProblem(snapshot, fileSnapshot(npmStatPaths[index]!));
-    if (problem !== null) npmChanges.push(problem);
-  });
-  const verdict = classifyNpmChanges(npmChanges, CI_MODE);
-  fatal.push(...verdict.fatal);
-  if (verdict.warnings.length > 0) {
-    console.warn(formatNpmWarnings(verdict.warnings)!);
-    npmStatBaseline = npmStatPaths.map(fileSnapshot);
-  }
-  if (fatal.length > 0) throw new Error(fatal.join("\n"));
 });
 
-// The ONE recursive check for this test FILE (Bun's --isolate reloads this preload per file): it
-// runs once, so the check over a cache costs nothing per test; any path newer than the file-start
-// marker is named in the failure (CI) or the warning (local). The explicit budget matters: a local
-// ~/.npm with >100k entries takes ~3.4 s to walk here, which is close to Bun's default hook budget.
-afterAll(() => {
-  if (!CHECK_HOST_RUNTIME) {
-    rmSync(markerDir, { recursive: true, force: true });
-    return;
-  }
-  const npmChanges: string[] = [];
-  if (!npmRootPresentAtLoad) {
-    if (existsSync(npmRoot)) npmChanges.push(`${npmRoot} appeared during the test run (mtime ${mtimeOf(npmRoot)})`);
-  } else if (!existsSync(npmRoot)) {
-    npmChanges.push(`${npmRoot} disappeared during the test run (no mtime: the path is gone)`);
-  } else {
-    npmChanges.push(...npmTreeNewerProblems(npmRoot, markerFile, npmWalker(CI_MODE)));
-  }
-  const verdict = classifyNpmChanges(npmChanges, CI_MODE);
-  if (verdict.warnings.length > 0) console.warn(formatNpmWarnings(verdict.warnings)!);
-  rmSync(markerDir, { recursive: true, force: true });
-  if (verdict.fatal.length > 0) throw new Error(verdict.fatal.join("\n"));
-}, 60_000);
+// SCRATCH BISECT A: the per-file recursive ~/.npm check is removed.
