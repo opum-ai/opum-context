@@ -187,9 +187,33 @@
  *           invocation). --control NAME@VERSION names a published version whose attestation is
  *           known to be present; the run reads it first and fails if it cannot, so an `absent`
  *           verdict afterwards is a fact about this release rather than about a broken reader or
- *           endpoint. The control is checked for PRESENCE only: its pinned commit is never
- *           resolved, because the name chosen for it sits at or below KNOWN_DANGLING_THROUGH and
- *           its commit is a known, accepted loss that must not red a run for an unrelated reason.
+ *           endpoint. The control is judged against ITS OWN recorded pinned source repository and
+ *           commit (CONTROL_SPEC, CONTROL_SOURCE_REPO and CONTROL_SOURCE_COMMIT below), never
+ *           against this release's expectations; its pinned commit is never RESOLVED, because the
+ *           name chosen for it sits at or below KNOWN_DANGLING_THROUGH and its commit is a known,
+ *           accepted loss that must not red a run for an unrelated reason. A mismatched-commit
+ *           negative control runs in the SAME invocation: the control's own attestation, checked
+ *           against a deliberately wrong commit, must be refused. If it is not, the binding check
+ *           cannot refuse a mismatch at all, and the run fails rather than certifying anything.
+ *
+ *           SOURCE BINDING (DEC-331 (a5), opum-ai/opum-doc#2331). On the G3 route the attestation
+ *           is no longer read for presence alone: --expect-repo OWNER/REPO and --expect-commit
+ *           40HEX name the releasing repository and the PROVEN head commit, and every release
+ *           package must REFUSE unless its SLSA statement names exactly those two values. The
+ *           comparison is a plain STRING comparison of what the attestation says; nothing is
+ *           resolved for it (resolveCommit is the dangling-commit check, not this one). The four
+ *           refusals are: (1) no attestation; (2) a predicateType other than
+ *           https://slsa.dev/provenance/v1, checked on the registry entry AND on the decoded
+ *           in-toto statement, whose _type must be https://in-toto.io/Statement/v1; (3) a source
+ *           repository other than the expected one; (4) a source commit other than the expected
+ *           one. --require-attestations given WITHOUT both expectations is refused at startup
+ *           (exit 2) rather than silently skipping refusals 3 and 4. The attestation document is
+ *           found through the registry version document's `dist.attestations` (a bare
+ *           {url, provenance} object or an array of them) as well as the endpoint's
+ *           {attestations: [...]}; every followed url is pinned by PARSED url (same scheme and
+ *           host as the registry, no userinfo, the /-/npm/v1/attestations/ path prefix) and read
+ *           with redirect: "error". A duplicate package spec, and a package carrying more than one
+ *           SLSA attestation, are refused.
  *
  *           With --require-attestations the propagation window also runs when NO package is
  *           attested (without it, that case skips the wait: under LCLI-482 nothing was ever
@@ -229,7 +253,8 @@
  * EXIT CODES
  *   0  pass — including "no attestation", "not published", "could not determine", and
  *      "acknowledged", all annotated loudly
- *   1  gate failure — an attestation pins a commit GitHub definitively does not have
+ *   1  gate failure — an attestation pins a commit GitHub definitively does not have, or a
+ *      required attestation does not bind the expected source repository and commit
  *   2  usage error
  *   3  this script itself failed (a bug here, not a finding about any artifact)
  *
@@ -255,9 +280,41 @@ import { fileURLToPath } from "node:url";
 const KNOWN_DANGLING_THROUGH = "0.6.0";
 
 const SLSA_PREDICATE_TYPE = "https://slsa.dev/provenance/v1";
+const IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
+/** Every attestation document URL must live under this path on the registry's own origin. */
+const ATTESTATION_PATH_PREFIX = "/-/npm/v1/attestations/";
+/** The strict grammar of --expect-repo: an owner/name GitHub repository slug. */
+const REPO_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+/** The strict grammar of --expect-commit, and of the control's recorded commit: 40 lowercase hex. */
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
 const REGISTRY = process.env.LORE_PROVENANCE_REGISTRY || "https://registry.npmjs.org";
 const GITHUB_API = process.env.LORE_PROVENANCE_GITHUB_API || "https://api.github.com";
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+
+/**
+ * THE POSITIVE CONTROL AND ITS OWN RECORDED PROVENANCE PIN (DEC-331 (a5)).
+ *
+ * @opum-ai/lore@0.6.0 is a published version whose attestation is known to be present. Its
+ * source is recorded here because the control is judged against ITS OWN pin, never against the
+ * releasing repository or the proven SHA: it proves the binding check can bind a source the
+ * current release does not share.
+ *
+ * Measured 2026-12-10 from
+ * https://registry.npmjs.org/-/npm/v1/attestations/@opum-ai%2flore@0.6.0:
+ *   attestations[1].predicateType = https://slsa.dev/provenance/v1
+ *   decoded statement._type = https://in-toto.io/Statement/v1
+ *   predicate.buildDefinition.externalParameters.workflow.repository =
+ *     https://github.com/opum-ai/lore-cli
+ *   predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit =
+ *     59ba30e497f8e98aa6c6be022d9363fd718fb4ee
+ * The commit is the one destroyed by the 2026-09-10 history rewrite (KNOWN_DANGLING_THROUGH):
+ * it is COMPARED AS A STRING and never resolved, so the loss does not red a verify run.
+ */
+const CONTROL_SPEC = "@opum-ai/lore@0.6.0";
+const CONTROL_SOURCE_REPO = "opum-ai/lore-cli";
+const CONTROL_SOURCE_COMMIT = "59ba30e497f8e98aa6c6be022d9363fd718fb4ee";
+/** A valid-shaped commit the control never pinned, so the negative arm can never match by luck. */
+const NEGATIVE_CONTROL_COMMIT = "0".repeat(40);
 
 /**
  * Per-request ceiling. A hung connection would otherwise hold a CI runner for the full job
@@ -326,6 +383,12 @@ const OUTCOME = {
   NOT_PUBLISHED: "not-published",
   /** attestation present but not in a shape we can read a commit from */
   UNREADABLE: "unreadable",
+  /**
+   * A readable attestation that does not BIND the expected source (DEC-331 (a5)): a decoded
+   * statement of another type, more than one SLSA attestation, a dist.attestations url outside
+   * the pinned origin/path, or a source repository/commit other than the expected one.
+   */
+  MISMATCH: "mismatch",
   /** the network, not the artifact, is what could not be resolved */
   INCONCLUSIVE: "inconclusive",
 };
@@ -503,10 +566,11 @@ function groupReleases(versions) {
 /**
  * @param {string} url
  * @param {Record<string, string>} headers
+ * @param {{redirect?: "error"}} [options]
  * @returns {Promise<Response>}
  */
-async function request(url, headers) {
-  return await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+async function request(url, headers, options = {}) {
+  return await fetch(url, { headers, redirect: options.redirect, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 }
 
 // ---------------------------------------------------------------------------
@@ -517,21 +581,274 @@ async function request(url, headers) {
 const attestationUrl = (name, version) => `${REGISTRY}/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
 
 /**
+ * Why an attestation-document url may not be fetched, or "" when it may. The url comes from the
+ * registry's own `dist.attestations`, so it is remote-controlled input: parsed, never string-
+ * prefixed, and pinned to the configured registry's scheme and host, without userinfo, under the
+ * attestation path. In production that is https, registry.npmjs.org and /-/npm/v1/attestations/;
+ * a url anywhere else is refused before a byte is fetched.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function attestationUrlProblem(raw) {
+  let parsed;
+  try {
+    parsed = new URL(String(raw));
+  } catch {
+    return `attestation url ${JSON.stringify(raw)} is not an absolute url`;
+  }
+  let registry;
+  try {
+    registry = new URL(REGISTRY);
+  } catch {
+    return `the registry base ${JSON.stringify(REGISTRY)} is not an absolute url`;
+  }
+  if (parsed.username || parsed.password) return `attestation url ${JSON.stringify(raw)} carries userinfo`;
+  if (parsed.protocol !== registry.protocol) {
+    return `attestation url ${JSON.stringify(raw)} uses ${parsed.protocol}, not ${registry.protocol}`;
+  }
+  if (parsed.host !== registry.host) {
+    return `attestation url ${JSON.stringify(raw)} is on ${parsed.host}, not ${registry.host}`;
+  }
+  if (!parsed.pathname.startsWith(ATTESTATION_PATH_PREFIX)) {
+    return `attestation url ${JSON.stringify(raw)} does not start with ${ATTESTATION_PATH_PREFIX}`;
+  }
+  return "";
+}
+
+/**
+ * The attestation entries a registry response names, in every shape npm serves:
+ *   {attestations: [<entry>, ...]}                the attestation document
+ *   {url, provenance}                             a bare dist.attestations entry
+ *   [<entry>, ...]                                dist.attestations as an array
+ *   {dist: {attestations: <any of the above>}}    a version document
+ * An entry carrying a payload is signed; an entry carrying only a url is a pointer that
+ * resolveAttestationEntries follows.
+ *
+ * @returns {any[] | null}
+ */
+function attestationEntriesOf(body) {
+  if (Array.isArray(body)) return body;
+  if (!body || typeof body !== "object") return null;
+  if ("attestations" in body) return attestationEntriesOf(body.attestations);
+  if (body.dist && typeof body.dist === "object" && "attestations" in body.dist) {
+    return attestationEntriesOf(body.dist.attestations);
+  }
+  if (typeof body.url === "string") return [body];
+  return null;
+}
+
+/**
+ * Resolve the entries a response names into signed attestation entries, following a
+ * `dist.attestations` url when an entry is a pointer rather than a signed bundle. Every followed
+ * url is pinned by PARSED url (see attestationUrlProblem) and read with redirect: "error", so a
+ * redirect cannot move the read onto another origin.
+ *
+ * @returns {Promise<{state: "found", entries: any[]} |
+ *                    {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}>}
+ */
+async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
+  if (depth > 4) return { state: "unreadable", detail: "attestation documents nest more than four levels deep" };
+  const entries = attestationEntriesOf(body);
+  if (!entries) return { state: "unreadable", detail: "the registry response names no attestations list" };
+  const resolved = [];
+  for (const entry of entries) {
+    // An attestation entry carries its own predicateType/bundle (npm's publish attestation is one
+    // too, with no DSSE payload we read). summarizeAttestations selects the SLSA one; this loop
+    // must not reject the others.
+    if (entry && typeof entry === "object" && (typeof entry.predicateType === "string" || entry.bundle)) {
+      resolved.push(entry);
+      continue;
+    }
+    if (entry && typeof entry === "object" && typeof entry.url === "string") {
+      const problem = attestationUrlProblem(entry.url);
+      if (problem) return { state: "mismatch", detail: problem };
+      // Fetch the PARSED href, never the raw string: the parsed form is what the pin above
+      // measured, so normalization cannot route the request somewhere the check did not see.
+      const target = new URL(entry.url);
+      if (seen.has(target.href)) return { state: "unreadable", detail: `attestation url ${entry.url} is named twice` };
+      seen.add(target.href);
+      let response;
+      try {
+        response = await request(target.href, { accept: "application/json" }, { redirect: "error" });
+      } catch (error) {
+        return {
+          state: "error",
+          detail: `could not fetch the attestation document ${entry.url}: ${describeError(error)}`,
+        };
+      }
+      if (response.status === 404) {
+        return { state: "absent", detail: "the attestation document named by the registry is absent" };
+      }
+      if (!response.ok) {
+        return { state: "error", detail: `the attestation document ${entry.url} returned HTTP ${response.status}` };
+      }
+      /** @type {any} — the attestation document's shape is the registry's, guarded below. */
+      let document;
+      try {
+        document = await response.json();
+      } catch (error) {
+        return {
+          state: "unreadable",
+          detail: `the attestation document ${entry.url} was not JSON: ${describeError(error)}`,
+        };
+      }
+      if (document?.error) return { state: "absent", detail: `registry: ${document.error}` };
+      const nested = await resolveAttestationEntries(document, seen, depth + 1);
+      if (nested.state !== "found") return nested;
+      resolved.push(...nested.entries);
+      continue;
+    }
+    return { state: "unreadable", detail: "an attestation entry is neither a signed bundle nor a url" };
+  }
+  return { state: "found", entries: resolved };
+}
+
+/**
+ * The SLSA statement(s) one attestation document carries, and the source values they name. This
+ * is where refusal (2) is decided: the registry's label is not proof of what the statement says,
+ * so the decoded statement's own _type and predicateType are both checked (DEC-331 (a5)).
+ *
+ * A response whose attestations are all npm's publish attestation stays `absent`. A response
+ * that carries a mislabelled SLSA entry, more than one SLSA attestation, or more than one distinct
+ * gitCommit is `mismatch` — but the readable source values are carried WITH it, so checkOne can
+ * still RESOLVE them. That keeps --pre no weaker than it was: a dangling commit reported alongside
+ * a shape problem still fails the run (LCLI-481), while the shape problem alone is a warning
+ * outside the G3 gate.
+ *
+ * @returns {{state: "found", commit: string, repo: string, repoUrl: string, ref: string} |
+ *           {state: "absent"|"unreadable", detail: string} |
+ *           {state: "mismatch", detail: string, repo: string, repoUrl: string, commits: string[]}}
+ */
+function summarizeAttestations(entries) {
+  if (entries.length === 0) return { state: "absent", detail: "no attestations published" };
+  const slsa = entries.filter((entry) => entry?.predicateType === SLSA_PREDICATE_TYPE);
+  if (slsa.length === 0) {
+    return {
+      state: "absent",
+      detail: "attestations published, but none has predicateType https://slsa.dev/provenance/v1",
+    };
+  }
+
+  // Decode every SLSA entry we can. A duplicate entry whose payload is unreadable must not hide the
+  // source values the readable one names.
+  const statements = [];
+  let decodeFailure = "the SLSA attestation carries no bundle.dsseEnvelope.payload";
+  for (const entry of slsa) {
+    const payload = entry?.bundle?.dsseEnvelope?.payload;
+    if (typeof payload !== "string" || payload === "") continue;
+    try {
+      statements.push(JSON.parse(Buffer.from(payload, "base64").toString("utf8")));
+    } catch (error) {
+      decodeFailure = `could not decode the DSSE payload: ${describeError(error)}`;
+    }
+  }
+  if (statements.length === 0) return { state: "unreadable", detail: decodeFailure };
+
+  const repoUrls = new Set();
+  const commitSet = new Set();
+  let ref = "";
+  for (const statement of statements) {
+    const build = statement?.predicate?.buildDefinition;
+    const workflow = build?.externalParameters?.workflow;
+    if (typeof workflow?.repository === "string" && workflow.repository !== "") repoUrls.add(workflow.repository);
+    if (!ref && typeof workflow?.ref === "string") ref = workflow.ref;
+    const dependencies = build?.resolvedDependencies;
+    if (Array.isArray(dependencies)) {
+      for (const dependency of dependencies) {
+        const candidate = dependency?.digest?.gitCommit;
+        if (typeof candidate === "string" && candidate !== "") commitSet.add(candidate);
+      }
+    }
+  }
+  const repoUrl = repoUrls.size === 1 ? [...repoUrls][0] : "";
+  // `repo` is normalized for display and the existing package.json mismatch warning. The source
+  // BINDING compares the raw repoUrl (below), so a rewritten or forked url cannot pass by being
+  // normalized into the expected slug.
+  const repo = repoUrl ? repoUrl.replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "") : "";
+  const source = { repo, repoUrl, commits: [...commitSet] };
+  /** @returns {{state: "mismatch", detail: string, repo: string, repoUrl: string, commits: string[]}} */
+  const mismatch = (detail) => ({ state: "mismatch", detail, ...source });
+
+  if (slsa.length !== 1) {
+    return mismatch(`expected exactly one ${SLSA_PREDICATE_TYPE} attestation, found ${slsa.length}`);
+  }
+  const statement = statements[0];
+  if (statement?._type !== IN_TOTO_STATEMENT_TYPE) {
+    return mismatch(
+      `the decoded statement _type is ${JSON.stringify(statement?._type)}, not ${IN_TOTO_STATEMENT_TYPE}`,
+    );
+  }
+  if (statement?.predicateType !== SLSA_PREDICATE_TYPE) {
+    return mismatch(
+      `the decoded statement predicateType is ${JSON.stringify(statement?.predicateType)}, not ${SLSA_PREDICATE_TYPE}`,
+    );
+  }
+  if (!repoUrl) return { state: "unreadable", detail: "provenance names no source repository" };
+  if (commitSet.size === 0) {
+    return { state: "unreadable", detail: "provenance carries no readable resolvedDependencies digest.gitCommit" };
+  }
+  if (commitSet.size !== 1) {
+    return mismatch(`the attestation names ${commitSet.size} distinct gitCommits, expected exactly one`);
+  }
+  const [commit] = commitSet;
+  if (!/^[0-9a-f]{7,40}$/.test(commit)) {
+    return { state: "unreadable", detail: `provenance names an unreadable gitCommit ${JSON.stringify(commit)}` };
+  }
+  return { state: "found", commit, repo, repoUrl, ref };
+}
+
+/**
+ * The version document's `dist.attestations` (the canonical npm field), read only when the
+ * attestation endpoint answers 404. It is a FALLBACK, never a replacement: a readable attestation
+ * is read first and can never be masked by a stale version document (LCLI-628). The version
+ * document is also the existing existence read, so a 404 here says nothing new.
+ *
+ * @returns {Promise<{state: "found", entries: any[]} |
+ *                    {state: "absent"|"unavailable"|"error"|"unreadable"|"mismatch", detail: string}>}
+ */
+async function readDistAttestations(name, version) {
+  let response;
+  try {
+    response = await request(
+      `${REGISTRY}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
+      { accept: "application/json" },
+      { redirect: "error" },
+    );
+  } catch (error) {
+    return { state: "unavailable", detail: describeError(error) };
+  }
+  if (!response.ok) return { state: "unavailable", detail: `HTTP ${response.status}` };
+  /** @type {any} — the version document's shape is the registry's, guarded below. */
+  let body;
+  try {
+    body = await response.json();
+  } catch (error) {
+    return { state: "unavailable", detail: describeError(error) };
+  }
+  const entries = body?.dist?.attestations;
+  if (!entries) return { state: "absent", detail: "the version document carries no dist.attestations" };
+  return await resolveAttestationEntries(entries);
+}
+
+/**
  * Fetch and decode the SLSA provenance for one package@version.
  *
- * The sigstore bundle is not directly readable: the statement lives base64-encoded in
- * `dsseEnvelope.payload`, and the endpoint returns BOTH npm's own publish attestation and the
- * SLSA one, so the predicateType has to be matched rather than the array indexed.
+ * The attestation endpoint is read FIRST (LCLI-628): its answer is the authoritative one, and a
+ * lagging version document must never stand in front of a readable attestation. Only a 404 sends
+ * the read to the version document's `dist.attestations`, which accepts both the bare
+ * {url, provenance} object and an array of them.
  *
  * @param {string} name
  * @param {string} version
- * @returns {Promise<{state: "found"|"absent"|"unreadable"|"error", commit?: string,
- *                    repo?: string, ref?: string, detail?: string}>}
+ * @returns {Promise<{state: "found", commit: string, repo: string, repoUrl: string, ref: string} |
+ *                    {state: "absent"|"error"|"unreadable", detail: string} |
+ *                    {state: "mismatch", detail: string, repo?: string, repoUrl?: string, commits?: string[]}>}
  */
 async function readProvenance(name, version) {
   let response;
   try {
-    response = await request(attestationUrl(name, version), { accept: "application/json" });
+    response = await request(attestationUrl(name, version), { accept: "application/json" }, { redirect: "error" });
   } catch (error) {
     return { state: "error", detail: `registry request failed: ${describeError(error)}` };
   }
@@ -539,7 +856,17 @@ async function readProvenance(name, version) {
   // expected answer for every manually published version — AND, byte for byte, for a version
   // that was never published (LCLI-628). `absent` here therefore means "no attestation"; it is
   // checkPublishedOne's existence read, not this 404, that says whether the version is there.
-  if (response.status === 404) return { state: "absent", detail: "registry has no attestations for this version" };
+  if (response.status === 404) {
+    // Before concluding absent, the canonical `dist.attestations` field may name a document the
+    // endpoint is lagging on. Follow it so a readable attestation is never reported absent. A
+    // url outside the pinned origin/path is a mismatch, not a silent skip.
+    const viaDocument = await readDistAttestations(name, version);
+    if (viaDocument.state === "mismatch") return { state: "mismatch", detail: viaDocument.detail };
+    if (viaDocument.state === "found" && viaDocument.entries.length > 0) {
+      return summarizeAttestations(viaDocument.entries);
+    }
+    return { state: "absent", detail: "registry has no attestations for this version" };
+  }
   if (!response.ok) return { state: "error", detail: `registry returned HTTP ${response.status}` };
 
   /** @type {any} — the registry's response shape is not ours to declare; guarded below. */
@@ -552,39 +879,9 @@ async function readProvenance(name, version) {
   // The endpoint has also been observed answering 200 with `{"error":"Not found"}`.
   if (body?.error) return { state: "absent", detail: `registry: ${body.error}` };
 
-  const attestations = Array.isArray(body?.attestations) ? body.attestations : [];
-  if (attestations.length === 0) return { state: "absent", detail: "no attestations published" };
-
-  const slsa = attestations.find((a) => a?.predicateType === SLSA_PREDICATE_TYPE);
-  if (!slsa) {
-    // npm's publish attestation alone, without SLSA provenance: nothing pins a commit, so
-    // there is no dangling link to have. Same verdict as absent.
-    return { state: "absent", detail: "attestations published, but none of type SLSA provenance" };
-  }
-
-  let statement;
-  try {
-    statement = JSON.parse(Buffer.from(slsa.bundle.dsseEnvelope.payload, "base64").toString("utf8"));
-  } catch (error) {
-    return { state: "unreadable", detail: `could not decode the DSSE payload: ${describeError(error)}` };
-  }
-
-  const build = statement?.predicate?.buildDefinition;
-  const commit = build?.resolvedDependencies?.[0]?.digest?.gitCommit;
-  if (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/.test(commit)) {
-    // A shape change in npm/SLSA must not red a release: report it and pass. We cannot
-    // assert a commit is missing when we never found the field that names it.
-    return { state: "unreadable", detail: "provenance carries no readable resolvedDependencies[0].digest.gitCommit" };
-  }
-
-  // Resolve the commit against the repository the ATTESTATION names, not a hardcoded one —
-  // that is the only repo the pin is meaningful in. A mismatch against package.json is
-  // surfaced as a warning by the caller, never as a failure (a rename or a fork is not a
-  // dangling commit).
-  const repoUrl = build?.externalParameters?.workflow?.repository || "";
-  const repo = repoUrl.replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "");
-  const ref = build?.externalParameters?.workflow?.ref || "";
-  return { state: "found", commit, repo, ref };
+  const resolved = await resolveAttestationEntries(body);
+  if (resolved.state !== "found") return resolved;
+  return summarizeAttestations(resolved.entries);
 }
 
 // ---------------------------------------------------------------------------
@@ -758,20 +1055,123 @@ function resetAt(response) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Why a readable SLSA statement does not bind the expected releasing source, or "" when it does
+ * (DEC-331 (a5)). This is a plain STRING comparison of what the attestation says: no commit is
+ * resolved and no repository is fetched, so the control's dangling commit stays a comparison and
+ * never a dangling finding. Both expected values are shape-checked first, so an empty or
+ * malformed comparand refuses instead of comparing as an empty string.
+ *
+ * @param {{repoUrl?: string, commit?: string}} provenance
+ * @param {{repo: string, commit: string}} expected
+ * @returns {string}
+ */
+function bindingViolation(provenance, expected) {
+  if (!REPO_SLUG.test(expected.repo)) {
+    return `the expected source repository ${JSON.stringify(expected.repo)} is not an owner/name slug`;
+  }
+  if (!COMMIT_SHA.test(expected.commit)) {
+    return `the expected source commit ${JSON.stringify(expected.commit)} is not 40 lowercase hex`;
+  }
+  const expectedUrl = `https://github.com/${expected.repo}`;
+  if (provenance.repoUrl !== expectedUrl) {
+    return `the attestation names source repository ${JSON.stringify(provenance.repoUrl || "")}, not ${JSON.stringify(expectedUrl)}`;
+  }
+  if (provenance.commit !== expected.commit) {
+    return `the attestation pins source commit ${JSON.stringify(provenance.commit || "")}, not ${expected.commit}`;
+  }
+  return "";
+}
+
+/**
+ * Read the positive control and judge it against the source recorded beside it. `found` means the
+ * attestation was read, bound its own pinned source, AND both negative controls were refused.
+ *
+ * @param {{name: string, version: string}} control
+ * @returns {Promise<{spec: string, found: boolean, detail: string}>}
+ */
+async function checkControl(control) {
+  const spec = `${control.name}@${control.version}`;
+  const expected = { repo: CONTROL_SOURCE_REPO, commit: CONTROL_SOURCE_COMMIT };
+  const read = await readProvenance(control.name, control.version);
+  if (read.state !== "found") {
+    return { spec, found: false, detail: `positive control FAILED: ${read.detail ?? read.state}` };
+  }
+  const violation = bindingViolation(read, expected);
+  if (violation) {
+    return {
+      spec,
+      found: false,
+      detail: `positive control FAILED: its attestation does not bind its own pinned source ${CONTROL_SOURCE_REPO}@${CONTROL_SOURCE_COMMIT} (${violation})`,
+    };
+  }
+  // NEGATIVE CONTROLS, in this SAME invocation. The control's own document, checked against a
+  // deliberately wrong commit and a deliberately wrong repository, must be REFUSED BY THE
+  // COMPARISON IT TARGETS. A non-empty refusal alone is not enough: if the repository comparison
+  // were broken, the wrong-commit arm would still refuse on the repository and the control would
+  // pass while the check cannot discriminate commits at all. So each arm's refusal is required to
+  // name the value it was built to test.
+  const wrongCommit = bindingViolation(read, { repo: CONTROL_SOURCE_REPO, commit: NEGATIVE_CONTROL_COMMIT });
+  const wrongRepo = bindingViolation(read, { repo: `${CONTROL_SOURCE_REPO}-fork`, commit: CONTROL_SOURCE_COMMIT });
+  const commitRefused = wrongCommit.startsWith("the attestation pins source commit");
+  const repoRefused = wrongRepo.startsWith("the attestation names source repository");
+  if (!commitRefused || !repoRefused) {
+    return {
+      spec,
+      found: false,
+      detail: `positive control FAILED: a negative control was not refused by the comparison it targets (mismatched commit: ${commitRefused ? "refused on the commit" : `not refused on the commit — ${wrongCommit || "PASSED"}`}; mismatched repository: ${repoRefused ? "refused on the repository" : `not refused on the repository — ${wrongRepo || "PASSED"}`}), so the source-binding check cannot refuse a mismatch and this run's G3 verdict is unproven`,
+    };
+  }
+  return {
+    spec,
+    found: true,
+    detail: `positive control: the attestation binds its own pinned source ${CONTROL_SOURCE_REPO}@${CONTROL_SOURCE_COMMIT}; the mismatched-commit and mismatched-repository negative controls were both refused`,
+  };
+}
+
+/**
  * @param {string} name
  * @param {string} version
- * @param {string} expectedRepo
+ * @param {string} expectedRepo the repository package.json names, for the mismatch warning only
+ * @param {{repo: string, commit: string} | null} [expectations] the releasing source to bind to
  */
-async function checkOne(name, version, expectedRepo) {
+async function checkOne(name, version, expectedRepo, expectations = null) {
   const provenance = await readProvenance(name, version);
   const base = { name, version, spec: `${name}@${version}` };
 
   if (provenance.state === "absent") return { ...base, outcome: OUTCOME.ABSENT, detail: provenance.detail };
   if (provenance.state === "unreadable") return { ...base, outcome: OUTCOME.UNREADABLE, detail: provenance.detail };
   if (provenance.state === "error") return { ...base, outcome: OUTCOME.INCONCLUSIVE, detail: provenance.detail };
+  if (provenance.state === "mismatch") {
+    const commits = provenance.commits ?? [];
+    const mismatchedRepo = provenance.repo ?? "";
+    const record = {
+      ...base,
+      commit: commits.length === 1 ? commits[0] : undefined,
+      repo: mismatchedRepo,
+      repoUrl: provenance.repoUrl ?? "",
+      outcome: OUTCOME.MISMATCH,
+      detail: provenance.detail,
+    };
+    // NO WEAKER than before (LCLI-481): every gitCommit the statement names is still RESOLVED.
+    // A definitive missing commit fails the run even when the statement also has a shape problem;
+    // the shape problem alone stays a mismatch (a warning outside the G3 gate, e.g. in --pre).
+    if (mismatchedRepo) {
+      for (const commit of commits) {
+        const resolution = await resolveCommit(mismatchedRepo, commit);
+        if (resolution.state === "missing") {
+          return { ...record, commit, outcome: OUTCOME.DANGLING, detail: resolution.detail };
+        }
+      }
+    }
+    return record;
+  }
+  if (provenance.state !== "found") {
+    // Unreachable: every non-found arm returned above. Kept so the union narrows for the checker.
+    return { ...base, outcome: OUTCOME.INCONCLUSIVE, detail: "provenance returned an unknown state" };
+  }
 
-  const { commit, repo, ref } = provenance;
-  const record = { ...base, commit, repo, ref, repoMismatch: "" };
+  const { commit, repo, repoUrl, ref } = provenance;
+  const record = { ...base, commit, repo, repoUrl, ref, repoMismatch: "" };
 
   if (!repo || !commit) {
     return {
@@ -781,9 +1181,24 @@ async function checkOne(name, version, expectedRepo) {
     };
   }
   if (expectedRepo && repo !== expectedRepo) {
-    // Not a failure: a rename or a legitimate fork looks exactly like this, and the commit is
-    // still resolved against the repo the attestation itself names.
+    // Not a failure by itself: a rename or a legitimate fork looks exactly like this, and the
+    // commit is still resolved against the repo the attestation itself names. The EXPLICIT
+    // expectations below are the source binding, and they are strict.
     record.repoMismatch = `provenance names ${repo}, package.json names ${expectedRepo}`;
+  }
+
+  // DEC-331 (a5): bind the attested SOURCE by plain string comparison. This runs BEFORE the
+  // baseline branch, so a release package at or below KNOWN_DANGLING_THROUGH (which --pre filters
+  // out, but --post does not) still has to name the expected source to pass.
+  if (expectations) {
+    const violation = bindingViolation(record, expectations);
+    if (violation) {
+      return {
+        ...record,
+        outcome: OUTCOME.MISMATCH,
+        detail: `did not bind to ${expectations.repo}@${expectations.commit}: ${violation}`,
+      };
+    }
   }
 
   // The accepted, unrepairable loss. Reported with the commit it pins, never failed on. Note
@@ -920,10 +1335,11 @@ async function versionOnRegistry(name, version) {
  *
  * @param {string} name
  * @param {string} version
- * @param {string} expectedRepo
+ * @param {string} expectedRepo the repository package.json names, for the mismatch warning only
+ * @param {{repo: string, commit: string} | null} [expectations] the releasing source to bind to
  */
-async function checkPublishedOne(name, version, expectedRepo) {
-  const result = await checkOne(name, version, expectedRepo);
+async function checkPublishedOne(name, version, expectedRepo, expectations = null) {
+  const result = await checkOne(name, version, expectedRepo, expectations);
   // Every answer other than `absent` stands as checkOne gave it: a readable attestation proves the
   // version exists, and an unreadable or unreachable one is already reported as such.
   if (result.outcome !== OUTCOME.ABSENT) return result;
@@ -1067,34 +1483,38 @@ async function runPost(options, manifest) {
   for (const note of notes) console.log(`       ${note}`);
 
   // THE POSITIVE CONTROL, READ FIRST (DEC-331, G3). It proves the attestation reader works in THIS
-  // run, before any verdict about this release depends on it. Presence only: the control's pinned
-  // commit is never resolved (see the header). A control that cannot be read fails the run below.
+  // run, before any verdict about this release depends on it. It is judged against its OWN recorded
+  // pinned source (see the header), never this release's expectations, and its pinned commit is
+  // never resolved. The mismatched-commit and mismatched-repository negative controls run in this
+  // SAME invocation; if either passes, the run fails below because the check cannot refuse a
+  // mismatch. A control that cannot be read also fails the run.
   /** @type {{spec: string, found: boolean, detail: string} | null} */
   let control = null;
   if (options.control) {
-    const read = await readProvenance(options.control.name, options.control.version);
-    const found = read.state === "found";
-    control = {
-      spec: `${options.control.name}@${options.control.version}`,
-      found,
-      detail: found
-        ? "positive control: the registry served this version's SLSA attestation, so the reader works in this run"
-        : `positive control FAILED: ${read.detail ?? read.state}`,
-    };
-    console.log(`${(found ? "control-ok" : "control-failed").padEnd(12)} ${control.spec}  ${control.detail}`);
+    control = await checkControl(options.control);
+    console.log(`${(control.found ? "control-ok" : "control-failed").padEnd(12)} ${control.spec}  ${control.detail}`);
   }
   if (options.requireAttestations) {
     console.log(
       "       --require-attestations: a package of this release with NO attestation FAILS this run (DEC-331, G3); under trusted publishing the same finding was only a warning (LCLI-482).",
     );
+    console.log(
+      `       --require-attestations source binding: every release package must name ${options.expectRepo}@${options.expectCommit} in its SLSA statement (DEC-331 (a5)); the comparison is a string comparison, never a commit resolution.`,
+    );
   }
+
+  // DEC-331 (a5): the source every release package must bind. Present only when the caller gave
+  // both expectations; --require-attestations refuses at startup without them, so this is never a
+  // silent skip on the G3 route.
+  const expectations =
+    options.expectRepo && options.expectCommit ? { repo: options.expectRepo, commit: options.expectCommit } : null;
 
   // PASS 1 — no waiting. Ask every package once: what does its attestation say, and, only when
   // that is a 404, is it on the registry at all (LCLI-628). A `not-published` result is final here — pass 2 only ever
   // revisits `absent`, which now means "published, no attestation yet" and nothing else.
   const results = [];
   for (const spec of specs) {
-    results.push(await checkPublishedOne(spec.name, spec.version, options.expectedRepo));
+    results.push(await checkPublishedOne(spec.name, spec.version, options.expectedRepo, expectations));
   }
 
   // PASS 2 — propagation grace, but ONLY when it can possibly pay out. Attestations lag the
@@ -1131,7 +1551,7 @@ async function runPost(options, manifest) {
         await defaultSleep(Math.min(15000, Math.max(1000, deadline - Date.now())));
         // specVersion, NOT the release's X: for the launcher that would retry a version this
         // run never published. Pinned by the lagging-launcher test (LCLI-625 review).
-        const retry = await checkOne(name, specVersion, options.expectedRepo);
+        const retry = await checkOne(name, specVersion, options.expectedRepo, expectations);
         results[i] = retry;
         if (retry.outcome !== OUTCOME.ABSENT) break;
       }
@@ -1152,7 +1572,7 @@ async function runPost(options, manifest) {
 /**
  * @param {{results: any[], scannedVersions: number, notes: string[], control?: {spec: string, found: boolean, detail: string} | null}} checked
  * @param {string} mode
- * @param {{acknowledge: string, publishResult: string, requireAttestations?: boolean}} options
+ * @param {{acknowledge: string, publishResult: string, requireAttestations?: boolean, expectRepo?: string, expectCommit?: string}} options
  */
 function report(checked, mode, options) {
   const { results, scannedVersions } = checked;
@@ -1160,6 +1580,10 @@ function report(checked, mode, options) {
   // DEC-331 (G3): the positive control and the required-attestation rule are both decided here, so
   // the log's last words and the exit code cannot disagree with the summary.
   const requiresAttestations = Boolean(options.requireAttestations);
+  // DEC-331 (a5): expectations are given as a pair (parseArgs refuses them apart), so their
+  // presence is what makes a source mismatch a FAILURE, whether or not the caller also passed the
+  // flag. A caller that names the expected source must not get a warning for a different one.
+  const bindingExpected = Boolean(options.expectRepo && options.expectCommit);
   const controlFailed = Boolean(checked.control && !checked.control.found);
 
   /** @type {string[]} */
@@ -1191,6 +1615,11 @@ function report(checked, mode, options) {
       )
     : [];
   const notPublished = results.filter((r) => r.outcome === OUTCOME.NOT_PUBLISHED);
+  // DEC-331 (a5): a readable attestation that does not bind the expected source. It is NOT folded
+  // into `unattested` (it HAS an attestation; the failure is the source it names), so it gets its
+  // own error text and its own summary verdict. Outside --require-attestations it is a warning:
+  // --pre scans many releases, which no single expected commit can bind.
+  const mismatched = results.filter((r) => r.outcome === OUTCOME.MISMATCH);
   const inconclusive = results.filter((r) => r.outcome === OUTCOME.INCONCLUSIVE || r.outcome === OUTCOME.UNREADABLE);
 
   // NOTHING CHECKED IS NOT A PASS. Reachable if the packument shape changes, the package is
@@ -1217,11 +1646,12 @@ function report(checked, mode, options) {
   }
   if (controlFailed && checked.control) {
     // THE CONTROL FAILS THE RUN, AND ITS MESSAGE MUST NOT BE READ AS A FINDING ABOUT THE RELEASE.
-    // It is a published version whose attestation is known to be present; if this run cannot read
-    // THAT one, then no `absent` verdict below is trustworthy -- the reader or the endpoint is what
-    // is broken. Refusing here is the point of having a control at all.
+    // It is a published version whose attestation is known to be present and pinned to its own
+    // recorded source; if this run cannot read or bind THAT one, no `absent` or mismatch verdict
+    // below is trustworthy -- the reader, the registry's answer, or the binding check is what is
+    // broken. Refusing here is the point of having a control at all.
     console.log(
-      `::error::the positive control ${checked.control.spec} does not carry a readable SLSA attestation in this run (${checked.control.detail}). It is a published version whose attestation is known to be present, so this is a defect in the READER or in the registry's answer, NOT a finding about this release: with the control unreadable, no verdict below about this release's attestations can be trusted. Nothing about this release was verified; re-dispatch once the registry's attestation endpoint answers for ${checked.control.spec}.`,
+      `::error::the positive control ${checked.control.spec} failed in this run (${checked.control.detail}). It is a published version whose attestation is known to be present and bound to its own pinned source, so this is a defect in the READER, in the registry's answer, or in the BINDING CHECK, NOT a finding about this release: with the control unproven, no verdict below about this release's attestations can be trusted. Nothing about this release was verified; re-dispatch once the registry's attestation endpoint answers and the control binds its own pin for ${checked.control.spec}.`,
     );
   }
   if (unattested.length > 0) {
@@ -1259,12 +1689,28 @@ function report(checked, mode, options) {
       `::warning::${r.spec}: provenance could NOT be determined — ${r.detail}. This is a failure to check, not a failed check: it is explicitly not being reported as a dangling commit. ${requiresAttestations ? "Under --require-attestations (DEC-331, G3) it FAILS the run: this gate certifies a provenance it never saw, so it must not certify at all." : "It is not failing the run."}`,
     );
   }
+  if (mismatched.length > 0) {
+    // DEC-331 (a5). This is not "no attestation": the attestation is readable and names a source.
+    // It names a DIFFERENT source, so the release this run proved is not the release the
+    // attestation describes. A string comparison cannot be repaired by resolving the commit.
+    if (bindingExpected) {
+      console.log(
+        `::error::${mismatched.length} package version(s) of this release did not BIND the expected source ${options.expectRepo}@${options.expectCommit} (DEC-331 (a5)): ${mismatched.map((r) => `${r.spec} (${r.detail})`).join(", ")}. The comparison is a plain string comparison of what the attestation says; resolving the commit cannot change it. A release whose provenance names another repository, another commit, another predicate type, or more than one SLSA statement is not the release this run proved, so 'latest' must not move.`,
+      );
+    } else {
+      console.log(
+        `::warning::${mismatched.length} package version(s) did not bind a source: ${mismatched.map((r) => `${r.spec} (${r.detail})`).join(", ")}. No --expect-repo/--expect-commit was given, so this is not a gate failure in this ${mode} check; it is reported because a readable attestation whose source cannot be trusted must never be read as a clean one.`,
+      );
+    }
+  }
 
   writeStepSummary(mode, summary, {
     dangling,
     waived,
     absent,
     notPublished,
+    mismatched,
+    bindingExpected,
     verifiedNothing,
     acknowledge: options.acknowledge,
     // The same discriminator the warning above leads with, so the summary cannot contradict the
@@ -1276,7 +1722,9 @@ function report(checked, mode, options) {
     unattested,
   });
 
-  return dangling.length > 0 || unattested.length > 0 || controlFailed ? 1 : 0;
+  return dangling.length > 0 || unattested.length > 0 || controlFailed || (bindingExpected && mismatched.length > 0)
+    ? 1
+    : 0;
 }
 
 function writeStepSummary(mode, rows, state) {
@@ -1286,24 +1734,26 @@ function writeStepSummary(mode, rows, state) {
     : null;
   const verdict =
     state.control && !state.control.found
-      ? `**FAILED** — the positive control ${state.control.spec} carries no readable attestation, so no verdict here about this release can be trusted (DEC-331, G3).`
+      ? `**FAILED** — the positive control ${state.control.spec} failed (it must carry a readable attestation bound to its own pinned source), so no verdict here about this release can be trusted (DEC-331, G3).`
       : state.verifiedNothing
         ? "**VERIFIED NOTHING** — zero package versions were in scope. Not a pass; see the job log."
         : state.dangling.length > 0
           ? `**FAILED** — ${state.dangling.length} attestation(s) pin a commit GitHub cannot resolve (LCLI-481).`
-          : state.unattested.length > 0
-            ? `**FAILED** — ${state.unattested.length} package version(s) did not demonstrate a provenance attestation (DEC-331, G3): ${state.unattested.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
-            : state.waived.length > 0
-              ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
-              : state.notPublished.length > 0
-                ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
-                    state.publishResult === "success"
-                      ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
-                      : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
-                  }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
-                : state.absent.length > 0
-                  ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
-                  : "Passed.";
+          : state.mismatched.length > 0 && state.bindingExpected
+            ? `**FAILED** — ${state.mismatched.length} package version(s) did not bind the expected source (DEC-331, a5): ${state.mismatched.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
+            : state.unattested.length > 0
+              ? `**FAILED** — ${state.unattested.length} package version(s) did not demonstrate a provenance attestation (DEC-331, G3): ${state.unattested.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
+              : state.waived.length > 0
+                ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
+                : state.notPublished.length > 0
+                  ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
+                      state.publishResult === "success"
+                        ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
+                        : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
+                    }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
+                  : state.absent.length > 0
+                    ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
+                    : "Passed.";
   const lines = [
     `### Release provenance (${mode})`,
     "",
@@ -1328,7 +1778,7 @@ function writeStepSummary(mode, rows, state) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, packages: string[], requireAttestations: boolean, control: {name: string, version: string} | null }} */
+  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, expectRepo: string, expectCommit: string, packages: string[], requireAttestations: boolean, control: {name: string, version: string} | null }} */
   const options = {
     mode: "",
     limit: 10,
@@ -1338,6 +1788,8 @@ function parseArgs(argv) {
     publishResult: "",
     acknowledge: "",
     expectedRepo: "",
+    expectRepo: "",
+    expectCommit: "",
     packages: [],
     requireAttestations: false,
     control: null,
@@ -1385,6 +1837,27 @@ function parseArgs(argv) {
         );
       }
       options.publishResult = raw;
+    } else if (arg === "--expect-repo") {
+      // DEC-331 (a5): the releasing repository. A strict owner/name slug, so an empty or
+      // malformed comparand refuses here rather than at the comparison.
+      const raw = (argv[++i] ?? "").trim();
+      if (options.expectRepo) throw new Error("--expect-repo was given twice");
+      if (!REPO_SLUG.test(raw)) {
+        throw new Error(
+          `--expect-repo must be an owner/name repository slug (for example opum-ai/opum-context); got ${renderRefusedValue(raw)}`,
+        );
+      }
+      options.expectRepo = raw;
+    } else if (arg === "--expect-commit") {
+      // DEC-331 (a5): the PROVEN head commit the release was staged from, as 40 lowercase hex.
+      const raw = (argv[++i] ?? "").trim();
+      if (options.expectCommit) throw new Error("--expect-commit was given twice");
+      if (!COMMIT_SHA.test(raw)) {
+        throw new Error(
+          `--expect-commit must be a 40-character lowercase hex git commit SHA; got ${renderRefusedValue(raw)}`,
+        );
+      }
+      options.expectCommit = raw;
     } else if (arg === "--require-attestations") {
       // DEC-331 (G3). Presence-only: no value. Its one rule -- a positive control in the SAME run --
       // is enforced after the loop, because --control may appear on either side of it.
@@ -1469,6 +1942,35 @@ function parseArgs(argv) {
       "--require-attestations needs --control NAME@VERSION: a required attestation gate with no positive control in the same run cannot tell an unattested release from a broken reader",
     );
   }
+  // DEC-331 (a5): the expectations are part of the required-attestation gate and have ONE route.
+  // Naming the source without the flag would otherwise enforce a different mode's behavior, so it
+  // is refused here, before any registry or GitHub request is made.
+  if ((options.expectRepo || options.expectCommit) && !options.requireAttestations) {
+    throw new Error(
+      "--expect-repo and --expect-commit are valid only with --require-attestations: the source binding is part of the G3 gate",
+    );
+  }
+  // A half-given pair is refused rather than silently enforcing one clause.
+  if (Boolean(options.expectRepo) !== Boolean(options.expectCommit)) {
+    throw new Error(
+      "--expect-repo and --expect-commit must be given together: a source binding with one half missing would silently skip a refusal",
+    );
+  }
+  // THE STARTUP REFUSAL THE G3 GATE DEPENDS ON. Without both expectations the check would run and
+  // silently skip refusals 3 and 4, which is worse than not running at all. This is refused before
+  // any registry or GitHub request is made.
+  if (options.requireAttestations && (!options.expectRepo || !options.expectCommit)) {
+    throw new Error(
+      "--require-attestations needs BOTH --expect-repo <owner/repo> and --expect-commit <40-hex>: without them the source-repository and source-commit refusals would be skipped rather than enforced (DEC-331 a5)",
+    );
+  }
+  // The control is judged against its OWN recorded pin, so a control whose pin is not recorded
+  // here cannot be judged at all. Fail closed rather than falling back to checking presence alone.
+  if (options.control && `${options.control.name}@${options.control.version}` !== CONTROL_SPEC) {
+    throw new Error(
+      `--control must be ${CONTROL_SPEC}: it is the only published version whose own pinned source repository and commit are recorded in this script, so any other control cannot be judged against its own pin`,
+    );
+  }
   return options;
 }
 
@@ -1481,7 +1983,7 @@ async function main() {
     // argument is caller-controlled text (LCLI-636).
     console.error(`::error::${workflowCommandData(describeError(error))}`);
     console.error(
-      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V] [--require-attestations --control NAME@VERSION]) [--package NAME]... [--acknowledge REF]",
+      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V] [--require-attestations --control @opum-ai/lore@0.6.0 --expect-repo OWNER/REPO --expect-commit 40HEX]) [--package NAME]... [--acknowledge REF]",
     );
     process.exit(2);
   }
@@ -1497,6 +1999,16 @@ async function main() {
     .replace(/^git\+/, "")
     .replace(/^https?:\/\/github\.com\//, "")
     .replace(/\.git$/, "");
+
+  // DEC-331 (a5)(e): a duplicate package spec would check one package twice and could hide a
+  // dropped one. Refused before any registry or GitHub request is made.
+  const packageNames = releasePackages(options, manifest);
+  if (new Set(packageNames).size !== packageNames.length) {
+    console.error(
+      `::error::the release package set names a package twice (${packageNames.join(", ")}). A duplicate spec is refused rather than checking one package twice and hiding a dropped one (DEC-331 a5).`,
+    );
+    process.exit(2);
+  }
 
   if (options.acknowledge) {
     // Interpolated raw on purpose: parseArgs has already refused %, CR, LF and every other

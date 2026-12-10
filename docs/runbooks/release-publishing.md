@@ -480,9 +480,14 @@ The verify run:
   compares each visible package's `dist.shasum` against the tarball this release
   staged — bytes, not just version strings. A visible mismatch fails; a package
   still propagating only warns, because the publish is already done;
-- reads the **attestations** (G3) with `--require-attestations` and the
-  positive control `@opum-ai/lore@0.6.0`; an absent attestation is a failure,
-  not the old warning.
+- reads the **attestations** (G3) with `--require-attestations`, binding every
+  release package's SLSA statement to the source this run proved —
+  `--expect-repo` (`github.repository`) and `--expect-commit` (the staging
+  run's own `head_sha`) — with the positive control `@opum-ai/lore@0.6.0`
+  judged against its own pinned source. An absent attestation, a
+  predicateType other than `https://slsa.dev/provenance/v1`, a source
+  repository other than the releasing one, or a source commit other than the
+  proven SHA is a failure, not the old warning.
 
 ### 5. Stage the alias
 

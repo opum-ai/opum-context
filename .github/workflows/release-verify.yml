@@ -415,10 +415,16 @@ jobs:
       # `--control @opum-ai/lore@0.6.0` is a published version whose attestation IS present
       # (measured 2026-12-09: the registry's attestation endpoint answers 200). It proves the
       # reader still works in THIS run, so an `absent` verdict on our packages is a finding about
-      # the release rather than about a broken endpoint. The script checks presence only and never
-      # resolves the control's pinned commit: 0.6.0 is at or below KNOWN_DANGLING_THROUGH, so its
-      # commit is a known, accepted loss and would fail the run for a reason that has nothing to do
-      # with this release.
+      # the release rather than about a broken endpoint. The script judges the control against ITS
+      # OWN recorded pinned source, and a mismatched-commit negative control runs in the same
+      # invocation. It never resolves the control's pinned commit: 0.6.0 is at or below
+      # KNOWN_DANGLING_THROUGH, so its commit is a known, accepted loss and resolving it would fail
+      # the run for a reason that has nothing to do with this release.
+      #
+      # DEC-331 (a5): the attestation is also BOUND to the source this run proved. `--expect-repo`
+      # is github.repository and `--expect-commit` is the staging run's own head_sha output
+      # (`PROVEN_SHA`), never github.sha and never HEAD: a version whose SLSA statement names
+      # another repository or another commit is refused by name, as is a wrong predicateType.
       #
       # `--publish-result` is the `success` the resolution step PROVED, never a literal invented
       # here: the script uses it to choose which cause a not-published warning leads with.
@@ -427,10 +433,14 @@ jobs:
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
           PUBLISH_RESULT: ${{ steps.staging.outputs.publish_result }}
           PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+          # The source this run proved: the repository that dispatched, and the staging run's head
+          # commit (the same ref the checkout above pinned), never a literal and never github.sha.
+          EXPECT_REPO: ${{ github.repository }}
+          PROVEN_SHA: ${{ steps.staging.outputs.head_sha }}
           # The positive control, named here rather than defaulted in the script so the release path
           # says which package proves the reader.
           CONTROL: "@opum-ai/lore@0.6.0"
-        run: node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS"
+        run: node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"
 
   # DEC-331 (a1)(2), OCTX-837 (P8b): THE ALIAS STAGE, AFTER THE MODULE AND ATTESTATION READS.
   #
