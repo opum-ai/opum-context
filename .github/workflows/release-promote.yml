@@ -1,0 +1,277 @@
+name: Release promote
+
+# DEC-331 (a2), OTSK-614's opum-context counterpart (OCTX-838/OCTX-864): promotion moves `latest`
+# from CI, in three approval windows -- promote, alias, finalize -- each dispatched by hand from
+# `main`. THIS FILE CURRENTLY CARRIES ONLY THE `gate` JOB; the three phase jobs land in OCTX-865
+# and OCTX-867. Nothing here stages, publishes, tags or moves a dist-tag.
+#
+# DISPATCHED FROM `main`, NOT A TAG. The npm-release environment is restricted to `main`, so a job
+# at `refs/tags/v<X>` could never receive it. `finalize` creates the tag at the sha this gate proves.
+#
+# WHY THE GATE IS ITS OWN JOB. The opum-e2e qualification receipt lives in the PRIVATE repository
+# opum-ai/opum-e2e, so reading it needs a fine-grained read token. A job that reads that token must
+# not also hold the npm-release environment or an OIDC identity: the token is confined to this one
+# job, in one step, exactly as release-verify.yml confines every consumer-side read to its
+# credential-free `verify` job (DEC-331 (a1)(1); ODOC-664 step 3b).
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "promote | alias | finalize -- the approval window this dispatch is for."
+        type: choice
+        options:
+          - promote
+          - alias
+          - finalize
+        required: true
+      version:
+        description: "X, the version the Release run staged (package.json at the proven sha must declare it)."
+        type: string
+        required: true
+      run_id:
+        description: "The id of the Release run that staged this release (release.yml prints the exact dispatch after its stage step)."
+        type: string
+        required: true
+      launcher_rc:
+        description: "N in the launcher version X-rc.N that run staged (a positive integer, no leading zero)."
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # NO environment, NO id-token and NO npm credential, by construction. The only secret is the
+  # opum-e2e receipt read token, used in exactly one step below.
+  gate:
+    name: gate (ref, run proof, version, alias substitution -- no credential but the receipt read)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The run, compare and contents reads below use the Actions and contents APIs.
+      actions: read
+    outputs:
+      # The PROVEN release commit: the sha every later job checks out and names.
+      sha: ${{ steps.staging.outputs.sha }}
+      # X, proved against package.json at that sha; and the X-rc.N it staged.
+      version: ${{ steps.version.outputs.version }}
+      launcher_version: ${{ steps.version.outputs.launcher_version }}
+      # The alias X tarball's receipt-bound sha256; OCTX-865 refuses a staged tarball that differs.
+      alias_sha256: ${{ steps.receipt.outputs.alias_sha256 }}
+    steps:
+      # A wrong-ref dispatch must fail on its cause, not on an environment-protection error after
+      # the whole gate has run. The tag is created by `finalize`, so there is no tag to dispatch at.
+      - name: Refuse any ref but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          shown="$(printf '%q' "$REF")"
+          if [ "$REF" != "refs/heads/main" ]; then
+            printf '::error::release-promote.yml is dispatched from main only: the npm-release environment is restricted to main, and finalize creates the release tag at the sha this gate proves, so a dispatch from a tag or another branch has no object this gate can prove. It was dispatched from %s. Nothing was promoted; re-dispatch with --ref main.\n' "${shown//%/%25}"
+            exit 2
+          fi
+      # Strict, before any API read: an input is either the shape release.yml prints or a refusal.
+      - name: Refuse malformed inputs
+        env:
+          PHASE: ${{ inputs.phase }}
+          VERSION: ${{ inputs.version }}
+          RUN_ID: ${{ inputs.run_id }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          case "$PHASE" in
+            promote|alias|finalize) ;;
+            *)
+              shown="$(printf '%q' "$PHASE")"
+              printf '::error::phase must be one of promote, alias or finalize; got %s. Nothing was promoted.\n' "${shown//%/%25}"
+              exit 2 ;;
+          esac
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            shown="$(printf '%q' "$VERSION")"
+            printf '::error::version must be an X.Y.Z release (three dot-separated numbers, no leading zeros); got %s. Nothing was promoted.\n' "${shown//%/%25}"
+            exit 2
+          fi
+          case "$RUN_ID" in
+            ""|0*|*[!0-9]*)
+              shown="$(printf '%q' "$RUN_ID")"
+              printf '::error::run_id must be a positive integer with no leading zero; got %s. Nothing was promoted.\n' "${shown//%/%25}"
+              exit 2 ;;
+          esac
+          case "$LAUNCHER_RC" in
+            ""|0*|*[!0-9]*)
+              shown="$(printf '%q' "$LAUNCHER_RC")"
+              printf '::error::launcher_rc must be a positive integer with no leading zero; got %s. Nothing was promoted.\n' "${shown//%/%25}"
+              exit 2 ;;
+          esac
+      # A run id is not an identity, and opum-context is PUBLIC: a fork PR's run, a branch dispatch
+      # of release.yml, or a `publish: false` build all carry a head commit and a green conclusion.
+      # The run is read through the Actions API and refused unless every clause below holds, with
+      # the compare failing CLOSED on any API error.
+      - name: Resolve the release run and prove it is this repository's dispatched main run
+        id: staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > release-run.json; then
+            printf '::error::could not read run %s in %s with the Actions API. An unreadable run is not a proven run; nothing was promoted.\n' "$RUN_ID" "$REPOSITORY"
+            exit 2
+          fi
+          if ! gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs" --jq '.jobs[] | {name: .name, conclusion: .conclusion}' > release-jobs.ndjson; then
+            printf '::error::could not read the jobs of run %s in %s with the Actions API. An unreadable job list cannot prove its publish job succeeded; nothing was promoted.\n' "$RUN_ID" "$REPOSITORY"
+            exit 2
+          fi
+          out="$(node -e '
+            const fs = require("node:fs");
+            const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            const shown = (value) => JSON.stringify(value ?? null);
+            let run;
+            try { run = JSON.parse(fs.readFileSync("release-run.json", "utf8")); }
+            catch (error) { die(`the Actions API answer for run ${process.env.RUN_ID} was not JSON (${error.message}). Nothing was promoted.`); }
+            if (run.path !== ".github/workflows/release.yml") die(`run ${process.env.RUN_ID} was started from ${shown(run.path)}, not ".github/workflows/release.yml": only that workflow stages a DEC-331 release set. Nothing was promoted.`);
+            if (run.event !== "workflow_dispatch") die(`run ${process.env.RUN_ID} has event ${shown(run.event)}, not "workflow_dispatch": only a dispatched Release run stages a set the operator can approve. Nothing was promoted.`);
+            if (run.head_branch !== "main") die(`run ${process.env.RUN_ID} ran from branch ${shown(run.head_branch)}, not "main": the release is dispatched from main and finalize creates its tag at this sha, so a run from another branch cannot be the one promoted. Nothing was promoted.`);
+            const headRepository = run.head_repository?.full_name;
+            if (typeof headRepository !== "string" || headRepository.toLowerCase() !== String(process.env.REPOSITORY).toLowerCase()) die(`run ${process.env.RUN_ID} has head repository ${shown(headRepository)}, not ${shown(process.env.REPOSITORY)}: a fork run carries the fork commit, and its bytes are not of this repository. Nothing was promoted.`);
+            if (run.conclusion !== "success") die(`run ${process.env.RUN_ID} concluded ${shown(run.conclusion)}, not "success": only a green Release run staged a complete set. Nothing was promoted.`);
+            if (typeof run.head_sha !== "string" || !/^[0-9a-f]{40}$/.test(run.head_sha)) die(`run ${process.env.RUN_ID} has no readable head_sha. Nothing was promoted.`);
+            let jobs;
+            try { jobs = fs.readFileSync("release-jobs.ndjson", "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line)); }
+            catch (error) { die(`the Actions API answer for the jobs of run ${process.env.RUN_ID} was not readable NDJSON (${error.message}). Nothing was promoted.`); }
+            const NAME = "publish (npm stage, DEC-331)";
+            const named = jobs.filter((job) => job?.name === NAME);
+            if (named.length !== 1) die(`run ${process.env.RUN_ID} carries ${named.length} job(s) named ${shown(NAME)}, not exactly one; only a run whose single publish job succeeded staged a complete set. Nothing was promoted.`);
+            const conclusion = named[0].conclusion;
+            if (conclusion !== "success") die(`the publish job of run ${process.env.RUN_ID} concluded ${shown(conclusion)}, not "success": only a run whose publish job finished green staged a complete set. Nothing was promoted.`);
+            console.log(`sha=${run.head_sha}`);
+          ')"
+          sha="$(printf '%s\n' "$out" | sed -n 's/^sha=//p')"
+          if [ -z "$sha" ]; then
+            printf '::error::the run proof produced no sha for run %s. Nothing was promoted.\n' "$RUN_ID"
+            exit 2
+          fi
+          # compare/<sha>...main is "ahead" when main is ahead of the sha (the sha is an ancestor)
+          # and "identical" when they are the same commit; anything else is not on main.
+          compare_rc=0
+          compare_status="$(gh api "repos/${REPOSITORY}/compare/${sha}...main" --jq .status 2>&1)" || compare_rc=$?
+          if [ "$compare_rc" -ne 0 ]; then
+            printf '::error::could not ask whether the release run head %s is on main: repos/%s/compare/%s...main exited %s. A compare that cannot be read proves nothing, so this refuses rather than assuming. Its answer is above. Nothing was promoted.\n' "$sha" "$REPOSITORY" "$sha" "$compare_rc"
+            printf '%s\n' "$compare_status"
+            exit 2
+          fi
+          case "$compare_status" in
+            identical|ahead) ;;
+            *)
+              shown_status="$(printf '%q' "$compare_status")"
+              shown_status="${shown_status//%/%25}"
+              printf '::error::the release run head %s is NOT on main: compare/%s...main reports %s. Only a commit main holds can be the release this gate promotes. Nothing was promoted.\n' "$sha" "$sha" "$shown_status"
+              exit 2 ;;
+          esac
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'release run %s: release.yml, workflow_dispatch, main, %s, success; head %s is on main\n' "$RUN_ID" "$REPOSITORY" "$sha"
+      # The version is read from the tree the proven run built, through the contents API, so the
+      # gate checks out no code at all. X is the staged release; X-rc.N is derived from launcher_rc.
+      - name: Prove the version at the proven sha, read through the API (no checkout)
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ steps.staging.outputs.sha }}
+          VERSION: ${{ inputs.version }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/${REPOSITORY}/contents/package.json?ref=${SHA}" -H "Accept: application/vnd.github.raw" > package-at-sha.json; then
+            printf '::error::could not read package.json at the proven sha %s in %s with the contents API. Without it there is no version to promote; nothing was promoted.\n' "$SHA" "$REPOSITORY"
+            exit 2
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            const shown = (value) => JSON.stringify(value ?? null);
+            let pkg;
+            try { pkg = JSON.parse(fs.readFileSync("package-at-sha.json", "utf8")); }
+            catch (error) { die(`the contents API answer for package.json at ${process.env.SHA} was not JSON (${error.message}). Nothing was promoted.`); }
+            if (typeof pkg.version !== "string" || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(pkg.version)) die(`package.json at ${process.env.SHA} names version ${shown(pkg.version)}, which is not an X.Y.Z release with no leading zeros; there is nothing to promote.`);
+            if (pkg.version !== process.env.VERSION) die(`package.json at ${process.env.SHA} declares ${shown(pkg.version)}, but this dispatch names ${shown(process.env.VERSION)}; the version must be the one the proven run staged. Nothing was promoted.`);
+            console.log(`version=${process.env.VERSION}`);
+            console.log(`launcher_version=${process.env.VERSION}-rc.${process.env.LAUNCHER_RC}`);
+          ' > version.outputs
+          cat version.outputs >> "$GITHUB_OUTPUT"
+          cat version.outputs
+      # The opum-e2e pass-1 receipt is the record that qualified this release. It carries the
+      # aliasSubstitution block added by OE2E-204: this repository's own comparison of the staged
+      # X-rc.N alias against the built X alias, naming and hashing the alias X tarball in
+      # finalTarball. A MISMATCH means the tarball about to become irreversible was never the one
+      # tested, which is exactly what this gate exists to refuse. The receipt is read as DATA; no
+      # code from that repository is checked out or executed.
+      - name: Read the opum-e2e receipt and require the alias substitution
+        id: receipt
+        env:
+          # No GITHUB_TOKEN fallback: the job's own token can never read another private
+          # repository, so a fallback would turn a MISSING secret into a misleading "receipt
+          # unreadable". A 404 or 403 is NO RECEIPT, never a transport error to retry past.
+          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
+          GH_HOST: github.com
+          RUN_ID: ${{ inputs.run_id }}
+          SHA: ${{ steps.staging.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LAUNCHER_VERSION: ${{ steps.version.outputs.launcher_version }}
+        run: |
+          set -euo pipefail
+          case "${GH_TOKEN:-}" in
+            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
+              printf '::error::E2E_RECEIPT_READ_TOKEN is not set. It is the fine-grained token with Contents: read on opum-ai/opum-e2e only, stored as a REPOSITORY secret (DEC-331 (a3); ODOC-664 step 3b). Refusing by name rather than falling back to GITHUB_TOKEN, which can never read another private repository: an unreadable receipt is no receipt. Nothing was promoted.\n'
+              exit 2 ;;
+          esac
+          if ! gh api "repos/opum-ai/opum-e2e/contents/receipts/lore/${VERSION}.json?ref=main" -H "Accept: application/vnd.github.raw" > receipt.json; then
+            printf '::error::could not read receipts/lore/%s.json from opum-ai/opum-e2e main. A 404 or 403 is NO RECEIPT, never a transport error to retry past; nothing was promoted.\n' "$VERSION"
+            exit 2
+          fi
+          out="$(node -e '
+            const fs = require("node:fs");
+            const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            const shown = (value) => JSON.stringify(value ?? null);
+            const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+            let doc;
+            try { doc = JSON.parse(fs.readFileSync("receipt.json", "utf8")); }
+            catch (error) { die(`the opum-e2e receipt answer for ${shown(process.env.VERSION)} was not JSON (${error.message}). Nothing was promoted.`); }
+            const version = process.env.VERSION;
+            if (doc.kind !== "opum.qualification-receipt.v1") die(`receipt kind is ${shown(doc.kind)}, not "opum.qualification-receipt.v1"; an unknown kind is refused, never guessed at. Nothing was promoted.`);
+            if (doc.schemaVersion !== 1) die(`receipt schemaVersion is ${shown(doc.schemaVersion)}, not 1. Nothing was promoted.`);
+            if (doc.product !== "lore") die(`receipt product is ${shown(doc.product)}, not "lore"; this release product is lore. Nothing was promoted.`);
+            if (doc.version !== version) die(`receipt version is ${shown(doc.version)}, not ${shown(version)}. Nothing was promoted.`);
+            if (doc.commit !== process.env.SHA) die(`receipt commit is ${shown(doc.commit)}, not the proven sha ${shown(process.env.SHA)}; the receipt must be about the bytes the proven run built. Nothing was promoted.`);
+            const rid = doc.releaseRunId;
+            const ridText = typeof rid === "number" && Number.isSafeInteger(rid) && rid > 0
+              ? String(rid)
+              : typeof rid === "string" && /^[1-9][0-9]*$/.test(rid) ? rid : null;
+            if (ridText === null || ridText !== process.env.RUN_ID) die(`receipt releaseRunId is ${shown(rid)}, not ${shown(process.env.RUN_ID)}; a receipt for another run did not qualify these bytes. Nothing was promoted.`);
+            if (doc.launcherVersion !== process.env.LAUNCHER_VERSION) die(`receipt launcherVersion is ${shown(doc.launcherVersion)}, not ${shown(process.env.LAUNCHER_VERSION)}; the receipt must name the launcher this promotion names. Nothing was promoted.`);
+            if (doc.verdict !== "QUALIFIED") die(`receipt verdict is ${shown(doc.verdict)}, not "QUALIFIED"; only the qualifying verdict from the e2e suite may move this release, and no override is honoured here. Nothing was promoted.`);
+            const alias = doc.aliasSubstitution;
+            if (!isObject(alias)) die(`receipt has no aliasSubstitution object, so nothing re-derived that the alias X tarball is the qualified X-rc.N alias with only its version changed. The producer is opum-ai/opum-e2e OE2E-204; a receipt written before it landed carries none. Nothing was promoted.`);
+            const mismatches = Array.isArray(alias.mismatches) ? alias.mismatches : null;
+            if (alias.verdict !== "MATCH") die(`aliasSubstitution.verdict is ${shown(alias.verdict)}, not "MATCH"${mismatches && mismatches.length ? `: ${mismatches.map((entry) => shown(entry)).join("; ")}` : ""}. Nothing was promoted.`);
+            if (mismatches === null) die(`aliasSubstitution.mismatches is ${shown(alias.mismatches)}, not an array; a MATCH must record an empty list. Nothing was promoted.`);
+            if (mismatches.length) die(`aliasSubstitution.verdict is "MATCH" but lists ${mismatches.length} mismatch(es); a MATCH has none. Nothing was promoted.`);
+            const final = alias.finalTarball;
+            if (!isObject(final)) die(`aliasSubstitution.finalTarball is ${shown(final)}, not {filename, sha256}; nothing binds the alias X tarball. Nothing was promoted.`);
+            const expected = `opum-ai-lore-${version}.tgz`;
+            if (final.filename !== expected) die(`aliasSubstitution.finalTarball.filename is ${shown(final.filename)}, not the basename ${shown(expected)}; the receipt must name the alias X tarball this release built. Nothing was promoted.`);
+            if (typeof final.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(final.sha256)) die(`aliasSubstitution.finalTarball.sha256 is ${shown(final.sha256)}, not a 64-hex sha256; nothing binds the alias X tarball bytes. Nothing was promoted.`);
+            console.log(`receipt: lore ${version} at ${process.env.SHA}, run ${process.env.RUN_ID}, launcher ${process.env.LAUNCHER_VERSION}`);
+            console.log(`alias substitution: MATCH, finalTarball ${final.filename} sha256 ${final.sha256}`);
+            console.log(`alias_sha256=${final.sha256}`);
+          ')"
+          printf '%s\n' "$out"
+          alias_sha256="$(printf '%s\n' "$out" | sed -n 's/^alias_sha256=//p')"
+          if [ -z "$alias_sha256" ]; then
+            printf '::error::the receipt gate produced no alias sha256. Nothing was promoted.\n'
+            exit 2
+          fi
+          printf 'alias_sha256=%s\n' "$alias_sha256" >> "$GITHUB_OUTPUT"
