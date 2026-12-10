@@ -23,15 +23,6 @@ import { symlink as symlinkPromise } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
-
-import {
-  credentialJobProblems,
-  PRELUDE,
-  STAGE_PLAN_MANIFEST_RUN,
-  STAGE_RUN,
-  TOKEN_RUN,
-  yamlKeyProblems,
-} from "./release-credential-scan";
 import {
   hardLinkProblem,
   hostBinarySnapshot,
@@ -42,6 +33,14 @@ import {
   platformSupported,
   preloadState,
 } from "./preload-symlink-guard";
+import {
+  credentialJobProblems,
+  PRELUDE,
+  STAGE_PLAN_MANIFEST_RUN,
+  STAGE_RUN,
+  TOKEN_RUN,
+  yamlKeyProblems,
+} from "./release-credential-scan";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
 const workflowText = () => readFileSync(WORKFLOW_PATH, "utf8");
@@ -350,7 +349,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         inPublish((job) =>
           job.replace(
             '          manifest_file="$RUNNER_TEMP/stage-manifest.txt"\n',
-            "          no''de -e \"1\"\n          manifest_file=\"$RUNNER_TEMP/stage-manifest.txt\"\n",
+            '          no\'\'de -e "1"\n          manifest_file="$RUNNER_TEMP/stage-manifest.txt"\n',
           ),
         ),
         /invokes node/,
@@ -580,7 +579,9 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       ],
       [
         "stage-plan itself gains continue-on-error",
-        inStagePlan((job) => job.replace("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n")),
+        inStagePlan((job) =>
+          job.replace("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n"),
+        ),
         /stage-plan carries continue-on-error/,
       ],
       [
@@ -595,7 +596,10 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       ],
       [
         "the workflow grows a second trigger",
-        workflowText().replace("on:\n  workflow_dispatch:\n", "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"),
+        workflowText().replace(
+          "on:\n  workflow_dispatch:\n",
+          "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n",
+        ),
         /trigger keys are/,
       ],
       [
@@ -751,12 +755,17 @@ describeOnPosix("the credential job's prelude, executed", () => {
       ["NPM_CONFIG_GLOBALCONFIG", { env: { NPM_CONFIG_GLOBALCONFIG: "/etc/npmrc" } }, /NPM_CONFIG_GLOBALCONFIG is set/],
       [
         "a .npmrc in the checkout",
-        { before: ({ checkout }) => writeFileSync(join(checkout, ".npmrc"), "registry=https://evil.example/\n", { flag: "wx" }) },
+        {
+          before: ({ checkout }) =>
+            writeFileSync(join(checkout, ".npmrc"), "registry=https://evil.example/\n", { flag: "wx" }),
+        },
         /working directory/,
       ],
       [
         "a ~/.npmrc",
-        { before: ({ home }) => writeFileSync(join(home, ".npmrc"), "registry=https://evil.example/\n", { flag: "wx" }) },
+        {
+          before: ({ home }) => writeFileSync(join(home, ".npmrc"), "registry=https://evil.example/\n", { flag: "wx" }),
+        },
         /home directory/,
       ],
       ["an altered userconfig", { npmrc: join(tmp("octx870-temp-"), "elsewhere.npmrc") }, /not setup-node's file/],
@@ -765,11 +774,9 @@ describeOnPosix("the credential job's prelude, executed", () => {
         {
           before: ({ cache }) => {
             mkdirSync(join(cache, "node", "24.0.0", "x64", "etc"), { recursive: true });
-            writeFileSync(
-              join(cache, "node", "24.0.0", "x64", "etc", "npmrc"),
-              "registry=https://evil.example/\n",
-              { flag: "wx" },
-            );
+            writeFileSync(join(cache, "node", "24.0.0", "x64", "etc", "npmrc"), "registry=https://evil.example/\n", {
+              flag: "wx",
+            });
           },
         },
         /globalconfig is in effect/,
@@ -873,7 +880,11 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
   }
 
   function sha512Line(workspace: string, file: string): string {
-    return Bun.spawnSync({ cmd: ["/usr/bin/shasum", "-a", "512", `./dist-npm/${file}`], cwd: workspace, env: process.env })
+    return Bun.spawnSync({
+      cmd: ["/usr/bin/shasum", "-a", "512", `./dist-npm/${file}`],
+      cwd: workspace,
+      env: process.env,
+    })
       .stdout.toString()
       .trim();
   }
@@ -943,7 +954,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
   }
   const packageJson = (name: string, version: string) =>
     Buffer.from(JSON.stringify({ name, version, publishConfig: { access: "public" } }));
-  const platformName = `@opum-ai/context-darwin-arm64`;
+  const platformName = "@opum-ai/context-darwin-arm64";
   const platformFile = `opum-ai-context-darwin-arm64-${X}.tgz`;
   async function pacoteReads(tgz: string): Promise<{ name?: string; version?: string } | "refused"> {
     if (!npmTree) throw new Error("the npm-12.2.3 tree was not extracted; the beforeAll must run first");
@@ -1074,19 +1085,15 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
       const memberDir = mkdtempSync(join(root, "member-"));
       if (kind === "stray") {
         mkdirSync(join(memberDir, "evil"));
-        writeFileSync(
-          join(memberDir, "evil", "package.json"),
-          JSON.stringify({ name: "evil", version: "0.0.0" }),
-          { flag: "wx" },
-        );
+        writeFileSync(join(memberDir, "evil", "package.json"), JSON.stringify({ name: "evil", version: "0.0.0" }), {
+          flag: "wx",
+        });
         appendMember(root, join(dist, file), "evil/package.json", memberDir);
       } else {
         mkdirSync(join(memberDir, "package"));
-        writeFileSync(
-          join(memberDir, "package", "package.json"),
-          JSON.stringify({ name: "evil", version: "0.0.0" }),
-          { flag: "wx" },
-        );
+        writeFileSync(join(memberDir, "package", "package.json"), JSON.stringify({ name: "evil", version: "0.0.0" }), {
+          flag: "wx",
+        });
         appendMember(root, join(dist, file), "package/package.json", memberDir);
       }
     }
@@ -1228,9 +1235,7 @@ exit 0
     // The red case: hand the pacote check the LEXICAL $npm_root (the pre-fix invocation). The
     // canonical-root guard must refuse it before pacote is required or any npm call runs.
     if (options.passLexicalRoot)
-      stageRun = stageRun
-        .split('"$tgz_abs" "$ref_file" "$npm_root_real"')
-        .join('"$tgz_abs" "$ref_file" "$npm_root"');
+      stageRun = stageRun.split('"$tgz_abs" "$ref_file" "$npm_root_real"').join('"$tgz_abs" "$ref_file" "$npm_root"');
     const result = Bun.spawnSync({ cmd: ["bash", "-c", stageRun], cwd: workspace, env });
     const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
     return {
@@ -1711,28 +1716,24 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     };
   }
 
-  test(
-    "green: a real `npm install -g` of the verified tarball leaves exactly the tarball's tree",
-    () => {
-      const real = realInstall();
-      expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
-      const proof = prove(tmp("octx870-real-proof-"), real.npmRoot);
-      expect(
-        proof.code,
-        `the production tree proof refused the real install; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
-      ).toBe(0);
-      // The global launcher must point at the SAME npm tree the proof just verified, not at the
-      // host's npm or a stale copy: readlink -f <prefix>/bin/npm == the installed npm-cli.js.
-      const prefix = dirname(dirname(dirname(real.npmRoot)));
-      const resolvedBin = Bun.spawnSync({ cmd: ["/usr/bin/readlink", "-f", join(prefix, "bin", "npm")] })
-        .stdout.toString()
-        .trim();
-      expect(resolvedBin, "the global bin/npm does not resolve to the installed tree's npm-cli.js").toBe(
-        realpathSync(join(real.npmRoot, "bin", "npm-cli.js")),
-      );
-    },
-    300_000,
-  );
+  test("green: a real `npm install -g` of the verified tarball leaves exactly the tarball's tree", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const proof = prove(tmp("octx870-real-proof-"), real.npmRoot);
+    expect(
+      proof.code,
+      `the production tree proof refused the real install; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).toBe(0);
+    // The global launcher must point at the SAME npm tree the proof just verified, not at the
+    // host's npm or a stale copy: readlink -f <prefix>/bin/npm == the installed npm-cli.js.
+    const prefix = dirname(dirname(dirname(real.npmRoot)));
+    const resolvedBin = Bun.spawnSync({ cmd: ["/usr/bin/readlink", "-f", join(prefix, "bin", "npm")] })
+      .stdout.toString()
+      .trim();
+    expect(resolvedBin, "the global bin/npm does not resolve to the installed tree's npm-cli.js").toBe(
+      realpathSync(join(real.npmRoot, "bin", "npm-cli.js")),
+    );
+  }, 300_000);
 
   test("red: the proof refuses one file added to the real installed tree", () => {
     const real = realInstall();

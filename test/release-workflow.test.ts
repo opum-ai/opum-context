@@ -295,7 +295,9 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
     // (1) npm 12.2.3 is fetched, verified against the pinned registry dist.integrity, and only the
     // verified local tarball is installed.
     const packAt = run.indexOf("npm pack npm@12.2.3");
-    const verifyAt = run.indexOf("sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==");
+    const verifyAt = run.indexOf(
+      "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==",
+    );
     const installAt = run.indexOf('npm install -g "$npm_pin_tgz" --ignore-scripts');
     expect(packAt).toBeGreaterThan(-1);
     expect(verifyAt).toBeGreaterThan(packAt);
@@ -710,7 +712,7 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
   {
     path: ".github/workflows/release.yml",
     // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
-    text: "echo \"::error::${tgz} no longer hashes to the manifest's bytes immediately before npm stage publish (now ${recheck}); refusing. Nothing was staged.\"",
+    text: 'echo "::error::${tgz} no longer hashes to the manifest\'s bytes immediately before npm stage publish (now ${recheck}); refusing. Nothing was staged."',
   },
   { path: ".github/workflows/release.yml", text: 'echo "::group::npm stage publish $tgz ($name@$version)"' },
   // RUNS: staging, under release-candidate. THE ONLY LINE IN THIS WORKFLOW THAT PUTS BYTES ON NPM.

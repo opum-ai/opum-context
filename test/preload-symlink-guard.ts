@@ -33,16 +33,7 @@ const require = createRequire(import.meta.url);
 // `import { symlinkSync, linkSync } from "node:fs"` does see the patch.
 const fs = require("node:fs") as typeof import("node:fs");
 const fsPromises = require("node:fs/promises") as typeof import("node:fs/promises");
-const {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} = fs;
+const { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } = fs;
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 
 /** Resolve symlinks in the deepest existing ancestor, then re-append the missing tail. Bun has no
@@ -142,25 +133,25 @@ function installLinkGuard(mod: any): void {
   const link = mod.link;
   // node:fs/promises has only the async pair; patch whichever functions this module carries.
   if (typeof symlinkSync === "function")
-    mod.symlinkSync = function (target: string, path: string, type?: unknown) {
+    mod.symlinkSync = (target: string, path: string, type?: unknown) => {
       const problem = linkTargetProblem(target, path);
       if (problem !== null) throw new Error(problem);
       return symlinkSync.call(mod, target, path, type);
     };
   if (typeof symlink === "function")
-    mod.symlink = function (target: string, path: string, type: unknown, callback?: unknown) {
+    mod.symlink = (target: string, path: string, type: unknown, callback?: unknown) => {
       const problem = linkTargetProblem(target, path);
       if (problem !== null) throw new Error(problem);
       return symlink.call(mod, target, path, type, callback);
     };
   if (typeof linkSync === "function")
-    mod.linkSync = function (existingPath: string, newPath: string) {
+    mod.linkSync = (existingPath: string, newPath: string) => {
       const problem = hardLinkProblem(existingPath);
       if (problem !== null) throw new Error(problem);
       return linkSync.call(mod, existingPath, newPath);
     };
   if (typeof link === "function")
-    mod.link = function (existingPath: string, newPath: string, callback?: unknown) {
+    mod.link = (existingPath: string, newPath: string, callback?: unknown) => {
       const problem = hardLinkProblem(existingPath);
       if (problem !== null) throw new Error(problem);
       return link.call(mod, existingPath, newPath, callback);
@@ -170,12 +161,12 @@ function installLinkGuard(mod: any): void {
     promises[WATCHED] = true;
     const promisesSymlink = promises.symlink;
     const promisesLink = promises.link;
-    promises.symlink = function (target: string, path: string, type?: unknown) {
+    promises.symlink = (target: string, path: string, type?: unknown) => {
       const problem = linkTargetProblem(target, path);
       if (problem !== null) throw new Error(problem);
       return promisesSymlink.call(promises, target, path, type);
     };
-    promises.link = function (existingPath: string, newPath: string) {
+    promises.link = (existingPath: string, newPath: string) => {
       const problem = hardLinkProblem(existingPath);
       if (problem !== null) throw new Error(problem);
       return promisesLink.call(promises, existingPath, newPath);
