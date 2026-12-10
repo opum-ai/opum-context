@@ -30,6 +30,7 @@ import {
   PAIR_RECEIPT_KIND,
   PLATFORMS,
   parseCheckArgs,
+  RECEIPT_REPOSITORY,
   REGISTRY_PINS,
   RELEASE_PACKAGES,
   RELEASE_RECEIPT_KIND,
@@ -399,7 +400,7 @@ describe("scripts/pair-receipt.mjs: every bad-receipt class refuses, naming its 
 });
 
 describe("scripts/pair-receipt.mjs: the reads", () => {
-  test("the receipt is read pinned: github.com, raw, opum-cli-e2e receipts/pair/<v>.json at main", async () => {
+  test("the receipt is read pinned: github.com, raw, opum-e2e receipts/pair/<v>.json at main", async () => {
     const seen: string[][] = [];
     const fetched = await fetchPairReceipt(V, {
       execFile: async (file, args) => {
@@ -415,12 +416,32 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
         "github.com",
         "-H",
         "Accept: application/vnd.github.raw",
-        `repos/opum-ai/opum-cli-e2e/contents/receipts/pair/${V}.json?ref=main`,
+        `repos/opum-ai/opum-e2e/contents/receipts/pair/${V}.json?ref=main`,
       ],
     ]);
     expect(seen[0]?.slice(1)).toEqual(receiptReadArgs(V));
-    expect(fetched.source).toBe(`opum-ai/opum-cli-e2e@main:receipts/pair/${V}.json`);
+    expect(fetched.source).toBe(`opum-ai/opum-e2e@main:receipts/pair/${V}.json`);
     expect((fetched.doc as Doc).kind).toBe(PAIR_RECEIPT_KIND);
+  });
+
+  // OCTX-855: opum-cli-e2e is FROZEN (DEC-316 item 4) and 1.0.0 receipts land in opum-ai/opum-e2e.
+  // This pins the SOURCE both readers name, not just the argv one test happened to construct.
+  test("both receipt readers name opum-e2e, never the frozen opum-cli-e2e", async () => {
+    expect(RECEIPT_REPOSITORY).toBe("opum-ai/opum-e2e");
+    const seen: string[] = [];
+    const execFile = async (_file: string, args: string[]) => {
+      seen.push(args.join(" "));
+      return { stdout: JSON.stringify(goodReceipt()) };
+    };
+    const pair = await fetchPairReceipt(V, { execFile });
+    const pass1 = await fetchReleaseReceipt(V, { execFile });
+    expect(pair.source).toBe(`opum-ai/opum-e2e@main:receipts/pair/${V}.json`);
+    expect(pass1.source).toBe(`opum-ai/opum-e2e@main:receipts/lore/${V}.json`);
+    expect(seen.length).toBe(2);
+    for (const line of seen) {
+      expect(line).toContain("repos/opum-ai/opum-e2e/contents/");
+      expect(line).not.toContain("opum-cli-e2e");
+    }
   });
 
   for (const [label, stderr] of [
@@ -442,7 +463,7 @@ describe("scripts/pair-receipt.mjs: the reads", () => {
       });
       expect(gate.ok).toBe(false);
       expect(gate.problems).toEqual([
-        `no opum-cli-e2e pair receipt at opum-ai/opum-cli-e2e@main:receipts/pair/${V}.json (${stderr})`,
+        `no opum-e2e pair receipt at opum-ai/opum-e2e@main:receipts/pair/${V}.json (${stderr})`,
       ]);
       expect(observed).toBe(0);
     });
@@ -895,7 +916,7 @@ describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt a
     expect(stillRefused.ok).toBe(false);
   });
 
-  test("it is read pinned: github.com, raw, opum-cli-e2e receipts/lore/<v>.json at main", async () => {
+  test("it is read pinned: github.com, raw, opum-e2e receipts/lore/<v>.json at main", async () => {
     const seen: string[][] = [];
     const fetched = await fetchReleaseReceipt(V, {
       execFile: async (file, args) => {
@@ -910,9 +931,9 @@ describe("scripts/pair-receipt.mjs: evaluateReleaseReceipt (the pass-1 receipt a
       "github.com",
       "-H",
       "Accept: application/vnd.github.raw",
-      `repos/opum-ai/opum-cli-e2e/contents/receipts/lore/${V}.json?ref=main`,
+      `repos/opum-ai/opum-e2e/contents/receipts/lore/${V}.json?ref=main`,
     ]);
-    expect(fetched.source).toBe(`opum-ai/opum-cli-e2e@main:receipts/lore/${V}.json`);
+    expect(fetched.source).toBe(`opum-ai/opum-e2e@main:receipts/lore/${V}.json`);
   });
 });
 

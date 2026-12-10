@@ -243,7 +243,7 @@ if [ "\${1:-}" = "api" ]; then
         esac
       done
       if [ "$host" != "github.com" ] || [ "$accept" != "Accept: application/vnd.github.raw+json" ] \
-         || [ "$path" != "repos/opum-ai/opum-cli-e2e/contents/receipts/lore/${VERSION}.json?ref=main" ] \
+         || [ "$path" != "repos/opum-ai/opum-e2e/contents/receipts/lore/${VERSION}.json?ref=main" ] \
          || [ ! -f "${receiptFile}" ]; then
         echo "gh: Not Found (HTTP 404)" >&2; exit 1
       fi

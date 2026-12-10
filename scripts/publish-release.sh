@@ -655,7 +655,7 @@ regenerating it -- refusing to report a seal that did not happen."
 # BYTES: the digests compared are of $ARTIFACTS/<name>, the exact paths publish_one hands to
 # `npm publish`, with no repack in between. npm 12's publish of a FILE spec streams that file's
 # bytes (libnpmpack -> pacote.tarball); only a DIRECTORY spec is packed afresh.
-RECEIPT_REPO="opum-ai/opum-cli-e2e"
+RECEIPT_REPO="opum-ai/opum-e2e"
 RECEIPT_PATH="receipts/lore/${VERSION}.json"
 
 # THE CHECK ITSELF IS scripts/pair-receipt.mjs --check-release-receipt (LCLI-621), the SAME
@@ -787,7 +787,7 @@ verify_qualification_receipt() {
 gh could not read $RECEIPT_PATH from $RECEIPT_REPO@main (exit $rc). gh said:
 $out
 A 404 or 403 means no receipt this login can see ($RECEIPT_REPO is private). It is not retried.
-Wait for opum-cli-e2e to land the receipt on main (it appears minutes after its PR merges), or
+Wait for opum-e2e to land the receipt on main (it appears minutes after its PR merges), or
 land an override in it by PR. No flag or environment variable this script reads bypasses it."
   fi
   for entry in "${PLATFORM_PKGS[@]}" "$ROOT_PKG"; do names+=("${entry#*:}"); done
@@ -1444,7 +1444,7 @@ publish_one "${ROOT_PKG%%:*}" "${ROOT_PKG#*:}" "$LAUNCHER_VERSION" || die "root 
 hr
 say "dist-tags: '$STAGE_TAG' names $VERSION on every platform package and $LAUNCHER_VERSION on the"
 say "  launcher; 'latest' is NOT moved here"
-say "  (scripts/promote-latest.mjs moves latest once opum-cli-e2e's pair receipt for $VERSION verifies)"
+say "  (scripts/promote-latest.mjs moves latest once opum-e2e's pair receipt for $VERSION verifies)"
 # Each entry is name@version; the name is scoped (@opum-ai/...), so split on the LAST @.
 for spec in $STAGED_SKIPPED; do
   pkg="${spec%@*}"; ver="${spec##*@}"

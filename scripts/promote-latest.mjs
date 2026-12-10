@@ -1645,7 +1645,7 @@ export async function main(
       const pass1Fetched = await fetchReleaseReceipt(version, { execFile });
       if (!pass1Fetched.doc) {
         err(
-          `Refusing to promote ${version}: no opum-cli-e2e qualification receipt at ${pass1Fetched.source} (${pass1Fetched.error ?? "unreadable"}). Nothing has moved.`,
+          `Refusing to promote ${version}: no opum-e2e qualification receipt at ${pass1Fetched.source} (${pass1Fetched.error ?? "unreadable"}). Nothing has moved.`,
         );
         return 1;
       }
@@ -1732,7 +1732,7 @@ export async function main(
       });
       if (!pair.ok) {
         err(
-          `Refusing to promote ${version}: no opum-cli-e2e pair receipt qualifies the staged pair as it resolves now (Article 3 clause 5).`,
+          `Refusing to promote ${version}: no opum-e2e pair receipt qualifies the staged pair as it resolves now (Article 3 clause 5).`,
         );
         err(`  receipt: ${pair.source}`);
         for (const problem of pair.problems) err(`  - ${problem}`);
