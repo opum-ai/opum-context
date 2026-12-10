@@ -78,7 +78,7 @@ const execFile = promisify(execFileCallback);
 
 export const PAIR_RECEIPT_KIND = "opum.pair-qualification-receipt.v1";
 export const RECEIPT_HOST = "github.com";
-export const RECEIPT_REPOSITORY = "opum-ai/opum-cli-e2e";
+export const RECEIPT_REPOSITORY = "opum-ai/opum-e2e";
 export const RECEIPT_REF = "main";
 export const OWN_REPOSITORY = "opum-ai/opum-context";
 
@@ -402,7 +402,7 @@ export function evaluateReleaseReceipt(
       if (Object.hasOwn(staged, key)) continue;
       if (key === final.filename)
         problems.push(
-          `tarballs names ${show(key)}, the built ${version} launcher; a pass-1 receipt's tarballs holds exactly the seven staged packages, never the unpublished ${version} launcher, whose identity lives only in launcherSubstitution.finalTarball (opum-cli-e2e receipts/README.md at e0021c7)`,
+          `tarballs names ${show(key)}, the built ${version} launcher; a pass-1 receipt's tarballs holds exactly the seven staged packages, never the unpublished ${version} launcher, whose identity lives only in launcherSubstitution.finalTarball (opum-e2e receipts/README.md at e0021c7)`,
         );
       else problems.push(`tarballs names ${show(key)}, which this release does not publish`);
     }
@@ -411,7 +411,7 @@ export function evaluateReleaseReceipt(
   // The launcher (TASK-126): the staged rc, and opum-cli-e2e's own substitution verdict.
   if (!isLauncherVersionOf(version, doc.launcherVersion))
     problems.push(
-      `launcherVersion is ${show(doc.launcherVersion)}, not ${version}-rc.<N>; a receipt without it predates root-launcher rc-staging (LCLI-621, opum-cli-e2e TASK-126) and can neither stage nor promote`,
+      `launcherVersion is ${show(doc.launcherVersion)}, not ${version}-rc.<N>; a receipt without it predates root-launcher rc-staging (LCLI-621, opum-e2e TASK-126) and can neither stage nor promote`,
     );
   else if (doc.launcherVersion !== launcherVersion)
     problems.push(
@@ -588,7 +588,7 @@ export async function requirePairQualification({
   if (!fetched.doc)
     return {
       ok: false,
-      problems: [`no opum-cli-e2e pair receipt at ${fetched.source} (${fetched.error ?? "unreadable"})`],
+      problems: [`no opum-e2e pair receipt at ${fetched.source} (${fetched.error ?? "unreadable"})`],
       override: null,
       source: fetched.source,
       launcherVersion: null,

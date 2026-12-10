@@ -480,7 +480,7 @@ function world(options: WorldOptions = {}) {
       if (command === "npm" && !PINS.every((pin) => args.includes(pin))) unpinned.push(line);
       if (command === "security") throw Object.assign(new Error("no keychain item"), { code: 44 });
       const receiptAt = (path: string) =>
-        `gh api --hostname github.com -H Accept: application/vnd.github.raw repos/opum-ai/opum-cli-e2e/contents/${path}?ref=main`;
+        `gh api --hostname github.com -H Accept: application/vnd.github.raw repos/opum-ai/opum-e2e/contents/${path}?ref=main`;
       const serve = (doc: unknown) => {
         if (doc === undefined) throw Object.assign(new Error("Command failed"), { stderr: "gh: Not Found (HTTP 404)" });
         return { stdout: typeof doc === "string" ? doc : JSON.stringify(doc) };
@@ -794,9 +794,9 @@ describe("scripts/promote-latest.mjs: the clean case (LCLI-621)", () => {
       for (const name of RELEASE_PACKAGES) expect(w.tags[name]?.latest).toBe(V);
       for (const name of RELEASE_PACKAGES) expect(h.out).toContain(`  ${name}  ${PRIOR}`);
       expect(h.text()).toContain(
-        `Pair receipt opum-ai/opum-cli-e2e@main:receipts/pair/${V}.json qualifies lore ${V} with quest ${V}`,
+        `Pair receipt opum-ai/opum-e2e@main:receipts/pair/${V}.json qualifies lore ${V} with quest ${V}`,
       );
-      expect(h.text()).toContain(`Pass-1 receipt opum-ai/opum-cli-e2e@main:receipts/lore/${V}.json binds run ${RUN}`);
+      expect(h.text()).toContain(`Pass-1 receipt opum-ai/opum-e2e@main:receipts/lore/${V}.json binds run ${RUN}`);
       expect(h.text()).toContain(
         `Promoted: latest reads ${V} on all 7 packages, and npm serves ${LAUNCHER}@${V} as ${X_FILE}`,
       );
@@ -1027,7 +1027,7 @@ refusalSuite(
     [
       "no pass-1 receipt (404)",
       { pass1: undefined },
-      `no opum-cli-e2e qualification receipt at opum-ai/opum-cli-e2e@main:receipts/lore/${V}.json`,
+      `no opum-e2e qualification receipt at opum-ai/opum-e2e@main:receipts/lore/${V}.json`,
     ],
     [
       "a commit the tag does not peel to",
@@ -1097,14 +1097,14 @@ refusalSuite(
 
 refusalSuite(
   "scripts/promote-latest.mjs refuses without a verifying pair receipt",
-  `Refusing to promote ${V}: no opum-cli-e2e pair receipt qualifies`,
+  `Refusing to promote ${V}: no opum-e2e pair receipt qualifies`,
   [
     [
       "no receipt (404)",
       { receipt: undefined },
-      "no opum-cli-e2e pair receipt at opum-ai/opum-cli-e2e@main:receipts/pair/5.6.7.json (gh: Not Found (HTTP 404))",
+      "no opum-e2e pair receipt at opum-ai/opum-e2e@main:receipts/pair/5.6.7.json (gh: Not Found (HTTP 404))",
     ],
-    ["a malformed receipt", { receipt: "{ nope" }, "no opum-cli-e2e pair receipt at"],
+    ["a malformed receipt", { receipt: "{ nope" }, "no opum-e2e pair receipt at"],
     [
       "step 1: an unknown kind",
       { receipt: { ...goodReceipt(), kind: "opum.qualification-receipt.v1" } },

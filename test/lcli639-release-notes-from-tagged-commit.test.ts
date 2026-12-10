@@ -231,9 +231,9 @@ function world({
           throw Object.assign(new Error("Command failed: gh api"), { stderr: "HTTP 502: Bad gateway\n" });
         return { stdout: changelogAtCommit };
       }
-      // The two receipts, read by ref from opum-cli-e2e (`?ref=main` on the contents path).
-      if (path.includes("/opum-cli-e2e/contents/receipts/pair/")) return { stdout: JSON.stringify(pairReceipt()) };
-      if (path.includes("/opum-cli-e2e/contents/receipts/lore/")) return { stdout: JSON.stringify(pass1Receipt()) };
+      // The two receipts, read by ref from opum-e2e (`?ref=main` on the contents path).
+      if (path.includes("/opum-e2e/contents/receipts/pair/")) return { stdout: JSON.stringify(pairReceipt()) };
+      if (path.includes("/opum-e2e/contents/receipts/lore/")) return { stdout: JSON.stringify(pass1Receipt()) };
       if (path === `repos/opum-ai/opum-context/actions/runs/${RUN}`)
         return {
           stdout: JSON.stringify({

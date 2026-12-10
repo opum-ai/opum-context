@@ -182,7 +182,7 @@ function world({ version: V, latest, latestFor = {} }: WorldOptions) {
     const write = () => writes.push(args.filter((a) => !PINS.includes(a)).join(" "));
     if (command === "security") throw Object.assign(new Error("no keychain item"), { code: 44 });
     const receiptAt = (path: string) =>
-      `gh api --hostname github.com -H Accept: application/vnd.github.raw repos/opum-ai/opum-cli-e2e/contents/${path}?ref=main`;
+      `gh api --hostname github.com -H Accept: application/vnd.github.raw repos/opum-ai/opum-e2e/contents/${path}?ref=main`;
     if (line === receiptAt(`receipts/pair/${V}.json`)) return { stdout: JSON.stringify(pair) };
     if (line === receiptAt(`receipts/lore/${V}.json`)) return { stdout: JSON.stringify(pass1) };
     if (line === `gh api --hostname github.com repos/opum-ai/opum-context/git/ref/tags/v${V}`)
