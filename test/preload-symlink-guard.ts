@@ -6,8 +6,13 @@
 //     it has no exception, and no test may spawn a link to bypass it (a child process has its own
 //     module registry); the host-runtime guard below is the backstop for a write that got through.
 //  2. Refuse to start when the host node or bun is under 4 KiB (a stub left by an earlier
-//     incident), and re-check both after EVERY test (stat first, re-hash on any change), naming the
-//     path on a mismatch.
+//     incident), and gate both after EVERY test on the FOUR-FIELD stat tuple (size, mtime, ctime,
+//     inode) of BOTH the path Bun.which returned and the file it resolves to. ANY change fails,
+//     naming the field: ctime cannot be set back from user space, so a write through a link always
+//     trips it. The sha256 baseline is only the byte backstop, and is computed ONCE PER RUN: the
+//     first preload load writes <tmpdir>/opum-host-baseline-<pid>.json atomically and later loads
+//     reuse it while the tuples match (under --isolate the preload reloads for each of ~170 test
+//     files; hashing node+bun is ~177 MiB, so per-file hashing would read ~30 GiB a run).
 //  3. Watch ~/.npmrc and the ~/.npm tree. Per test this is STAT-GATED: mtimes and existence of
 //     ~/.npm, ~/.npm/_cacache and ~/.npm/_cacache/tmp, plus the ~/.npmrc stat, so a recursive
 //     listing digest is never walked after every test. ONE recursive check runs in a global
@@ -40,7 +45,18 @@ const require = createRequire(import.meta.url);
 // `import { symlinkSync, linkSync } from "node:fs"` does see the patch.
 const fs = require("node:fs") as typeof import("node:fs");
 const fsPromises = require("node:fs/promises") as typeof import("node:fs/promises");
-const { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } = fs;
+const {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} = fs;
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 
 /** Resolve symlinks in the deepest existing ancestor, then re-append the missing tail. Bun has no
@@ -259,21 +275,39 @@ if (!CHECK_HOST_RUNTIME)
     `octx870 preload: host-runtime and ~/.npm checks skipped on ${process.platform}; the link rule is still installed`,
   );
 
-/** The FOUR stat fields the ruling names. An inode swap can keep size and mtime, so the gate
- * compares ctimeMs and ino too and re-hashes when ANY of the four differs. */
-export interface HostBinarySnapshot {
-  path: string;
+/** The FOUR stat fields the ruling names. ctime cannot be set back from user space, so a write or
+ * a replacement always trips at least one field; an inode swap can keep size and mtime. */
+export interface HostBinaryStat {
   size: number;
   mtimeMs: number;
   ctimeMs: number;
   ino: number;
+}
+
+/** The flat shape of the RESOLVED file, kept for the red/green tests that replace a file with a
+ * byte-identical copy. */
+export interface HostBinarySnapshot extends HostBinaryStat {
+  path: string;
   sha: string;
 }
 
-type HostBinaryStat = Pick<HostBinarySnapshot, "size" | "mtimeMs" | "ctimeMs" | "ino">;
+/** The two tuples the gate compares for ONE binary, plus the byte backstop. */
+export interface HostRuntimeSnapshot {
+  whichPath: string;
+  realPath: string;
+  link: HostBinaryStat;
+  file: HostBinaryStat;
+  sha: string;
+}
 
 function statFields(path: string): HostBinaryStat {
   const info = statSync(realpathSync(path));
+  return { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino };
+}
+
+/** lstat, not stat: a repointed symlink must be visible even when its target keeps every field. */
+function linkFields(path: string): HostBinaryStat {
+  const info = lstatSync(path);
   return { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino };
 }
 
@@ -284,25 +318,116 @@ export function hostBinarySnapshot(path: string): HostBinarySnapshot {
   return { path: real, ...statFields(real), sha: sha256File(real) };
 }
 
-export function hostBinaryStatChanged(before: HostBinaryStat, after: HostBinaryStat): boolean {
-  return (
-    before.size !== after.size ||
-    before.mtimeMs !== after.mtimeMs ||
-    before.ctimeMs !== after.ctimeMs ||
-    before.ino !== after.ino
-  );
+const STAT_FIELDS = ["size", "mtimeMs", "ctimeMs", "ino"] as const;
+
+/** The FIRST field that differs, or null. Exported so a red test names the field the gate names. */
+export function statFieldChanged(before: HostBinaryStat, after: HostBinaryStat): (typeof STAT_FIELDS)[number] | null {
+  for (const field of STAT_FIELDS) if (before[field] !== after[field]) return field;
+  return null;
 }
 
-const hostBinaries: HostBinarySnapshot[] = CHECK_HOST_RUNTIME
-  ? ["node", "bun"]
-      .map((name) => Bun.which(name))
-      .filter((path): path is string => path !== null)
-      .map((path) => {
-        const snapshot = hostBinarySnapshot(path);
-        if (snapshot.size < 4096)
-          throw new Error(`${snapshot.path} is under 4 KiB: a stub, not a real binary; restore it before running`);
-        return snapshot;
-      })
+export function statFieldProblem(
+  path: string,
+  before: HostBinaryStat,
+  after: HostBinaryStat,
+  field: (typeof STAT_FIELDS)[number],
+): string {
+  return `${path}'s ${field} changed during the test run (before ${before[field]}, after ${after[field]})`;
+}
+
+export function hostBinaryStatChanged(before: HostBinaryStat, after: HostBinaryStat): boolean {
+  return statFieldChanged(before, after) !== null;
+}
+
+// ── the once-per-run baseline ───────────────────────────────────────────────────────────────────
+/** `process.pid` is the SAME for every test file under --isolate (a fresh global object does not
+ * change the process), so the first preload load writes this file and the rest read it. */
+export function hostBaselinePath(pid: number): string {
+  return join(tmpdir(), `opum-host-baseline-${pid}.json`);
+}
+
+interface BaselineFile {
+  pidStartMs: number;
+  binaries: HostRuntimeSnapshot[];
+}
+
+export interface HostBaselineResult {
+  binaries: HostRuntimeSnapshot[];
+  /** True when this load computed any sha256. The green test proves a second load does not. */
+  hashedNow: boolean;
+}
+
+/** A recycled pid must not inherit an older run's baseline: compare the process start instant the
+ * file recorded with this process's own, with slack for uptime() granularity. */
+function readHostBaseline(path: string, pidStartMs: number): BaselineFile | null {
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
+    if (typeof parsed.pidStartMs !== "number" || !Array.isArray(parsed.binaries)) return null;
+    if (Math.abs(parsed.pidStartMs - pidStartMs) > 5000) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Atomic: a temp file in the same directory, then rename. Two files may race to write it; the
+ * rename is atomic and the content is identical, so the last writer wins harmlessly. */
+function writeHostBaseline(path: string, value: BaselineFile): void {
+  const tmp = `${path}.${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(value), { flag: "wx" });
+    renameSync(tmp, path);
+  } catch {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // best effort: a baseline that cannot be written only costs a re-hash in the next file
+    }
+  }
+}
+
+/** Stat the binaries at load, hash ONLY when this process has no reusable baseline, and fail when
+ * a tuple has already changed since an earlier file of this same run. */
+export function loadHostBaseline(whichPaths: string[], baselinePath: string): HostBaselineResult {
+  const pidStartMs = Date.now() - Math.round(process.uptime() * 1000);
+  const current = whichPaths.map((whichPath) => {
+    const realPath = realpathSync(whichPath);
+    const link = linkFields(whichPath);
+    const file = statFields(realPath);
+    if (file.size < 4096)
+      throw new Error(`${realPath} is under 4 KiB: a stub, not a real binary; restore it before running`);
+    return { whichPath, realPath, link, file };
+  });
+
+  const existing = readHostBaseline(baselinePath, pidStartMs);
+  if (existing !== null) {
+    for (const entry of existing.binaries) {
+      const now = current.find((candidate) => candidate.whichPath === entry.whichPath);
+      if (now === undefined) continue;
+      const linkField = statFieldChanged(entry.link, now.link);
+      if (linkField !== null) throw new Error(statFieldProblem(now.whichPath, entry.link, now.link, linkField));
+      const fileField = statFieldChanged(entry.file, now.file);
+      if (fileField !== null) throw new Error(statFieldProblem(now.realPath, entry.file, now.file, fileField));
+    }
+  }
+
+  let hashedNow = false;
+  const binaries: HostRuntimeSnapshot[] = current.map((candidate) => {
+    const entry = existing?.binaries.find((known) => known.whichPath === candidate.whichPath);
+    if (entry !== undefined) return { ...candidate, sha: entry.sha };
+    hashedNow = true;
+    return { ...candidate, sha: sha256File(candidate.realPath) };
+  });
+  if (existing === null || hashedNow) writeHostBaseline(baselinePath, { pidStartMs, binaries });
+  return { binaries, hashedNow };
+}
+
+const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
+  ? loadHostBaseline(
+      ["node", "bun"].map((name) => Bun.which(name)).filter((path): path is string => path !== null),
+      hostBaselinePath(process.pid),
+    ).binaries
   : [];
 
 // ── job 3: the home npm state, read-only ──────────────────────────────────────────────────────
@@ -350,13 +475,32 @@ afterEach(() => {
   if (!CHECK_HOST_RUNTIME) return;
   const fatal: string[] = [];
   for (const binary of hostBinaries) {
-    // Stat-gated re-hash on FOUR fields, not two: replacing the binary (a rename over it) keeps
-    // size and mtime but changes the inode and ctime, so a two-field gate would miss it. Hashing a
-    // ~100 MB binary after every test would dominate the suite, so only a changed stat re-reads.
-    const info = statFields(binary.path);
-    if (hostBinaryStatChanged(binary, info)) {
-      const problem = hostRuntimeProblem(binary.path, binary.sha);
-      if (problem !== null) fatal.push(problem);
+    // The stat tuple is the GATE, on the link Bun.which returned (lstat) and on the file it
+    // resolves to (stat). Any change fails: ctime cannot be set back from user space.
+    let linkNow: HostBinaryStat;
+    try {
+      linkNow = linkFields(binary.whichPath);
+    } catch {
+      fatal.push(`${binary.whichPath} disappeared during the test run`);
+      continue;
+    }
+    const linkField = statFieldChanged(binary.link, linkNow);
+    if (linkField !== null) fatal.push(statFieldProblem(binary.whichPath, binary.link, linkNow, linkField));
+
+    let fileNow: HostBinaryStat;
+    try {
+      fileNow = statFields(binary.realPath);
+    } catch {
+      fatal.push(`${binary.realPath} disappeared during the test run`);
+      continue;
+    }
+    const fileField = statFieldChanged(binary.file, fileNow);
+    if (fileField !== null) {
+      // The hash is the byte backstop and runs ONLY on a change: it says whether bytes moved.
+      const sha = sha256File(binary.realPath);
+      const bytes =
+        sha === binary.sha ? "bytes identical; the file was replaced or relinked" : `bytes differ (sha256 ${sha})`;
+      fatal.push(`${statFieldProblem(binary.realPath, binary.file, fileNow, fileField)}; ${bytes}`);
     }
   }
   // RULING (c): ~/.npmrc is fatal EVERYWHERE — no tool outside the tests writes it.

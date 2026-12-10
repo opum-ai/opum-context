@@ -28,10 +28,12 @@ import {
   classifyNpmChanges,
   formatNpmWarnings,
   hardLinkProblem,
+  hostBaselinePath,
   hostBinarySnapshot,
   hostBinaryStatChanged,
   hostRuntimeProblem,
   linkTargetProblem,
+  loadHostBaseline,
   npmTreeNewerProblems,
   platformSupported,
   preloadState,
@@ -2191,6 +2193,58 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(linkTargetProblem(HOST_NODE_REAL, join(dir, "x"))).toMatch(/outside/);
     expect(linkTargetProblem(join(dir, "real"), join(dir, "x"))).toBeNull();
     expect(hardLinkProblem(HOST_NODE_REAL)).toMatch(/outside/);
+  });
+
+  // ── the once-per-run baseline (leader ruling, 2026-12-10) ─────────────────────────────────────
+  // The gate is the four-field stat tuple on the link and on the resolved file; the sha256 is a
+  // backstop computed once per RUN (pid-keyed file), not once per test file. These fixtures are
+  // copied files in tmpdir, never links to a host binary.
+  test("red: a STAT-ONLY change fails and names the field that changed", () => {
+    const dir = tmp("octx870-baseline-stat-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 7), { flag: "wx" });
+    const baseline = join(dir, "baseline.json");
+    const first = loadHostBaseline([bin], baseline);
+    expect(first.hashedNow).toBe(true);
+    utimesSync(bin, new Date(1710000000000), new Date(1710000000000));
+    expect(() => loadHostBaseline([bin], baseline)).toThrow(/mtimeMs changed during the test run/);
+  });
+
+  test("red: a SWAPPED LINK fails on the link tuple, even though it points at a similar file", () => {
+    const dir = tmp("octx870-baseline-link-");
+    const first = join(dir, "node-a");
+    const second = join(dir, "node-b");
+    const link = join(dir, "node");
+    writeFileSync(first, Buffer.alloc(5000, 1), { flag: "wx" });
+    writeFileSync(second, Buffer.alloc(5000, 2), { flag: "wx" });
+    symlinkSync(first, link);
+    const baseline = join(dir, "baseline.json");
+    expect(loadHostBaseline([link], baseline).binaries[0]!.link.ino).toBeGreaterThan(0);
+    rmSync(link);
+    symlinkSync(second, link);
+    expect(() => loadHostBaseline([link], baseline)).toThrow(/changed during the test run/);
+  });
+
+  test("green: a second load reuses the baseline and does NOT re-hash", () => {
+    const dir = tmp("octx870-baseline-reuse-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 9), { flag: "wx" });
+    const baseline = join(dir, "baseline.json");
+    const first = loadHostBaseline([bin], baseline);
+    const second = loadHostBaseline([bin], baseline);
+    expect(first.hashedNow).toBe(true);
+    expect(second.hashedNow).toBe(false);
+    expect(second.binaries[0]!.sha).toBe(first.binaries[0]!.sha);
+    expect(hostBaselinePath(7)).toBe(join(tmpdir(), "opum-host-baseline-7.json"));
+  });
+
+  test("green: a recycled pid's stale baseline is ignored and re-hashed", () => {
+    const dir = tmp("octx870-baseline-stale-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 3), { flag: "wx" });
+    const baseline = join(dir, "baseline.json");
+    writeFileSync(baseline, JSON.stringify({ pidStartMs: 0, binaries: [] }), { flag: "wx" });
+    expect(loadHostBaseline([bin], baseline).hashedNow).toBe(true);
   });
 });
 
