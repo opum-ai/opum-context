@@ -16,9 +16,12 @@
 //  3. Watch ~/.npmrc and the ~/.npm tree. Per test this is STAT-GATED: mtimes and existence of
 //     ~/.npm, ~/.npm/_cacache and ~/.npm/_cacache/tmp, plus the ~/.npmrc stat, so a recursive
 //     listing digest is never walked after every test. ONE recursive check runs in a global
-//     afterAll: `/usr/bin/find ~/.npm -newer <file-start marker> -print` must print nothing. (Bun's
-//     `--isolate` re-evaluates this preload for each test file, so that afterAll runs once per
-//     FILE, not once per process; the marker and the snapshot are per file for the same reason.)
+//     afterAll. Under CI it is a SPAWN-FREE `fs.readdirSync` walk (Bun's Linux epoll race is fed by
+//     child processes and this hook fires once per file); locally it is `/usr/bin/find ~/.npm
+//     -newer <file-start marker> -print`, because a developer's cache can hold >100k entries where
+//     a JS walk per file would cost far more than the find. (Bun's `--isolate` re-evaluates this
+//     preload for each test file, so that afterAll runs once per FILE, not once per process; the
+//     marker and the snapshot are per file for the same reason.)
 //     The real paths are only ever READ here; the red/green tests use fake fixtures through the
 //     exported helpers.
 //     FATE (leader ruling, 2026-12-10). A change to ~/.npmrc fails the run EVERYWHERE, because no
@@ -50,6 +53,7 @@ const {
   lstatSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -445,9 +449,25 @@ const npmRootPresentAtLoad = CHECK_HOST_RUNTIME ? existsSync(npmRoot) : false;
 const CI_MODE = ciMode();
 
 /** THE one recursive check: paths under `root` whose mtime is newer than `marker`. Exported so
- * the red/green tests run the same `/usr/bin/find` against a fixture directory, never the real
- * ~/.npm. An absent root is clean; a find that cannot run is a failure, not silence. */
-export function npmTreeNewerProblems(root: string, marker: string): string[] {
+ * the red/green tests run it against a fixture directory, never the real ~/.npm. An absent root is
+ * clean; a check that cannot run is a failure, not silence.
+ *
+ * TWO ARMS, chosen by `npmWalker`: under CI the spawn-free readdir walk, because Bun's Linux epoll
+ * race is fed by child processes that build pipes and this hook runs once per test file (~170
+ * times a run); locally `/usr/bin/find`, because a developer's ~/.npm can hold >100k entries and a
+ * JS walk per file would cost far more than the find. */
+export function npmTreeNewerProblems(root: string, marker: string, walker: NpmWalker = "find"): string[] {
+  return walker === "readdir" ? npmTreeNewerProblemsReadDir(root, marker) : npmTreeNewerProblemsFind(root, marker);
+}
+
+export type NpmWalker = "find" | "readdir";
+
+/** The ruling's split, in one place: CI walks spawn-free; a local run keeps the find. */
+export function npmWalker(ci: boolean): NpmWalker {
+  return ci ? "readdir" : "find";
+}
+
+function npmTreeNewerProblemsFind(root: string, marker: string): string[] {
   if (!existsSync(root)) return [];
   const result = Bun.spawnSync({ cmd: ["/usr/bin/find", root, "-newer", marker, "-print"] });
   if (result.exitCode !== 0)
@@ -457,6 +477,46 @@ export function npmTreeNewerProblems(root: string, marker: string): string[] {
     .split("\n")
     .filter((path) => path !== "")
     .map((path) => `${path} is newer than the suite-start marker ${marker} (mtime ${mtimeOf(path)})`);
+}
+
+/** The spawn-free arm. lstat semantics like `find` (a symlink is not followed and not descended),
+ * and the root is tested too, as `find` tests its starting point. An unreadable directory is a
+ * problem, never silence. */
+function npmTreeNewerProblemsReadDir(root: string, marker: string): string[] {
+  if (!existsSync(root)) return [];
+  const markerMs = statSync(marker).mtimeMs;
+  const problems: string[] = [];
+  try {
+    const rootInfo = lstatSync(root);
+    if (rootInfo.mtimeMs > markerMs)
+      problems.push(`${root} is newer than the suite-start marker ${marker} (mtime ${formatMtime(rootInfo.mtimeMs)})`);
+  } catch {
+    return [`could not check ${root}: it vanished before it could be read`];
+  }
+  const pending = [root];
+  while (pending.length > 0) {
+    const dir = pending.pop()!;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      problems.push(`could not check ${dir}: ${(error as Error).message}`);
+      continue;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      let info: import("node:fs").Stats;
+      try {
+        info = lstatSync(path);
+      } catch {
+        continue; // vanished between readdir and lstat: the parent's mtime already moved
+      }
+      if (info.mtimeMs > markerMs)
+        problems.push(`${path} is newer than the suite-start marker ${marker} (mtime ${formatMtime(info.mtimeMs)})`);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) pending.push(path);
+    }
+  }
+  return problems;
 }
 
 // The suite-start marker lives in its own temp dir, removed by the same afterAll that reads it.
@@ -535,7 +595,7 @@ afterAll(() => {
   } else if (!existsSync(npmRoot)) {
     npmChanges.push(`${npmRoot} disappeared during the test run (no mtime: the path is gone)`);
   } else {
-    npmChanges.push(...npmTreeNewerProblems(npmRoot, markerFile));
+    npmChanges.push(...npmTreeNewerProblems(npmRoot, markerFile, npmWalker(CI_MODE)));
   }
   const verdict = classifyNpmChanges(npmChanges, CI_MODE);
   if (verdict.warnings.length > 0) console.warn(formatNpmWarnings(verdict.warnings)!);

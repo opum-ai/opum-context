@@ -35,6 +35,7 @@ import {
   linkTargetProblem,
   loadHostBaseline,
   npmTreeNewerProblems,
+  npmWalker,
   platformSupported,
   preloadState,
 } from "./preload-symlink-guard";
@@ -2251,7 +2252,7 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
 // ── The ONE recursive ~/.npm check (a global afterAll), red/green on a fixture dir ─────────────
 // The same exported function the preload's afterAll uses. It is given a FIXTURE directory, never
 // the real ~/.npm; mtimes are set explicitly so the red and green cases differ in one fact.
-describeOnPosix("the preload's recursive ~/.npm check runs once at the end", () => {
+describeOnPosix("the preload's recursive ~/.npm check, red/green on a fixture dir", () => {
   test("red: `/usr/bin/find -newer <marker>` names a fixture path written after the marker", () => {
     const dir = tmp("octx870-guard-find-");
     const root = join(dir, ".npm");
@@ -2292,6 +2293,75 @@ describeOnPosix("the preload's recursive ~/.npm check runs once at the end", () 
   test("green: an absent fixture root is clean, not an error", () => {
     const dir = tmp("octx870-guard-find-");
     expect(npmTreeNewerProblems(join(dir, ".npm"), join(dir, "marker"))).toEqual([]);
+  });
+
+  // ── the CI arm: spawn-free (revised leader ruling, 2026-12-10) ────────────────────────────────
+  test("the CI arm is the readdir walk and the local arm is find", () => {
+    expect(npmWalker(true)).toBe("readdir");
+    expect(npmWalker(false)).toBe("find");
+  });
+
+  test("red: the SPAWN-FREE arm names a deep fixture path written after the marker", () => {
+    const dir = tmp("octx870-guard-readdir-");
+    const root = join(dir, ".npm");
+    mkdirSync(join(root, "_cacache", "index-v5", "aa", "bb"), { recursive: true });
+    const oldFile = join(root, "_cacache", "index-v5", "aa", "bb", "old");
+    const newFile = join(root, "_cacache", "index-v5", "aa", "bb", "new");
+    const marker = join(dir, "marker");
+    const now = Date.now();
+    writeFileSync(oldFile, "old", { flag: "wx" });
+    writeFileSync(marker, "", { flag: "wx" });
+    utimesSync(oldFile, new Date(now - 120_000), new Date(now - 120_000));
+    utimesSync(marker, new Date(now - 60_000), new Date(now - 60_000));
+    writeFileSync(newFile, "new", { flag: "wx" });
+    utimesSync(newFile, new Date(now), new Date(now));
+    const problems = npmTreeNewerProblems(root, marker, "readdir");
+    expect(problems.join("\n")).toContain(newFile);
+    expect(problems.join("\n")).not.toContain(oldFile);
+  });
+
+  test("green: the SPAWN-FREE arm is silent when nothing is newer, and on an absent root", () => {
+    const dir = tmp("octx870-guard-readdir-");
+    const root = join(dir, ".npm");
+    mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
+    const file = join(root, "_cacache", "tmp", "file");
+    const marker = join(dir, "marker");
+    const now = Date.now();
+    writeFileSync(file, "x", { flag: "wx" });
+    writeFileSync(marker, "", { flag: "wx" });
+    utimesSync(file, new Date(now - 120_000), new Date(now - 120_000));
+    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
+    expect(npmTreeNewerProblems(root, marker, "readdir")).toEqual([]);
+    expect(npmTreeNewerProblems(join(dir, "absent"), marker, "readdir")).toEqual([]);
+  });
+
+  // The ruling's concrete demand: prove the CI arm spawns NOTHING. The find arm is the positive
+  // control in the same invocation, so a patch that failed to install would show as 0 and 0.
+  test("green: the CI arm runs no child process; the find arm does", () => {
+    const dir = tmp("octx870-guard-spawn-");
+    const root = join(dir, ".npm");
+    mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
+    const file = join(root, "_cacache", "tmp", "file");
+    const marker = join(dir, "marker");
+    const now = Date.now();
+    writeFileSync(file, "x", { flag: "wx" });
+    writeFileSync(marker, "", { flag: "wx" });
+    utimesSync(file, new Date(now - 120_000), new Date(now - 120_000));
+    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
+    const original = Bun.spawnSync;
+    let calls = 0;
+    (Bun as any).spawnSync = (...args: any[]) => {
+      calls += 1;
+      return (original as any)(...args);
+    };
+    try {
+      npmTreeNewerProblems(root, marker, "readdir");
+      expect(calls).toBe(0);
+      npmTreeNewerProblems(root, marker, "find");
+      expect(calls).toBe(1);
+    } finally {
+      (Bun as any).spawnSync = original;
+    }
   });
 });
 
