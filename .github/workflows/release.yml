@@ -1703,7 +1703,8 @@ jobs:
           root="./dist-npm/opum-ai-context-${launcher_rc_version}.tgz"
           # Carried for the later fresh publish of X to latest, and never handed to npm here.
           carried="./dist-npm/opum-ai-context-${version}.tgz"
-          # Present in the bundle, carried until P8b publishes the rc one; neither is handed to npm.
+          # The rc alias is staged by release-verify.yml's stage-alias job after verify (OCTX-837);
+          # the X alias is carried and is never handed to npm by this job.
           alias_rc="./dist-npm/opum-ai-lore-${launcher_rc_version}.tgz"
           alias_final="./dist-npm/opum-ai-lore-${version}.tgz"
           if [ ! -f "$root" ] || [ ! -f "$carried" ] || [ ! -f "$alias_rc" ] || [ ! -f "$alias_final" ]; then

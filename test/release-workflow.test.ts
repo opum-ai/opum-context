@@ -283,7 +283,8 @@ describe("release.yml publish job stays safely gated", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash array expansion in release.yml.
     expect(script).toContain("expected_platform_count=${#platform_names[@]}");
     // Ten in the artifact since OCTX-836: the platforms, the X-rc.N launcher, the carried X
-    // launcher, and the two alias tarballs (carried until P8b publishes the rc one).
+    // launcher, and the two alias tarballs (the rc one is staged later, by release-verify.yml's
+    // stage-alias job).
     expect(script).toContain("expected_total_count=$((expected_platform_count + 4))");
     expect(script).not.toMatch(/platform_tgz\[@\].*-ne\s+[0-9]/);
   });
@@ -665,6 +666,23 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
     // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
     text: 'echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."',
   },
+  // OCTX-837 (P8b), now in release-verify.yml's `stage-alias`: G2's presence check and refusal
+  // run no publish, and the group/ and stage lines are the eighth stage.
+  { path: ".github/workflows/release-verify.yml", text: "if ! npm stage publish --help >/dev/null 2>&1; then" },
+  {
+    path: ".github/workflows/release-verify.yml",
+    text: "echo \"::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged.\"",
+  },
+  {
+    path: ".github/workflows/release-verify.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::group::npm stage publish $alias_tgz (@opum-ai/lore@${LAUNCHER_VERSION})"',
+  },
+  // RUNS: staging the alias, under release-candidate, public, without lifecycle scripts.
+  {
+    path: ".github/workflows/release-verify.yml",
+    text: 'npm stage publish "$alias_tgz" --provenance --access public --ignore-scripts --tag release-candidate',
+  },
   // The `publish` dispatch input's own description (DEC-331): prose in the workflow, not a command.
   {
     path: ".github/workflows/release.yml",
@@ -696,6 +714,8 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
     path: ".github/workflows/release.yml",
     text: 'npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate',
   },
+  // OCTX-837 (P8b) moved the alias stage to release-verify.yml's `stage-alias`; its sites are
+  // admitted with that file above.
   { path: "scripts/promote-latest.mjs", text: 'export const KEYCHAIN_SERVICE = "npm-opum-ai-publish";' },
   // RUNS: the ONE publish without release-candidate -- the X launcher, --tag latest.
   {
@@ -977,7 +997,8 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
 // ── The launcher stages as X-rc.N; the X launcher is carried and never staged (LCLI-621) ───────
 // Constitution Article 3 clause 5 as amended by ODOC-302. The package job must produce and gate
 // ten tarballs, and the publish job must stage exactly seven of them (the two alias tarballs are
-// carried until P8b publishes the rc one). The publish step's REAL
+// carried here; the rc one is staged by release-verify.yml's stage-alias job, after verify). The
+// publish step's REAL
 // `run:` block is executed below against a stub npm, because a static read of a selection loop
 // cannot show which tarballs it actually hands to `npm publish`.
 const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
