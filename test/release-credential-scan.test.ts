@@ -476,6 +476,59 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         /preflight is not byte for byte its pinned text/,
       ],
       [
+        "the preflight drops the protected_branches guard",
+        inStagePlan((job) => job.replace(" || bp.protected_branches !== false", "")),
+        /preflight is not byte for byte its pinned text/,
+      ],
+      [
+        "the preflight drops a gh api path segment",
+        inStagePlan((job) =>
+          job.replace(
+            "/environments/npm-release/deployment-branch-policies",
+            "/environments/npm-release/deployment-branch-policy",
+          ),
+        ),
+        /preflight is not byte for byte its pinned text/,
+      ],
+      [
+        "a one-byte change anywhere in the preflight text",
+        inStagePlan((job) =>
+          job.replace(
+            "npm-release admits exactly the branch main; proceeding.",
+            "npm-release admits exactly the branch main; proceeding!",
+          ),
+        ),
+        /preflight is not byte for byte its pinned text/,
+      ],
+      [
+        "the preflight's name is changed",
+        inStagePlan((job) =>
+          job.replace(
+            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)\n",
+            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870X)\n",
+          ),
+        ),
+        /preflight name is/,
+      ],
+      [
+        "the preflight's env gains a key",
+        inStagePlan((job) => {
+          const at = job.indexOf(
+            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)\n",
+          );
+          return (
+            job.slice(0, at) +
+            job
+              .slice(at)
+              .replace(
+                "        env:\n          GH_TOKEN: ${{ github.token }}\n",
+                "        env:\n          GH_TOKEN: ${{ github.token }}\n          X: y\n",
+              )
+          );
+        }),
+        /preflight env is/,
+      ],
+      [
         "the credential job deploys to a different environment",
         inPublish((job) => job.replace("    environment: npm-release\n", "    environment: npm-release-other\n")),
         /is not in the npm-release environment/,
