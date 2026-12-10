@@ -1,6 +1,6 @@
 # .lore/config.toml — lore's own configuration.
 #
-# Most keys are optional. This repository cut over LCLI's live tasks from
+# Most keys are optional. This repository cut over OCTX's live tasks from
 # Backlog to Quest on 2026-09-03 (see .quest/workspace.toml and
 # docs/reference/backlog-to-quest-cutover-runbook.md, opum-agent/dev). The
 # 297 excluded LORE-family records were all proven non-unique (twins in the

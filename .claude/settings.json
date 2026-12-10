@@ -4,6 +4,7 @@
     "OPUM_HOOK_ACCOUNTABLE_HUMAN": "jdnewhouse"
   },
   "enabledPlugins": {
+    "opum-context@opum": false,
     "opum-lore@opum": false
   },
   "hooks": {

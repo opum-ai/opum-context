@@ -178,7 +178,7 @@ describe("OCTX-853: the environment-policy preflight", () => {
         { protection_rules: [{ type: "wait_timer", wait_timer: 30 }] },
         // Required reviewers alone do not either.
         { protection_rules: [{ type: "required_reviewers" }] },
-        // Protected branches only is not the tag restriction DEC-331 (a1)(3) configures.
+        // Protected branches only is not the branch policy DEC-331 (a1)(3) configures.
         {
           protection_rules: [{ type: "required_reviewers" }],
           deployment_branch_policy: { protected_branches: true, custom_branch_policies: false },
@@ -194,7 +194,7 @@ describe("OCTX-853: the environment-policy preflight", () => {
         expect(result.exitCode, JSON.stringify(value)).toBe(1);
         expect(err, JSON.stringify(value)).toContain("custom_branch_policies: true");
       }
-      // Positive controls: the configured tag restriction, with and without reviewers.
+      // Positive controls: the configured branch policy, with and without reviewers.
       for (const value of [
         { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } },
         {
