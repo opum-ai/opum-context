@@ -246,12 +246,11 @@ jobs:
             if (doc.product !== "lore") die(`receipt product is ${shown(doc.product)}, not "lore"; this release product is lore. Nothing was promoted.`);
             if (doc.version !== version) die(`receipt version is ${shown(doc.version)}, not ${shown(version)}. Nothing was promoted.`);
             if (doc.commit !== process.env.SHA) die(`receipt commit is ${shown(doc.commit)}, not the proven sha ${shown(process.env.SHA)}; the receipt must be about the bytes the proven run built. Nothing was promoted.`);
-            const norm = (text) => String(text).replace(/^0+(?=\d)/, "");
             const rid = doc.releaseRunId;
             const ridText = typeof rid === "number" && Number.isSafeInteger(rid) && rid > 0
               ? String(rid)
-              : typeof rid === "string" && /^[0-9]+$/.test(rid) ? norm(rid) : null;
-            if (ridText === null || ridText !== norm(process.env.RUN_ID)) die(`receipt releaseRunId is ${shown(rid)}, not ${shown(process.env.RUN_ID)}; a receipt for another run did not qualify these bytes. Nothing was promoted.`);
+              : typeof rid === "string" && /^[1-9][0-9]*$/.test(rid) ? rid : null;
+            if (ridText === null || ridText !== process.env.RUN_ID) die(`receipt releaseRunId is ${shown(rid)}, not ${shown(process.env.RUN_ID)}; a receipt for another run did not qualify these bytes. Nothing was promoted.`);
             if (doc.launcherVersion !== process.env.LAUNCHER_VERSION) die(`receipt launcherVersion is ${shown(doc.launcherVersion)}, not ${shown(process.env.LAUNCHER_VERSION)}; the receipt must name the launcher this promotion names. Nothing was promoted.`);
             if (doc.verdict !== "QUALIFIED") die(`receipt verdict is ${shown(doc.verdict)}, not "QUALIFIED"; only the qualifying verdict from the e2e suite may move this release, and no override is honoured here. Nothing was promoted.`);
             const alias = doc.aliasSubstitution;

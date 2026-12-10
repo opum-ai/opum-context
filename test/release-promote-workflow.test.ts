@@ -228,6 +228,8 @@ describe("the executable refusals, proved both ways", () => {
       [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID: "01", LAUNCHER_RC: RC }, 2, "run_id must be"],
       [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID: "1x", LAUNCHER_RC: RC }, 2, "run_id must be"],
       [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID: "1", LAUNCHER_RC: "01" }, 2, "launcher_rc must be"],
+      [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID: "1", LAUNCHER_RC: "0" }, 2, "launcher_rc must be"],
+      [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID: "1", LAUNCHER_RC: "1x" }, 2, "launcher_rc must be"],
     ];
     for (const [name, env, code, message] of cases) {
       const ws = workspace();
@@ -272,10 +274,21 @@ describe("the executable refusals, proved both ways", () => {
         ws.cleanup();
       }
     }
+    const identical = workspace({ compare: "identical" });
+    try {
+      const r = identical.invoke(STEP.run, runEnv());
+      expect(r.code).toBe(0);
+      expect(r.output).toContain(`sha=${SHA}`);
+    } finally {
+      identical.cleanup();
+    }
     for (const compare of ["behind", "diverged"]) {
       const ws = workspace({ compare });
       try {
-        expect(ws.invoke(STEP.run, runEnv()).code).toBe(2);
+        const r = ws.invoke(STEP.run, runEnv());
+        expect(r.code).toBe(2);
+        expect(r.out).toContain("is NOT on main");
+        expect(r.output).toBe("");
       } finally {
         ws.cleanup();
       }
@@ -426,6 +439,13 @@ describe("the executable refusals, proved both ways", () => {
     } finally {
       ok.cleanup();
     }
+    const stringRun = workspace({ receipt: receipt({ releaseRunId: "123456" }) });
+    try {
+      const r = stringRun.invoke(STEP.receipt, env());
+      expect(r.code).toBe(0);
+    } finally {
+      stringRun.cleanup();
+    }
     for (const token of ["", "undefined", "XXXXX-XXXXX-XXXXX-XXXXX"]) {
       const ws = workspace();
       try {
@@ -460,6 +480,8 @@ describe("the executable refusals, proved both ways", () => {
       [{ version: "9.9.9" }, "receipt version"],
       [{ commit: "f".repeat(40) }, "receipt commit"],
       [{ releaseRunId: 9 }, "releaseRunId"],
+      [{ releaseRunId: "654321" }, "releaseRunId"],
+      [{ releaseRunId: "0123456" }, "releaseRunId"],
       [{ launcherVersion: `${VERSION}-rc.3` }, "launcherVersion"],
       [
         {
@@ -498,6 +520,7 @@ describe("the executable refusals, proved both ways", () => {
       }
     }
     const mutations: [string, Record<string, unknown>][] = [
+      ["if (ridText === null || ridText !== process.env.RUN_ID) die(", { releaseRunId: "0123456" }],
       ['if (doc.verdict !== "QUALIFIED") die(', { verdict: "NOT QUALIFIED" }],
       ['if (alias.verdict !== "MATCH") die(', { aliasSubstitution: aliasBlock({ verdict: "MISMATCH" }) }],
       [
