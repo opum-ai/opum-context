@@ -1413,7 +1413,7 @@ export function postLatestChecklist({
     ...(githubRelease.ok
       ? []
       : ["     Fix the cause, then cut it by hand and record that you did:", `         ${REPAIR_COMMAND(version)}`]),
-    `  3. Tell quest-cli that lore ${version} is live on latest; tell opum-cli-e2e the same, for information; and`,
+    `  3. Tell quest-cli that lore ${version} is live on latest; tell opum-e2e the same, for information; and`,
     "     opum-agent, whose go this was. Resolve each session with ListAgents and match on repository;",
     "     session names change on every restart.",
     "  4. The LCLI-469 marketplace handshake, second message: tell opum-marketplace that dist-tags.latest now reads",

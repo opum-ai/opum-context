@@ -1779,8 +1779,8 @@ describeOnPosix("the closing checklist", () => {
   test("it carries ONLY the steps before the final latest publish, and points at promote-latest.mjs for the rest", () => {
     const out = checklist(VERSION);
     expect(out).toContain("STAGED IS NOT RELEASED. Only these steps apply before the final latest publish");
-    // 1: opum-cli-e2e is told, with the Release run id it binds the pair receipt to.
-    expect(out).toContain(`Tell opum-cli-e2e the staged pair is ready for qualification: lore ${VERSION}`);
+    // 1: opum-e2e is told, with the Release run id it binds the pair receipt to.
+    expect(out).toContain(`Tell opum-e2e the staged pair is ready for qualification: lore ${VERSION}`);
     expect(out).toContain(`from Release run ${RUN_ID}, with quest ${VERSION}`);
     expect(out).toContain(`receipts/pair/${VERSION}.json`);
     // 2 and 3: the dry run, then the promotion.

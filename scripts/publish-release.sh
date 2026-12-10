@@ -278,7 +278,7 @@ print_closing_checklist() {
   STAGED IS NOT RELEASED. Only these steps apply before the final latest publish, in order
   (docs/runbooks/release-publishing.md section 3, item 7):
 
-    1. Tell opum-cli-e2e the staged pair is ready for qualification: lore $VERSION (launcher
+    1. Tell opum-e2e the staged pair is ready for qualification: lore $VERSION (launcher
        ${LAUNCHER_VERSION:-$VERSION-rc.N}) from Release run $RUN_ID, with quest $VERSION. It installs the staged
        pair from the registry and lands receipts/pair/$VERSION.json on its main. Resolve the
        session with ListAgents and match on repository; session names change on every restart.
