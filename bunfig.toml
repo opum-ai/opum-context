@@ -22,4 +22,6 @@ coverageThreshold = 0.0
 # LCLI-592 (opum-doc ADR ruling 23): `lore init --claude/--codex` and `lore agents --check` would
 # otherwise start the machine's real `claude` and `codex` CLIs to read the opum-lore plugin. Tests
 # that exercise detection inject a fake port or fake binaries instead.
-preload = ["./test/preload-agent-plugins-off.ts"]
+# OCTX-870: the second preload refuses in-process symlinks/hard links outside os.tmpdir() and the
+# repository root, and re-checks the host node/bun and ~/.npm (recursively) after every test.
+preload = ["./test/preload-agent-plugins-off.ts", "./test/preload-symlink-guard.ts"]

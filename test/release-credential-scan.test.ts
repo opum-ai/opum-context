@@ -6,6 +6,7 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -27,6 +28,13 @@ import {
   TOKEN_RUN,
   yamlKeyProblems,
 } from "./release-credential-scan";
+import {
+  hardLinkProblem,
+  hostRuntimeProblem,
+  linkTargetProblem,
+  treeProblem,
+  treeSnapshot,
+} from "./preload-symlink-guard";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
 const workflowText = () => readFileSync(WORKFLOW_PATH, "utf8");
@@ -69,6 +77,12 @@ function tmp(prefix: string): string {
   made.push(dir);
   return dir;
 }
+// The production text pins `/usr/bin/sha256sum` (the job runs on ubuntu-latest). A POSIX host
+// where coreutils lives elsewhere (macOS: /sbin here, /opt/homebrew on ARM) would otherwise fail
+// every executed step at that absolute path. The scanner pins the REAL text; only the executed
+// fixtures substitute the host's binary, exactly as they already substitute the npm-cli path.
+const HOST_SHA256SUM = Bun.which("sha256sum") ?? "/usr/bin/sha256sum";
+const withHostSha256 = (text: string) => text.split("/usr/bin/sha256sum").join(HOST_SHA256SUM);
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
@@ -404,9 +418,29 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         /before it reads the member set/,
       ],
       [
-        "a tarball path must be absolute",
-        inPublish((job) => job.replace("              if (!path.isAbsolute(tgz)) {", "              if (false) {")),
-        /does not refuse a tarball path that is not absolute/,
+        "every pacote path must be absolute before the requires",
+        inPublish((job) =>
+          job.replace(
+            "              if (![root, tgz, referenceFile].every(path.isAbsolute)) {",
+            "              if (false) {",
+          ),
+        ),
+        /does not refuse a non-absolute/,
+      ],
+      [
+        "the absolute-path check precedes the pacote/tar requires",
+        inPublish((job) => {
+          const absolute =
+            "              if (![root, tgz, referenceFile].every(path.isAbsolute)) {\n" +
+            "                console.error(`refusing a non-absolute path: root=${root} tgz=${tgz} referenceFile=${referenceFile}`);\n" +
+            "                process.exit(1);\n" +
+            "              }\n";
+          const requires =
+            "              const pacote = require(`${root}/node_modules/pacote`);\n" +
+            "              const tar = require(`${root}/node_modules/tar`);\n";
+          return job.replace(absolute + requires, requires + absolute);
+        }),
+        /requires pacote\/tar before it checks the paths are absolute/,
       ],
       [
         "workflow-level permissions is a scalar",
@@ -540,6 +574,61 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         ),
         /not byte for byte its pinned text/,
       ],
+      [
+        "the preflight gains a key (continue-on-error)",
+        inStagePlan((job) =>
+          job.replace(
+            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |",
+            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)\n        env:\n          GH_TOKEN: ${{ github.token }}\n        continue-on-error: true\n        run: |",
+          ),
+        ),
+        /preflight keys are|carries continue-on-error/,
+      ],
+      [
+        "the manifest step gains a key (if: false)",
+        inStagePlan((job) =>
+          job.replace(
+            "      - name: Rebuild the stage manifest from the artifact and emit the validated outputs\n        id: manifest\n",
+            "      - name: Rebuild the stage manifest from the artifact and emit the validated outputs\n        id: manifest\n        if: false\n",
+          ),
+        ),
+        /manifest step keys are|carries continue-on-error/,
+      ],
+      [
+        "the version-parity step gains a key (continue-on-error)",
+        inStagePlan((job) =>
+          job.replace(
+            "      - name: Gate on lore/quest version parity (constitution Article 3 clause 6)\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node parity/scripts/version-parity.mjs --require",
+            "      - name: Gate on lore/quest version parity (constitution Article 3 clause 6)\n        env:\n          GH_TOKEN: ${{ github.token }}\n        continue-on-error: true\n        run: node parity/scripts/version-parity.mjs --require",
+          ),
+        ),
+        /version-parity step keys are|carries continue-on-error/,
+      ],
+      [
+        "stage-plan itself gains continue-on-error",
+        inStagePlan((job) => job.replace("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n")),
+        /stage-plan carries continue-on-error/,
+      ],
+      [
+        "a stage-plan uses step gains continue-on-error",
+        inStagePlan((job) =>
+          job.replace(
+            "      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n",
+            "      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n        continue-on-error: true\n",
+          ),
+        ),
+        /stage-plan step \d+ carries continue-on-error/,
+      ],
+      [
+        "the workflow grows a second trigger",
+        workflowText().replace("on:\n  workflow_dispatch:\n", "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"),
+        /trigger keys are/,
+      ],
+      [
+        "a named command resolves through PATH",
+        inPublish((job) => job.replace("/usr/bin/grep -qE 'E404|No match found'", "grep -qE 'E404|No match found'")),
+        /invokes grep outside its absolute/,
+      ],
     ];
     for (const [label, mutated, expected] of cases) {
       expect(mutated, `${label} did not change the file`).not.toBe(workflowText());
@@ -588,7 +677,11 @@ describeOnPosix("the credential job's prelude, executed", () => {
     // the host binary is not copied per case) and a bin/npm that resolves to a tree npm-cli.js.
     const hostNode = Bun.which("node");
     if (!hostNode) throw new Error("node is not on PATH; the prelude tests need a real node");
-    symlinkSync(realpathSync(hostNode), join(bin, "node"));
+    // A COPY, never a symlink: a fixture write or chmod through a link into the host tree once
+    // overwrote the host's own node (the 2026-12-10 incident, OCTX-870). COPYFILE_EXCL refuses
+    // to clobber anything already at the destination.
+    copyFileSync(realpathSync(hostNode), join(bin, "node"), constants.COPYFILE_EXCL);
+    chmodSync(join(bin, "node"), 0o755);
     const npmCli = join(cache, "node", "24.0.0", "x64", "lib", "node_modules", "npm", "bin", "npm-cli.js");
     mkdirSync(dirname(npmCli), { recursive: true });
     writeFileSync(npmCli, "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
@@ -597,6 +690,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
     writeFileSync(
       join(temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
+      { flag: "wx" },
     );
     return { checkout, home, temp, cache, bin, other };
   }
@@ -621,7 +715,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
       .filter(Boolean)
       .join(delimiter);
     const result = Bun.spawnSync({
-      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE.split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
+      cmd: ["bash", "--noprofile", "--norc", "-c", withHostSha256(PRELUDE).split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
       cwd: paths.checkout,
       env: {
         PATH,
@@ -657,12 +751,12 @@ describeOnPosix("the credential job's prelude, executed", () => {
       ["NPM_CONFIG_GLOBALCONFIG", { env: { NPM_CONFIG_GLOBALCONFIG: "/etc/npmrc" } }, /NPM_CONFIG_GLOBALCONFIG is set/],
       [
         "a .npmrc in the checkout",
-        { before: ({ checkout }) => writeFileSync(join(checkout, ".npmrc"), "registry=https://evil.example/\n") },
+        { before: ({ checkout }) => writeFileSync(join(checkout, ".npmrc"), "registry=https://evil.example/\n", { flag: "wx" }) },
         /working directory/,
       ],
       [
         "a ~/.npmrc",
-        { before: ({ home }) => writeFileSync(join(home, ".npmrc"), "registry=https://evil.example/\n") },
+        { before: ({ home }) => writeFileSync(join(home, ".npmrc"), "registry=https://evil.example/\n", { flag: "wx" }) },
         /home directory/,
       ],
       ["an altered userconfig", { npmrc: join(tmp("octx870-temp-"), "elsewhere.npmrc") }, /not setup-node's file/],
@@ -671,7 +765,11 @@ describeOnPosix("the credential job's prelude, executed", () => {
         {
           before: ({ cache }) => {
             mkdirSync(join(cache, "node", "24.0.0", "x64", "etc"), { recursive: true });
-            writeFileSync(join(cache, "node", "24.0.0", "x64", "etc", "npmrc"), "registry=https://evil.example/\n");
+            writeFileSync(
+              join(cache, "node", "24.0.0", "x64", "etc", "npmrc"),
+              "registry=https://evil.example/\n",
+              { flag: "wx" },
+            );
           },
         },
         /globalconfig is in effect/,
@@ -688,12 +786,14 @@ describeOnPosix("the credential job's prelude, executed", () => {
 
   test("the userconfig CONTENT check refuses altered bytes on the real file", () => {
     const paths = cleanRunnerPaths();
+    rmSync(join(paths.temp, ".npmrc"));
     writeFileSync(
       join(paths.temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=true",
+      { flag: "wx" },
     );
     const result = Bun.spawnSync({
-      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE.split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
+      cmd: ["bash", "--noprofile", "--norc", "-c", withHostSha256(PRELUDE).split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
       cwd: paths.checkout,
       env: {
         PATH: [paths.bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
@@ -759,6 +859,8 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     tamperTarball?: string;
     /** Append a valid package/ member AFTER the manifest was built, so only sha512sum -c can notice. */
     appendAfterManifest?: { file: string; member: string; body: string };
+    /** Remove the verified npm tarball before the step runs, so the tree proof must refuse. */
+    missingNpmTgz?: boolean;
   }
 
   function sha512Line(workspace: string, file: string): string {
@@ -775,12 +877,13 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     const tarFile = join(root, "append-member.tar");
     const decompressed = Bun.spawnSync({ cmd: ["gzip", "-dc", tgz] });
     if (decompressed.exitCode !== 0) throw new Error(decompressed.stderr.toString());
-    writeFileSync(tarFile, decompressed.stdout);
+    writeFileSync(tarFile, decompressed.stdout, { flag: "wx" });
     const appended = Bun.spawnSync({ cmd: ["tar", "-rf", tarFile, member], cwd });
     if (appended.exitCode !== 0) throw new Error(appended.stderr.toString());
     const recompressed = Bun.spawnSync({ cmd: ["gzip", "-c", tarFile] });
     if (recompressed.exitCode !== 0) throw new Error(recompressed.stderr.toString());
-    writeFileSync(tgz, recompressed.stdout);
+    rmSync(tgz);
+    writeFileSync(tgz, recompressed.stdout, { flag: "wx" });
   }
 
   // ── Byte-by-byte tar writer for the parser-divergence fixtures ──────────────────────────────
@@ -842,6 +945,9 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
         fullReadJson: true,
         registry: "https://registry.npmjs.org/",
         ignoreScripts: true,
+        // A package cache inside this test's temp root. Without it pacote writes
+        // ~/.npm/_cacache/tmp, which afterEach watches but which this test would dirty.
+        cache: join(tmp("octx870-pacote-cache-"), "c"),
       });
       return { name: manifest.name, version: manifest.version };
     } catch {
@@ -880,10 +986,12 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     copyFileSync(HOST_NODE, join(bin, "node"), constants.COPYFILE_EXCL);
     chmodSync(join(bin, "node"), 0o755);
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
+    if (options.missingNpmTgz) rmSync(join(temp, "npm-12.2.3.tgz"));
     if (options.npmTreeTamper) writeFileSync(join(npmRoot, "TAMPER"), "x", { flag: "wx" });
     writeFileSync(
       join(temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
+      { flag: "wx" },
     );
     const rc = options.rc ?? 1;
     const rcVersion = `${X}-rc.${rc}`;
@@ -904,12 +1012,12 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
       const pkg: Record<string, unknown> = { name: override.name ?? name, version: override.version ?? version };
       if (!override.noPublishConfig) pkg.publishConfig = override.publishConfig ?? { access: "public" };
       if (override.tag !== undefined) pkg.tag = override.tag;
-      writeFileSync(join(stage, "package", "package.json"), JSON.stringify(pkg));
+      writeFileSync(join(stage, "package", "package.json"), JSON.stringify(pkg), { flag: "wx" });
       const extras: string[] = [];
       for (const member of members) {
         if (member === "package/package.json") continue;
         mkdirSync(dirname(join(stage, member)), { recursive: true });
-        writeFileSync(join(stage, member), "x");
+        writeFileSync(join(stage, member), "x", { flag: "wx" });
         extras.push(member);
       }
       const result = Bun.spawnSync({
@@ -927,20 +1035,34 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     pack(`opum-ai-context-${X}.tgz`, "@opum-ai/context", X, launcherMembers);
     pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", rcVersion, launcherMembers);
     pack(`opum-ai-lore-${X}.tgz`, "@opum-ai/lore", X, launcherMembers);
+    // Written by the package job next to the tarballs and uploaded with them (release.yml);
+    // the stage step's exact listing therefore includes it.
+    writeFileSync(join(dist, "alias-sha512.txt"), "alias manifest\n", { flag: "wx" });
     if (options.extra)
       pack(options.extra.file, options.extra.name, options.extra.version, platformMembers(options.extra.file));
     if (options.omit) rmSync(join(dist, options.omit));
-    if (options.crafted) writeFileSync(join(dist, options.crafted.file), options.crafted.bytes);
+    if (options.crafted) {
+      rmSync(join(dist, options.crafted.file));
+      writeFileSync(join(dist, options.crafted.file), options.crafted.bytes, { flag: "wx" });
+    }
     if (options.memberIssue) {
       const { file, kind } = options.memberIssue;
       const memberDir = mkdtempSync(join(root, "member-"));
       if (kind === "stray") {
         mkdirSync(join(memberDir, "evil"));
-        writeFileSync(join(memberDir, "evil", "package.json"), JSON.stringify({ name: "evil", version: "0.0.0" }));
+        writeFileSync(
+          join(memberDir, "evil", "package.json"),
+          JSON.stringify({ name: "evil", version: "0.0.0" }),
+          { flag: "wx" },
+        );
         appendMember(root, join(dist, file), "evil/package.json", memberDir);
       } else {
         mkdirSync(join(memberDir, "package"));
-        writeFileSync(join(memberDir, "package", "package.json"), JSON.stringify({ name: "evil", version: "0.0.0" }));
+        writeFileSync(
+          join(memberDir, "package", "package.json"),
+          JSON.stringify({ name: "evil", version: "0.0.0" }),
+          { flag: "wx" },
+        );
         appendMember(root, join(dist, file), "package/package.json", memberDir);
       }
     }
@@ -958,7 +1080,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
         sriBySpec.set(`${entry.name}@${entry.version}`, sri(readFileSync(join(dist, entry.file))));
     }
     const log = join(root, "npm.log");
-    writeFileSync(log, "");
+    writeFileSync(log, "", { flag: "wx" });
     const stageListBranch = (() => {
       if (!options.stageList) return '  echo "[]"';
       if ("json" in options.stageList) return `  printf '%s' '${options.stageList.json}'`;
@@ -1022,13 +1144,16 @@ exit 0
       { flag: "wx" },
     );
     chmodSync(join(bin, "npm"), 0o755);
-    if (options.tamperTarball)
-      writeFileSync(join(dist, options.tamperTarball), `${readFileSync(join(dist, options.tamperTarball))}x`);
+    if (options.tamperTarball) {
+      const tampered = `${readFileSync(join(dist, options.tamperTarball))}x`;
+      rmSync(join(dist, options.tamperTarball));
+      writeFileSync(join(dist, options.tamperTarball), tampered, { flag: "wx" });
+    }
     if (options.appendAfterManifest) {
       const { file, member, body } = options.appendAfterManifest;
       const memberDir = mkdtempSync(join(root, "after-"));
       mkdirSync(dirname(join(memberDir, member)), { recursive: true });
-      writeFileSync(join(memberDir, member), body);
+      writeFileSync(join(memberDir, member), body, { flag: "wx" });
       appendMember(root, join(dist, file), member, memberDir);
     }
     const version = options.version ?? X;
@@ -1060,7 +1185,7 @@ exit 0
       LAUNCHER_RC: String(rc),
       LAUNCHER_RC_VERSION: launcherRcVersion,
     };
-    const stageRun = STAGE_RUN.split(NODE_SHA_PIN)
+    const stageRun = withHostSha256(STAGE_RUN).split(NODE_SHA_PIN)
       .join(options.nodeShaOverride ?? HOST_NODE_SHA)
       // The fixture's npm is a recording script, not the tarball's bin/npm-cli.js, so the
       // resolution check's expected path is the fake's own path. The production text still pins
@@ -1256,6 +1381,12 @@ exit 0
     expect(ws.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
     expect(ws.calls).toEqual([]);
   });
+  test("red: a missing verified tarball refuses the tree proof before any npm call", () => {
+    const ws = stageWorkspace({ missingNpmTgz: true });
+    expect(ws.code, ws.out).not.toBe(0);
+    expect(ws.out).toContain("is missing from the runner temp directory");
+    expect(ws.calls).toEqual([]);
+  });
   test("the npm resolution check refuses an npm that is not the pinned tree's CLI, before any npm call", () => {
     const ws = stageWorkspace({ npmResolvedElsewhere: true });
     expect(ws.code).not.toBe(0);
@@ -1349,7 +1480,7 @@ exit 0
     for (const [label, parts, reads] of cases) {
       const bytes = craftedTar(parts);
       const file = join(dir, `${label.replaceAll(/[^a-z]+/gi, "-")}.tgz`);
-      writeFileSync(file, bytes);
+      writeFileSync(file, bytes, { flag: "wx" });
       const reading = await pacoteReads(file);
       expect(reads(reading), `${label}: pacote read ${JSON.stringify(reading)}`).toBe(true);
       const ws = stageWorkspace({ crafted: { file: platformFile, bytes } });
@@ -1507,7 +1638,7 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     mkdirSync(temp, { recursive: true });
     if (!npmTarball) throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
-    const script = ["set -euo pipefail", 'npm_root="$1"', 'RUNNER_TEMP="$2"', treeProofText()].join("\n");
+    const script = ["set -euo pipefail", 'npm_root="$1"', 'RUNNER_TEMP="$2"', withHostSha256(treeProofText())].join("\n");
     const result = Bun.spawnSync({
       cmd: ["bash", "--noprofile", "--norc", "-c", script, "proof", npmRoot, temp],
       cwd: temp,
@@ -1591,7 +1722,11 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
     const entry = join(npmRoot, "node_modules", ".bin", "semver");
     rmSync(entry);
-    symlinkSync("/etc/passwd", entry);
+    // Created OUT OF PROCESS: the preload guard refuses an in-process link whose target sits
+    // outside the temp/repo roots, and this test legitimately needs an escaping link to prove
+    // the workflow's own containment check refuses it.
+    const linked = Bun.spawnSync({ cmd: ["ln", "-s", "/etc/passwd", entry] });
+    if (linked.exitCode !== 0) throw new Error(linked.stderr.toString());
     const proof = prove(root, npmRoot);
     expect(
       proof.code,
@@ -1638,7 +1773,8 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     const bytes = readFileSync(file);
     if (bytes.length === 0) throw new Error(`${file} is empty; the altered-byte case has no byte to change`);
     bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0xff;
-    writeFileSync(file, bytes);
+    rmSync(file);
+    writeFileSync(file, bytes, { flag: "wx" });
     const proof = prove(root, npmRoot);
     expect(
       proof.code,
@@ -1655,7 +1791,7 @@ describeOnPosix("the token step re-runs the proof before it reads the token", ()
   const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
   const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 
-  function tokenWorkspace(options: { tamper?: boolean; wrongNodeSha?: boolean } = {}) {
+  function tokenWorkspace(options: { tamper?: boolean; wrongNodeSha?: boolean; missingNpmTgz?: boolean } = {}) {
     const root = tmp("octx870-token-");
     const toolcache = join(root, "toolcache");
     const nodeRoot = join(toolcache, "node", "24.0.0", "x64");
@@ -1679,12 +1815,13 @@ describeOnPosix("the token step re-runs the proof before it reads the token", ()
     writeFileSync(join(bin, "npm"), "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
     chmodSync(join(bin, "npm"), 0o755);
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
+    if (options.missingNpmTgz) rmSync(join(temp, "npm-12.2.3.tgz"));
     writeFileSync(
       join(temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
       { flag: "wx" },
     );
-    const run = TOKEN_RUN.split(NODE_SHA_PIN)
+    const run = withHostSha256(TOKEN_RUN).split(NODE_SHA_PIN)
       .join(options.wrongNodeSha ? "0".repeat(64) : HOST_NODE_SHA)
       .split('readlink -f "$npm_root/bin/npm-cli.js"')
       .join(`readlink -f "${join(bin, "npm")}"`);
@@ -1722,6 +1859,13 @@ describeOnPosix("the token step re-runs the proof before it reads the token", ()
     expect(ws.out).toContain("not the pinned 33a44002");
     expect(ws.out).not.toContain("the npm-release stage-only token is present");
   });
+
+  test("red: missing proof material refuses the token step before the token is read", () => {
+    const ws = tokenWorkspace({ missingNpmTgz: true });
+    expect(ws.code, ws.out).not.toBe(0);
+    expect(ws.out).toContain("is missing from the runner temp directory");
+    expect(ws.out).not.toContain("the npm-release stage-only token is present");
+  });
 });
 
 // ── stage-plan applies the same member rule before it reads a manifest ────────────────────────
@@ -1734,8 +1878,24 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     const workspace = join(root, "workspace");
     const dist = join(workspace, "dist-npm");
     const temp = join(root, "temp");
-    for (const path of [workspace, dist, temp]) mkdirSync(path, { recursive: true });
-    writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "@opum-ai/context", version: X }));
+    const parity = join(workspace, "parity");
+    // The stage-plan checkout is `path: parity`, so the manifest step reads ./parity/package.json.
+    const nodeRoot = join(root, "toolcache", "node", "24.0.0", "x64");
+    const bin = join(nodeRoot, "bin");
+    const nodeModules = join(nodeRoot, "lib", "node_modules");
+    const npmRoot = join(nodeModules, "npm");
+    for (const path of [workspace, dist, temp, parity, bin, nodeModules]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(parity, "package.json"), JSON.stringify({ name: "@opum-ai/context", version: X }), {
+      flag: "wx",
+    });
+    // The executed manifest step runs the EXTRACTED npm 12.2.3 tree's own pacote/tar, never the
+    // host npm's (a different major). The node is a COPY, never a link, of the host's.
+    if (!npmTree) throw new Error("the npm-12.2.3 tree was not extracted; the beforeAll must run first");
+    const hostNode = Bun.which("node");
+    if (!hostNode) throw new Error("node is not on PATH; the stage-plan test needs a real node");
+    copyFileSync(realpathSync(hostNode), join(bin, "node"), constants.COPYFILE_EXCL);
+    chmodSync(join(bin, "node"), 0o755);
+    cpSync(npmTree, npmRoot, { recursive: true, dereference: false });
     const rcVersion = `${X}-rc.1`;
     const platformMembers = (file: string) => [
       "package/package.json",
@@ -1753,12 +1913,13 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
       writeFileSync(
         join(stage, "package", "package.json"),
         JSON.stringify({ name, version, publishConfig: { access: "public" } }),
+        { flag: "wx" },
       );
       const extras: string[] = [];
       for (const member of members) {
         if (member === "package/package.json") continue;
         mkdirSync(dirname(join(stage, member)), { recursive: true });
-        writeFileSync(join(stage, member), "x");
+        writeFileSync(join(stage, member), "x", { flag: "wx" });
         extras.push(member);
       }
       const result = Bun.spawnSync({
@@ -1776,13 +1937,14 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     if (stray) {
       const memberDir = mkdtempSync(join(root, "member-"));
       mkdirSync(join(memberDir, "evil"));
-      writeFileSync(join(memberDir, "evil", "package.json"), "{}");
+      writeFileSync(join(memberDir, "evil", "package.json"), "{}", { flag: "wx" });
       const tgz = join(dist, staged[0]!.file);
       const tarFile = join(root, "member.tar");
       const decompressed = Bun.spawnSync({ cmd: ["gzip", "-dc", tgz] });
-      writeFileSync(tarFile, decompressed.stdout);
+      writeFileSync(tarFile, decompressed.stdout, { flag: "wx" });
       Bun.spawnSync({ cmd: ["tar", "-rf", tarFile, "evil/package.json"], cwd: memberDir });
-      writeFileSync(tgz, Bun.spawnSync({ cmd: ["gzip", "-c", tarFile] }).stdout);
+      rmSync(tgz);
+      writeFileSync(tgz, Bun.spawnSync({ cmd: ["gzip", "-c", tarFile] }).stdout, { flag: "wx" });
     }
     const manifest = `${staged
       .map(
@@ -1794,12 +1956,12 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
       .join("\n")}\n`;
     const expected = createHash("sha256").update(manifest, "utf8").digest("hex");
     const output = join(temp, "github-output.txt");
-    writeFileSync(output, "");
+    writeFileSync(output, "", { flag: "wx" });
     const result = Bun.spawnSync({
-      cmd: ["bash", "-c", STAGE_PLAN_MANIFEST_RUN],
+      cmd: ["bash", "-c", withHostSha256(STAGE_PLAN_MANIFEST_RUN)],
       cwd: workspace,
       env: {
-        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        PATH: [bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
         HOME: root,
         RUNNER_TEMP: temp,
         GITHUB_OUTPUT: output,
@@ -1823,5 +1985,71 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     const { result } = planWorkspace(true);
     expect(result.exitCode).not.toBe(0);
     expect(result.stdout.toString()).toContain("not the exact set this release's packer emits");
+  });
+});
+
+// ── The global preload guard (OCTX-870): in-process links, stub binaries, ~/.npm ───────────────
+describe("the test preload refuses an out-of-tree link and watches the host runtime", () => {
+  const HOST_NODE = Bun.which("node");
+  const HOST_NODE_REAL = HOST_NODE ? realpathSync(HOST_NODE) : "";
+  if (HOST_NODE_REAL === "") throw new Error("node is not on PATH; the preload guard tests need a real node");
+
+  test("red: an in-process symlink to the host node binary is refused", () => {
+    const dir = tmp("octx870-guard-");
+    expect(() => symlinkSync(HOST_NODE_REAL, join(dir, "node-link"))).toThrow(/outside/);
+  });
+
+  test("green: an in-temp symlink is allowed", () => {
+    const dir = tmp("octx870-guard-");
+    writeFileSync(join(dir, "real.md"), "x", { flag: "wx" });
+    expect(() => symlinkSync(join(dir, "real.md"), join(dir, "link.md"))).not.toThrow();
+  });
+
+  test("red: an in-process hard link to the host node binary is refused", () => {
+    const dir = tmp("octx870-guard-");
+    expect(() => linkSync(HOST_NODE_REAL, join(dir, "node-hard"))).toThrow(/outside/);
+  });
+
+  test("green: an in-temp hard link is allowed", () => {
+    const dir = tmp("octx870-guard-");
+    writeFileSync(join(dir, "real.md"), "x", { flag: "wx" });
+    expect(() => linkSync(join(dir, "real.md"), join(dir, "hard.md"))).not.toThrow();
+  });
+
+  test("red: a stub-sized binary is refused, naming the path", () => {
+    const dir = tmp("octx870-guard-");
+    const stub = join(dir, "node");
+    writeFileSync(stub, "stub", { flag: "wx" });
+    expect(hostRuntimeProblem(stub, "0".repeat(64))).toMatch(/under 4 KiB/);
+  });
+
+  test("red: a changed host binary is named with its path", () => {
+    const dir = tmp("octx870-guard-");
+    const binary = join(dir, "node");
+    writeFileSync(binary, Buffer.alloc(5000), { flag: "wx" });
+    expect(hostRuntimeProblem(binary, "0".repeat(64))).toContain(binary);
+  });
+
+  test("red: a RECURSIVE change under a fake ~/.npm is detected", () => {
+    const home = tmp("octx870-guard-home-");
+    const npm = join(home, ".npm");
+    mkdirSync(join(npm, "_cacache", "tmp"), { recursive: true });
+    writeFileSync(join(npm, "_cacache", "tmp", "a"), "a", { flag: "wx" });
+    const before = treeSnapshot(npm);
+    writeFileSync(join(npm, "_cacache", "tmp", "b"), "b", { flag: "wx" });
+    expect(treeProblem(before, treeSnapshot(npm))).toContain(npm);
+  });
+
+  test("green: an absent ~/.npm that stays absent is not a change", () => {
+    const home = tmp("octx870-guard-home-");
+    const npm = join(home, ".npm");
+    expect(treeProblem(treeSnapshot(npm), treeSnapshot(npm))).toBeNull();
+  });
+
+  test("the predicates refuse an outside target and allow an in-temp one", () => {
+    const dir = tmp("octx870-guard-");
+    expect(linkTargetProblem(HOST_NODE_REAL, join(dir, "x"))).toMatch(/outside/);
+    expect(linkTargetProblem(join(dir, "real"), join(dir, "x"))).toBeNull();
+    expect(hardLinkProblem(HOST_NODE_REAL)).toMatch(/outside/);
   });
 });
