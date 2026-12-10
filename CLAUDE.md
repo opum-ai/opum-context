@@ -76,193 +76,122 @@ blocks, and cross-links stay coherent.
   `lore instructions <topic>` (`retrieval`, `linking`, `sync`, `check`, `validation`, `types`, `workspace`, `agents`).
 <!-- lore:agents:end -->
 
-## lore-cli — repository profile
+## opum-context — repository profile
 
 Facts true of this repository only. The operating model above is byte-identical
 fleet-wide; this block is where repositories legitimately differ. Keep these four
 headings in this order in every repo, and write "None known." rather than deleting
 a heading that has no entries yet.
 
-Written 2026-09-15, and it is a RESTORATION rather than a first draft. This
-section did not survive the fresh-history cutover for the public repository
-(`e3d75867`): no CLAUDE.md in the rebuilt history has ever carried one. What made
-that invisible is that three things went on describing a profile that was not
-here -- the shared operating block twice sends per-repository facts "to each
-repository's own profile block below", `ci.yml` cited its Ownership section by
-name, and `docs/reference/lore-cli-repository-notes.md` says the repo profile is
-one of the things that *stayed* in CLAUDE.md when reference material moved out
-(OPAG-37). All three were true before the cutover and false after it, and nothing
-compares prose to prose. Two of ten repositories were in this state; opum-agent
-owns the fleet-level half. Everything below was measured when written, not
-recovered from the old file.
+This profile was inherited from lore-cli (the import at `daab2eb4` is recorded in
+`ci.yml:31-33`; opum-context dates from 2026-12-06), and its one defect was that it
+described lore-cli rather than this repository. It was rewritten on 2026-12-10 from
+measurements of this checkout. Claims below carry a full UTC read stamp, with the
+command or file:line that re-reads them.
 
 ### Role
 
-Builds the `lore` CLI — an OKF-native documentation tool — and publishes it to npm
-as `@opum-ai/lore` with per-platform native binaries. Also the source of the
-`opum-lore` Claude Code plugin's skill content, cut from the same release tag as
-the CLI. It owns the tool; it does not own what any consuming repository decides
-to document with it.
+Builds the `opum-context` CLI, published on npm as `@opum-ai/context`
+(`package.json:2`; version `0.15.1` at `:3`; read 2026-12-10T04:42Z), with
+per-platform native packages under `npm/` (`@opum-ai/context-darwin-arm64`,
+`@opum-ai/context-darwin-x64`, `@opum-ai/context-linux-arm64`,
+`@opum-ai/context-linux-x64`, `@opum-ai/context-win32-x64`,
+`@opum-ai/context-win32-arm64`) and the `@opum-ai/lore` alias package at
+`npm/lore-alias`. It also ships the `opum-context` Claude Code plugin:
+`.claude-plugin/plugin.json` (name `opum-context`, version `0.15.1`) and
+`skills/context/SKILL.md` (read 2026-12-10T04:42Z). The repository carries zero
+git tags (`git tag --list | wc -l` = 0; read 2026-12-10T04:42Z) and its default
+branch is `dev` (read 2026-12-10T04:42Z). `README.md:1` still titles the project
+"lore" and describes lore rather than Opum Context; it is tracked as OCTX-861 and
+not hidden here. `.claude-plugin/plugin.json:9-10` still names `opum-ai/lore-cli`;
+tracked as OCTX-862.
 
 ### Retirement machinery carried here
 
-None known. Checked rather than assumed: no suite, script, or CI job in this
-repository detects or sweeps leftover Treehouse, Codex, or OpenCode state. The
-only hits are product surface and stay — `src/core/codex-bridge.ts`,
-`src/core/antigravity-bridge.ts` and the `init` wizard's AGENTS.md option, which
-names OpenCode among the tools that read that file. That is a published flag set
-external users invoke, which the retirement-scope rule explicitly protects.
+None known: a focused grep for Treehouse, Codex or OpenCode sweepers across
+`scripts/`, `test/` and `.github/` found no suite, script or CI job that detects or
+sweeps leftover state (read 2026-12-10T04:51Z); outside fixtures the only
+Treehouse mention is history in `docs/log.md:359`. The Codex and Antigravity
+bridges stay as product surface: `src/core/codex-bridge.ts`,
+`src/core/antigravity-bridge.ts`, and the init wizard's `--codex` option
+(`src/core/manifest.ts:285`, "SKILL.md + AGENTS.md"). The leftover state is
+reported, not swept: `planCodexBridge` returns a leftover
+`.codex/skills/lore/SKILL.md` as an `"orphaned"` entry with `contents: null`
+(`src/core/codex-bridge.ts:130`), the writer skips any `contents: null` file and
+leaves it untouched (`src/commands/agents.ts:239-240`), and the user message says
+"lore never deletes it" (`src/commands/agents.ts:499`).
 
 ### What other repositories read from here
 
-**`opum-marketplace` federates this repository's `skills/` directory by TAG.** Its
-`.claude-plugin/marketplace.json` pins `opum-ai/lore-cli` at a tag name, and
-`scripts/check-federated-content.mjs` re-resolves the whole chain — tag ref, tag
-object, commit, root tree, `skills/` subtree — against a recorded baseline in
-`scripts/federated-pin-baselines.json`. Read by ref 2026-11-22 08:38Z (their `main`): pinned
-at `v0.15.1`, `skills/` tree `a64e795e…`. Every revision of this paragraph has gone stale as
-the pin moved (`v0.7.0`, `v0.9.3`, `v0.11.0` before it), and on 2026-11-22 the stale `v0.11.0`
-was quoted to them as their baseline: their real pin was `v0.14.1`, so the "skills/ moved
-+25 -2" claim was wrong and the real diff was one line. Read the pin and baseline from their
-`marketplace.json` and `scripts/federated-pin-baselines.json` by ref before any message that
-names them, and quote this paragraph's figures as history, never as current.
-
-Two things follow, and the second is the one that gets misstated. Anything landing
-under `skills/` changes what the next tag ships to plugin users, so it is not an
-internal-only edit. And **their check does not go red when this repository tags**
-— it re-resolves whatever ref is currently pinned, which is immutable, so an
-unrelated new tag never puts them at risk. The handshake (tracked as LCLI-469) is
-so their eventual pin bump is bookkeeping rather than archaeology: at tag-cut time
-send the tag name, tag object SHA, the commit it peels to, and the resolved
-`skills/` tree SHA, then send a second message when npm actually publishes, because
-they deliberately hold the pin until `dist-tags.latest` moves. Send the numbers to
-be re-resolved, not trusted; re-resolving them is the whole point of their file.
-
-No sibling repository references a `lore-cli/` file path by ref — checked across
-opum-agent, opum-doc, opum-cli-e2e and opum-marketplace on their own `dev`, 2026-09-15.
-The coupling above is the published artifact, not a path into this checkout.
+Whether `opum-marketplace` federates this repository by tag is NOT measured from
+this checkout: its pin file and check script
+(`scripts/check-federated-content.mjs`, `scripts/federated-pin-baselines.json`)
+live in `opum-marketplace` and are absent here (read 2026-12-10T04:43Z), and this
+repository has zero tags (read 2026-12-10T04:42Z). One read-only read of that
+marketplace's manifest on its default branch (2026-12-10T04:43Z), filtered for
+`opum-context`/`opum-lore` entries, returned a single entry: `opum-lore`, pinned
+to `opum-ai/lore-cli` at ref `v0.15.1`. No `opum-context` entry was returned.
+Re-read it rather than trusting this paragraph:
+`gh api repos/opum-ai/opum-marketplace/contents/.claude-plugin/marketplace.json`
+and the baseline in `opum-marketplace/scripts/federated-pin-baselines.json`, by
+ref. Do not carry lore-cli's tag or handshake figures here.
 
 ### Constraints and couplings to respect
 
-**The SHA that lands on `main` carries TWO runs of `ci.yml`, and they disagree on
-purpose: the `pull_request` one is red by design, the `push` one is your green.**
-Ask for them by SHA and read the event column, because `gh run list` shows you the
-newest and it reads like the only one:
+**CI triggers (measured 2026-12-10T04:52Z).** `ci.yml` runs on `push` to `main`
+only (`ci.yml:4,42`), with a `paths-ignore` list for Markdown and docs
+(`ci.yml:69-80`); `pull_request` is deliberately unfiltered (`ci.yml:87`), and a
+manual `workflow_dispatch` exists (`ci.yml:91`). `test/ci-workflow.test.ts` pins
+the exact job key list (`:88-102`), that `CLAUDE.md` and `README.md` are NOT
+ignored (`:931-1016`), that `ci.yml` is the only path-filtered workflow
+(`:1121-1131`, the assertion at `:1130`), and that the guard workflow below
+carries no path filter.
 
-```sh
-gh api "repos/opum-ai/lore-cli/actions/runs?head_sha=<sha>" \
-  -q '.workflow_runs[] | "\(.id) \(.name) \(.event) \(.status)/\(.conclusion)"'
-```
+**No rules are configured on either branch (read 2026-12-10T04:42Z).**
+`repos/opum-ai/opum-context/rulesets` returns `[]`, and `rules/branches/dev` and
+`rules/branches/main` both return `[]`. Nothing here is a required context.
+`ci.yml:11-26` records this state and notes that `dec-1hqkxsq`, pending with the
+operator, proposes gating both `dev` and `main`. Re-read the three API calls above
+rather than trusting a count.
 
-That query is repository-wide, not `ci.yml`-scoped, so filter on the name before
-counting: `upstream-backlog-watch.yml` fires on a schedule against whatever SHA
-`dev` happens to hold, and a promotion makes `dev`'s tip and `main`'s tip the same
-commit — so a third, unrelated, green `schedule` run routinely appears alongside
-the two. Run verbatim against `ccda1dd7` on 2026-09-16 it returns exactly that:
-`35155792741` CI push success, `35155304664` CI pull_request failure, and
-`35090664272` Upstream Backlog.md --json tag watch schedule success. Since
-LCLI-605 a landing SHA also carries a `Main fast-forward guard` push run, the
-guard's own workflow, which a docs-only promotion no longer skips.
+**The landing-SHA run shape is NOT established here.** `origin/main` holds a
+single commit, `64e58c38ee4402ae63c910bd954bba0f00aa1a87` ("seed opum-context for
+the Opum rebrand"), and
+`gh api "repos/opum-ai/opum-context/actions/runs?head_sha=64e58c38ee4402ae63c910bd954bba0f00aa1a87"`
+returned zero runs (read 2026-12-10T04:43Z). lore-cli's "two runs on a landing
+SHA" prose is not shown to describe this repository; re-measure before relying
+on it.
 
-Main's landing commit is the one commit here that gets both, because `ci.yml`'s
-`push:` trigger is `branches: [main]` — LCLI-251 dropped `dev`, so a `dev` squash
-commit still gets no run of its own. The `pull_request` run necessarily contains
-`promotion is manual` failing **by design**: it exists to put an unmissable red X
-on any PR targeting `main`, so nobody lands a promotion with the merge button. The
-`push` run is the one that fires from the promotion itself. Until LCLI-605 it
-was also where `main is fast-forward of dev` executed; that job now runs as its
-own `Main fast-forward guard` push run on the same SHA, and has no PR run at all.
-
-Measured across two promotions. 2026-09-16, landing `ccda1dd7`: `35155304664`
-(pull_request) failure whose ONLY red job is `promotion is manual`, and
-`35155792741` (push) `success` across all fifteen jobs. 2026-09-15, landing
-`e4b384b9`: `34996985802` (pull_request) failure, and `34997754121` (push) with
-every substantive job green including `main is fast-forward of dev`, carrying the
-aggregate `cancelled` only because `lint · typecheck · test (macos-latest)` — not
-a required context — was cancelled. The promotion before it repeats the shape
-exactly: `34999719292` on `41ac5a65`, same one cancelled macos job, rest green.
-
-An earlier revision of this paragraph said the landing SHA's "only run" was a
-failure and warned that an auditor would find a red one. It had enumerated the
-`pull_request` runs and stated a conclusion about the runs on the SHA — the two
-objects differ by precisely the `push` run. That is the failure mode the fleet
-operating block's **"Name the object you measured and the object your claim is
-about"** paragraph (under its Tools heading, imported at the top of this file)
-exists to name, committed here in the profile that imports it. Reading the
-warning is evidently not the same as applying it, which is the argument for
-writing the query above rather than the conclusion.
-Correcting it does not make a green push run a *gate*:
-`rules/branches/main` still returns `[]` (re-read 2026-09-16), so it is evidence,
-not enforcement. Two caveats keep the new claim honest. A docs-only promotion
-produces no `ci.yml` push run, because that trigger carries `paths-ignore` for
-Markdown below the root (`*/**/*.md`), the root `.md` files it lists by name,
-`docs/**`, `backlog/**` and `.claude/**`. `CLAUDE.md` and `README.md` are
-deliberately not ignored (LCLI-602): three required jobs read `CLAUDE.md`, and
-compile smoke runs `README.md`'s quickstart. The fast-forward guard is NOT
-behind that filter: it lives in `main-fast-forward-guard.yml`, which carries no
-path filter (LCLI-605), so even a docs-only promotion runs it. And the gating evidence is
-still the run on the PR head that merged into `dev`, a third SHA again —
-`35030927529` on `02deee37` for the 2026-09-16 promotion, `34996243105` on
-`9d1d631d` for the one before. Cite the `dev`-side run, and say which one.
-
-The 2026-09-15 `pull_request` run also carried a SECOND failure that was not
-designed — an npm E404 fetching `@types/node` in `docusaurus scaffold smoke`,
-upstream and unrelated. Re-running the failed jobs cleared it. Two reds wearing
-the same colour is the normal case here, not the exception, so read which jobs
-failed rather than the run's conclusion — and note that the same rule is what
-makes the `cancelled` push runs above readable as green-but-for-one-cancelled-job
-rather than as failures.
-
-**`dev` is gated; `main` is not.** Ruleset `require-ci-on-dev` (id `22838594`)
-requires a set of status contexts, and nothing in this repository compares prose
-to the ruleset — so **read the set live, and name no count carried forward**:
-`gh api repos/opum-ai/lore-cli/rulesets/22838594`. Read live 2026-09-29 it
-carried six: `docker e2e harness (real lore + backlog binaries)`,
-`lint · typecheck · test (windows-latest)`, `Tracker integrity`,
-`lint · typecheck · test (ubuntu-latest)`, `lore check (docs gate)` (LCLI-504)
-and `compile smoke (ubuntu)`. The paragraph here previously said "five as of
-2026-09-15" and the `ci.yml` header said "3" read 2026-09-11 — dated
-observations, not current ones, which is why the count is the part that does not
-survive. The list above is dated too, and the query is the source of truth. Two contexts carry U+00B7, not an ASCII period — a required
-context is matched by RENDERED job name, and one that does not match is ABSENT
-rather than red, which blocks `dev` silently until an admin notices. Verify a
-new context by codepoint against a real run before writing it into the ruleset.
-`gh api repos/opum-ai/lore-cli/rules/branches/main` returns `[]`, so the honest
-phrasing for a promotion is "no checks are configured on `main`; they ran and
-passed on `dev`" — never "checks passed".
-
-The two promotion guards (`promotion is manual`, `main is fast-forward of dev`) are
-deliberately NOT required contexts, for two different reasons that an earlier
-revision of this paragraph collapsed into one. `promotion is manual` runs only on
-PRs into `main`, so requiring it would leave the direct push with no run to
-satisfy. `main is fast-forward of dev` runs only on the PUSH to `main` (its
-workflow has no `pull_request` trigger, so it does not appear in a promotion-PR
-rollup at all, and a green rollup says nothing about it), and
-fires from the very push it would gate, so it can only go red after the fact.
-It asserts both that the new tip already sits on `dev` and that the old tip is an
-ancestor of the new one (LCLI-514: before that it measured containment alone, and
-a rewind of `main` to an older `dev` commit stayed green). It runs on every push
-to `main`, docs-only included -- except a head commit carrying a `[skip ci]`-style
-token, and a push whose tip predates LCLI-605, which runs that older tree's
-workflows instead: it lives in its own workflow,
-`main-fast-forward-guard.yml`, with no path filter (LCLI-605). Until then it sat in
-`ci.yml`, whose `push` path filter applies to the whole file, so a
-Markdown-only push (a rewind included) skipped the one guard `main` has.
-`test/ci-workflow.test.ts` pins that the guard workflow stays unfiltered.
-
-**Promotion shape, which `ci.yml` cites as procedure:** open a PR from `dev` into
-`main`, confirm the newest run per context on that exact SHA, then
+**Promotion shape.** Open a PR from `dev` into `main`, then land it with
 `git push origin origin/dev:main` — the remote-tracking ref, never local `dev`,
-which can be stale in a recycled session and will silently fast-forward `main` to
-the wrong SHA. GitHub auto-marks the PR MERGED and no merge commit is created.
-Do not use the merge button: it staples a commit onto `main` that `dev` never has,
-and `main` can then never fast-forward again.
+which can be stale in a recycled session. Do not use the merge button: it staples
+a commit onto `main` that `dev` never has and breaks the fast-forward relationship.
+`main` has no ruleset (the dated rules read earlier in this section), so this is
+procedure, not a gate.
 
-**`release.yml` is `workflow_dispatch` only, with `publish` defaulting false.**
-Nothing on `main` publishes to a registry on a push, which is why promotion here is
-ordinary delivery rather than registry publication. If that trigger ever changes,
+**Guards (measured 2026-12-10T04:51Z).** `promotion is manual` is a job in
+`ci.yml` (`ci.yml:683`, `if` at `:684`). The push-side guard is its own unfiltered
+workflow, `main-fast-forward-guard.yml` (`on: push: branches: [main]` at
+`:19-21`; job `main is fast-forward of dev` at `:57`). `test/ci-workflow.test.ts`
+pins the guard's trigger set, the absence of path filters, its job name and its
+non-cancellable concurrency (`:1091-1111`).
+
+**Release is dispatch-only (measured 2026-12-10T04:52Z).** `release.yml` is
+`workflow_dispatch` only (`release.yml:22`) with `publish` defaulting to `false`
+(`:24-27`); `release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing
+on `main` publishes to a registry on a push. If that trigger ever changes,
 promotion becomes an irreversible action and goes to this session's own user
 instead of the orchestrator.
+
+**OPUM_HOOK_ACTOR (measured 2026-12-10T04:52Z).** `.claude/settings.json:3` sets
+the actor used by `opum-workflow` for tracker writes. At
+`opum-ai/opum-fleet@400fabcaad980f3451a28a1515e91c17560d9d18:hooks/flush-state.sh:145`
+it is passed as `--actor "$OPUM_HOOK_ACTOR"` after only a non-empty check
+(`:140-141`), and at
+`opum-ai/opum-fleet@400fabcaad980f3451a28a1515e91c17560d9d18:hooks/README.md:612`
+it is documented as "Actor id for tracker writes". No registry or whitelist is
+read, so the value names this repository's session: `opum-context-session`.
+`OPUM_HOOK_ACCOUNTABLE_HUMAN` stays `jdnewhouse` (`.claude/settings.json:4`).
 
 <!-- quest:agent-instructions:begin -->
 # Quest agent instructions
