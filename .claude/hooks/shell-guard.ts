@@ -10,8 +10,7 @@
 //    when a poll loop never breaks (2026-09-23, 2026-09-25). Commands handed to `bash -c` /
 //    `sh -c` split normally and are exempt from these checks.
 //
-// Wiring: registered from .claude/settings.local.json (gitignored, like settings.json, because
-// both carry per-operator identity), as a PreToolUse hook on Bash running
+// Wiring: registered from the tracked .claude/settings.json (OCTX-858), as a PreToolUse hook on Bash running
 // `bun "$CLAUDE_PROJECT_DIR/.claude/hooks/shell-guard.ts"`. Exit 2 refuses the call and shows
 // stderr to the model. A command containing `# shell-guard: allow` is passed through, for the
 // rare legitimate use.
