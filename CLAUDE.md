@@ -110,13 +110,16 @@ tracked as OCTX-862.
 
 None known: a focused grep for Treehouse, Codex or OpenCode sweepers across
 `scripts/`, `test/` and `.github/` found no suite, script or CI job that detects or
-sweeps leftover state (read 2026-12-10T04:43Z); outside fixtures the only
+sweeps leftover state (read 2026-12-10T04:51Z); outside fixtures the only
 Treehouse mention is history in `docs/log.md:359`. The Codex and Antigravity
 bridges stay as product surface: `src/core/codex-bridge.ts`,
 `src/core/antigravity-bridge.ts`, and the init wizard's `--codex` option
-(`src/core/manifest.ts:285`, "SKILL.md + AGENTS.md"). `lore agents --check`
-reports a leftover `.codex/skills/lore/SKILL.md` as orphaned drift and never
-deletes it (`src/core/instructions.ts:342-352`).
+(`src/core/manifest.ts:285`, "SKILL.md + AGENTS.md"). The leftover state is
+reported, not swept: `planCodexBridge` returns a leftover
+`.codex/skills/lore/SKILL.md` as an `"orphaned"` entry with `contents: null`
+(`src/core/codex-bridge.ts:130`), the writer skips any `contents: null` file and
+leaves it untouched (`src/commands/agents.ts:239-240`), and the user message says
+"lore never deletes it" (`src/commands/agents.ts:499`).
 
 ### What other repositories read from here
 
@@ -135,13 +138,14 @@ ref. Do not carry lore-cli's tag or handshake figures here.
 
 ### Constraints and couplings to respect
 
-**CI triggers (measured 2026-12-10T04:43Z).** `ci.yml` runs on `push` to `main`
+**CI triggers (measured 2026-12-10T04:52Z).** `ci.yml` runs on `push` to `main`
 only (`ci.yml:4,42`), with a `paths-ignore` list for Markdown and docs
 (`ci.yml:69-80`); `pull_request` is deliberately unfiltered (`ci.yml:87`), and a
 manual `workflow_dispatch` exists (`ci.yml:91`). `test/ci-workflow.test.ts` pins
 the exact job key list (`:88-102`), that `CLAUDE.md` and `README.md` are NOT
-ignored (`:931-1014`), that `ci.yml` is the only path-filtered workflow
-(`:1121-1129`), and that the guard workflow below carries no path filter.
+ignored (`:931-1016`), that `ci.yml` is the only path-filtered workflow
+(`:1121-1131`, the assertion at `:1130`), and that the guard workflow below
+carries no path filter.
 
 **No rules are configured on either branch (read 2026-12-10T04:42Z).**
 `repos/opum-ai/opum-context/rulesets` returns `[]`, and `rules/branches/dev` and
@@ -155,33 +159,38 @@ single commit, `64e58c38ee4402ae63c910bd954bba0f00aa1a87` ("seed opum-context fo
 the Opum rebrand"), and
 `gh api "repos/opum-ai/opum-context/actions/runs?head_sha=64e58c38ee4402ae63c910bd954bba0f00aa1a87"`
 returned zero runs (read 2026-12-10T04:43Z). lore-cli's "two runs on a landing
-SHA" prose therefore does not describe this repository; re-measure before relying
+SHA" prose is not shown to describe this repository; re-measure before relying
 on it.
 
 **Promotion shape.** Open a PR from `dev` into `main`, then land it with
 `git push origin origin/dev:main` — the remote-tracking ref, never local `dev`,
 which can be stale in a recycled session. Do not use the merge button: it staples
 a commit onto `main` that `dev` never has and breaks the fast-forward relationship.
-`main` has no ruleset, so this is procedure, not a gate.
+`main` has no ruleset (the dated rules read earlier in this section), so this is
+procedure, not a gate.
 
-**Guards, as measured.** `promotion is manual` is a job in `ci.yml`
-(`ci.yml:683`, `if` at `:684`). The push-side guard is its own unfiltered
+**Guards (measured 2026-12-10T04:51Z).** `promotion is manual` is a job in
+`ci.yml` (`ci.yml:683`, `if` at `:684`). The push-side guard is its own unfiltered
 workflow, `main-fast-forward-guard.yml` (`on: push: branches: [main]` at
 `:19-21`; job `main is fast-forward of dev` at `:57`). `test/ci-workflow.test.ts`
 pins the guard's trigger set, the absence of path filters, its job name and its
-non-cancellable concurrency (`:1091-1118`).
+non-cancellable concurrency (`:1091-1111`).
 
-**Release is dispatch-only.** `release.yml` is `workflow_dispatch` only
-(`release.yml:22`) with `publish` defaulting to `false` (`:24-27`);
-`release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing on `main`
-publishes to a registry on a push. If that trigger ever changes, promotion becomes
-an irreversible action and goes to this session's own user instead of the
-orchestrator.
+**Release is dispatch-only (measured 2026-12-10T04:52Z).** `release.yml` is
+`workflow_dispatch` only (`release.yml:22`) with `publish` defaulting to `false`
+(`:24-27`); `release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing
+on `main` publishes to a registry on a push. If that trigger ever changes,
+promotion becomes an irreversible action and goes to this session's own user
+instead of the orchestrator.
 
-**OPUM_HOOK_ACTOR.** `.claude/settings.json:3` sets the actor used by
-`opum-workflow`'s `hooks/flush-state.sh:145` for tracker writes (documented at
-`hooks/README.md:612` as "Actor id for tracker writes"); it reads no registry, so
-the value names this repository's session: `opum-context-session`.
+**OPUM_HOOK_ACTOR (measured 2026-12-10T04:52Z).** `.claude/settings.json:3` sets
+the actor used by `opum-workflow` for tracker writes. At
+`opum-ai/opum-fleet@400fabcaad980f3451a28a1515e91c17560d9d18:hooks/flush-state.sh:145`
+it is passed as `--actor "$OPUM_HOOK_ACTOR"` after only a non-empty check
+(`:140-141`), and at
+`opum-ai/opum-fleet@400fabcaad980f3451a28a1515e91c17560d9d18:hooks/README.md:612`
+it is documented as "Actor id for tracker writes". No registry or whitelist is
+read, so the value names this repository's session: `opum-context-session`.
 `OPUM_HOOK_ACCOUNTABLE_HUMAN` stays `jdnewhouse` (`.claude/settings.json:4`).
 
 <!-- quest:agent-instructions:begin -->
