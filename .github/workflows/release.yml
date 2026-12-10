@@ -1377,11 +1377,12 @@ jobs:
       # opum-tasks#43 (a33bed9): an environment GitHub creates implicitly the first
       # time a job names it has no protection, so a dispatch against it silently
       # turns a "protected" publish into an unguarded one. DEC-331 (a1)(3)
-      # configures a TAG restriction, which GitHub stores as a custom deployment
-      # branch policy; a wait timer or required reviewers alone leave every branch
-      # and tag deployable. This READS the policy and refuses before any other
-      # credential is read; it never creates, edits or bypasses the environment
-      # (that is the operator's DEC-325 setup). Placed after the parity checkout,
+      # configures a BRANCH policy (opum-context dispatches from main), which
+      # GitHub stores as a custom deployment branch policy; a wait timer or
+      # required reviewers alone leave every branch and tag deployable. This READS
+      # the policy and refuses before any other credential is read; it never
+      # creates, edits or bypasses the environment (that is the operator's DEC-325
+      # setup). Placed after the parity checkout,
       # which carries no credential, and before the parity gate, the job's first
       # other token reader.
       - name: Preflight -- npm-release has a custom deployment branch/tag policy (OCTX-853)

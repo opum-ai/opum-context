@@ -122,6 +122,19 @@ describe("OCTX-853: the environment-policy preflight", () => {
     }
   });
 
+  test("the preflight runs after setup-node, so its node -e predicate runs on the pinned Node", async () => {
+    const { release, verify } = workflows();
+    for (const [name, text, job] of [
+      ["release.yml", release, "publish"],
+      ["release-verify.yml", verify, "stage-alias"],
+    ] as const) {
+      const block = jobBlock(text, job);
+      const setupNode = block.indexOf("uses: actions/setup-node@");
+      expect(setupNode, `${name}: ${job} has no setup-node step`).toBeGreaterThan(-1);
+      expect(block.indexOf(STEP_NAME), `${name}: the preflight runs before setup-node`).toBeGreaterThan(setupNode);
+    }
+  });
+
   test("the two predicates are byte-identical and contain no single quote", async () => {
     const { release, verify } = workflows();
     const a = predicate(preflightBlock(jobBlock(release, "publish")));
