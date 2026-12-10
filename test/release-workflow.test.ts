@@ -1651,7 +1651,7 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
     expect(uncheckedOutScripts(withoutSibling)).toEqual([
       "version-parity step 2 runs parity/scripts/version-parity.mjs, but no earlier checkout in the job brings parity/scripts/is-main.mjs, which it imports",
       "breaking-bump step 2 runs scripts/check-breaking-bump.mjs, but no earlier checkout in the job brings scripts/is-main.mjs, which it imports",
-      "publish step 3 runs parity/scripts/version-parity.mjs, but no earlier checkout in the job brings parity/scripts/is-main.mjs, which it imports",
+      "publish step 4 runs parity/scripts/version-parity.mjs, but no earlier checkout in the job brings parity/scripts/is-main.mjs, which it imports",
     ]);
     // The paths travelling through this gate are workflow text, so they always use "/": a resolved
     // import carrying "\" can never match a sparse listing, whatever the host separator is. That is
