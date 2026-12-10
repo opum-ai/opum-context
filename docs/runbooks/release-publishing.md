@@ -486,18 +486,26 @@ The verify run:
 
 ### 5. Stage the alias
 
-`release-verify.yml` has a sibling job, `stage-alias` (OCTX-837), which runs
-after `verify` and stages the **eighth** package, the `@opum-ai/lore` alias at
-X-rc.N, with `--tag release-candidate`.
+`release-verify.yml` has a sibling job, `stage-alias` (OCTX-837), which needs
+`verify` and stages the **eighth** package, the `@opum-ai/lore` alias at X-rc.N,
+with `npm stage publish … --provenance --access public --ignore-scripts --tag
+release-candidate`.
 
-It refuses, in this order: any ref but `main`; a missing or placeholder token;
-an artifact it cannot download; an alias tarball that is not `@opum-ai/lore` at
-exactly the launcher version verify confirmed, or that does not pin
-`@opum-ai/context` at exactly that version; a version already staged or already
-on the registry. It checks out no code — it reads the tarball — and it is the
-only job in that workflow holding a credential, which is why its gate is
-`needs: verify`. The operator approves the staged alias on npmjs.com with 2FA,
-the same way as the module's packages.
+It refuses, before it writes anything: any ref but `main`; a missing or
+placeholder `NPM_STAGE_TOKEN`; an `npm@12.2.3` pin that does not carry
+`npm stage` (proved by presence, never by comparing versions); an artifact it
+cannot download, including one past `release.yml`'s 30-day retention, which no
+re-run recovers — reject the staged versions and re-dispatch with the next
+`launcher_rc`; an alias tarball that is not `@opum-ai/lore` at exactly the
+launcher version verify confirmed, or that does not pin `@opum-ai/context` at
+exactly that version; a version already staged; and a version already on the
+registry. An `npm stage list` or `npm view` answer it cannot read refuses rather
+than being read as licence to write.
+
+It checks out no code — it reads the tarball — and it is the only job in that
+workflow holding a credential, which is why its gate is `needs: verify`. The
+operator approves the staged alias on npmjs.com with 2FA, the same way as the
+module's packages.
 
 ### Promotion (ruled, not yet available)
 
