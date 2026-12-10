@@ -11,9 +11,11 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -22,6 +24,7 @@ import {
   PRELUDE,
   STAGE_PLAN_MANIFEST_RUN,
   STAGE_RUN,
+  TOKEN_RUN,
   yamlKeyProblems,
 } from "./release-credential-scan";
 
@@ -38,10 +41,26 @@ const hostBinaries = ["node", "bun"]
   .map((path) => ({ path: realpathSync(path), sha: createHash("sha256").update(readFileSync(path)).digest("hex") }));
 for (const { path } of hostBinaries)
   if (readFileSync(path).length < 4096) throw new Error(`${path} is under 4 KiB: a stub, not a real binary; restore it before running`);
+// The host's own npm state must be untouched: the install test below points every npm path inside
+// its temp root, and this records ~/.npmrc and ~/.npm before the first test so afterEach can prove
+// nothing outside the temp dir changed. An entry that did not exist must still not exist.
+const hostNpmState = [join(homedir(), ".npmrc"), join(homedir(), ".npm")].map((path) => ({
+  path,
+  present: existsSync(path),
+  mtimeMs: existsSync(path) ? statSync(path).mtimeMs : null,
+}));
 // afterEach, so the FIRST offending test is the one that fails and names itself.
 afterEach(() => {
   for (const { path, sha } of hostBinaries)
     expect(createHash("sha256").update(readFileSync(path)).digest("hex"), `${path} changed during the test run`).toBe(sha);
+  for (const { path, present, mtimeMs } of hostNpmState) {
+    if (!present) {
+      expect(existsSync(path), `${path} appeared during the test run`).toBe(false);
+      continue;
+    }
+    expect(existsSync(path), `${path} disappeared during the test run`).toBe(true);
+    expect(existsSync(path) ? statSync(path).mtimeMs : null, `${path} changed during the test run`).toBe(mtimeMs);
+  }
 });
 
 const made: string[] = [];
@@ -58,6 +77,20 @@ const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 // The executed stage step runs npm 12.2.3's bundled pacote once per staged tarball; a suite that
 // exercises it many times needs more than bun's 5s default.
 setDefaultTimeout(120_000);
+// The exact symlinks a real `npm install -g npm-12.2.3.tgz --ignore-scripts` creates in the
+// installed tree's node_modules/.bin (leader measurement, 2026-12-10; see the workflow's (1b)
+// comment). The fixture must mirror them, and the install test must match them on a real install.
+const NPM_BIN_NAMES = [
+  "arborist",
+  "cssesc",
+  "installed-package-contents",
+  "node-gyp",
+  "node-which",
+  "nopt",
+  "pacote",
+  "qrcode-terminal",
+  "semver",
+];
 
 // The stage step runs npm 12.2.3's OWN bundled pacote and tar, so the fixture must be that tree:
 // the host's npm is a different major. Fetch the exact tarball the workflow pins, verify the same
@@ -176,7 +209,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       [
         "the install pins the node binary's sha256",
         inPublish((job) =>
-          job.replace(
+          job.replaceAll(
             "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f",
             "0000000000000000000000000000000000000000000000000000000000000000",
           ),
@@ -186,7 +219,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       [
         "the install pins npm 12.2.3's dist.integrity",
         inPublish((job) =>
-          job.replace(
+          job.replaceAll(
             "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==",
             "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
           ),
@@ -343,8 +376,8 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         "the install proves the installed npm tree",
         inPublish((job) =>
           job.replace(
-            '          diff -r "$npm_pin_extract/package" "$npm_root"',
-            '          diff -r "$npm_pin_extract/packageX" "$npm_root"',
+            '/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root"',
+            '/usr/bin/diff -r --no-dereference "$npm_pin_extract/packageX" "$npm_root"',
           ),
         ),
         /install step does not prove the installed npm tree/,
@@ -357,7 +390,10 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
             job.slice(0, at) +
             job
               .slice(at)
-              .replace('diff -r "$npm_pin_extract/package" "$npm_root"', 'diff -r "$npm_pin_extract/packageX" "$npm_root"')
+              .replace(
+                '/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root"',
+                '/usr/bin/diff -r --no-dereference "$npm_pin_extract/packageX" "$npm_root"',
+              )
           );
         }),
         /stage step does not check the node sha256 and the npm tree/,
@@ -371,6 +407,85 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         "a tarball path must be absolute",
         inPublish((job) => job.replace("              if (!path.isAbsolute(tgz)) {", "              if (false) {")),
         /does not refuse a tarball path that is not absolute/,
+      ],
+      [
+        "workflow-level permissions is a scalar",
+        workflowText().replace("permissions:\n  contents: read\n", "permissions: write-all\n"),
+        /workflow-level permissions is not a mapping/,
+      ],
+      [
+        "another job's permissions is a scalar",
+        workflowText().replace(
+          "  setup:\n    name: resolve the release platform matrix\n",
+          "  setup:\n    name: resolve the release platform matrix\n    permissions: read-all\n",
+        ),
+        /job setup permissions is not a mapping/,
+      ],
+      [
+        "workflow-level defaults reach the credential job",
+        workflowText().replace(
+          "permissions:\n  contents: read\n",
+          "permissions:\n  contents: read\ndefaults:\n  run:\n    shell: bash\n",
+        ),
+        /workflow-level defaults/,
+      ],
+      [
+        "a workflow-level env key reaches the credential job",
+        workflowText().replace(
+          "  QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e\n",
+          "  QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e\n  NODE_OPTIONS: --require /dev/null\n",
+        ),
+        /workflow-level env is not exactly/,
+      ],
+      [
+        "workflow_dispatch publish no longer defaults false",
+        workflowText().replace("        default: false", "        default: true"),
+        /publish does not default to false/,
+      ],
+      [
+        "an added workflow_dispatch input",
+        workflowText().replace(
+          "    inputs:\n",
+          '    inputs:\n      extra:\n        type: string\n        default: ""\n',
+        ),
+        /workflow_dispatch inputs are not exactly/,
+      ],
+      [
+        "a quoted BASH_ENV is still BASH_ENV",
+        inPublish((job) =>
+          job.replace(
+            '          echo "the exact npm pin at ${npm_bin} carries',
+            '          BASH_"ENV"=1\n          echo "the exact npm pin at ${npm_bin} carries',
+          ),
+        ),
+        /names BASH_ENV once quotes are removed/,
+      ],
+      [
+        "a marker file read instead of re-running the proof",
+        inPublish((job) =>
+          job.replace(
+            '          echo "the exact npm pin at ${npm_bin} carries',
+            '          [ -e "$RUNNER_TEMP/.verified" ]\n          echo "the exact npm pin at ${npm_bin} carries',
+          ),
+        ),
+        /trusts a marker file/,
+      ],
+      [
+        "the preflight reads a different environment",
+        inStagePlan((job) => job.replaceAll("environments/npm-release", "environments/npm-release-other")),
+        /preflight is not byte for byte its pinned text/,
+      ],
+      [
+        "the credential job deploys to a different environment",
+        inPublish((job) => job.replace("    environment: npm-release\n", "    environment: npm-release-other\n")),
+        /is not in the npm-release environment/,
+      ],
+      [
+        "the npm binary does not resolve to the pinned tree's CLI",
+        inPublish((job) =>
+          job.replace('readlink -f "$npm_root/bin/npm-cli.js"', 'readlink -f "$npm_root/bin/other.js"'),
+        ),
+        /not byte for byte its pinned text/,
       ],
     ];
     for (const [label, mutated, expected] of cases) {
@@ -402,6 +517,10 @@ describeOnPosix("the credential job's prelude, executed", () => {
     elsewhere?: "npm" | "node";
   }
 
+  const HOST_NODE = Bun.which("node") ?? "";
+  const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
+  const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
+
   function cleanRunnerPaths() {
     const dir = tmp("octx870-prelude-");
     const checkout = join(dir, "checkout");
@@ -411,10 +530,17 @@ describeOnPosix("the credential job's prelude, executed", () => {
     const bin = join(cache, "node", "24.0.0", "x64", "bin");
     const other = join(dir, "other-bin");
     for (const path of [checkout, home, temp, bin, other]) mkdirSync(path, { recursive: true });
-    for (const tool of ["npm", "node"]) {
-      writeFileSync(join(bin, tool), "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
-      chmodSync(join(bin, tool), 0o755);
-    }
+    // The prelude now proves the npm CLI is the pinned tree's own bin/npm-cli.js and that the
+    // toolcache node hashes to the pin. The fixture must satisfy both: a real node (symlinked, so
+    // the host binary is not copied per case) and a bin/npm that resolves to a tree npm-cli.js.
+    const hostNode = Bun.which("node");
+    if (!hostNode) throw new Error("node is not on PATH; the prelude tests need a real node");
+    symlinkSync(realpathSync(hostNode), join(bin, "node"));
+    const npmCli = join(cache, "node", "24.0.0", "x64", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+    mkdirSync(dirname(npmCli), { recursive: true });
+    writeFileSync(npmCli, "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
+    chmodSync(npmCli, 0o755);
+    symlinkSync(npmCli, join(bin, "npm"));
     writeFileSync(
       join(temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
@@ -442,7 +568,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
       .filter(Boolean)
       .join(delimiter);
     const result = Bun.spawnSync({
-      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE],
+      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE.split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
       cwd: paths.checkout,
       env: {
         PATH,
@@ -514,7 +640,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=true",
     );
     const result = Bun.spawnSync({
-      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE],
+      cmd: ["bash", "--noprofile", "--norc", "-c", PRELUDE.split(NODE_SHA_PIN).join(HOST_NODE_SHA)],
       cwd: paths.checkout,
       env: {
         PATH: [paths.bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
@@ -562,6 +688,8 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     nodeShaOverride?: string;
     /** Add a file to the fixture's installed npm tree, so the tree proof must refuse. */
     npmTreeTamper?: boolean;
+    /** Point the npm-resolution check at a different file, so it must refuse before any npm call. */
+    npmResolvedElsewhere?: boolean;
     /** Append a member after packing: a stray top-level package.json or a duplicate package/package.json. */
     memberIssue?: { file: string; kind: "stray" | "duplicate" };
     /** What the fake `npm prefix` reports; defaults to the workspace's physical path. */
@@ -690,6 +818,12 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     // extracted tree are copied as symlinks (dereference false), so `diff -r` compares like with
     // like.
     cpSync(npmTree, npmRoot, { recursive: true, dereference: false });
+    // A real global install adds exactly one directory to the tree before the proof runs:
+    // node_modules/.bin, with the nine relative symlinks the leader measured. Mirror it, or the
+    // bounded proof refuses the fixture itself.
+    const npmBinStubs = join(npmRoot, "node_modules", ".bin");
+    mkdirSync(npmBinStubs, { recursive: true });
+    for (const name of NPM_BIN_NAMES) symlinkSync("../pacote/package.json", join(npmBinStubs, name));
     copyFileSync(HOST_NODE, join(bin, "node"), constants.COPYFILE_EXCL);
     chmodSync(join(bin, "node"), 0o755);
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
@@ -873,7 +1007,13 @@ exit 0
       LAUNCHER_RC: String(rc),
       LAUNCHER_RC_VERSION: launcherRcVersion,
     };
-    const stageRun = STAGE_RUN.split(NODE_SHA_PIN).join(options.nodeShaOverride ?? HOST_NODE_SHA);
+    const stageRun = STAGE_RUN.split(NODE_SHA_PIN)
+      .join(options.nodeShaOverride ?? HOST_NODE_SHA)
+      // The fixture's npm is a recording script, not the tarball's bin/npm-cli.js, so the
+      // resolution check's expected path is the fake's own path. The production text still pins
+      // the real path; this substitution exists only in the fixture.
+      .split('readlink -f "$npm_root/bin/npm-cli.js"')
+      .join(`readlink -f "${options.npmResolvedElsewhere ? join(root, "elsewhere-npm-cli.js") : join(bin, "npm")}"`);
     const result = Bun.spawnSync({ cmd: ["bash", "-c", stageRun], cwd: workspace, env });
     const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
     return {
@@ -1063,6 +1203,12 @@ exit 0
     expect(ws.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
     expect(ws.calls).toEqual([]);
   });
+  test("the npm resolution check refuses an npm that is not the pinned tree's CLI, before any npm call", () => {
+    const ws = stageWorkspace({ npmResolvedElsewhere: true });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("does not resolve to");
+    expect(ws.calls).toEqual([]);
+  });
   refuses(
     "refuses when npm's prefix is not the empty workspace",
     { npmPrefix: "/tmp/not-the-workspace" },
@@ -1185,6 +1331,343 @@ exit 0
     expect(ws.code).not.toBe(0);
     expect(ws.out).toContain("is not '<sha512hex>  <path>  <name>  <version>'");
     expect(ws.calls).toEqual([]);
+  });
+});
+
+// ── The install step, executed against the real npm 12.2.3 tarball ───────────────────────────
+// The install step's `npm install -g` is the one place the workflow writes the npm tree whose
+// contents the (1b) `diff -r` proof then checks. Nothing else exercises it: the stage step above
+// starts from an already-extracted tree, so it proves the proof REJECTS, never that it can be
+// SATISFIED on a real install. This block runs the step's own `npm install -g` line and its own
+// (1b) proof text: the copied host node runs the verified tarball's own bin/npm-cli.js, every npm
+// path points inside one temp root, and the proof is expected green on that install and red after
+// one added file or one altered byte. `npm` here is never the host's npm: only `<copied node>
+// <tarball>/bin/npm-cli.js`, under env -i with PATH and HOME.
+describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm install -g`", () => {
+  const installRunText = () => {
+    const steps = (workflow().jobs.publish.steps ?? []) as Array<{ name?: string; run?: string }>;
+    const step = steps.find(
+      (entry) => typeof entry.name === "string" && entry.name.startsWith("Install the exact npm pin"),
+    );
+    if (step?.run === undefined) throw new Error("the publish job's npm-pin install step is missing from release.yml");
+    return step.run;
+  };
+  // The production text, never a copy: the install line and the (1b) proof are sliced out of the
+  // parsed workflow each time, so a change to either fails this test rather than drifting past it.
+  const installLine = () => {
+    const line = installRunText()
+      .split("\n")
+      .find((entry) => entry.startsWith('npm install -g "$npm_pin_tgz"'));
+    if (line === undefined)
+      throw new Error(
+        'the install step no longer runs `npm install -g "$npm_pin_tgz" ...`; refusing to guess its replacement',
+      );
+    return line;
+  };
+  const treeProofText = () => {
+    const run = installRunText();
+    const start = run.indexOf("# (1b) THE NPM TREE");
+    const end = run.indexOf("\nif ! npm stage publish --help", start);
+    if (start < 0 || end < 0 || end <= start)
+      throw new Error("the install step's (1b) npm tree proof is missing from release.yml");
+    return run.slice(start, end);
+  };
+
+  interface Install {
+    code: number;
+    out: string;
+    npmRoot: string;
+  }
+  function installReal(): Install {
+    const root = tmp("octx870-real-install-");
+    const bin = join(root, "bin");
+    const home = join(root, "home");
+    const cache = join(root, "cache");
+    const temp = join(root, "temp");
+    const prefix = join(root, "prefix");
+    const userconfig = join(root, "userconfig");
+    const globalconfig = join(root, "globalconfig");
+    for (const dir of [bin, home, cache, temp, prefix]) mkdirSync(dir, { recursive: true });
+    writeFileSync(userconfig, "", { flag: "wx" });
+    writeFileSync(globalconfig, "", { flag: "wx" });
+    const hostNode = Bun.which("node");
+    if (!hostNode) throw new Error("node is not on PATH; the install test needs a real node");
+    if (!npmTarball || !npmTree)
+      throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
+    // A COPY, never a symlink and never the host prefix: the install may write only through this
+    // binary and only into the temp root.
+    const node = join(bin, "node");
+    copyFileSync(realpathSync(hostNode), node, constants.COPYFILE_EXCL);
+    chmodSync(node, 0o755);
+    const tgz = join(temp, "npm-12.2.3.tgz");
+    copyFileSync(npmTarball, tgz, constants.COPYFILE_EXCL);
+    const script = [
+      "set -euo pipefail",
+      'npm_pin_tgz="$1"',
+      'node_bin="$2"',
+      'npm_cli="$3"',
+      'prefix="$4"',
+      'home="$5"',
+      'userconfig="$6"',
+      'globalconfig="$7"',
+      'cache="$8"',
+      // The step's own npm invocation, with npm being ONLY the verified tarball's bin script run by
+      // the copied node. --prefix/--offline/--userconfig/--globalconfig/--cache keep every path in
+      // the temp root and the one local tarball off the network.
+      'npm() { /usr/bin/env -i PATH="$PATH" HOME="$home" "$node_bin" "$npm_cli" "$@" --prefix "$prefix" --offline --userconfig "$userconfig" --globalconfig "$globalconfig" --cache "$cache"; }',
+      installLine(),
+    ].join("\n");
+    const result = Bun.spawnSync({
+      cmd: [
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-c",
+        script,
+        "install",
+        tgz,
+        node,
+        join(npmTree, "bin", "npm-cli.js"),
+        prefix,
+        home,
+        userconfig,
+        globalconfig,
+        cache,
+      ],
+      cwd: temp,
+      env: { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), HOME: home, TMPDIR: temp },
+    });
+    return {
+      code: result.exitCode,
+      out: result.stdout.toString() + result.stderr.toString(),
+      npmRoot: join(prefix, "lib", "node_modules", "npm"),
+    };
+  }
+
+  // One real install serves every case; the red cases compare copies of it, so the install is not
+  // paid for three times.
+  let installed: Install | undefined;
+  const realInstall = () => (installed ??= installReal());
+
+  function prove(root: string, npmRoot: string) {
+    const temp = join(root, "proof-temp");
+    mkdirSync(temp, { recursive: true });
+    if (!npmTarball) throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
+    copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
+    const script = ["set -euo pipefail", 'npm_root="$1"', 'RUNNER_TEMP="$2"', treeProofText()].join("\n");
+    const result = Bun.spawnSync({
+      cmd: ["bash", "--noprofile", "--norc", "-c", script, "proof", npmRoot, temp],
+      cwd: temp,
+      env: { PATH: ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter), TMPDIR: temp },
+    });
+    const diffFile = join(temp, "npm-tree.diff");
+    return {
+      code: result.exitCode,
+      out: result.stdout.toString() + result.stderr.toString(),
+      diff: existsSync(diffFile) ? readFileSync(diffFile, "utf8") : "",
+    };
+  }
+
+  test(
+    "green: a real `npm install -g` of the verified tarball leaves exactly the tarball's tree",
+    () => {
+      const real = realInstall();
+      expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+      const proof = prove(tmp("octx870-real-proof-"), real.npmRoot);
+      expect(
+        proof.code,
+        `the production tree proof refused the real install; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+      ).toBe(0);
+    },
+    300_000,
+  );
+
+  test("red: the proof refuses one file added to the real installed tree", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const root = tmp("octx870-added-file-");
+    const npmRoot = join(root, "installed-npm");
+    cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
+    writeFileSync(join(npmRoot, "ADDED-BY-OCTX-870-TEST"), "not in the tarball\n", { flag: "wx" });
+    const proof = prove(root, npmRoot);
+    expect(
+      proof.code,
+      `the tree proof accepted an added file; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).not.toBe(0);
+    expect(proof.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
+    expect(proof.diff).toContain("ADDED-BY-OCTX-870-TEST");
+  });
+
+  test("red: the proof refuses an extra/other `node_modules/.bin` entry name", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const root = tmp("octx870-extra-bin-");
+    const npmRoot = join(root, "installed-npm");
+    cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
+    symlinkSync("../pacote/package.json", join(npmRoot, "node_modules", ".bin", "extra"));
+    const proof = prove(root, npmRoot);
+    expect(
+      proof.code,
+      `the tree proof accepted an extra .bin name; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).not.toBe(0);
+    expect(proof.out).toContain("not the exact nine");
+  });
+
+  test("red: the proof refuses a non-symlink inside `node_modules/.bin`", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const root = tmp("octx870-bin-file-");
+    const npmRoot = join(root, "installed-npm");
+    cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
+    const entry = join(npmRoot, "node_modules", ".bin", "semver");
+    rmSync(entry);
+    writeFileSync(entry, "not a link\n", { flag: "wx" });
+    const proof = prove(root, npmRoot);
+    expect(
+      proof.code,
+      `the tree proof accepted a non-symlink in .bin; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).not.toBe(0);
+    expect(proof.out).toContain("contains a non-symlink");
+  });
+
+  test("red: the proof refuses a `.bin` symlink whose target escapes the installed tree", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const root = tmp("octx870-bin-escape-");
+    const npmRoot = join(root, "installed-npm");
+    cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
+    const entry = join(npmRoot, "node_modules", ".bin", "semver");
+    rmSync(entry);
+    symlinkSync("/etc/passwd", entry);
+    const proof = prove(root, npmRoot);
+    expect(
+      proof.code,
+      `the tree proof accepted an escaping .bin link; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).not.toBe(0);
+    expect(proof.out).toContain("resolves outside");
+  });
+
+  test("red: the proof refuses a file replaced by a symlink to an identical copy", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const root = tmp("octx870-symlink-swap-");
+    const npmRoot = join(root, "installed-npm");
+    const clean = join(root, "clean-npm");
+    cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
+    cpSync(real.npmRoot, clean, { recursive: true, dereference: false });
+    // A byte-identical copy outside the tree, and package.json replaced by a link to it.
+    const outside = join(root, "package.json.identical");
+    copyFileSync(join(npmRoot, "package.json"), outside, constants.COPYFILE_EXCL);
+    rmSync(join(npmRoot, "package.json"));
+    symlinkSync(outside, join(npmRoot, "package.json"));
+    // Positive control: plain `diff -r` follows the link and sees no difference; only
+    // --no-dereference can tell a file from a symlink, so the proof must refuse the swap.
+    const plain = Bun.spawnSync({ cmd: ["/usr/bin/diff", "-r", clean, npmRoot] });
+    expect(plain.exitCode, plain.stdout.toString() + plain.stderr.toString()).toBe(0);
+    const strict = Bun.spawnSync({ cmd: ["/usr/bin/diff", "-r", "--no-dereference", clean, npmRoot] });
+    expect(strict.exitCode).toBe(1);
+    const proof = prove(root, npmRoot);
+    expect(
+      proof.code,
+      `the tree proof accepted a file replaced by an identical symlink; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).not.toBe(0);
+    expect(proof.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
+    expect(proof.diff).toContain("is a symbolic link");
+  });
+
+  test("red: the proof refuses one altered byte in an existing file", () => {
+    const real = realInstall();
+    expect(real.code, `the real npm install failed:\n${real.out}`).toBe(0);
+    const root = tmp("octx870-altered-byte-");
+    const npmRoot = join(root, "installed-npm");
+    cpSync(real.npmRoot, npmRoot, { recursive: true, dereference: false });
+    const file = join(npmRoot, "package.json");
+    const bytes = readFileSync(file);
+    if (bytes.length === 0) throw new Error(`${file} is empty; the altered-byte case has no byte to change`);
+    bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0xff;
+    writeFileSync(file, bytes);
+    const proof = prove(root, npmRoot);
+    expect(
+      proof.code,
+      `the tree proof accepted an altered byte; its \`diff -r\` output was:\n${proof.diff}\n${proof.out}`,
+    ).not.toBe(0);
+    expect(proof.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
+    expect(proof.diff).toContain("package.json");
+  });
+});
+
+// ── The token step, executed: it too must re-run the proof before reading the token ─────────
+describeOnPosix("the token step re-runs the proof before it reads the token", () => {
+  const HOST_NODE = Bun.which("node") ?? "";
+  const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
+  const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
+
+  function tokenWorkspace(options: { tamper?: boolean; wrongNodeSha?: boolean } = {}) {
+    const root = tmp("octx870-token-");
+    const toolcache = join(root, "toolcache");
+    const nodeRoot = join(toolcache, "node", "24.0.0", "x64");
+    const bin = join(nodeRoot, "bin");
+    const npmRoot = join(nodeRoot, "lib", "node_modules", "npm");
+    const home = join(root, "home");
+    const temp = join(root, "temp");
+    const checkout = join(root, "checkout");
+    for (const dir of [bin, home, temp, checkout, join(nodeRoot, "lib", "node_modules")])
+      mkdirSync(dir, { recursive: true });
+    if (!HOST_NODE) throw new Error("node is not on PATH; the token test needs a real node");
+    if (!npmTree || !npmTarball)
+      throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
+    cpSync(npmTree, npmRoot, { recursive: true, dereference: false });
+    const binStubs = join(npmRoot, "node_modules", ".bin");
+    mkdirSync(binStubs, { recursive: true });
+    for (const name of NPM_BIN_NAMES) symlinkSync("../pacote/package.json", join(binStubs, name));
+    if (options.tamper) writeFileSync(join(npmRoot, "TAMPER"), "x", { flag: "wx" });
+    copyFileSync(realpathSync(HOST_NODE), join(bin, "node"), constants.COPYFILE_EXCL);
+    chmodSync(join(bin, "node"), 0o755);
+    writeFileSync(join(bin, "npm"), "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
+    chmodSync(join(bin, "npm"), 0o755);
+    copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
+    writeFileSync(
+      join(temp, ".npmrc"),
+      "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
+      { flag: "wx" },
+    );
+    const run = TOKEN_RUN.split(NODE_SHA_PIN)
+      .join(options.wrongNodeSha ? "0".repeat(64) : HOST_NODE_SHA)
+      .split('readlink -f "$npm_root/bin/npm-cli.js"')
+      .join(`readlink -f "${join(bin, "npm")}"`);
+    const result = Bun.spawnSync({
+      cmd: ["bash", "-c", run],
+      cwd: checkout,
+      env: {
+        PATH: [bin, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
+        HOME: home,
+        RUNNER_TEMP: temp,
+        RUNNER_TOOL_CACHE: toolcache,
+        NPM_CONFIG_USERCONFIG: join(temp, ".npmrc"),
+        NODE_AUTH_TOKEN: "npm_dummy_stage_token_0123456789",
+      },
+    });
+    return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+  }
+
+  test("green: the token step re-runs the proof and accepts the real fixture", () => {
+    const ws = tokenWorkspace();
+    expect(ws.code, ws.out).toBe(0);
+    expect(ws.out).toContain("the npm-release stage-only token is present");
+  });
+
+  test("red: a tampered tree refuses the token step before the token is read", () => {
+    const ws = tokenWorkspace({ tamper: true });
+    expect(ws.code, ws.out).not.toBe(0);
+    expect(ws.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
+    expect(ws.out).not.toContain("the npm-release stage-only token is present");
+  });
+
+  test("red: a wrong node sha256 refuses the token step before the token is read", () => {
+    const ws = tokenWorkspace({ wrongNodeSha: true });
+    expect(ws.code, ws.out).not.toBe(0);
+    expect(ws.out).toContain("not the pinned 33a44002");
+    expect(ws.out).not.toContain("the npm-release stage-only token is present");
   });
 });
 
