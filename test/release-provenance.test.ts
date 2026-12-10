@@ -24,11 +24,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const SCRIPT = join(import.meta.dir, "..", "scripts", "release-provenance.mjs");
+/** The release package set, read from the real manifest exactly as the script reads it. */
+const MANIFEST = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as {
+  optionalDependencies?: Record<string, string>;
+};
+const PLATFORM_NAMES = Object.keys(MANIFEST.optionalDependencies ?? {});
 
 /** A destroyed commit — the shape 0.6.0's real attestation has today. */
 const GONE_SHA = "59ba30e497f8e98aa6c6be022d9363fd718fb4ee";
@@ -36,6 +41,8 @@ const GONE_SHA = "59ba30e497f8e98aa6c6be022d9363fd718fb4ee";
 const GONE_SHA_ODD_WORDING = "3333333333333333333333333333333333333333";
 /** A commit the stub GitHub API resolves. */
 const LIVE_SHA = "a694b40c5cfe9e0e02b4a2f712f25a6428c68b6b";
+/** A second commit the stub resolves, so a wrong-commit case can be refused by BINDING alone. */
+const OTHER_LIVE_SHA = "abcdef0123456789abcdef0123456789abcdef01";
 /** Resolving this one exhausts the stub's rate limit instead of answering. */
 const RATE_LIMITED_SHA = "1111111111111111111111111111111111111111";
 /** Attested against a repository the stub answers 404 for. */
@@ -51,34 +58,121 @@ const DARK_REPO = "opum-ai/dark-repo";
 const LAUNCHER = "@opum-ai/context";
 const PLATFORM = "@opum-ai/context-darwin-arm64";
 
+/**
+ * DEC-331 (a5) fixtures. The positive control is the REAL one, judged against the pin recorded in
+ * the script (measured 2026-12-10 from the npm registry): its attestation names the pre-rebrand
+ * repository `opum-ai/lore-cli` and the commit destroyed by the 2026-09-10 rewrite.
+ */
+const CONTROL_SPEC = "@opum-ai/lore@0.6.0";
+const CONTROL_REPO = "opum-ai/lore-cli";
+/** A repository the release is never expected to have been built from. */
+const WRONG_SOURCE_REPO = "opum-ai/lore-cli";
+
+/** What the stub serves for one package@version. `undefined` means "no attestation". */
+type Pin = {
+  commit: string;
+  repo: string;
+  /** The predicateType label on the registry entry (default: SLSA v1). */
+  entryPredicateType?: string;
+  /** The decoded statement's own `_type` (default: in-toto Statement v1). */
+  statementType?: string;
+  /** The decoded statement's own `predicateType` (default: SLSA v1). */
+  statementPredicateType?: string;
+  /** Serve the SLSA entry twice, so a duplicate can be refused. */
+  duplicateSlsa?: boolean;
+  /** The resolvedDependencies gitCommit values (default: [commit]); [] is zero commits. */
+  commits?: string[];
+  /** An exact workflow.repository URL, for `.git`/trailing-slash/case variants. */
+  repoUrl?: string;
+  /** Serve the response as a bare `dist.attestations` {url, provenance} object. */
+  distShaped?: boolean;
+  /** Serve the dist.attestations value as an ARRAY of {url, provenance} entries. */
+  distArray?: boolean;
+  /** An exact url for the bare object (URL-pinning tests). */
+  distUrl?: string;
+  /** A kind of deliberately bad url, built at request time from the stub's base. */
+  distUrlKind?: "foreign-host" | "userinfo" | "bad-path" | "not-absolute" | "protocol" | "redirect";
+  /** The attestation endpoint 404s; only the version document's dist.attestations names it. */
+  directAbsent?: boolean;
+  /** The version document publishes the canonical dist.attestations url. */
+  versionDocDist?: boolean;
+  /** Sibling entries placed BEFORE the signed SLSA entry (B2 --pre shapes). */
+  siblingsBefore?: ("null" | "empty" | "foreign-url" | "missing-url")[];
+  /** A SECOND SLSA entry naming this repository, for the two-repository shape. */
+  secondSlsaRepo?: string;
+  /** The primary attestation endpoint answers a redirect, which the check must refuse (read manual). */
+  redirectEndpoint?: boolean;
+  /** The primary attestation endpoint answers this HTTP status (B1: a 5xx stays inconclusive). */
+  endpointFailure?: number;
+  /** The followed dist.attestations document answers this HTTP status (5xx stays inconclusive). */
+  documentFailure?: number;
+  /** The version document answers a redirect, which redirect:"error" must refuse. */
+  redirectVersionDoc?: boolean;
+  /** Omit the signed SLSA entry, leaving only the npm entry and any siblings (diagnostic (1)). */
+  omitSlsa?: boolean;
+};
+
 /** A minimally faithful npm attestation response: the SLSA statement, base64 in a DSSE envelope. */
-function attestationBody(commit: string, repo: string, ref: string): string {
-  const statement = {
-    _type: "https://in-toto.io/Statement/v1",
-    predicateType: "https://slsa.dev/provenance/v1",
-    predicate: {
-      buildDefinition: {
-        resolvedDependencies: [{ uri: `git+https://github.com/${repo}@${ref}`, digest: { gitCommit: commit } }],
-        externalParameters: {
-          workflow: { ref, repository: `https://github.com/${repo}`, path: ".github/workflows/release.yml" },
+function attestationBody(pin: Pin, ref: string): string {
+  const makeSlsa = (source: Pin): unknown => {
+    const commits = source.commits ?? [source.commit];
+    const repoUrl = source.repoUrl ?? `https://github.com/${source.repo}`;
+    const statement = {
+      _type: source.statementType ?? "https://in-toto.io/Statement/v1",
+      predicateType: source.statementPredicateType ?? "https://slsa.dev/provenance/v1",
+      predicate: {
+        buildDefinition: {
+          resolvedDependencies: commits.map((commit) => ({
+            uri: `git+https://github.com/${source.repo}@${ref}`,
+            digest: { gitCommit: commit },
+          })),
+          externalParameters: {
+            workflow: { ref, repository: repoUrl, path: ".github/workflows/release.yml" },
+          },
         },
       },
-    },
+    };
+    return {
+      predicateType: source.entryPredicateType ?? "https://slsa.dev/provenance/v1",
+      bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString("base64") } },
+    };
   };
+  const siblings: unknown[] = [];
+  for (const kind of pin.siblingsBefore ?? []) {
+    if (kind === "null") siblings.push(null);
+    else if (kind === "empty") siblings.push({});
+    else if (kind === "foreign-url") {
+      siblings.push({
+        url: "http://evil.example/-/npm/v1/attestations/x",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      });
+    } else {
+      // A url on the pinned registry whose document does not exist (the stub 404s an unknown spec).
+      siblings.push({
+        url: `${base}/-/npm/v1/attestations/${encodeURIComponent("@opum-ai/missing")}@0.0.0?document=1`,
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      });
+    }
+  }
+  const signed = pin.omitSlsa
+    ? []
+    : [
+        makeSlsa(pin),
+        ...(pin.duplicateSlsa ? [makeSlsa(pin)] : []),
+        ...(pin.secondSlsaRepo
+          ? [makeSlsa({ ...pin, repo: pin.secondSlsaRepo, commit: OTHER_LIVE_SHA, commits: undefined })]
+          : []),
+      ];
   return JSON.stringify({
     attestations: [
       // npm publishes its own publish attestation alongside the SLSA one; the script must
       // match on predicateType rather than index into the array.
       { predicateType: "https://github.com/npm/attestation/tree/main/specs/publish/v0.1", bundle: {} },
-      {
-        predicateType: "https://slsa.dev/provenance/v1",
-        bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString("base64") } },
-      },
+      ...siblings,
+      ...signed,
     ],
   });
 }
-
-type Pin = { commit: string; repo: string };
 
 /**
  * What the stub registry serves, per package per version. `undefined` means "no attestation",
@@ -102,6 +196,11 @@ const PINS: Record<string, Record<string, Pin | undefined>> = {
   "0.7.5": { [LAUNCHER]: { commit: GONE_SHA_ODD_WORDING, repo: REPO } },
   "0.7.6": { [LAUNCHER]: { commit: GONE_SHA_IN_DARK_REPO, repo: DARK_REPO } },
 };
+// The REAL positive control (measured 2026-12-10 from the npm registry): its attestation names
+// the pre-rebrand repository and the commit destroyed by the 2026-09-10 rewrite. It is judged
+// against this pin, never against a release's expectations.
+const baselinePins = PINS["0.6.0"];
+if (baselinePins) baselinePins["@opum-ai/lore"] = { commit: GONE_SHA, repo: CONTROL_REPO };
 
 /**
  * --post checks the launcher at X-rc.N, never at X (LCLI-625), so the outcome tests below probe
@@ -185,6 +284,289 @@ const DOC_LAG_VERSION = "0.16.0";
 STAGED_PINS[DOC_LAG_VERSION] = {};
 const VERSION_DOC_LAGGING = new Set([`${PLATFORM}@${DOC_LAG_VERSION}`]);
 
+/**
+ * DEC-331 (a5) source-binding fixtures. Each version's launcher at X-rc.1 carries ONE deliberate
+ * property, so a test can prove one refusal without another changing the answer. The expected
+ * source for the release is REPO@LIVE_SHA; the control is CONTROL_SPEC, pinned to its own source.
+ */
+const G3_GREEN_VERSION = "2.0.0";
+const G3_NO_ATTESTATION_VERSION = "2.1.0";
+const G3_WRONG_PREDICATE_VERSION = "2.2.0";
+const G3_WRONG_STATEMENT_TYPE_VERSION = "2.3.0";
+const G3_WRONG_REPO_VERSION = "2.4.0";
+const G3_WRONG_COMMIT_VERSION = "2.5.0";
+const G3_DUPLICATE_VERSION = "2.6.0";
+const G3_DIST_VERSION = "2.7.0";
+const G3_FOREIGN_HOST_VERSION = "2.8.0";
+const G3_USERINFO_VERSION = "2.9.0";
+const G3_BAD_PATH_VERSION = "2.10.0";
+const G3_REDIRECT_VERSION = "2.11.0";
+const G3_VERSION_DOC_VERSION = "2.12.0";
+const G3_WRONG_STATEMENT_PREDICATE_VERSION = "2.13.0";
+const G3_REPO_VARIANT_GIT_VERSION = "2.14.0";
+const G3_REPO_VARIANT_SLASH_VERSION = "2.15.0";
+const G3_REPO_VARIANT_CASE_VERSION = "2.16.0";
+const G3_ZERO_COMMITS_VERSION = "2.17.0";
+const G3_EXTRA_COMMIT_VERSION = "2.18.0";
+const G3_DIST_ARRAY_VERSION = "2.19.0";
+/**
+ * --pre no-weaker fixtures: shapes the new source checks call a mismatch, but whose readable
+ * gitCommits must still be RESOLVED so a dangling one fails the run as it did before.
+ */
+const PRE_DUPLICATE_DANGLING_VERSION = "3.0.0";
+const PRE_EXTRA_COMMIT_DANGLING_VERSION = "3.1.0";
+
+STAGED_PINS[`${G3_GREEN_VERSION}-rc.1`] = { [LAUNCHER]: { commit: LIVE_SHA, repo: REPO } };
+// G3_NO_ATTESTATION_VERSION has no pin: the endpoint and the version document both answer absent.
+STAGED_PINS[`${G3_WRONG_PREDICATE_VERSION}-rc.1`] = {
+  [LAUNCHER]: {
+    commit: LIVE_SHA,
+    repo: REPO,
+    entryPredicateType: "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+  },
+};
+STAGED_PINS[`${G3_WRONG_STATEMENT_TYPE_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, statementType: "https://in-toto.io/Statement/v0.1" },
+};
+STAGED_PINS[`${G3_WRONG_REPO_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: WRONG_SOURCE_REPO },
+};
+// OTHER_LIVE_SHA resolves too, so this is refused by the BINDING, not by the dangling-commit gate.
+STAGED_PINS[`${G3_WRONG_COMMIT_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: OTHER_LIVE_SHA, repo: REPO },
+};
+STAGED_PINS[`${G3_DUPLICATE_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, duplicateSlsa: true },
+};
+STAGED_PINS[`${G3_DIST_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true },
+};
+STAGED_PINS[`${G3_FOREIGN_HOST_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "foreign-host" },
+};
+STAGED_PINS[`${G3_USERINFO_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "userinfo" },
+};
+STAGED_PINS[`${G3_BAD_PATH_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "bad-path" },
+};
+STAGED_PINS[`${G3_REDIRECT_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "redirect" },
+};
+STAGED_PINS[`${G3_VERSION_DOC_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, directAbsent: true, versionDocDist: true },
+};
+STAGED_PINS[`${G3_WRONG_STATEMENT_PREDICATE_VERSION}-rc.1`] = {
+  [LAUNCHER]: {
+    commit: LIVE_SHA,
+    repo: REPO,
+    statementPredicateType: "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+  },
+};
+// Raw repoUrl variants that normalize to the expected slug (`.git`) or do not (slash, case). The
+// strict STRING binding must refuse every one of them.
+STAGED_PINS[`${G3_REPO_VARIANT_GIT_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, repoUrl: "https://github.com/opum-ai/opum-context.git" },
+};
+STAGED_PINS[`${G3_REPO_VARIANT_SLASH_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, repoUrl: "https://github.com/opum-ai/opum-context/" },
+};
+STAGED_PINS[`${G3_REPO_VARIANT_CASE_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, repoUrl: "https://github.com/OPUM-AI/opum-context" },
+};
+STAGED_PINS[`${G3_ZERO_COMMITS_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, commits: [] },
+};
+STAGED_PINS[`${G3_EXTRA_COMMIT_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, commits: [LIVE_SHA, OTHER_LIVE_SHA] },
+};
+STAGED_PINS[`${G3_DIST_ARRAY_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distArray: true },
+};
+// STAGED_PINS only: these are scanned by explicit packumentVersions overrides in the --pre tests,
+// so they cannot disturb the default --pre windows other tests pin.
+STAGED_PINS[PRE_DUPLICATE_DANGLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, duplicateSlsa: true },
+};
+STAGED_PINS[PRE_EXTRA_COMMIT_DANGLING_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, commits: [LIVE_SHA, GONE_SHA] },
+};
+/**
+ * Fence-review B2: four shapes base resolved (it took the first SLSA entry and ignored siblings)
+ * and that must STILL resolve, plus a shape-only case that must stay a warning.
+ */
+const PRE_SIBLING_NULL_DANGLING_VERSION = "4.0.0";
+const PRE_SIBLING_EMPTY_DANGLING_VERSION = "4.1.0";
+const PRE_FOREIGN_URL_SIBLING_VERSION = "4.2.0";
+const PRE_MISSING_URL_SIBLING_VERSION = "4.3.0";
+const PRE_TWO_REPOS_DANGLING_VERSION = "4.4.0";
+const PRE_SHAPE_ONLY_VERSION = "4.5.0";
+const PRE_NON_HEX_COMMIT_VERSION = "4.6.0";
+STAGED_PINS[PRE_SIBLING_NULL_DANGLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["null"] },
+};
+STAGED_PINS[PRE_SIBLING_EMPTY_DANGLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["empty"] },
+};
+STAGED_PINS[PRE_FOREIGN_URL_SIBLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["foreign-url"] },
+};
+STAGED_PINS[PRE_MISSING_URL_SIBLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["missing-url"] },
+};
+STAGED_PINS[PRE_TWO_REPOS_DANGLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, secondSlsaRepo: "opum-ai/other" },
+};
+STAGED_PINS[PRE_SHAPE_ONLY_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, duplicateSlsa: true },
+};
+// N3: a non-hex gitCommit beside a readable dangling one must never become a GitHub API path.
+STAGED_PINS[PRE_NON_HEX_COMMIT_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, duplicateSlsa: true, commits: ["not-hex", GONE_SHA] },
+};
+/**
+ * B1 (fence 5 and 5b): --pre must fail a REFUSED redirect on the primary endpoint OR either
+ * secondary attestation read (the dist.attestations document url, and the version-document
+ * fallback), while a network or 5xx failure stays the inconclusive warning it always was, a
+ * DANGLING commit still fails, and a clean attestation still passes.
+ */
+const PRE_ENDPOINT_REDIRECT_VERSION = "4.7.0";
+const PRE_ENDPOINT_FAILURE_VERSION = "4.8.0";
+const PRE_CLEAN_VERSION = "4.9.0";
+const PRE_ENDPOINT_DANGLING_VERSION = "4.10.0";
+const PRE_VERSION_DOC_REDIRECT_VERSION = "4.11.0";
+const PRE_DOCUMENT_REDIRECT_VERSION = "4.12.0";
+const PRE_DOCUMENT_FAILURE_VERSION = "4.13.0";
+const PRE_VERSION_DOC_FAILURE_VERSION = "4.14.0";
+STAGED_PINS[PRE_ENDPOINT_REDIRECT_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, redirectEndpoint: true },
+};
+STAGED_PINS[PRE_ENDPOINT_FAILURE_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, endpointFailure: 503 },
+};
+STAGED_PINS[PRE_CLEAN_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO },
+};
+STAGED_PINS[PRE_ENDPOINT_DANGLING_VERSION] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO },
+};
+STAGED_PINS[PRE_VERSION_DOC_REDIRECT_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, directAbsent: true, redirectVersionDoc: true },
+};
+STAGED_PINS[PRE_DOCUMENT_REDIRECT_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "redirect" },
+};
+STAGED_PINS[PRE_DOCUMENT_FAILURE_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, documentFailure: 503 },
+};
+STAGED_PINS[PRE_VERSION_DOC_FAILURE_VERSION] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, directAbsent: true },
+};
+// N2: the parsed-url grammar, and the redirect refusal on all three attestation reads.
+const G3_NOT_ABSOLUTE_URL_VERSION = "2.20.0";
+const G3_PROTOCOL_URL_VERSION = "2.21.0";
+const G3_ENDPOINT_REDIRECT_VERSION = "2.22.0";
+const G3_VERSION_DOC_REDIRECT_VERSION = "2.23.0";
+STAGED_PINS[`${G3_NOT_ABSOLUTE_URL_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "not-absolute" },
+};
+STAGED_PINS[`${G3_PROTOCOL_URL_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, distShaped: true, distUrlKind: "protocol" },
+};
+STAGED_PINS[`${G3_ENDPOINT_REDIRECT_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, redirectEndpoint: true },
+};
+STAGED_PINS[`${G3_VERSION_DOC_REDIRECT_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, directAbsent: true, redirectVersionDoc: true },
+};
+/**
+ * Fence 4. (a) G3 shapes whose signed SLSA is DANGLING beside a bad sibling or a second
+ * repository: with expectations the mismatch branch must return MISMATCH before resolving, so
+ * report()'s --acknowledge waiver never sees a DANGLING to waive. (b) a bad sibling beside a
+ * LIVE SLSA that MATCHES the expectations: the sibling guard alone must refuse it.
+ */
+const G3_SIBLING_NULL_DANGLING_VERSION = "2.24.0";
+const G3_SIBLING_MISSING_URL_DANGLING_VERSION = "2.25.0";
+const G3_SIBLING_FOREIGN_URL_DANGLING_VERSION = "2.26.0";
+const G3_TWO_REPOS_DANGLING_VERSION = "2.27.0";
+const G3_SIBLING_LIVE_VERSION = "2.28.0";
+const G3_SIBLING_NULL_LIVE_VERSION = "2.29.0";
+const G3_PROBLEM_ONLY_VERSION = "2.30.0";
+STAGED_PINS[`${G3_SIBLING_NULL_DANGLING_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["null"] },
+};
+STAGED_PINS[`${G3_SIBLING_MISSING_URL_DANGLING_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["missing-url"] },
+};
+STAGED_PINS[`${G3_SIBLING_FOREIGN_URL_DANGLING_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, siblingsBefore: ["foreign-url"] },
+};
+STAGED_PINS[`${G3_TWO_REPOS_DANGLING_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: GONE_SHA, repo: REPO, secondSlsaRepo: "opum-ai/other" },
+};
+STAGED_PINS[`${G3_SIBLING_LIVE_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, siblingsBefore: ["missing-url"] },
+};
+STAGED_PINS[`${G3_SIBLING_NULL_LIVE_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, siblingsBefore: ["null"] },
+};
+STAGED_PINS[`${G3_PROBLEM_ONLY_VERSION}-rc.1`] = {
+  [LAUNCHER]: { commit: LIVE_SHA, repo: REPO, omitSlsa: true, siblingsBefore: ["foreign-url"] },
+};
+
+/**
+ * N2: --require-attestations now REFUSES --package, so the G3 tests must exercise the whole release
+ * package set. Every platform at X mirrors the launcher's X-rc.1 pin for these versions only, so a
+ * fixture keeps the single property (wrong repo, dangling commit, redirect, ...) it was built to
+ * prove, and no other test's packument or outcome is disturbed.
+ */
+const G3_ALL_PACKAGE_VERSIONS = [
+  G3_GREEN_VERSION,
+  G3_NO_ATTESTATION_VERSION,
+  G3_WRONG_PREDICATE_VERSION,
+  G3_WRONG_STATEMENT_TYPE_VERSION,
+  G3_WRONG_REPO_VERSION,
+  G3_WRONG_COMMIT_VERSION,
+  G3_DUPLICATE_VERSION,
+  G3_DIST_VERSION,
+  G3_FOREIGN_HOST_VERSION,
+  G3_USERINFO_VERSION,
+  G3_BAD_PATH_VERSION,
+  G3_REDIRECT_VERSION,
+  G3_VERSION_DOC_VERSION,
+  G3_WRONG_STATEMENT_PREDICATE_VERSION,
+  G3_REPO_VARIANT_GIT_VERSION,
+  G3_REPO_VARIANT_SLASH_VERSION,
+  G3_REPO_VARIANT_CASE_VERSION,
+  G3_ZERO_COMMITS_VERSION,
+  G3_EXTRA_COMMIT_VERSION,
+  G3_DIST_ARRAY_VERSION,
+  G3_NOT_ABSOLUTE_URL_VERSION,
+  G3_PROTOCOL_URL_VERSION,
+  G3_ENDPOINT_REDIRECT_VERSION,
+  G3_VERSION_DOC_REDIRECT_VERSION,
+  G3_SIBLING_NULL_DANGLING_VERSION,
+  G3_SIBLING_MISSING_URL_DANGLING_VERSION,
+  G3_SIBLING_FOREIGN_URL_DANGLING_VERSION,
+  G3_TWO_REPOS_DANGLING_VERSION,
+  G3_SIBLING_LIVE_VERSION,
+  G3_SIBLING_NULL_LIVE_VERSION,
+  G3_PROBLEM_ONLY_VERSION,
+] as const;
+for (const version of G3_ALL_PACKAGE_VERSIONS) {
+  const launcherEntry = Object.entries(STAGED_PINS).find(
+    ([key, pins]) => key.startsWith(`${version}-rc.`) && pins[LAUNCHER],
+  );
+  const launcherPin = launcherEntry?.[1]?.[LAUNCHER];
+  if (!launcherPin) continue;
+  let pins = STAGED_PINS[version];
+  if (!pins) {
+    pins = {};
+    STAGED_PINS[version] = pins;
+  }
+  for (const platform of PLATFORM_NAMES) if (!pins[platform]) pins[platform] = launcherPin;
+}
+
 /** Every `name@version` the stub's version-document endpoint was asked for, in order. */
 const versionDocRequests: string[] = [];
 /** Set to a status to make the version-document endpoint fail (LCLI-628 outage paths). */
@@ -195,6 +577,12 @@ const REVIEWER_PACKUMENT = ["0.7.0", "0.7.1", "0.8.0-rc.1", "0.8.0-rc.2", "0.8.0
 
 /** Every `name@version` the stub's attestation endpoint was asked for, in order. */
 const attestationRequests: string[] = [];
+/** Every `repo@sha` the stub's GitHub commit endpoint was asked for, in order. */
+const commitRequests: string[] = [];
+/** Every request the stub answered, of any kind (N2: a startup refusal must make none). */
+let requestCount = 0;
+/** Every request to a redirect's Location target. A refused redirect must leave this at ZERO. */
+let redirectTargetRequests = 0;
 
 /** Versions the stub packument lists. Overridable per test (see `packumentVersions`). */
 let packumentVersions: string[] = Object.keys(PINS);
@@ -204,12 +592,40 @@ let packumentFailure: number | "no-versions" | null = null;
 let server: ReturnType<typeof Bun.serve>;
 let base: string;
 
+/** The url a dist.attestations-shaped response names, per the test's deliberate kind. */
+function distAttestationUrl(pin: Pin, name: string, version: string): string {
+  const canonical = `${base}/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+  if (pin.distUrl) return pin.distUrl;
+  switch (pin.distUrlKind) {
+    case "foreign-host":
+      return `http://evil.example/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+    case "userinfo":
+      return `http://user:pass@${base.replace(/^http:\/\//, "")}/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+    case "bad-path":
+      return `${base}/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+    case "not-absolute":
+      return "this is not an absolute url";
+    case "protocol":
+      return `ftp://${base.replace(/^https?:\/\//, "")}/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+    default:
+      return `${canonical}?document=1`;
+  }
+}
+
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
     fetch(request) {
+      requestCount += 1;
       const url = new URL(request.url);
       const path = decodeURIComponent(url.pathname);
+
+      // The Location target every redirect in this stub points at. A refused redirect must never
+      // reach here; a test that follows one would, so the counter is the proof of non-following.
+      if (path === "/elsewhere") {
+        redirectTargetRequests += 1;
+        return Response.json({ followed: true });
+      }
 
       // --- stub GitHub API: repository readability (the 422 corroboration) ----
       const repoMatch = /^\/repos\/([^/]+\/[^/]+)$/.exec(path);
@@ -225,6 +641,7 @@ beforeAll(() => {
       if (commitMatch) {
         const repo = commitMatch[1] ?? "";
         const sha = commitMatch[2] ?? "";
+        commitRequests.push(`${repo}@${sha}`);
         if (repo === MISSING_REPO) {
           // GitHub's answer when the REPOSITORY is missing or unreadable — never when a
           // commit is missing from a visible repo.
@@ -236,7 +653,7 @@ beforeAll(() => {
             { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "4102444800" } },
           );
         }
-        if (sha === LIVE_SHA) return Response.json({ sha });
+        if (sha === LIVE_SHA || sha === OTHER_LIVE_SHA) return Response.json({ sha });
         if (sha === GONE_SHA_ODD_WORDING) {
           // ONE WORD INSERTED. If the verdict depended on this sentence, the gate would
           // silently pass here — which is the whole reason it corroborates with the repo
@@ -254,7 +671,38 @@ beforeAll(() => {
         attestationRequests.push(`${name}@${version}`);
         const pin = STAGED_PINS[version]?.[name];
         if (!pin) return Response.json({ error: "Not found" }, { status: 404 });
-        return new Response(attestationBody(pin.commit, pin.repo, `refs/tags/v${version}`), {
+        // A dist.attestations pointer is followed with `?document=1`, which serves the signed
+        // document the pointer names.
+        const documentRead = url.searchParams.get("document") === "1";
+        if (pin.redirectEndpoint && !documentRead) {
+          // The primary endpoint answers a redirect: the script must REFUSE it (it reads with
+          // redirect: "manual" and classifies the 3xx), never follow it.
+          return new Response(null, { status: 302, headers: { location: `${base}/elsewhere` } });
+        }
+        if (pin.endpointFailure && !documentRead) {
+          // A 5xx, not a redirect: the script must keep reporting this as inconclusive (B1).
+          return Response.json({ error: "unavailable" }, { status: pin.endpointFailure });
+        }
+        if (pin.directAbsent && !documentRead) return Response.json({ error: "Not found" }, { status: 404 });
+        if (pin.distShaped && !documentRead) {
+          const entry = {
+            url: distAttestationUrl(pin, name, version),
+            provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+          };
+          // npm serves `dist.attestations` as a bare object in some shapes and as an array in
+          // others; the script must read both.
+          return Response.json(pin.distArray ? [entry] : entry);
+        }
+        if (pin.distUrlKind === "redirect" && documentRead) {
+          // The url passes the parsed-url pin, then answers a redirect: the script must REFUSE it
+          // (redirect: "manual") rather than follow the read onto another location.
+          return new Response(null, { status: 302, headers: { location: `${base}/elsewhere` } });
+        }
+        if (pin.documentFailure && documentRead) {
+          // A 5xx document read, not a redirect: the script must keep reporting inconclusive.
+          return Response.json({ error: "unavailable" }, { status: pin.documentFailure });
+        }
+        return new Response(attestationBody(pin, `refs/tags/v${version}`), {
           headers: { "content-type": "application/json" },
         });
       }
@@ -269,7 +717,29 @@ beforeAll(() => {
         if (NEVER_PUBLISHED.has(spec) || VERSION_DOC_LAGGING.has(spec)) {
           return Response.json(`version not found: ${versionDocMatch[2]}`, { status: 404 });
         }
-        return Response.json({ name: versionDocMatch[1], version: versionDocMatch[2] });
+        const name = versionDocMatch[1] ?? "";
+        const version = versionDocMatch[2] ?? "";
+        const pin = STAGED_PINS[version]?.[name];
+        if (pin?.redirectVersionDoc) {
+          // The version document answers a redirect: the fallback read uses redirect:"manual" and
+          // must refuse it rather than follow the read elsewhere.
+          return new Response(null, { status: 302, headers: { location: `${base}/elsewhere` } });
+        }
+        if (pin?.directAbsent && pin.versionDocDist) {
+          // The canonical dist.attestations field, as a bare {url, provenance} object. The
+          // endpoint 404s; this is the only place the document is named.
+          return Response.json({
+            name,
+            version,
+            dist: {
+              attestations: {
+                url: `${base}/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}?document=1`,
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          });
+        }
+        return Response.json({ name, version });
       }
       const packumentMatch = /^\/(@[^/]+\/[^/]+)$/.exec(path);
       if (packumentMatch) {
@@ -298,8 +768,12 @@ afterAll(() => {
   server.stop(true);
 });
 
-async function runGate(args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number; out: string }> {
-  const proc = Bun.spawn(["node", SCRIPT, ...args], {
+async function runScript(
+  script: string,
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number; out: string }> {
+  const proc = Bun.spawn(["node", script, ...args], {
     env: {
       ...process.env,
       LORE_PROVENANCE_REGISTRY: base,
@@ -320,6 +794,43 @@ async function runGate(args: string[], extraEnv: Record<string, string> = {}): P
     proc.exited,
   ]);
   return { code, out: out + err };
+}
+
+async function runGate(args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number; out: string }> {
+  return await runScript(SCRIPT, args, extraEnv);
+}
+
+/**
+ * Run a MUTATED copy of the gate. Used to prove the binding CHECK is what refuses, not something
+ * else in the fixture: the mutation neutralises the check and a PREDICTED subset of cases must
+ * change verdict. One mutation or an ordered list of them is applied. The copy lives in a
+ * throwaway directory; the real script is never modified.
+ */
+async function runMutatedGate(
+  replacement: [string, string] | [string, string][],
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number; out: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "lore-provenance-mutant-"));
+  const scriptsDir = join(dir, "scripts");
+  mkdirSync(scriptsDir);
+  const mutated = join(scriptsDir, "release-provenance.mjs");
+  let source = readFileSync(SCRIPT, "utf8");
+  const replacements = Array.isArray(replacement[0])
+    ? (replacement as [string, string][])
+    : [replacement as [string, string]];
+  for (const [from, to] of replacements) {
+    expect(source).toContain(from);
+    source = source.replace(from, to);
+  }
+  writeFileSync(mutated, source);
+  // The script reads package.json one level above itself; give the copy the real manifest.
+  writeFileSync(join(dir, "package.json"), readFileSync(join(import.meta.dir, "..", "package.json")));
+  try {
+    return await runScript(mutated, args, extraEnv);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -1556,7 +2067,8 @@ describe("release-provenance --post tells a version that was never published fro
       expect(versionDocRequests).toContain(`${LAUNCHER}@${PARTIAL_VERSION}-rc.1`);
       expect(outcomeOf(out, `${LAUNCHER}@${PARTIAL_VERSION}-rc.1`)).toBe("inconclusive");
       expect(out).not.toContain("NOT ON THE REGISTRY");
-      expect(lineWith(out, "could NOT be determined")).toContain("could not confirm");
+      expect(lineWith(out, "could NOT be determined")).toContain("dist.attestations could not be read");
+      expect(lineWith(out, "could NOT be determined")).toContain("HTTP 503");
     } finally {
       versionDocFailure = null;
     }
@@ -1713,16 +2225,59 @@ describe("release-provenance live GitHub canary", () => {
 // Under trusted publishing "published, no attestation" was a WARNING (LCLI-482 explained it, and a
 // gate that reds on the expected case gets switched off). Every DEC-331 release is staged with
 // `--provenance`, so the same finding is now a FAILURE -- but only if the reader can be shown to
-// work in this very run, which is what the control is for. These tests cover both directions:
-// the flag fails absence, the control fails a broken reader, and the control itself passes on an
-// attestation whose pinned commit is gone (presence only, never a commit resolution).
+// work in this very run, which is what the control is for. DEC-331 (a5) adds SOURCE BINDING: with
+// --expect-repo and --expect-commit, every package must name the releasing repository and the
+// proven commit, by plain string comparison. The control is judged against its OWN recorded pin,
+// and a mismatched-commit negative control runs in the same invocation; its pinned commit is never
+// resolved.
 describe("release-provenance --require-attestations and --control (DEC-331 G3)", () => {
-  /** A control this stub attests: 0.7.0's launcher pins a LIVE commit. */
-  const ATTESTED_CONTROL = `${LAUNCHER}@0.7.0`;
-  /** Attested in the stub, but pinning a DESTROYED commit -- still a readable attestation. */
-  const DESTROYED_COMMIT_CONTROL = `${LAUNCHER}@0.6.0`;
-  /** Published by this stub's model, with NO attestation (the LCLI-482 case). */
-  const UNATTESTED_CONTROL = `${LAUNCHER}@0.6.1`;
+  /** The release source every G3 case is expected to bind: this repository at the live commit. */
+  const G3_ARGS = (version: string, extra: string[] = []): string[] => [
+    "--post",
+    "--publish-result",
+    "success",
+    "--version",
+    version,
+    "--launcher-rc",
+    "1",
+    // N2: --package is refused with --require-attestations, so this harness never narrows the set;
+    // every fixture mirrors its pin to the platforms (see G3_ALL_PACKAGE_VERSIONS above).
+    "--require-attestations",
+    "--control",
+    CONTROL_SPEC,
+    "--expect-repo",
+    REPO,
+    "--expect-commit",
+    LIVE_SHA,
+    ...extra,
+  ];
+  const green = () => G3_ARGS(G3_GREEN_VERSION);
+  /**
+   * N2: --package may no longer narrow a G3 run, so a fixture that pinned only the launcher and
+   * one platform temporarily attests every other platform at the same live source, then restores
+   * exactly what it replaced.
+   */
+  const withEveryPlatformAttested = async (version: string, run: () => Promise<void>) => {
+    let pins = STAGED_PINS[version];
+    if (!pins) {
+      pins = {};
+      STAGED_PINS[version] = pins;
+    }
+    const saved = new Map<string, Pin | undefined>();
+    for (const platform of PLATFORM_NAMES) {
+      saved.set(platform, pins[platform]);
+      if (!pins[platform]) pins[platform] = { commit: LIVE_SHA, repo: REPO };
+    }
+    try {
+      await run();
+    } finally {
+      for (const platform of PLATFORM_NAMES) {
+        const previous = saved.get(platform);
+        if (previous === undefined) delete pins[platform];
+        else pins[platform] = previous;
+      }
+    }
+  };
 
   test("the pair is refused apart: --require-attestations needs --control, before any request", async () => {
     attestationRequests.length = 0;
@@ -1742,8 +2297,8 @@ describe("release-provenance --require-attestations and --control (DEC-331 G3)",
 
   test("both flags are refused on --pre, which has no release to attest", async () => {
     for (const args of [
-      ["--pre", "--require-attestations", "--control", ATTESTED_CONTROL],
-      ["--pre", "--control", ATTESTED_CONTROL],
+      ["--pre", "--require-attestations", "--control", CONTROL_SPEC],
+      ["--pre", "--control", CONTROL_SPEC],
     ]) {
       attestationRequests.length = 0;
       const { code, out } = await runGate(args);
@@ -1772,6 +2327,25 @@ describe("release-provenance --require-attestations and --control (DEC-331 G3)",
       expect(attestationRequests).toHaveLength(0);
     });
   }
+
+  test("a control with no recorded pin is refused at startup rather than judged for presence alone", async () => {
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--launcher-rc",
+      "1",
+      "--require-attestations",
+      "--control",
+      `${LAUNCHER}@0.7.0`,
+      "--expect-repo",
+      REPO,
+      "--expect-commit",
+      LIVE_SHA,
+    ]);
+    expect(code).toBe(2);
+    expect(out).toContain(`--control must be ${CONTROL_SPEC}`);
+  });
 
   test("CONTROL: without the flag, an unattested release still passes with the LCLI-482 warning", async () => {
     // The behaviour --require-attestations changes, proven in the same suite. SET_VERSION's
@@ -1803,7 +2377,11 @@ describe("release-provenance --require-attestations and --control (DEC-331 G3)",
       SET_RC,
       "--require-attestations",
       "--control",
-      ATTESTED_CONTROL,
+      CONTROL_SPEC,
+      "--expect-repo",
+      REPO,
+      "--expect-commit",
+      LIVE_SHA,
     ]);
     expect(code).toBe(1);
     expect(out).toContain("did not DEMONSTRATE a provenance attestation");
@@ -1813,85 +2391,129 @@ describe("release-provenance --require-attestations and --control (DEC-331 G3)",
     expect(out).not.toContain("have NO provenance attestation");
     // The control is reported as the proof that the reader worked.
     expect(out).toContain("control-ok");
-    expect(out).toContain(ATTESTED_CONTROL);
+    expect(out).toContain(CONTROL_SPEC);
   });
 
   test("a fully attested release passes with the flag on", async () => {
-    attestationRequests.length = 0;
-    const { code, out } = await runGate([
-      "--post",
-      "--publish-result",
-      "success",
-      "--version",
-      "0.7.0",
-      "--launcher-rc",
-      "1",
-      "--package",
-      `${LAUNCHER}-darwin-arm64`,
-      "--package",
-      LAUNCHER,
-      "--require-attestations",
-      "--control",
-      ATTESTED_CONTROL,
-    ]);
-    expect(code).toBe(0);
-    expect(out).not.toContain("::error::");
-    expect(out).toContain("control-ok");
+    await withEveryPlatformAttested("0.7.0", async () => {
+      attestationRequests.length = 0;
+      const { code, out } = await runGate([
+        "--post",
+        "--publish-result",
+        "success",
+        "--version",
+        "0.7.0",
+        "--launcher-rc",
+        "1",
+        "--require-attestations",
+        "--control",
+        CONTROL_SPEC,
+        "--expect-repo",
+        REPO,
+        "--expect-commit",
+        LIVE_SHA,
+      ]);
+      expect(code).toBe(0);
+      expect(out).not.toContain("::error::");
+      expect(out).toContain("control-ok");
+    });
   });
 
-  test("the control is read for PRESENCE only: a destroyed commit still passes it", async () => {
+  test("the control is bound to ITS OWN pinned source, never the release's, and its commit is never resolved", async () => {
     // 0.6.0 pins the SHA destroyed by the 2026-09-10 rewrite -- the LCLI-481 finding. The control
-    // must not resolve it, or every verify run would red on a loss this release cannot repair, for
-    // a reason that says nothing about the release being verified.
-    attestationRequests.length = 0;
-    const { code, out } = await runGate([
-      "--post",
-      "--publish-result",
-      "success",
-      "--version",
-      "0.7.0",
-      "--launcher-rc",
-      "1",
-      "--package",
-      `${LAUNCHER}-darwin-arm64`,
-      "--package",
-      LAUNCHER,
-      "--require-attestations",
-      "--control",
-      DESTROYED_COMMIT_CONTROL,
-    ]);
-    expect(code).toBe(0);
-    expect(out).toContain("control-ok");
-    // And it did not even ask GitHub about that commit: the only attestation requests are the
-    // control's and the release's own.
-    expect(out).not.toContain(GONE_SHA);
+    // is judged against THAT pin by STRING comparison, and is not resolved: every verify run would
+    // otherwise red on a loss this release cannot repair, for a reason about the release being
+    // verified. The release here is 0.7.0's live commit, a different source on purpose.
+    await withEveryPlatformAttested("0.7.0", async () => {
+      attestationRequests.length = 0;
+      commitRequests.length = 0;
+      const { code, out } = await runGate([
+        "--post",
+        "--publish-result",
+        "success",
+        "--version",
+        "0.7.0",
+        "--launcher-rc",
+        "1",
+        "--require-attestations",
+        "--control",
+        CONTROL_SPEC,
+        "--expect-repo",
+        REPO,
+        "--expect-commit",
+        LIVE_SHA,
+      ]);
+      expect(code).toBe(0);
+      expect(out).toContain("control-ok");
+      expect(out).toContain(`binds its own pinned source ${CONTROL_REPO}`);
+      expect(out).toContain(CONTROL_SPEC);
+      // The release's commit was resolved; the control's pinned commit was not sent for ANY repo.
+      expect(commitRequests).toContain(`${REPO}@${LIVE_SHA}`);
+      expect(commitRequests.some((request) => request.endsWith(`@${GONE_SHA}`))).toBe(false);
+    });
   });
 
   test("an unreadable control FAILS the run, and says the fault is the reader, not the release", async () => {
-    attestationRequests.length = 0;
-    const { code, out } = await runGate([
-      "--post",
-      "--publish-result",
-      "success",
-      "--version",
-      "0.7.0",
-      "--launcher-rc",
-      "1",
-      "--package",
-      `${LAUNCHER}-darwin-arm64`,
-      "--package",
-      LAUNCHER,
-      "--require-attestations",
-      "--control",
-      UNATTESTED_CONTROL,
-    ]);
-    expect(code).toBe(1);
-    expect(out).toContain("control-failed");
-    expect(out).toContain("does not carry a readable SLSA attestation in this run");
-    expect(out).toContain("NOT a finding about this release");
-    // The release's own packages are still reported; the run just cannot certify them.
-    expect(outcomeOf(out, `${LAUNCHER}-darwin-arm64@0.7.0`)).toBe("ok");
+    // Temporarily withdraw the control's attestation, leaving the release's own intact.
+    const controlPins = STAGED_PINS["0.6.0"];
+    const saved = controlPins?.["@opum-ai/lore"];
+    if (controlPins) delete controlPins["@opum-ai/lore"];
+    try {
+      await withEveryPlatformAttested("0.7.0", async () => {
+        attestationRequests.length = 0;
+        const { code, out } = await runGate([
+          "--post",
+          "--publish-result",
+          "success",
+          "--version",
+          "0.7.0",
+          "--launcher-rc",
+          "1",
+          "--require-attestations",
+          "--control",
+          CONTROL_SPEC,
+          "--expect-repo",
+          REPO,
+          "--expect-commit",
+          LIVE_SHA,
+        ]);
+        expect(code).toBe(1);
+        expect(out).toContain("control-failed");
+        expect(out).toContain("failed in this run");
+        expect(out).toContain("NOT a finding about this release");
+        // The release's own packages are still reported; the run just cannot certify them.
+        expect(outcomeOf(out, `${LAUNCHER}-darwin-arm64@0.7.0`)).toBe("ok");
+      });
+    } finally {
+      if (controlPins && saved) controlPins["@opum-ai/lore"] = saved;
+    }
   });
+
+  for (const [label, controlPin, unsent, violation] of [
+    ["a different commit", { commit: OTHER_LIVE_SHA, repo: CONTROL_REPO }, OTHER_LIVE_SHA, "pins source commit"],
+    ["a different repository", { commit: GONE_SHA, repo: "opum-ai/other" }, GONE_SHA, "names source repository"],
+  ] as const) {
+    test(`the control's OWN-PIN check is red for ${label} (B1)`, async () => {
+      // The negative arms do not cover this: a control naming lore-cli at another commit (or a
+      // different repository) must fail the POSITIVE check, before any negative arm or resolution.
+      const controlPins = STAGED_PINS["0.6.0"];
+      const saved = controlPins?.["@opum-ai/lore"];
+      if (controlPins) controlPins["@opum-ai/lore"] = controlPin;
+      try {
+        attestationRequests.length = 0;
+        commitRequests.length = 0;
+        const { code, out } = await runGate(green());
+        expect(code).toBe(1);
+        expect(out).toContain("control-failed");
+        expect(out).toContain("does not bind its own pinned source");
+        expect(out).toContain(violation);
+        // The control's own commit was COMPARED, never resolved.
+        expect(commitRequests.some((request) => request.endsWith(`@${unsent}`))).toBe(false);
+      } finally {
+        if (controlPins && saved) controlPins["@opum-ai/lore"] = saved;
+      }
+    });
+  }
 
   test("the job summary's verdict names the failure, so it cannot contradict the log", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lore-provenance-g3-"));
@@ -1909,7 +2531,11 @@ describe("release-provenance --require-attestations and --control (DEC-331 G3)",
           SET_RC,
           "--require-attestations",
           "--control",
-          ATTESTED_CONTROL,
+          CONTROL_SPEC,
+          "--expect-repo",
+          REPO,
+          "--expect-commit",
+          LIVE_SHA,
         ],
         { GITHUB_STEP_SUMMARY: summaryPath },
       );
@@ -1918,6 +2544,752 @@ describe("release-provenance --require-attestations and --control (DEC-331 G3)",
       expect(summary).toContain("`control-ok`");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ── the startup refusal: the source binding may never be silently skipped ───────────────────
+  test("--require-attestations without BOTH expectations refuses at startup, before any request", async () => {
+    const baseArgs = [
+      "--post",
+      "--publish-result",
+      "success",
+      "--launcher-rc",
+      "1",
+      "--require-attestations",
+      "--control",
+      CONTROL_SPEC,
+    ];
+    attestationRequests.length = 0;
+    const neither = await runGate(baseArgs);
+    expect(neither.code).toBe(2);
+    expect(neither.out).toContain("needs BOTH --expect-repo");
+    expect(attestationRequests).toHaveLength(0);
+
+    attestationRequests.length = 0;
+    const onlyRepo = await runGate([...baseArgs, "--expect-repo", REPO]);
+    expect(onlyRepo.code).toBe(2);
+    expect(onlyRepo.out).toContain("must be given together");
+    expect(attestationRequests).toHaveLength(0);
+
+    attestationRequests.length = 0;
+    const onlyCommit = await runGate([...baseArgs, "--expect-commit", LIVE_SHA]);
+    expect(onlyCommit.code).toBe(2);
+    expect(onlyCommit.out).toContain("must be given together");
+    expect(attestationRequests).toHaveLength(0);
+  });
+
+  test("GREEN: with both expectations the startup refusal does not fire", async () => {
+    const { code, out } = await runGate(green());
+    expect(code).not.toBe(2);
+    expect(out).not.toContain("needs BOTH --expect-repo");
+    expect(out).not.toContain("must be given together");
+  });
+
+  test("expectations WITHOUT --require-attestations are refused at startup: one route only", async () => {
+    // S2: the source binding is part of the G3 gate. A caller that names the source but omits the
+    // flag is refused before any request; it is not silently enforced as a different mode's check.
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      G3_WRONG_COMMIT_VERSION,
+      "--launcher-rc",
+      "1",
+      "--package",
+      LAUNCHER,
+      "--expect-repo",
+      REPO,
+      "--expect-commit",
+      LIVE_SHA,
+    ]);
+    expect(code).toBe(2);
+    expect(out).toContain("are valid only with --require-attestations");
+    expect(attestationRequests).toHaveLength(0);
+  });
+
+  test("the expectation grammars are strict, refused before any request", async () => {
+    for (const bad of ["", "opum-ai", "a/b/c", "opum-ai/opum context", "opum-ai/opum-context/"]) {
+      attestationRequests.length = 0;
+      const { code, out } = await runGate([
+        "--post",
+        "--publish-result",
+        "success",
+        "--launcher-rc",
+        "1",
+        "--expect-repo",
+        bad,
+        "--expect-commit",
+        LIVE_SHA,
+      ]);
+      expect(code).toBe(2);
+      expect(out).toContain("--expect-repo must be an owner/name");
+      expect(attestationRequests).toHaveLength(0);
+    }
+    for (const bad of ["", "abc", "0".repeat(39), "0".repeat(41), "A".repeat(40), "g".repeat(40)]) {
+      attestationRequests.length = 0;
+      const { code, out } = await runGate([
+        "--post",
+        "--publish-result",
+        "success",
+        "--launcher-rc",
+        "1",
+        "--expect-repo",
+        REPO,
+        "--expect-commit",
+        bad,
+      ]);
+      expect(code).toBe(2);
+      expect(out).toContain("--expect-commit must be a 40-character lowercase hex");
+      expect(attestationRequests).toHaveLength(0);
+    }
+  });
+
+  test("--expect-repo and --expect-commit are each refused when given twice (N2)", async () => {
+    for (const extra of [
+      ["--expect-repo", REPO, "--expect-repo", REPO, "--expect-commit", LIVE_SHA],
+      ["--expect-repo", REPO, "--expect-commit", LIVE_SHA, "--expect-commit", LIVE_SHA],
+    ]) {
+      attestationRequests.length = 0;
+      const { code, out } = await runGate([
+        "--post",
+        "--publish-result",
+        "success",
+        "--launcher-rc",
+        "1",
+        "--require-attestations",
+        "--control",
+        CONTROL_SPEC,
+        ...extra,
+      ]);
+      expect(code).toBe(2);
+      expect(out).toContain("was given twice");
+      expect(attestationRequests).toHaveLength(0);
+    }
+  });
+
+  // N2: --package narrows the set G3 must read, so the combination is refused at startup.
+  test("--package is refused with --require-attestations, before ANY request (N2)", async () => {
+    attestationRequests.length = 0;
+    versionDocRequests.length = 0;
+    commitRequests.length = 0;
+    requestCount = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--launcher-rc",
+      "1",
+      "--require-attestations",
+      "--control",
+      CONTROL_SPEC,
+      "--expect-repo",
+      REPO,
+      "--expect-commit",
+      LIVE_SHA,
+      "--package",
+      LAUNCHER,
+    ]);
+    expect(code).toBe(2);
+    expect(out).toContain("--package cannot be used with --require-attestations");
+    expect(requestCount).toBe(0);
+    expect(attestationRequests).toHaveLength(0);
+    expect(versionDocRequests).toHaveLength(0);
+    expect(commitRequests).toHaveLength(0);
+  });
+
+  // ── the four refusals, each with the same gate ACCEPTING the matching source ────────────────
+  test("GREEN: the matching source binds and the run passes", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate(green());
+    expect(code).toBe(0);
+    expect(out).not.toContain("::error::");
+    expect(out).toContain("control-ok");
+    expect(outcomeOf(out, `${LAUNCHER}@${G3_GREEN_VERSION}-rc.1`)).toBe("ok");
+  });
+
+  test("REFUSES (1) no attestation", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_NO_ATTESTATION_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("did not DEMONSTRATE a provenance attestation");
+    expect(out).toContain(`${LAUNCHER}@${G3_NO_ATTESTATION_VERSION}-rc.1`);
+    expect(out).toContain("(absent)");
+  });
+
+  test("REFUSES (2) a predicateType other than https://slsa.dev/provenance/v1", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_WRONG_PREDICATE_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("none has predicateType https://slsa.dev/provenance/v1");
+  });
+
+  test("REFUSES (2a) a decoded statement _type other than in-toto Statement v1", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_WRONG_STATEMENT_TYPE_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("the decoded statement _type is");
+    expect(out).toContain("not https://in-toto.io/Statement/v1");
+  });
+
+  test("REFUSES (2b) a decoded statement predicateType other than SLSA v1 (B1)", async () => {
+    // The registry LABEL says SLSA; the statement inside says otherwise. Only checking the label
+    // would pass this, so the decoded predicateType is checked and REFUSES.
+    const { code, out } = await runGate(G3_ARGS(G3_WRONG_STATEMENT_PREDICATE_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("the decoded statement predicateType is");
+    expect(out).toContain("not https://slsa.dev/provenance/v1");
+    expect(outcomeOf(out, `${LAUNCHER}@${G3_WRONG_STATEMENT_PREDICATE_VERSION}-rc.1`)).toBe("mismatch");
+  });
+
+  test("REFUSES (3) a source repository other than the expected one", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_WRONG_REPO_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("did not BIND the expected source");
+    expect(out).toContain("names source repository");
+    expect(out).toContain(WRONG_SOURCE_REPO);
+  });
+
+  test("REFUSES (4) a source commit other than the expected one", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_WRONG_COMMIT_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("did not BIND the expected source");
+    expect(out).toContain("pins source commit");
+    expect(out).toContain(OTHER_LIVE_SHA);
+    // OTHER_LIVE_SHA resolves, so this refusal is the BINDING, not the dangling-commit gate.
+    expect(outcomeOf(out, `${LAUNCHER}@${G3_WRONG_COMMIT_VERSION}-rc.1`)).toBe("mismatch");
+  });
+
+  test("a package carrying two SLSA attestations is refused", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_DUPLICATE_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("expected exactly one");
+    expect(out).toContain("found 2");
+  });
+
+  // ── the source values: zero, more than one, and URL variants (review carry B/(b)) ───────────
+  test("a SLSA statement naming ZERO gitCommits is refused", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_ZERO_COMMITS_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("no readable resolvedDependencies digest.gitCommit");
+    expect(out).toContain("(unreadable)");
+  });
+
+  test("a SLSA statement naming MORE THAN ONE distinct gitCommit is refused", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_EXTRA_COMMIT_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("2 distinct gitCommits, expected exactly one");
+  });
+
+  for (const [label, version, variantUrl] of [
+    [".git suffix", G3_REPO_VARIANT_GIT_VERSION, "https://github.com/opum-ai/opum-context.git"],
+    ["trailing slash", G3_REPO_VARIANT_SLASH_VERSION, "https://github.com/opum-ai/opum-context/"],
+    ["different case", G3_REPO_VARIANT_CASE_VERSION, "https://github.com/OPUM-AI/opum-context"],
+  ] as const) {
+    test(`a source repository with a ${label} is refused by the strict string comparison`, async () => {
+      const { code, out } = await runGate(G3_ARGS(version));
+      expect(code).toBe(1);
+      expect(out).toContain("did not BIND the expected source");
+      expect(out).toContain("names source repository");
+      expect(out).toContain(variantUrl);
+    });
+  }
+
+  test("a dist.attestations value served as an ARRAY of {url, provenance} entries is followed", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate(G3_ARGS(G3_DIST_ARRAY_VERSION));
+    expect(code).toBe(0);
+    expect(out).toContain("control-ok");
+    expect(attestationRequests.filter((spec) => spec === `${LAUNCHER}@${G3_DIST_ARRAY_VERSION}-rc.1`)).toHaveLength(2);
+  });
+
+  // ── fence 4: G3 sibling shapes, the sibling guard, and the --acknowledge waiver ─────────────
+  for (const [label, version] of [
+    ["null sibling", G3_SIBLING_NULL_DANGLING_VERSION],
+    ["404-url sibling", G3_SIBLING_MISSING_URL_DANGLING_VERSION],
+    ["foreign-url sibling", G3_SIBLING_FOREIGN_URL_DANGLING_VERSION],
+    ["two-repository SLSA", G3_TWO_REPOS_DANGLING_VERSION],
+  ] as const) {
+    test(`G3 returns MISMATCH, not DANGLING/ACKNOWLEDGED, for a ${label} beside a dangling SLSA (B1)`, async () => {
+      // With expectations, the mismatch branch returns BEFORE resolving, so report() has no
+      // DANGLING finding to waive. On 1b396ea this shape resolved and could be acknowledged.
+      const { code, out } = await runGate(G3_ARGS(version));
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${version}-rc.1`)).toBe("mismatch");
+      expect(out).not.toContain("acknowledged");
+      expect(out).not.toContain("were waived");
+    });
+  }
+
+  test("--acknowledge is refused together with --require-attestations, before any request (B1)", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([...G3_ARGS(G3_SIBLING_NULL_DANGLING_VERSION), "--acknowledge", "OCTX-866"]);
+    expect(code).toBe(2);
+    expect(out).toContain("--acknowledge cannot be used with --require-attestations");
+    expect(attestationRequests).toHaveLength(0);
+  });
+
+  for (const [label, version] of [
+    ["404-url sibling", G3_SIBLING_LIVE_VERSION],
+    ["null sibling", G3_SIBLING_NULL_LIVE_VERSION],
+  ] as const) {
+    test(`G3 REFUSES a ${label} beside a LIVE SLSA that MATCHES the expectations (B2)`, async () => {
+      // The sibling guard is the ONLY thing refusing this: the SLSA itself binds.
+      const { code, out } = await runGate(G3_ARGS(version));
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${version}-rc.1`)).toBe("mismatch");
+      expect(out).toContain("sibling entry could not be read");
+    });
+  }
+
+  test("MUTATION: removing the sibling guard makes the matching-LIVE case pass (B2)", async () => {
+    const { code, out } = await runMutatedGate(
+      ["  if (problems.length > 0) {", "  if (false) {"],
+      G3_ARGS(G3_SIBLING_LIVE_VERSION),
+    );
+    expect(code).toBe(0);
+    expect(outcomeOf(out, `${LAUNCHER}@${G3_SIBLING_LIVE_VERSION}-rc.1`)).toBe("ok");
+  });
+
+  test("a mismatch-only sibling problem is reported as a mismatch, not absent (diagnostic 1)", async () => {
+    const { code, out } = await runGate(G3_ARGS(G3_PROBLEM_ONLY_VERSION));
+    expect(code).toBe(1);
+    expect(outcomeOf(out, `${LAUNCHER}@${G3_PROBLEM_ONLY_VERSION}-rc.1`)).toBe("mismatch");
+    expect(out).toContain("is on evil.example");
+  });
+
+  // ── --pre is NO WEAKER: a readable dangling commit still fails (LCLI-481) ──────────────────
+  for (const [label, version] of [
+    ["duplicate-entry", PRE_DUPLICATE_DANGLING_VERSION],
+    ["extra-commit", PRE_EXTRA_COMMIT_DANGLING_VERSION],
+    // B2: base took the first SLSA entry and ignored siblings; these four shapes must still
+    // resolve the signed entry's dangling commit.
+    ["null sibling", PRE_SIBLING_NULL_DANGLING_VERSION],
+    ["{} sibling", PRE_SIBLING_EMPTY_DANGLING_VERSION],
+    ["foreign-url sibling", PRE_FOREIGN_URL_SIBLING_VERSION],
+    ["404-url sibling", PRE_MISSING_URL_SIBLING_VERSION],
+    ["two-repository SLSA", PRE_TWO_REPOS_DANGLING_VERSION],
+  ] as const) {
+    test(`--pre still RESOLVES a readable gitCommit in a ${label} shape and fails a DANGLING one`, async () => {
+      const previous = packumentVersions;
+      packumentVersions = [version];
+      try {
+        const { code, out } = await runGate(["--pre", "--limit", "1"]);
+        expect(code).toBe(1);
+        expect(outcomeOf(out, `${LAUNCHER}@${version}`)).toBe("dangling");
+        expect(out).toContain("does not exist in");
+      } finally {
+        packumentVersions = previous;
+      }
+    });
+  }
+
+  test("--pre stays exit 0 for a SHAPE-ONLY mismatch whose commits are live", async () => {
+    // The other half of the --pre pin: a shape problem alone is a warning, not a gate failure.
+    const previous = packumentVersions;
+    packumentVersions = [PRE_SHAPE_ONLY_VERSION];
+    try {
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      expect(code).toBe(0);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_SHAPE_ONLY_VERSION}`)).toBe("mismatch");
+    } finally {
+      packumentVersions = previous;
+    }
+  });
+
+  test("a non-hex gitCommit is never resolved into a GitHub API path (N3)", async () => {
+    const previous = packumentVersions;
+    packumentVersions = [PRE_NON_HEX_COMMIT_VERSION];
+    commitRequests.length = 0;
+    try {
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      // The readable dangling commit still fails the run; the non-hex value is skipped.
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_NON_HEX_COMMIT_VERSION}`)).toBe("dangling");
+      expect(commitRequests.some((request) => request.includes("not-hex"))).toBe(false);
+    } finally {
+      packumentVersions = previous;
+    }
+  });
+
+  // ── the control's negative controls, and a MUTATION proving they are load-bearing ──────────
+  test("the mismatched-commit negative control runs in the same invocation and is refused", async () => {
+    const { code, out } = await runGate(green());
+    expect(code).toBe(0);
+    expect(out).toContain("the mismatched-commit and mismatched-repository negative controls were both refused");
+  });
+
+  test("MUTATION: neutralising the commit comparison makes the negative control PASS, and the run refuses", async () => {
+    // The check is mutated, never the input: with the comparison disabled the control's own
+    // document would "bind" a deliberately wrong commit, so the negative commit arm passes. The
+    // script must refuse the run rather than certify a check that cannot refuse a mismatch.
+    const replacement: [string, string] = ["if (provenance.commit !== expected.commit) {", "if (false) {"];
+    const { code, out } = await runMutatedGate(replacement, green());
+    expect(code).toBe(1);
+    expect(out).toContain("a negative control was not refused by the comparison it targets");
+    expect(out).toContain("not refused on the commit");
+    expect(out).toContain("cannot refuse a mismatch");
+
+    // N1(ii): the predicted subset for the release path too — refusal (4) stops refusing.
+    const wrongCommitRun = await runMutatedGate(replacement, G3_ARGS(G3_WRONG_COMMIT_VERSION));
+    expect(outcomeOf(wrongCommitRun.out, `${LAUNCHER}@${G3_WRONG_COMMIT_VERSION}-rc.1`)).toBe("ok");
+  });
+
+  test("MUTATION: weakening the right-reason checks to non-empty lets a wrong-repo control pass (N1)", async () => {
+    // The own-pin guard catches a wrong-repository control first. Skip that guard so the negative
+    // arms decide, then weaken the reason checks to `!== ""`. A control naming the WRONG
+    // repository makes BOTH arms refuse on the repository, so "non-empty" accepts both; the
+    // right-reason check still rejects the commit arm. This is the mutation N1 asks for.
+    const replacements: [string, string][] = [
+      [
+        "  const violation = bindingViolation(read, expected);\n  if (violation) {",
+        "  const violation = bindingViolation(read, expected);\n  if (false && violation) {",
+      ],
+      [
+        'const commitRefused = wrongCommit.startsWith("the attestation pins source commit");',
+        'const commitRefused = wrongCommit !== "";',
+      ],
+      [
+        'const repoRefused = wrongRepo.startsWith("the attestation names source repository");',
+        'const repoRefused = wrongRepo !== "";',
+      ],
+    ];
+    const controlPins = STAGED_PINS["0.6.0"];
+    const saved = controlPins?.["@opum-ai/lore"];
+    if (controlPins) controlPins["@opum-ai/lore"] = { commit: GONE_SHA, repo: "opum-ai/other" };
+    try {
+      // The unmutated script refuses it on the OWN-PIN check.
+      const declared = await runGate(green());
+      expect(declared.code).toBe(1);
+      expect(declared.out).toContain("does not bind its own pinned source");
+
+      // INTERMEDIATE: skip only the own-pin guard; the reason checks are intact and catch the
+      // wrong-reason refusal (the commit arm refused on the repository).
+      const intermediate = await runMutatedGate([replacements[0] as [string, string]], green());
+      expect(intermediate.code).toBe(1);
+      expect(intermediate.out).toContain("not refused on the commit");
+
+      // The full mutant wrongly accepts it: the weakened checks are what this test detects.
+      const mutant = await runMutatedGate(replacements, green());
+      expect(mutant.code).toBe(0);
+      expect(mutant.out).toContain("control-ok");
+    } finally {
+      if (controlPins && saved) controlPins["@opum-ai/lore"] = saved;
+    }
+  });
+
+  test("MUTATION: a malformed NEGATIVE_CONTROL_COMMIT is caught by the reason checks, not by non-empty (N1)", async () => {
+    // A 39-character negative commit makes bindingViolation refuse on the EXPECTED SHAPE, a
+    // different reason than "pins source commit". The startsWith checks reject that; `!== ""`
+    // accepts it and the control wrongly passes.
+    const malformed: [string, string] = [
+      'const NEGATIVE_CONTROL_COMMIT = "0".repeat(40);',
+      'const NEGATIVE_CONTROL_COMMIT = "0".repeat(39);',
+    ];
+    const declared = await runMutatedGate([malformed], green());
+    expect(declared.code).toBe(1);
+    expect(declared.out).toContain("not refused on the commit");
+
+    const weakened = await runMutatedGate(
+      [
+        malformed,
+        [
+          'const commitRefused = wrongCommit.startsWith("the attestation pins source commit");',
+          'const commitRefused = wrongCommit !== "";',
+        ],
+        [
+          'const repoRefused = wrongRepo.startsWith("the attestation names source repository");',
+          'const repoRefused = wrongRepo !== "";',
+        ],
+      ],
+      green(),
+    );
+    expect(weakened.code).toBe(0);
+    expect(weakened.out).toContain("control-ok");
+  });
+
+  test("MUTATION: neutralising the repository comparison makes the wrong-repo arm and refusal (3) pass", async () => {
+    // B2: a non-empty negative refusal is not enough. With the repository comparison disabled,
+    // (i) the mismatched-repository negative control passes, so the control must fail the run, and
+    // (ii) refusal (3) no longer refuses — the release package is reported ok.
+    const replacement: [string, string] = ["if (provenance.repoUrl !== expectedUrl) {", "if (false) {"];
+    const greenRun = await runMutatedGate(replacement, green());
+    expect(greenRun.code).toBe(1);
+    expect(greenRun.out).toContain("a negative control was not refused by the comparison it targets");
+    expect(greenRun.out).toContain("not refused on the repository");
+
+    const wrongRepoRun = await runMutatedGate(replacement, G3_ARGS(G3_WRONG_REPO_VERSION));
+    // Predicted red subset: the mismatched-repository refusal disappears (mismatch -> ok).
+    expect(outcomeOf(wrongRepoRun.out, `${LAUNCHER}@${G3_WRONG_REPO_VERSION}-rc.1`)).toBe("ok");
+  });
+
+  // ── the package set, the attestation shapes, and the pinned url ─────────────────────────────
+  test("the G3 read requests the exact release package set plus the control, no more", async () => {
+    const manifest = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as {
+      name: string;
+      optionalDependencies?: Record<string, string>;
+    };
+    const platforms = Object.keys(manifest.optionalDependencies ?? {});
+    expect(platforms).toHaveLength(6);
+    const expected = [
+      ...platforms.map((platform) => `${platform}@${SET_VERSION}`),
+      `${LAUNCHER}@${SET_VERSION}-rc.${SET_RC}`,
+      CONTROL_SPEC,
+    ].sort();
+
+    attestationRequests.length = 0;
+    await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      SET_VERSION,
+      "--launcher-rc",
+      SET_RC,
+      "--require-attestations",
+      "--control",
+      CONTROL_SPEC,
+      "--expect-repo",
+      REPO,
+      "--expect-commit",
+      LIVE_SHA,
+    ]);
+    // A dropped package changes this set; a duplicate is refused at startup (below).
+    expect([...new Set(attestationRequests)].sort()).toEqual(expected);
+    expect(attestationRequests).toHaveLength(expected.length);
+  });
+
+  test("a duplicate --package spec is refused before any request", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate([
+      "--post",
+      "--publish-result",
+      "success",
+      "--version",
+      SET_VERSION,
+      "--launcher-rc",
+      SET_RC,
+      "--package",
+      LAUNCHER,
+      "--package",
+      LAUNCHER,
+    ]);
+    expect(code).toBe(2);
+    expect(out).toContain("names a package twice");
+    expect(attestationRequests).toHaveLength(0);
+  });
+
+  test("a dist.attestations value served as a bare {url, provenance} object is followed", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate(G3_ARGS(G3_DIST_VERSION));
+    expect(code).toBe(0);
+    expect(out).toContain("control-ok");
+    // The endpoint served the pointer, then the document it named.
+    expect(attestationRequests.filter((spec) => spec === `${LAUNCHER}@${G3_DIST_VERSION}-rc.1`)).toHaveLength(2);
+  });
+
+  test("the version document's dist.attestations is read when the endpoint answers 404", async () => {
+    attestationRequests.length = 0;
+    versionDocRequests.length = 0;
+    const { code, out } = await runGate(G3_ARGS(G3_VERSION_DOC_VERSION));
+    expect(code).toBe(0);
+    expect(out).toContain("control-ok");
+    expect(versionDocRequests).toContain(`${LAUNCHER}@${G3_VERSION_DOC_VERSION}-rc.1`);
+    expect(attestationRequests.filter((spec) => spec === `${LAUNCHER}@${G3_VERSION_DOC_VERSION}-rc.1`)).toHaveLength(2);
+  });
+
+  for (const [label, version, detail] of [
+    ["a foreign host", G3_FOREIGN_HOST_VERSION, "is on evil.example"],
+    ["userinfo", G3_USERINFO_VERSION, "carries userinfo"],
+    ["a path outside the attestation prefix", G3_BAD_PATH_VERSION, "does not start with /-/npm/v1/attestations/"],
+    ["not an absolute url", G3_NOT_ABSOLUTE_URL_VERSION, "is not an absolute url"],
+    ["a different protocol", G3_PROTOCOL_URL_VERSION, "uses ftp:"],
+  ] as const) {
+    test(`a dist.attestations url with ${label} is refused before it is fetched`, async () => {
+      const { code, out } = await runGate(G3_ARGS(version));
+      expect(code).toBe(1);
+      expect(out).toContain("attestation url");
+      expect(out).toContain(detail);
+      expect(out).toContain("did not BIND the expected source");
+    });
+  }
+
+  test("the dist.attestations DOCUMENT url is REFUSED when it redirects, and never followed", async () => {
+    redirectTargetRequests = 0;
+    const { code, out } = await runGate(G3_ARGS(G3_REDIRECT_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("the attestation document");
+    expect(out).toContain("answered with a redirect (HTTP 302)");
+    expect(redirectTargetRequests).toBe(0);
+  });
+
+  test("the PRIMARY attestation endpoint REFUSES a redirect and fails the G3 run", async () => {
+    redirectTargetRequests = 0;
+    const { code, out } = await runGate(G3_ARGS(G3_ENDPOINT_REDIRECT_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("registry request failed");
+    expect(out).toContain("answered with a redirect (HTTP 302)");
+    expect(redirectTargetRequests).toBe(0);
+  });
+
+  test("the VERSION DOCUMENT fallback REFUSES a redirect and fails the G3 run", async () => {
+    redirectTargetRequests = 0;
+    const { code, out } = await runGate(G3_ARGS(G3_VERSION_DOC_REDIRECT_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("version document's dist.attestations redirected");
+    expect(out).toContain("answered with a redirect (HTTP 302)");
+    expect(redirectTargetRequests).toBe(0);
+  });
+
+  test("all three attestation reads use redirect: manual; the registry metadata reads are untouched", () => {
+    // The mode is the mechanism, so it is pinned directly. Three explicit `redirect: "manual"`
+    // call sites (primary endpoint, dist.attestations document, version-document fallback), no
+    // error-mode read left, and the two registry metadata reads still pass no redirect option
+    // (they follow, as before).
+    const source = readFileSync(SCRIPT, "utf8");
+    expect((source.match(/\{ redirect: "manual" \}/g) ?? []).length).toBe(3);
+    expect(source).not.toContain('{ redirect: "error" }');
+    const bodyOf = (name: string) => {
+      const start = source.indexOf(`async function ${name}`);
+      expect(start).toBeGreaterThan(-1);
+      const end = source.indexOf("\n}\n", start);
+      expect(end).toBeGreaterThan(start);
+      return source.slice(start, end);
+    };
+    expect(bodyOf("packumentVersions")).not.toContain("redirect:");
+    expect(bodyOf("versionOnRegistry")).not.toContain("redirect:");
+  });
+
+  test("the stale presence-only claim is gone, while 'never resolved' stays true", () => {
+    const source = readFileSync(SCRIPT, "utf8");
+    expect(source).not.toContain("Presence only: the control's pinned");
+    expect(source).not.toContain("checked for PRESENCE only");
+    expect(source).toContain("its pinned commit is never RESOLVED");
+  });
+});
+
+// ── B1: --pre must FAIL a refused redirect, never pass it as inconclusive ────────────────────
+// Base followed the attestation endpoint's redirect, found a dangling commit and exited 1. The
+// port read it with redirect:"error", so the refusal became `error` -> INCONCLUSIVE -> a --pre
+// warning -> exit 0: WEAKER than base. Fence 5 fixed the PRIMARY endpoint; fence 5b extends the
+// same fail-closed read to BOTH secondary attestation reads (the dist.attestations document url
+// and the version-document fallback). Each read now uses redirect:"manual", a 3xx is its own
+// `redirected` state, and report() fails it in --pre. A network error or a 5xx is NOT a redirect
+// and stays inconclusive exactly as before; G3 keeps its verdict through `unattested`.
+describe("release-provenance --pre refuses a redirected attestation read (B1)", () => {
+  const withPackument = async (version: string, run: () => Promise<void>) => {
+    const previous = packumentVersions;
+    packumentVersions = [version];
+    try {
+      await run();
+    } finally {
+      packumentVersions = previous;
+    }
+  };
+
+  test("CONTROL: the Location target counter records a request that follows the redirect", async () => {
+    // Without this, "zero requests to /elsewhere" could mean the counter never works.
+    redirectTargetRequests = 0;
+    const response = await fetch(`${base}/elsewhere`);
+    expect(response.ok).toBe(true);
+    expect(redirectTargetRequests).toBe(1);
+    redirectTargetRequests = 0;
+  });
+
+  test("RED->GREEN: a 302 on the primary endpoint fails --pre with a distinct 'redirected' finding", async () => {
+    await withPackument(PRE_ENDPOINT_REDIRECT_VERSION, async () => {
+      redirectTargetRequests = 0;
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      // Before the fix this was exit 0 with an `inconclusive` warning.
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_ENDPOINT_REDIRECT_VERSION}`)).toBe("redirected");
+      expect(out).toContain("answered with a redirect (HTTP 302)");
+      expect(out).toContain("REFUSES to follow a redirect");
+      // NOT the inconclusive wording: a refusal is a failing finding, not a failure to check.
+      expect(out).not.toContain("could NOT be determined");
+      // The read refused the redirect, so the Location target was never requested.
+      expect(redirectTargetRequests).toBe(0);
+    });
+  });
+
+  test("RED->GREEN: a 302 on the dist.attestations DOCUMENT url fails --pre (secondary read)", async () => {
+    await withPackument(PRE_DOCUMENT_REDIRECT_VERSION, async () => {
+      redirectTargetRequests = 0;
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      // Before the fix this was exit 0 with an `inconclusive` warning.
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_DOCUMENT_REDIRECT_VERSION}`)).toBe("redirected");
+      expect(out).toContain("the attestation document");
+      expect(out).toContain("answered with a redirect (HTTP 302)");
+      expect(out).not.toContain("could NOT be determined");
+      expect(redirectTargetRequests).toBe(0);
+    });
+  });
+
+  test("RED->GREEN: a 302 on the VERSION-DOCUMENT fallback fails --pre (secondary read)", async () => {
+    await withPackument(PRE_VERSION_DOC_REDIRECT_VERSION, async () => {
+      redirectTargetRequests = 0;
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      // Before the fix this was exit 0 with an `inconclusive` warning.
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_VERSION_DOC_REDIRECT_VERSION}`)).toBe("redirected");
+      expect(out).toContain("the version document");
+      expect(out).toContain("answered with a redirect (HTTP 302)");
+      expect(out).not.toContain("could NOT be determined");
+      expect(redirectTargetRequests).toBe(0);
+    });
+  });
+
+  test("GREEN: the same endpoint answering normally still passes --pre", async () => {
+    await withPackument(PRE_CLEAN_VERSION, async () => {
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      expect(code).toBe(0);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_CLEAN_VERSION}`)).toBe("ok");
+    });
+  });
+
+  test("GREEN: a DANGLING commit with no redirect still fails --pre exactly as before", async () => {
+    await withPackument(PRE_ENDPOINT_DANGLING_VERSION, async () => {
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      expect(code).toBe(1);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_ENDPOINT_DANGLING_VERSION}`)).toBe("dangling");
+      expect(out).toContain("does not exist in");
+    });
+  });
+
+  test("GREEN: a 5xx primary endpoint stays INCONCLUSIVE and exit 0 in --pre (network failures are unchanged)", async () => {
+    await withPackument(PRE_ENDPOINT_FAILURE_VERSION, async () => {
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      expect(code).toBe(0);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_ENDPOINT_FAILURE_VERSION}`)).toBe("inconclusive");
+      expect(out).toContain("could NOT be determined");
+      expect(out).not.toContain("REFUSES to follow a redirect");
+    });
+  });
+
+  test("GREEN: a 5xx dist.attestations DOCUMENT read stays INCONCLUSIVE and exit 0 in --pre", async () => {
+    await withPackument(PRE_DOCUMENT_FAILURE_VERSION, async () => {
+      const { code, out } = await runGate(["--pre", "--limit", "1"]);
+      expect(code).toBe(0);
+      expect(outcomeOf(out, `${LAUNCHER}@${PRE_DOCUMENT_FAILURE_VERSION}`)).toBe("inconclusive");
+      expect(out).toContain("could NOT be determined");
+      expect(out).not.toContain("REFUSES to follow a redirect");
+    });
+  });
+
+  test("GREEN: a 5xx VERSION-DOCUMENT fallback stays INCONCLUSIVE and exit 0 in --pre", async () => {
+    // The version document's failure status is a stub-wide seam, so this also makes the platform
+    // reads inconclusive; the launcher's own result is what is pinned here.
+    versionDocFailure = 503;
+    try {
+      await withPackument(PRE_VERSION_DOC_FAILURE_VERSION, async () => {
+        const { code, out } = await runGate(["--pre", "--limit", "1"]);
+        expect(code).toBe(0);
+        expect(outcomeOf(out, `${LAUNCHER}@${PRE_VERSION_DOC_FAILURE_VERSION}`)).toBe("inconclusive");
+        expect(out).toContain("could NOT be determined");
+        expect(out).not.toContain("REFUSES to follow a redirect");
+        expect(redirectTargetRequests).toBe(0);
+      });
+    } finally {
+      versionDocFailure = null;
     }
   });
 });

@@ -19,7 +19,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import * as yaml from "js-yaml";
@@ -28,6 +28,7 @@ import { validateAliasManifest } from "../scripts/lore-alias-package.mjs";
 const ROOT = join(import.meta.dir, "..");
 const RELEASE_PATH = join(ROOT, ".github", "workflows", "release.yml");
 const VERIFY_PATH = join(ROOT, ".github", "workflows", "release-verify.yml");
+const PROVENANCE_PATH = join(ROOT, "scripts", "release-provenance.mjs");
 
 interface Step {
   id?: string;
@@ -36,6 +37,7 @@ interface Step {
   uses?: string;
   with?: Record<string, string | boolean>;
   env?: Record<string, string>;
+  "continue-on-error"?: boolean;
   run?: string;
 }
 interface Job {
@@ -262,6 +264,153 @@ describe("condition (4): a main-only ref gate, first", () => {
       ),
     ).toBe(2);
   });
+});
+
+// ── the G3 attestation step: source binding (DEC-331 a5, OCTX-866) ─────────────────────────────
+// The G3 read must bind every package's SLSA statement to the source THIS run proved. The source
+// is not a literal here: it is github.repository and the staging run's own head_sha output, which
+// is also the ref the checkout pinned. github.sha would be the PR/merge ref of a dispatch, not the
+// proven staging commit; HEAD would be whatever the checkout happened to leave.
+describe("the G3 attestation step binds to the source this run proved (DEC-331 a5)", () => {
+  const g3Step = () => {
+    const matches = verifySteps().filter((s) => (s.name ?? "").includes("Verify the approved release's attestations"));
+    expect(matches).toHaveLength(1);
+    return matches[0] as Step;
+  };
+
+  test("it passes the staging run's own head_sha and this repository, never github.sha or HEAD", () => {
+    const step = g3Step();
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml.
+    expect(step.env?.PROVEN_SHA).toBe("${{ steps.staging.outputs.head_sha }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release-verify.yml.
+    expect(step.env?.EXPECT_REPO).toBe("${{ github.repository }}");
+    const run = step.run ?? "";
+    expect(run).toContain('--expect-commit "$PROVEN_SHA"');
+    expect(run).toContain('--expect-repo "$EXPECT_REPO"');
+    expect(run).toContain("--require-attestations");
+    expect(run).toContain('--control "$CONTROL"');
+    expect(run).not.toContain("github.sha");
+    expect(run).not.toContain("HEAD");
+  });
+
+  test("the stale presence-only claim is gone, while 'never resolves' stays true", () => {
+    const yamlText = readFileSync(VERIFY_PATH, "utf8");
+    expect(yamlText).not.toContain("checks presence only");
+    expect(yamlText).toContain("never resolves the control's pinned commit");
+  });
+
+  test("no workflow overrides the registry or GitHub API the provenance script pins", () => {
+    // The script's attestation-URL pin and its GitHub reads are only as strong as the endpoints it
+    // was built against. The configured-registry seam exists for tests; a workflow that SET it
+    // could point the gate at another origin, so no workflow may carry it. Comments are prose and
+    // are stripped first (release.yml explains the script's own timeout in a comment); only an
+    // assignment would be an override.
+    const dir = join(ROOT, ".github", "workflows");
+    const files = readdirSync(dir).filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const code = readFileSync(join(dir, file), "utf8")
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*#/.test(line))
+        .join("\n");
+      expect(`${file}:${code.includes("LORE_PROVENANCE_")}`).toBe(`${file}:false`);
+    }
+  });
+
+  test("the G3 step's env is EXACTLY the six keys it needs", () => {
+    const keys = Object.keys(g3Step().env ?? {}).sort();
+    expect(keys).toEqual(
+      ["CONTROL", "EXPECT_REPO", "LAUNCHER_RC", "PROVENANCE_WAIT_SECONDS", "PROVEN_SHA", "PUBLISH_RESULT"].sort(),
+    );
+  });
+});
+
+// ── N1: pin the G3 step's INVOCATION, not only the flags it must contain ─────────────────────
+// The step is the only place the source-binding gate is switched on for a release. A flag that
+// narrows it (--package), waives it (--acknowledge), or stops the step from failing the run
+// (continue-on-error, a step-level if:) is exactly the edit a later "just make it green" change
+// makes, so each is pinned as ABSENT next to the byte-for-byte run text. Every check below has a
+// workflow-text mutation that makes it, and only its predicted subset, go red.
+describe("the G3 step's invocation is pinned exactly (N1)", () => {
+  const EXPECTED_CONTROL = "@opum-ai/lore@0.6.0";
+  const EXPECTED_RUN =
+    'node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"';
+  const RUN_ANCHOR = "        run: node scripts/release-provenance.mjs --post";
+  const verifyText = () => readFileSync(VERIFY_PATH, "utf8");
+  const loadText = (text: string): Workflow => yaml.load(text, { schema: yaml.JSON_SCHEMA }) as Workflow;
+  const g3StepOf = (doc: Workflow): Step => {
+    const steps = doc.jobs.verify?.steps ?? [];
+    const matches = steps.filter((s) => (s.name ?? "").includes("Verify the approved release's attestations"));
+    expect(matches).toHaveLength(1);
+    return matches[0] as Step;
+  };
+  /** The control the SCRIPT accepts: `--control` must equal this, not merely be some value. */
+  const scriptControl = () => {
+    const match = /const CONTROL_SPEC = "([^"]+)";/.exec(readFileSync(PROVENANCE_PATH, "utf8"));
+    expect(match).not.toBeNull();
+    return match?.[1];
+  };
+  type CheckName = "exactRun" | "noPackage" | "noAcknowledge" | "noContinueOnError" | "noStepIf" | "controlValue";
+  const g3Checks = (step: Step): Record<CheckName, boolean> => {
+    const stepText = JSON.stringify(step);
+    return {
+      exactRun: step.run === EXPECTED_RUN,
+      noPackage: !stepText.includes("--package"),
+      noAcknowledge: !stepText.includes("--acknowledge"),
+      noContinueOnError: step["continue-on-error"] === undefined,
+      noStepIf: step.if === undefined,
+      controlValue: step.env?.CONTROL === EXPECTED_CONTROL && scriptControl() === EXPECTED_CONTROL,
+    };
+  };
+
+  test("every check holds on the real workflow", () => {
+    const checks = g3Checks(g3StepOf(loadText(verifyText())));
+    expect(checks).toEqual({
+      exactRun: true,
+      noPackage: true,
+      noAcknowledge: true,
+      noContinueOnError: true,
+      noStepIf: true,
+      controlValue: true,
+    });
+  });
+
+  const mutations: [string, (text: string) => string, CheckName[]][] = [
+    [
+      "--package narrows the set",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --package @opum-ai/context`),
+      ["exactRun", "noPackage"],
+    ],
+    [
+      "--acknowledge waives the gate",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --acknowledge OCTX-866`),
+      ["exactRun", "noAcknowledge"],
+    ],
+    [
+      "continue-on-error stops the step failing",
+      (text) => text.replace(RUN_ANCHOR, `        continue-on-error: true\n${RUN_ANCHOR}`),
+      ["noContinueOnError"],
+    ],
+    [
+      "a step-level if: skips the step",
+      (text) => text.replace(RUN_ANCHOR, `        if: false\n${RUN_ANCHOR}`),
+      ["noStepIf"],
+    ],
+    [
+      "a CONTROL value the script refuses",
+      (text) => text.replace(`CONTROL: "${EXPECTED_CONTROL}"`, 'CONTROL: "@opum-ai/lore@0.6.1"'),
+      ["controlValue"],
+    ],
+  ];
+  for (const [label, mutate, expectedFailed] of mutations) {
+    test(`MUTATION: ${label} is detected`, () => {
+      const mutated = mutate(verifyText());
+      expect(mutated).not.toBe(verifyText());
+      const checks = g3Checks(g3StepOf(loadText(mutated)));
+      const failed = (Object.keys(checks) as CheckName[]).filter((name) => !checks[name]).sort();
+      expect(failed).toEqual([...expectedFailed].sort());
+    });
+  }
 });
 
 describe("every npm manifest this repository ships declares public access (DEC-331)", () => {
