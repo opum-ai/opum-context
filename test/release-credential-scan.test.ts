@@ -411,7 +411,9 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
           const requires =
             "              const pacote = require(`${root}/node_modules/pacote`);\n" +
             "              const tar = require(`${root}/node_modules/tar`);\n";
-          return job.replace(absolute + requires, requires + absolute);
+          // The canonical-root check now sits between the two blocks, so they are not adjacent.
+          // Move the requires AHEAD of the absolute-path check to exercise the order guard.
+          return job.replace(requires, "").replace(absolute, requires + absolute);
         }),
         /requires pacote\/tar before it checks the paths are absolute/,
       ],
@@ -551,8 +553,8 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         "the preflight gains a key (continue-on-error)",
         inStagePlan((job) =>
           job.replace(
-            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |",
-            "      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)\n        env:\n          GH_TOKEN: ${{ github.token }}\n        continue-on-error: true\n        run: |",
+            "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |\n          set -euo pipefail\n          policy=",
+            "        env:\n          GH_TOKEN: ${{ github.token }}\n        continue-on-error: true\n        run: |\n          set -euo pipefail\n          policy=",
           ),
         ),
         /preflight keys are|carries continue-on-error/,
