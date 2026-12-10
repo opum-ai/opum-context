@@ -11,9 +11,16 @@
 //  3. Watch ~/.npmrc and the ~/.npm tree. Per test this is STAT-GATED: mtimes and existence of
 //     ~/.npm, ~/.npm/_cacache and ~/.npm/_cacache/tmp, plus the ~/.npmrc stat, so a recursive
 //     listing digest is never walked after every test. ONE recursive check runs in a global
-//     afterAll: `/usr/bin/find ~/.npm -newer <suite-start marker> -print` must print nothing. The
-//     real paths are only ever READ here; the red/green tests use fake fixtures through the
+//     afterAll: `/usr/bin/find ~/.npm -newer <file-start marker> -print` must print nothing. (Bun's
+//     `--isolate` re-evaluates this preload for each test file, so that afterAll runs once per
+//     FILE, not once per process; the marker and the snapshot are per file for the same reason.)
+//     The real paths are only ever READ here; the red/green tests use fake fixtures through the
 //     exported helpers.
+//     FATE (leader ruling, 2026-12-10). A change to ~/.npmrc fails the run EVERYWHERE, because no
+//     tool outside the tests writes it. A change under ~/.npm fails the run only when `CI` is set;
+//     on a local run it is printed as a named WARNING (path + mtime) and does not fail, because
+//     tools outside the tests legitimately write there mid-suite (measured 2026-12-10: the fleet's
+//     `npm view` drift check and the TypeScript language service). See classifyNpmChanges.
 //
 // Loaded by bunfig.toml's [test] preload list, before any test module, so the wrapped functions
 // are in place by the time a test file destructures them from node:fs.
@@ -114,11 +121,66 @@ function fileProblem(before: FileSnapshot, after: FileSnapshot): string | null {
   // A path absent at load and still absent is UNCHANGED: a runner with no ~/.npm must not fail the
   // per-test check merely for lacking the tree.
   if (!before.present && !after.present) return null;
-  if (!before.present && after.present) return `${after.path} appeared during the test run`;
-  if (before.present && !after.present) return `${before.path} disappeared during the test run`;
+  if (!before.present && after.present)
+    return `${after.path} appeared during the test run (mtime ${formatMtime(after.mtimeMs)})`;
+  if (before.present && !after.present)
+    return `${before.path} disappeared during the test run (no mtime: the path is gone)`;
   if (before.present && after.present && (before.mtimeMs !== after.mtimeMs || before.size !== after.size))
-    return `${before.path} changed during the test run`;
+    return `${before.path} changed during the test run (mtime ${formatMtime(after.mtimeMs)})`;
   return null;
+}
+
+/** ISO 8601 for a change's mtime, as the ruling's warning requires the mtime to be named. */
+function formatMtime(ms: number | null): string {
+  return ms === null ? "no mtime" : new Date(ms).toISOString();
+}
+
+/** The mtime `find` printed, read back for the warning. A path can vanish between `find` and this
+ * stat (another process rotating a log); that is stated rather than crashing the hook. */
+function mtimeOf(path: string): string {
+  try {
+    return formatMtime(statSync(path).mtimeMs);
+  } catch {
+    return "no mtime: the path is gone";
+  }
+}
+
+/** `CI` set to a CONVENTIONAL true value. GitHub Actions sets CI=true; a local shell that exports
+ * CI=false or CI= (a common default) means "not CI", and reading it as CI would make the local
+ * warning arm unreachable on those hosts. Exported for the tests. */
+export function ciMode(env: Record<string, string | undefined> = process.env): boolean {
+  const raw = env.CI;
+  if (raw === undefined) return false;
+  const value = raw.trim().toLowerCase();
+  return value !== "" && value !== "0" && value !== "false";
+}
+
+export interface NpmWatchVerdict {
+  fatal: string[];
+  warnings: string[];
+}
+
+/** THE ruling, in one place: under CI any change under ~/.npm fails the run; locally the same
+ * change is a warning and does not fail. ~/.npmrc is deliberately NOT routed through here — it is
+ * fatal everywhere, so the caller adds it to `fatal` before calling. Exported for the tests. */
+export function classifyNpmChanges(changes: string[], ci: boolean): NpmWatchVerdict {
+  return ci ? { fatal: [...changes], warnings: [] } : { fatal: [], warnings: [...changes] };
+}
+
+const MAX_WARNING_CHANGES = 20;
+
+/** The named warning a local run prints instead of failing. Each change string already carries the
+ * path and its mtime; a long tail is COUNTED rather than dropped silently. Exported for tests. */
+export function formatNpmWarnings(changes: string[]): string | null {
+  if (changes.length === 0) return null;
+  const shown = changes.slice(0, MAX_WARNING_CHANGES);
+  const hidden = changes.length - shown.length;
+  return [
+    `octx870 preload WARNING: ${changes.length} change(s) under ~/.npm during this test file; a local run ` +
+      "does not fail on these (tools outside the tests write there). With CI set they fail the run.",
+    ...shown.map((change) => `  - ${change}`),
+    ...(hidden > 0 ? [`  … and ${hidden} more (not listed)`] : []),
+  ].join("\n");
 }
 
 // ── job 1: wrap the in-process link APIs ────────────────────────────────────────────────────────
@@ -251,8 +313,11 @@ const npmrcAtLoad = CHECK_HOST_RUNTIME ? fileSnapshot(npmrcPath) : null;
 // Per test, these three paths only: a recursive listing digest after every test would dominate
 // the suite once ~/.npm/_cacache fills up. The mtime/existence snapshot is one stat per path.
 const npmStatPaths = [npmRoot, join(npmRoot, "_cacache"), join(npmRoot, "_cacache", "tmp")];
-const npmStatsAtLoad = CHECK_HOST_RUNTIME ? npmStatPaths.map(fileSnapshot) : [];
+// A `let`: a local warning re-baselines it so ONE external write is named once for this file, not
+// once for every later test in the file. Under CI the hook throws before any re-baseline matters.
+let npmStatBaseline = CHECK_HOST_RUNTIME ? npmStatPaths.map(fileSnapshot) : [];
 const npmRootPresentAtLoad = CHECK_HOST_RUNTIME ? existsSync(npmRoot) : false;
+const CI_MODE = ciMode();
 
 /** THE one recursive check: paths under `root` whose mtime is newer than `marker`. Exported so
  * the red/green tests run the same `/usr/bin/find` against a fixture directory, never the real
@@ -266,7 +331,7 @@ export function npmTreeNewerProblems(root: string, marker: string): string[] {
     .toString()
     .split("\n")
     .filter((path) => path !== "")
-    .map((path) => `${path} is newer than the suite-start marker ${marker} (written during the test run)`);
+    .map((path) => `${path} is newer than the suite-start marker ${marker} (mtime ${mtimeOf(path)})`);
 }
 
 // The suite-start marker lives in its own temp dir, removed by the same afterAll that reads it.
@@ -283,7 +348,7 @@ export const preloadState = { afterEachRuns: 0 };
 afterEach(() => {
   preloadState.afterEachRuns += 1;
   if (!CHECK_HOST_RUNTIME) return;
-  const problems: string[] = [];
+  const fatal: string[] = [];
   for (const binary of hostBinaries) {
     // Stat-gated re-hash on FOUR fields, not two: replacing the binary (a rename over it) keeps
     // size and mtime but changes the inode and ctime, so a two-field gate would miss it. Hashing a
@@ -291,33 +356,45 @@ afterEach(() => {
     const info = statFields(binary.path);
     if (hostBinaryStatChanged(binary, info)) {
       const problem = hostRuntimeProblem(binary.path, binary.sha);
-      if (problem !== null) problems.push(problem);
+      if (problem !== null) fatal.push(problem);
     }
   }
+  // RULING (c): ~/.npmrc is fatal EVERYWHERE — no tool outside the tests writes it.
   const npmrc = npmrcAtLoad === null ? null : fileProblem(npmrcAtLoad, fileSnapshot(npmrcPath));
-  if (npmrc !== null) problems.push(npmrc);
-  npmStatPaths.forEach((path, index) => {
-    const problem = fileProblem(npmStatsAtLoad[index]!, fileSnapshot(path));
-    if (problem !== null) problems.push(problem);
+  if (npmrc !== null) fatal.push(npmrc);
+  // RULING (a)/(b): ~/.npm is fatal under CI, a named warning locally.
+  const npmChanges: string[] = [];
+  npmStatBaseline.forEach((snapshot, index) => {
+    const problem = fileProblem(snapshot, fileSnapshot(npmStatPaths[index]!));
+    if (problem !== null) npmChanges.push(problem);
   });
-  if (problems.length > 0) throw new Error(problems.join("\n"));
+  const verdict = classifyNpmChanges(npmChanges, CI_MODE);
+  fatal.push(...verdict.fatal);
+  if (verdict.warnings.length > 0) {
+    console.warn(formatNpmWarnings(verdict.warnings)!);
+    npmStatBaseline = npmStatPaths.map(fileSnapshot);
+  }
+  if (fatal.length > 0) throw new Error(fatal.join("\n"));
 });
 
-// The ONE recursive ~/.npm walk for the whole suite. It runs once, so `find` over a real cache
-// costs nothing per test; any path newer than the suite-start marker is named in the failure.
+// The ONE recursive check for this test FILE (Bun's --isolate reloads this preload per file): it
+// runs once, so `find` over a real cache costs nothing per test; any path newer than the file-start
+// marker is named in the failure (CI) or the warning (local).
 afterAll(() => {
   if (!CHECK_HOST_RUNTIME) {
     rmSync(markerDir, { recursive: true, force: true });
     return;
   }
-  const problems: string[] = [];
+  const npmChanges: string[] = [];
   if (!npmRootPresentAtLoad) {
-    if (existsSync(npmRoot)) problems.push(`${npmRoot} appeared during the test run`);
+    if (existsSync(npmRoot)) npmChanges.push(`${npmRoot} appeared during the test run (mtime ${mtimeOf(npmRoot)})`);
   } else if (!existsSync(npmRoot)) {
-    problems.push(`${npmRoot} disappeared during the test run`);
+    npmChanges.push(`${npmRoot} disappeared during the test run (no mtime: the path is gone)`);
   } else {
-    problems.push(...npmTreeNewerProblems(npmRoot, markerFile));
+    npmChanges.push(...npmTreeNewerProblems(npmRoot, markerFile));
   }
+  const verdict = classifyNpmChanges(npmChanges, CI_MODE);
+  if (verdict.warnings.length > 0) console.warn(formatNpmWarnings(verdict.warnings)!);
   rmSync(markerDir, { recursive: true, force: true });
-  if (problems.length > 0) throw new Error(problems.join("\n"));
+  if (verdict.fatal.length > 0) throw new Error(verdict.fatal.join("\n"));
 });

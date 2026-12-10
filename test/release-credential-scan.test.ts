@@ -24,6 +24,9 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
+  ciMode,
+  classifyNpmChanges,
+  formatNpmWarnings,
   hardLinkProblem,
   hostBinarySnapshot,
   hostBinaryStatChanged,
@@ -2235,5 +2238,130 @@ describeOnPosix("the preload's recursive ~/.npm check runs once at the end", () 
   test("green: an absent fixture root is clean, not an error", () => {
     const dir = tmp("octx870-guard-find-");
     expect(npmTreeNewerProblems(join(dir, ".npm"), join(dir, "marker"))).toEqual([]);
+  });
+});
+
+// ── The leader's ~/.npm fate ruling (2026-12-10): CI fatal, local warn-only, ~/.npmrc fatal ──────
+// Each integration case runs the REAL preload in a child bun process whose HOME is a fresh temp
+// dir, so the real ~/.npm and ~/.npmrc are never read or written by these tests.
+describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
+  test("the ruling predicate reads CI only when it is set to a conventional true value", () => {
+    expect(ciMode({})).toBe(false);
+    expect(ciMode({ CI: "" })).toBe(false);
+    expect(ciMode({ CI: "0" })).toBe(false);
+    expect(ciMode({ CI: "false" })).toBe(false);
+    expect(ciMode({ CI: "FALSE" })).toBe(false);
+    expect(ciMode({ CI: "1" })).toBe(true);
+    expect(ciMode({ CI: "true" })).toBe(true);
+  });
+
+  test("classifyNpmChanges makes every ~/.npm change fatal under CI and a warning locally", () => {
+    const changes = ["/home/u/.npm/_cacache changed", "/home/u/.npm/_logs appeared"];
+    expect(classifyNpmChanges(changes, true)).toEqual({ fatal: changes, warnings: [] });
+    expect(classifyNpmChanges(changes, false)).toEqual({ fatal: [], warnings: changes });
+    expect(classifyNpmChanges([], true)).toEqual({ fatal: [], warnings: [] });
+  });
+
+  test("a long warning tail is counted, not dropped silently", () => {
+    const changes = Array.from({ length: 25 }, (_, index) => `/home/u/.npm/x${index} (mtime 2026-12-10T00:00:00.000Z)`);
+    const text = formatNpmWarnings(changes)!;
+    expect(text).toContain("25 change(s)");
+    expect(text).toContain(changes[19]!);
+    expect(text).not.toContain(changes[20]!);
+    expect(text).toContain("and 5 more (not listed)");
+    expect(formatNpmWarnings([])).toBeNull();
+  });
+
+  const BUN = Bun.which("bun");
+  if (BUN === null) throw new Error("bun is not on PATH; the ~/.npm ruling tests need it");
+  const BUN_PATH: string = BUN;
+  const PRELOAD = join(import.meta.dir, "preload-symlink-guard.ts");
+
+  interface Probe {
+    exitCode: number;
+    output: string;
+    home: string;
+  }
+
+  function probeRun(options: { ci: boolean; name: string; body: string; setup?: (home: string) => void }): Probe {
+    const dir = tmp(`octx870-ruling-${options.name}-`);
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    options.setup?.(home);
+    const fixture = join(dir, "probe.test.ts");
+    writeFileSync(
+      fixture,
+      [
+        `import { test } from "bun:test";`,
+        `import { mkdirSync, writeFileSync } from "node:fs";`,
+        `import { join } from "node:path";`,
+        `test("probe", () => { const home = process.env.OCTX870_PROBE_HOME!; ${options.body} });`,
+        "",
+      ].join("\n"),
+      { flag: "wx" },
+    );
+    const env: Record<string, string | undefined> = { ...process.env, HOME: home, OCTX870_PROBE_HOME: home };
+    if (options.ci) env.CI = "true";
+    else delete env.CI;
+    const result = Bun.spawnSync({ cmd: [BUN_PATH, "test", "--preload", PRELOAD, fixture], cwd: dir, env });
+    return { exitCode: result.exitCode ?? -1, output: `${result.stdout.toString()}${result.stderr.toString()}`, home };
+  }
+
+  const writeCacheTmp = `mkdirSync(join(home, ".npm", "_cacache", "tmp"), { recursive: true }); writeFileSync(join(home, ".npm", "_cacache", "tmp", "probe"), "x");`;
+
+  test("(a) red: with CI set, a ~/.npm write fails the child run and names the path", () => {
+    const probe = probeRun({ name: "ci-npm", ci: true, body: writeCacheTmp });
+    expect(probe.exitCode).not.toBe(0);
+    expect(probe.output).toContain(join(probe.home, ".npm"));
+    expect(probe.output).toContain("appeared during the test run");
+    expect(probe.output).not.toContain("octx870 preload WARNING");
+  });
+
+  test("(b) warn-only: with CI unset, the same write is a named WARNING and the run stays green", () => {
+    const probe = probeRun({ name: "local-npm", ci: false, body: writeCacheTmp });
+    expect(probe.exitCode).toBe(0);
+    expect(probe.output).toContain("octx870 preload WARNING");
+    expect(probe.output).toContain(join(probe.home, ".npm"));
+    expect(probe.output).toMatch(/mtime \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+  });
+
+  test("(c) red everywhere: a ~/.npmrc write fails the child run with CI set and without", () => {
+    const body = `writeFileSync(join(home, ".npmrc"), "registry=https://registry.npmjs.org/\\n");`;
+    for (const ci of [true, false]) {
+      const probe = probeRun({ name: `npmrc-${ci ? "ci" : "local"}`, ci, body });
+      expect(probe.exitCode).not.toBe(0);
+      expect(probe.output).toContain(join(probe.home, ".npmrc"));
+      expect(probe.output).toContain("appeared during the test run");
+      expect(probe.output).not.toContain("octx870 preload WARNING");
+    }
+  });
+
+  test("green: a clean child run passes with CI set and without, and prints no warning", () => {
+    for (const ci of [true, false]) {
+      const probe = probeRun({ name: `clean-${ci ? "ci" : "local"}`, ci, body: "void home;" });
+      expect(probe.exitCode).toBe(0);
+      expect(probe.output).not.toContain("octx870 preload WARNING");
+    }
+  });
+
+  // A write DEEP inside _cacache changes no watched stat (only the deep directory's mtime), so the
+  // per-test arm cannot see it: these two prove the one recursive check still runs and is classified.
+  const deepSetup = (home: string) =>
+    mkdirSync(join(home, ".npm", "_cacache", "index-v5", "aa", "bb"), { recursive: true });
+  const deepBody = `writeFileSync(join(home, ".npm", "_cacache", "index-v5", "aa", "bb", "deep"), "x");`;
+
+  test("(b) warn-only: a deep ~/.npm write the stats cannot see is still named, with its mtime", () => {
+    const probe = probeRun({ name: "local-deep", ci: false, setup: deepSetup, body: deepBody });
+    expect(probe.exitCode).toBe(0);
+    expect(probe.output).toContain("octx870 preload WARNING");
+    expect(probe.output).toContain(join(probe.home, ".npm", "_cacache", "index-v5", "aa", "bb", "deep"));
+    expect(probe.output).toMatch(/mtime \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+  });
+
+  test("(a) red: the same deep write fails the child run with CI set", () => {
+    const probe = probeRun({ name: "ci-deep", ci: true, setup: deepSetup, body: deepBody });
+    expect(probe.exitCode).not.toBe(0);
+    expect(probe.output).toContain(join(probe.home, ".npm", "_cacache", "index-v5", "aa", "bb", "deep"));
+    expect(probe.output).not.toContain("octx870 preload WARNING");
   });
 });

@@ -25,5 +25,8 @@ coverageThreshold = 0.0
 # OCTX-870: the second preload refuses in-process symlinks/hard links outside os.tmpdir() and the
 # repository root (no exception, and no test spawns a link to bypass it). After every test it
 # stat-gates the host node/bun and the mtimes of ~/.npm, ~/.npm/_cacache, ~/.npm/_cacache/tmp and
-# ~/.npmrc; ONE recursive `/usr/bin/find ~/.npm -newer <suite marker>` runs in its afterAll.
+# ~/.npmrc; ONE recursive `/usr/bin/find ~/.npm -newer <file marker>` runs in its afterAll (once per
+# test file, because --isolate reloads the preload per file). FATE: a ~/.npmrc change fails the run
+# everywhere; a ~/.npm change fails the run only with CI set and is otherwise a named WARNING
+# (leader ruling, 2026-12-10).
 preload = ["./test/preload-agent-plugins-off.ts", "./test/preload-symlink-guard.ts"]
