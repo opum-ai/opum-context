@@ -1936,7 +1936,11 @@ function report(checked, mode, options) {
     unattested,
   });
 
-  return dangling.length > 0 || unattested.length > 0 || controlFailed || redirected.length > 0 || (bindingExpected && mismatched.length > 0)
+  return dangling.length > 0 ||
+    unattested.length > 0 ||
+    controlFailed ||
+    redirected.length > 0 ||
+    (bindingExpected && mismatched.length > 0)
     ? 1
     : 0;
 }
@@ -1956,20 +1960,20 @@ function writeStepSummary(mode, rows, state) {
           : state.redirected.length > 0
             ? `**FAILED** — ${state.redirected.length} package version(s) redirected the attestation read, and this check refuses to follow a redirect (B1): ${state.redirected.map((r) => `\`${r.spec}\``).join(", ")}.`
             : state.mismatched.length > 0 && state.bindingExpected
-            ? `**FAILED** — ${state.mismatched.length} package version(s) did not bind the expected source (DEC-331, a5): ${state.mismatched.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
-            : state.unattested.length > 0
-              ? `**FAILED** — ${state.unattested.length} package version(s) did not demonstrate a provenance attestation (DEC-331, G3): ${state.unattested.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
-              : state.waived.length > 0
-                ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
-                : state.notPublished.length > 0
-                  ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
-                      state.publishResult === "success"
-                        ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
-                        : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
-                    }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
-                  : state.absent.length > 0
-                    ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
-                    : "Passed.";
+              ? `**FAILED** — ${state.mismatched.length} package version(s) did not bind the expected source (DEC-331, a5): ${state.mismatched.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
+              : state.unattested.length > 0
+                ? `**FAILED** — ${state.unattested.length} package version(s) did not demonstrate a provenance attestation (DEC-331, G3): ${state.unattested.map((r) => `\`${r.spec}\` (${r.outcome})`).join(", ")}.`
+                : state.waived.length > 0
+                  ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
+                  : state.notPublished.length > 0
+                    ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
+                        state.publishResult === "success"
+                          ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
+                          : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
+                      }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
+                    : state.absent.length > 0
+                      ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
+                      : "Passed.";
   const lines = [
     `### Release provenance (${mode})`,
     "",
