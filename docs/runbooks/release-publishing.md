@@ -483,11 +483,18 @@ The verify run:
 - reads the **attestations** (G3) with `--require-attestations`, binding every
   release package's SLSA statement to the source this run proved —
   `--expect-repo` (`github.repository`) and `--expect-commit` (the staging
-  run's own `head_sha`) — with the positive control `@opum-ai/lore@0.6.0`
-  judged against its own pinned source. An absent attestation, a
-  predicateType other than `https://slsa.dev/provenance/v1`, a source
-  repository other than the releasing one, or a source commit other than the
-  proven SHA is a failure, not the old warning.
+  run's own `head_sha`). It fails on an absent attestation; a registry-entry or
+  **decoded statement** predicateType other than
+  `https://slsa.dev/provenance/v1`, or a decoded statement `_type` other than
+  `https://in-toto.io/Statement/v1`; a source repository other than the
+  releasing one; a source commit other than the proven SHA; **more than one
+  SLSA attestation** or **more than one distinct gitCommit**; or an unreadable
+  sibling entry. The positive control `@opum-ai/lore@0.6.0` is judged against
+  its own pinned source, and a mismatched-commit and a mismatched-repository
+  negative control run in the same invocation. Because the source-binding read
+  is final — pass 2 retries only an **absent** attestation — an attestation
+  document that is still propagating fails the G3 run immediately; the cure is
+  to re-dispatch verify once it is readable, not to wait inside the run.
 
 ### 5. Stage the alias
 
@@ -552,8 +559,12 @@ path is the one G1 permits; do not invent a manual promotion procedure here.
 
 Every staged package is staged with `--provenance`, so approval publishes an
 attestation tied to the release run's commit. The verify run's G3 gate reads
-them from the registry and **fails** when one is absent, with a positive control
-in the same run proving the reader works.
+them from the registry and **fails** when one is absent, when the decoded SLSA
+statement does not name the repository and proven commit this run staged, or
+when a package carries more than one SLSA attestation or more than one distinct
+gitCommit. A positive control in the same run is judged against its own pinned
+source, with mismatched-commit and mismatched-repository negative controls, so
+the gate proves the reader and the binding work before certifying the release.
 
 Known history, recorded here so it is not mistaken for tampering:
 

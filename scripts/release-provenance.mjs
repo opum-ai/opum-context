@@ -287,6 +287,8 @@ const ATTESTATION_PATH_PREFIX = "/-/npm/v1/attestations/";
 const REPO_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 /** The strict grammar of --expect-commit, and of the control's recorded commit: 40 lowercase hex. */
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
+/** A readable attestation commit: 7-40 lowercase hex. Anything else is NEVER resolved (N3). */
+const ATTESTED_COMMIT = /^[0-9a-f]{7,40}$/;
 const REGISTRY = process.env.LORE_PROVENANCE_REGISTRY || "https://registry.npmjs.org";
 const GITHUB_API = process.env.LORE_PROVENANCE_GITHUB_API || "https://api.github.com";
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
@@ -644,7 +646,14 @@ function attestationEntriesOf(body) {
  * url is pinned by PARSED url (see attestationUrlProblem) and read with redirect: "error", so a
  * redirect cannot move the read onto another origin.
  *
- * @returns {Promise<{state: "found", entries: any[]} |
+ * A BAD SIBLING NEVER ABORTS THE READ (fence review, B2). Base took the first SLSA entry and
+ * ignored its siblings, so a dangling signed entry beside an unreadable one still failed the run.
+ * Here every directly-signed entry is collected whatever its siblings do; each sibling problem is
+ * carried in `problems` and becomes a mismatch. That keeps --pre no weaker than base: the signed
+ * entry's commit is still resolved, and a dangling one still fails.
+ *
+ * @returns {Promise<{state: "found", entries: any[],
+ *                    problems: {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} |
  *                    {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}>}
  */
 async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
@@ -652,6 +661,8 @@ async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
   const entries = attestationEntriesOf(body);
   if (!entries) return { state: "unreadable", detail: "the registry response names no attestations list" };
   const resolved = [];
+  /** @type {{state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} */
+  const problems = [];
   for (const entry of entries) {
     // An attestation entry carries its own predicateType/bundle (npm's publish attestation is one
     // too, with no DSSE payload we read). summarizeAttestations selects the SLSA one; this loop
@@ -662,46 +673,74 @@ async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
     }
     if (entry && typeof entry === "object" && typeof entry.url === "string") {
       const problem = attestationUrlProblem(entry.url);
-      if (problem) return { state: "mismatch", detail: problem };
+      if (problem) {
+        problems.push({ state: "mismatch", detail: problem });
+        continue;
+      }
       // Fetch the PARSED href, never the raw string: the parsed form is what the pin above
       // measured, so normalization cannot route the request somewhere the check did not see.
       const target = new URL(entry.url);
-      if (seen.has(target.href)) return { state: "unreadable", detail: `attestation url ${entry.url} is named twice` };
+      if (seen.has(target.href)) {
+        problems.push({ state: "unreadable", detail: `attestation url ${entry.url} is named twice` });
+        continue;
+      }
       seen.add(target.href);
       let response;
       try {
         response = await request(target.href, { accept: "application/json" }, { redirect: "error" });
       } catch (error) {
-        return {
+        problems.push({
           state: "error",
           detail: `could not fetch the attestation document ${entry.url}: ${describeError(error)}`,
-        };
+        });
+        continue;
       }
       if (response.status === 404) {
-        return { state: "absent", detail: "the attestation document named by the registry is absent" };
+        problems.push({ state: "absent", detail: `the attestation document ${entry.url} is absent` });
+        continue;
       }
       if (!response.ok) {
-        return { state: "error", detail: `the attestation document ${entry.url} returned HTTP ${response.status}` };
+        problems.push({
+          state: "error",
+          detail: `the attestation document ${entry.url} returned HTTP ${response.status}`,
+        });
+        continue;
       }
       /** @type {any} — the attestation document's shape is the registry's, guarded below. */
       let document;
       try {
         document = await response.json();
       } catch (error) {
-        return {
+        problems.push({
           state: "unreadable",
           detail: `the attestation document ${entry.url} was not JSON: ${describeError(error)}`,
-        };
+        });
+        continue;
       }
-      if (document?.error) return { state: "absent", detail: `registry: ${document.error}` };
+      if (document?.error) {
+        problems.push({ state: "absent", detail: `registry: ${document.error}` });
+        continue;
+      }
       const nested = await resolveAttestationEntries(document, seen, depth + 1);
-      if (nested.state !== "found") return nested;
-      resolved.push(...nested.entries);
+      if (nested.state === "found") {
+        resolved.push(...nested.entries);
+        problems.push(...nested.problems);
+      } else {
+        problems.push({ state: nested.state, detail: nested.detail });
+      }
       continue;
     }
-    return { state: "unreadable", detail: "an attestation entry is neither a signed bundle nor a url" };
+    // A null or shapeless sibling is a problem too, not a reason to abandon the signed entries.
+    problems.push({ state: "unreadable", detail: "an attestation entry is neither a signed bundle nor a url" });
   }
-  return { state: "found", entries: resolved };
+  if (resolved.length === 0) {
+    // Nothing signed was collected: report the first problem as the read's own answer. This is the
+    // old behaviour for a response with no usable entries at all.
+    const first = problems[0];
+    if (first) return { state: first.state, detail: first.detail };
+    return { state: "absent", detail: "no attestations published" };
+  }
+  return { state: "found", entries: resolved, problems };
 }
 
 /**
@@ -710,20 +749,28 @@ async function resolveAttestationEntries(body, seen = new Set(), depth = 0) {
  * so the decoded statement's own _type and predicateType are both checked (DEC-331 (a5)).
  *
  * A response whose attestations are all npm's publish attestation stays `absent`. A response
- * that carries a mislabelled SLSA entry, more than one SLSA attestation, or more than one distinct
- * gitCommit is `mismatch` — but the readable source values are carried WITH it, so checkOne can
- * still RESOLVE them. That keeps --pre no weaker than it was: a dangling commit reported alongside
- * a shape problem still fails the run (LCLI-481), while the shape problem alone is a warning
- * outside the G3 gate.
+ * that carries a mislabelled SLSA entry, more than one SLSA attestation, more than one distinct
+ * gitCommit, or an unreadable sibling is `mismatch` — but the readable source values are carried
+ * WITH it, ONE SOURCE PER STATEMENT, so checkOne resolves each statement's commits against the
+ * repository THAT statement names. That keeps --pre no weaker than it was: a dangling commit
+ * reported alongside a shape problem still fails the run (LCLI-481), while the shape problem
+ * alone is a warning outside the G3 gate.
  *
+ * @param {any[]} entries directly-signed attestation entries
+ * @param {{state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} [problems] sibling entries that could not be read
  * @returns {{state: "found", commit: string, repo: string, repoUrl: string, ref: string} |
  *           {state: "absent"|"unreadable", detail: string} |
- *           {state: "mismatch", detail: string, repo: string, repoUrl: string, commits: string[]}}
+ *           {state: "mismatch", detail: string,
+ *            sources: {repo: string, repoUrl: string, commits: string[]}[]}}
  */
-function summarizeAttestations(entries) {
+function summarizeAttestations(entries, problems = []) {
   if (entries.length === 0) return { state: "absent", detail: "no attestations published" };
   const slsa = entries.filter((entry) => entry?.predicateType === SLSA_PREDICATE_TYPE);
   if (slsa.length === 0) {
+    // A sibling problem that is itself a MISMATCH (a bad dist url, say) is the more specific
+    // answer: returning `absent` would hide a refusal behind "no SLSA attestation" (diagnostic).
+    const problem = problems.find((entry) => entry.state === "mismatch");
+    if (problem) return { state: "mismatch", detail: problem.detail, sources: [] };
     return {
       state: "absent",
       detail: "attestations published, but none has predicateType https://slsa.dev/provenance/v1",
@@ -745,35 +792,40 @@ function summarizeAttestations(entries) {
   }
   if (statements.length === 0) return { state: "unreadable", detail: decodeFailure };
 
-  const repoUrls = new Set();
-  const commitSet = new Set();
+  // One source per STATEMENT. `repo` is normalized for display and the existing package.json
+  // mismatch warning; the BINDING compares the raw repoUrl, so a rewritten or forked url cannot
+  // pass by being normalized into the expected slug.
   let ref = "";
-  for (const statement of statements) {
+  const sources = statements.map((statement) => {
     const build = statement?.predicate?.buildDefinition;
     const workflow = build?.externalParameters?.workflow;
-    if (typeof workflow?.repository === "string" && workflow.repository !== "") repoUrls.add(workflow.repository);
+    const repoUrl = typeof workflow?.repository === "string" ? workflow.repository : "";
     if (!ref && typeof workflow?.ref === "string") ref = workflow.ref;
-    const dependencies = build?.resolvedDependencies;
-    if (Array.isArray(dependencies)) {
-      for (const dependency of dependencies) {
+    const commits = new Set();
+    if (Array.isArray(build?.resolvedDependencies)) {
+      for (const dependency of build.resolvedDependencies) {
         const candidate = dependency?.digest?.gitCommit;
-        if (typeof candidate === "string" && candidate !== "") commitSet.add(candidate);
+        if (typeof candidate === "string" && candidate !== "") commits.add(candidate);
       }
     }
-  }
-  const repoUrl = repoUrls.size === 1 ? [...repoUrls][0] : "";
-  // `repo` is normalized for display and the existing package.json mismatch warning. The source
-  // BINDING compares the raw repoUrl (below), so a rewritten or forked url cannot pass by being
-  // normalized into the expected slug.
-  const repo = repoUrl ? repoUrl.replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "") : "";
-  const source = { repo, repoUrl, commits: [...commitSet] };
-  /** @returns {{state: "mismatch", detail: string, repo: string, repoUrl: string, commits: string[]}} */
-  const mismatch = (detail) => ({ state: "mismatch", detail, ...source });
+    const repo = repoUrl ? repoUrl.replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "") : "";
+    return { repo, repoUrl, commits: [...commits] };
+  });
+
+  // A sibling problem is CARRIED as a mismatch, never a reason to drop the signed entries (B2).
+  const problemDetail =
+    problems.length > 0
+      ? `; the attestation list also carries an unreadable sibling: ${problems[0]?.detail ?? "an entry could not be read"}`
+      : "";
+  /** @returns {{state: "mismatch", detail: string, sources: {repo: string, repoUrl: string, commits: string[]}[]}} */
+  const mismatch = (detail) => ({ state: "mismatch", detail: `${detail}${problemDetail}`, sources });
 
   if (slsa.length !== 1) {
     return mismatch(`expected exactly one ${SLSA_PREDICATE_TYPE} attestation, found ${slsa.length}`);
   }
   const statement = statements[0];
+  const source = sources[0];
+  if (!source) return { state: "unreadable", detail: "provenance names no readable source statement" };
   if (statement?._type !== IN_TOTO_STATEMENT_TYPE) {
     return mismatch(
       `the decoded statement _type is ${JSON.stringify(statement?._type)}, not ${IN_TOTO_STATEMENT_TYPE}`,
@@ -784,27 +836,34 @@ function summarizeAttestations(entries) {
       `the decoded statement predicateType is ${JSON.stringify(statement?.predicateType)}, not ${SLSA_PREDICATE_TYPE}`,
     );
   }
-  if (!repoUrl) return { state: "unreadable", detail: "provenance names no source repository" };
-  if (commitSet.size === 0) {
+  if (!source.repoUrl) return { state: "unreadable", detail: "provenance names no source repository" };
+  if (source.commits.length === 0) {
     return { state: "unreadable", detail: "provenance carries no readable resolvedDependencies digest.gitCommit" };
   }
-  if (commitSet.size !== 1) {
-    return mismatch(`the attestation names ${commitSet.size} distinct gitCommits, expected exactly one`);
+  if (source.commits.length !== 1) {
+    return mismatch(`the attestation names ${source.commits.length} distinct gitCommits, expected exactly one`);
   }
-  const [commit] = commitSet;
-  if (!/^[0-9a-f]{7,40}$/.test(commit)) {
+  const commit = source.commits[0];
+  if (typeof commit !== "string" || !ATTESTED_COMMIT.test(commit)) {
     return { state: "unreadable", detail: `provenance names an unreadable gitCommit ${JSON.stringify(commit)}` };
   }
-  return { state: "found", commit, repo, repoUrl, ref };
+  if (problems.length > 0) {
+    return mismatch(
+      `a readable SLSA attestation was found, but a sibling entry could not be read (${problems[0]?.detail ?? "an entry could not be read"})`,
+    );
+  }
+  return { state: "found", commit, repo: source.repo, repoUrl: source.repoUrl, ref };
 }
 
 /**
  * The version document's `dist.attestations` (the canonical npm field), read only when the
  * attestation endpoint answers 404. It is a FALLBACK, never a replacement: a readable attestation
  * is read first and can never be masked by a stale version document (LCLI-628). The version
- * document is also the existing existence read, so a 404 here says nothing new.
+ * document is also the existing existence read, so a 404 here says nothing new — but a 5xx, a
+ * network failure or a refused redirect is NOT "absent", and the caller reports it as such (N4).
  *
- * @returns {Promise<{state: "found", entries: any[]} |
+ * @returns {Promise<{state: "found", entries: any[],
+ *                    problems: {state: "absent"|"error"|"unreadable"|"mismatch", detail: string}[]} |
  *                    {state: "absent"|"unavailable"|"error"|"unreadable"|"mismatch", detail: string}>}
  */
 async function readDistAttestations(name, version) {
@@ -816,15 +875,19 @@ async function readDistAttestations(name, version) {
       { redirect: "error" },
     );
   } catch (error) {
-    return { state: "unavailable", detail: describeError(error) };
+    // A refused redirect or a network failure is an ERROR, not "no attestations" (N4).
+    return { state: "error", detail: describeError(error) };
   }
+  // A 404 version document is the ordinary "not published" answer the existence read already
+  // handles; the attestation endpoint's 404 plus this says nothing new.
+  if (response.status === 404) return { state: "absent", detail: "the version document is not published" };
   if (!response.ok) return { state: "unavailable", detail: `HTTP ${response.status}` };
   /** @type {any} — the version document's shape is the registry's, guarded below. */
   let body;
   try {
     body = await response.json();
   } catch (error) {
-    return { state: "unavailable", detail: describeError(error) };
+    return { state: "unreadable", detail: describeError(error) };
   }
   const entries = body?.dist?.attestations;
   if (!entries) return { state: "absent", detail: "the version document carries no dist.attestations" };
@@ -843,7 +906,8 @@ async function readDistAttestations(name, version) {
  * @param {string} version
  * @returns {Promise<{state: "found", commit: string, repo: string, repoUrl: string, ref: string} |
  *                    {state: "absent"|"error"|"unreadable", detail: string} |
- *                    {state: "mismatch", detail: string, repo?: string, repoUrl?: string, commits?: string[]}>}
+ *                    {state: "mismatch", detail: string,
+ *                     sources?: {repo: string, repoUrl: string, commits: string[]}[]}>}
  */
 async function readProvenance(name, version) {
   let response;
@@ -859,12 +923,20 @@ async function readProvenance(name, version) {
   if (response.status === 404) {
     // Before concluding absent, the canonical `dist.attestations` field may name a document the
     // endpoint is lagging on. Follow it so a readable attestation is never reported absent. A
-    // url outside the pinned origin/path is a mismatch, not a silent skip.
+    // fallback that FAILED is reported as what it is, never dressed up as "no attestations" (N4).
     const viaDocument = await readDistAttestations(name, version);
-    if (viaDocument.state === "mismatch") return { state: "mismatch", detail: viaDocument.detail };
-    if (viaDocument.state === "found" && viaDocument.entries.length > 0) {
-      return summarizeAttestations(viaDocument.entries);
+    if (viaDocument.state === "found") {
+      return summarizeAttestations(viaDocument.entries, viaDocument.problems);
     }
+    if (viaDocument.state === "mismatch") return { state: "mismatch", detail: viaDocument.detail };
+    // error/unreadable AND a 5xx ("unavailable") are failures to check, never "no attestations".
+    if (viaDocument.state === "error" || viaDocument.state === "unreadable" || viaDocument.state === "unavailable") {
+      return {
+        state: "error",
+        detail: `the attestation endpoint answered 404, and the version document's dist.attestations could not be read: ${viaDocument.detail}`,
+      };
+    }
+    // Only a genuinely absent version document still means "no attestations".
     return { state: "absent", detail: "registry has no attestations for this version" };
   }
   if (!response.ok) return { state: "error", detail: `registry returned HTTP ${response.status}` };
@@ -881,7 +953,7 @@ async function readProvenance(name, version) {
 
   const resolved = await resolveAttestationEntries(body);
   if (resolved.state !== "found") return resolved;
-  return summarizeAttestations(resolved.entries);
+  return summarizeAttestations(resolved.entries, resolved.problems);
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,24 +1214,36 @@ async function checkOne(name, version, expectedRepo, expectations = null) {
   if (provenance.state === "unreadable") return { ...base, outcome: OUTCOME.UNREADABLE, detail: provenance.detail };
   if (provenance.state === "error") return { ...base, outcome: OUTCOME.INCONCLUSIVE, detail: provenance.detail };
   if (provenance.state === "mismatch") {
-    const commits = provenance.commits ?? [];
-    const mismatchedRepo = provenance.repo ?? "";
+    const sources = provenance.sources ?? [];
+    const only = sources.length === 1 ? sources[0] : undefined;
+    // Cosmetic: a duplicate same-repo SLSA has two sources naming the same commit; show it.
+    const namedCommits = [...new Set(sources.flatMap((source) => source.commits))];
     const record = {
       ...base,
-      commit: commits.length === 1 ? commits[0] : undefined,
-      repo: mismatchedRepo,
-      repoUrl: provenance.repoUrl ?? "",
+      commit: namedCommits.length === 1 ? namedCommits[0] : undefined,
+      repo: only?.repo ?? "",
+      repoUrl: only?.repoUrl ?? "",
       outcome: OUTCOME.MISMATCH,
       detail: provenance.detail,
     };
-    // NO WEAKER than before (LCLI-481): every gitCommit the statement names is still RESOLVED.
-    // A definitive missing commit fails the run even when the statement also has a shape problem;
-    // the shape problem alone stays a mismatch (a warning outside the G3 gate, e.g. in --pre).
-    if (mismatchedRepo) {
-      for (const commit of commits) {
-        const resolution = await resolveCommit(mismatchedRepo, commit);
+    // DEC-331 (a5) FAIL-CLOSED, BEFORE THE DANGLING RESOLUTION: under the G3 gate the source
+    // binding is final. Resolving a readable commit here would turn a MISMATCH into DANGLING,
+    // which report() may WAIVE for --acknowledge; a G3 run must not be waivable that way, and the
+    // answer is a finding about the attested source either way. --pre (no expectations) still
+    // resolves, so a dangling commit there fails exactly as base did.
+    if (expectations) return record;
+    // NO WEAKER than before (LCLI-481): every readable gitCommit is still RESOLVED, against the
+    // repository THAT statement names (a duplicate may name two). A definitive missing commit
+    // fails the run even when the statement also has a shape problem; the shape problem alone
+    // stays a mismatch (a warning outside the G3 gate, e.g. in --pre).
+    // N3: a non-hex value is never put into a GitHub API path or read as a false dangling.
+    for (const source of sources) {
+      if (!source.repo) continue;
+      for (const commit of source.commits) {
+        if (!ATTESTED_COMMIT.test(commit)) continue;
+        const resolution = await resolveCommit(source.repo, commit);
         if (resolution.state === "missing") {
-          return { ...record, commit, outcome: OUTCOME.DANGLING, detail: resolution.detail };
+          return { ...record, commit, repo: source.repo, outcome: OUTCOME.DANGLING, detail: resolution.detail };
         }
       }
     }
@@ -1940,6 +2024,15 @@ function parseArgs(argv) {
   if (options.requireAttestations && !options.control) {
     throw new Error(
       "--require-attestations needs --control NAME@VERSION: a required attestation gate with no positive control in the same run cannot tell an unattested release from a broken reader",
+    );
+  }
+  // DEC-331 (a5): the G3 source binding is fail-closed and must not be waivable. --acknowledge
+  // exists to waive a DANGLING release finding; under --require-attestations a bad source is a
+  // MISMATCH, and the combination is refused outright rather than letting a waiver change a G3
+  // verdict (B1). Redundant with checkOne's early return, deliberately: both are gates.
+  if (options.requireAttestations && options.acknowledge) {
+    throw new Error(
+      "--acknowledge cannot be used with --require-attestations: a G3 source-binding refusal is not waivable",
     );
   }
   // DEC-331 (a5): the expectations are part of the required-attestation gate and have ONE route.
