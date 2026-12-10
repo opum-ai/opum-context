@@ -1588,13 +1588,17 @@ jobs:
             tgz_abs="$(pwd -P)/${path#./}"
             manifest_json="$(cd "$node_cwd" && env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
               const fs = require("node:fs");
+              const path = require("node:path");
               const root = process.argv[3];
               const pacote = require(`${root}/node_modules/pacote`);
               const tar = require(`${root}/node_modules/tar`);
               const tgz = process.argv[1];
               const referenceFile = process.argv[2];
+              if (!path.isAbsolute(tgz)) {
+                console.error(`refusing a tarball path that is not absolute: ${tgz}`);
+                process.exit(1);
+              }
               (async () => {
-                const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true });
                 const members = [];
                 const warnings = [];
                 await tar.list({
@@ -1627,6 +1631,7 @@ jobs:
                   console.error(`found ${jsonCount} package/package.json members`);
                   process.exit(1);
                 }
+                const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true });
                 process.stdout.write(JSON.stringify(manifest));
               })().catch((error) => {
                 console.error(error && error.stack ? error.stack : String(error));
@@ -1776,11 +1781,14 @@ jobs:
           globalconfig="$(dirname "$(dirname "$npm_bin")")/etc/npmrc"
           [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
           npm() { env -i PATH="$PATH" HOME="$HOME" "$npm_bin" "$@"; }
-          # (1) THE NODE BINARY IS PINNED AND VERIFIED BEFORE ANYTHING USES IT. setup-node
-          # node-version 24.24.0 extracts the official node-v24.24.0-linux-x64 distribution; its
-          # archive's sha256 is e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
-          # (nodejs.org's SHASUMS256.txt for v24.24.0), and the value below is the sha256 of
-          # bin/node inside that archive.
+          # (1) THE NODE BINARY IS PINNED AND IDENTITY-CHECKED BEFORE ANYTHING USES IT. The trust
+          # anchor is GitHub's hosted runner image plus SHA-pinned actions/setup-node, which
+          # extracted the official node-v24.24.0-linux-x64 distribution; its archive's sha256 is
+          # e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 (nodejs.org's
+          # SHASUMS256.txt for v24.24.0), and the value below is the sha256 of bin/node inside it.
+          # This is an IDENTITY and DRIFT check, not a defence against a hostile runner: it
+          # catches a mistyped version, a replaced toolcache entry or bytes that drifted from
+          # what the rest of this job reasons about.
           node_sha="$(sha256sum "$node_bin" | awk '{print $1}')"
           if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
             echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
@@ -1800,7 +1808,25 @@ jobs:
             exit 1
           fi
           npm install -g "$npm_pin_tgz" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          # Keep the verified tarball for the stage step's tree proof; the pin directory goes away.
+          cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"
           rm -rf "$npm_pin_dir"
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar
+          # and running `diff -r` against the installed tree proves the two are the same content.
+          # `diff -r` is chosen over a pinned tree digest because the reference is the
+          # already-verified tarball itself, so there is no second pinned value to obtain and
+          # keep in step with npm's release; any difference -- including a file the install added
+          # -- refuses fail-closed.
+          npm_pin_extract="$(mktemp -d)"
+          trap 'rm -rf "$npm_pin_extract"' EXIT
+          /usr/bin/tar -xzf "$RUNNER_TEMP/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          if ! diff -r "$npm_pin_extract/package" "$npm_root" > "$RUNNER_TEMP/npm-tree.diff" 2>&1; then
+            head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          rm -rf "$npm_pin_extract"
           if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
             echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
             exit 1
@@ -1925,20 +1951,42 @@ jobs:
           [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
           globalconfig="$(dirname "$(dirname "$npm_bin")")/etc/npmrc"
           [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
-          if [ "$(command -v jq)" != "/usr/bin/jq" ] || [ ! -x /usr/bin/jq ] || [ ! -x /usr/bin/tar ] || [ ! -x /usr/bin/xxd ] || [ ! -x /usr/bin/base64 ] || [ ! -d "$npm_root/node_modules/pacote" ] || [ ! -d "$npm_root/node_modules/tar" ]; then
-            echo "::error::the pinned tools or the pinned npm root's bundled pacote/tar are missing; refusing. Nothing was staged."
-            exit 1
-          fi
-          # (1) THE NODE BINARY IS RE-VERIFIED against the pinned sha256 the install step checked:
-          # setup-node node-version 24.24.0's bin/node. Derived by downloading
-          # node-v24.24.0-linux-x64.tar.xz from nodejs.org (archive sha256
-          # e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17, matching
-          # SHASUMS256.txt for v24.24.0) and hashing its bin/node.
+          # (1) THE NODE BINARY IS PINNED AND IDENTITY-CHECKED BEFORE ANYTHING USES IT. The trust
+          # anchor is GitHub's hosted runner image plus SHA-pinned actions/setup-node, which
+          # extracted the official node-v24.24.0-linux-x64 distribution; the pinned value is the
+          # sha256 of bin/node inside it. This is an IDENTITY and DRIFT check, not a defence
+          # against a hostile runner.
           node_sha="$(sha256sum "$node_bin" | awk '{print $1}')"
           if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
             echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
             exit 1
           fi
+          if [ "$(command -v jq)" != "/usr/bin/jq" ] || [ ! -x /usr/bin/jq ] || [ ! -x /usr/bin/tar ] || [ ! -x /usr/bin/xxd ] || [ ! -x /usr/bin/base64 ] || [ ! -d "$npm_root/node_modules/pacote" ] || [ ! -d "$npm_root/node_modules/tar" ]; then
+            echo "::error::the pinned tools or the pinned npm root's bundled pacote/tar are missing; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT, re-proved HERE before
+          # the first npm call. The install step kept the verified tarball in the runner temp
+          # directory; re-verify its sha512 against the pinned dist.integrity, extract it with
+          # /usr/bin/tar, and `diff -r` the extracted package/ against the installed tree.
+          # `diff -r` is chosen over a pinned tree digest because the reference is the
+          # already-verified tarball itself, so there is no second pinned value to obtain and
+          # keep in step with npm's release; any difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(sha512sum "$npm_pin_tgz" | awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the retained npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_pin_extract="$(mktemp -d)"
+          /usr/bin/tar -xzf "$npm_pin_tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          if ! diff -r "$npm_pin_extract/package" "$npm_root" > "$RUNNER_TEMP/npm-tree.diff" 2>&1; then
+            head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          rm -rf "$npm_pin_extract"
           # (2) The ONE node invocation runs from an EMPTY temp directory outside the checkout, so
           # no npm userconfig or package.json can be read, under env -i with no token.
           node_cwd="$(mktemp -d)"
@@ -1986,13 +2034,17 @@ jobs:
             tgz_abs="$(pwd -P)/${tgz#./}"
             manifest_json="$(cd "$node_cwd" && env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
               const fs = require("node:fs");
+              const path = require("node:path");
               const root = process.argv[3];
               const pacote = require(`${root}/node_modules/pacote`);
               const tar = require(`${root}/node_modules/tar`);
               const tgz = process.argv[1];
               const referenceFile = process.argv[2];
+              if (!path.isAbsolute(tgz)) {
+                console.error(`refusing a tarball path that is not absolute: ${tgz}`);
+                process.exit(1);
+              }
               (async () => {
-                const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true });
                 const members = [];
                 const warnings = [];
                 await tar.list({
@@ -2025,6 +2077,7 @@ jobs:
                   console.error(`found ${jsonCount} package/package.json members`);
                   process.exit(1);
                 }
+                const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true });
                 process.stdout.write(JSON.stringify(manifest));
               })().catch((error) => {
                 console.error(error && error.stack ? error.stack : String(error));

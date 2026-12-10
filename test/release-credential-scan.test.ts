@@ -1,7 +1,8 @@
-import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
@@ -57,6 +58,33 @@ const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 // The executed stage step runs npm 12.2.3's bundled pacote once per staged tarball; a suite that
 // exercises it many times needs more than bun's 5s default.
 setDefaultTimeout(120_000);
+
+// The stage step runs npm 12.2.3's OWN bundled pacote and tar, so the fixture must be that tree:
+// the host's npm is a different major. Fetch the exact tarball the workflow pins, verify the same
+// sha512, and extract it with the same /usr/bin/tar the step uses. `npm pack` is deliberately not
+// used: it would run the host's npm to fetch what the test is trying to pin.
+const NPM_PIN_SRI = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==";
+const NPM_TGZ_URL = "https://registry.npmjs.org/npm/-/npm-12.2.3.tgz";
+let npmTarball = "";
+let npmTree = "";
+beforeAll(async () => {
+  // The suite that consumes this tree is POSIX-only (`describeOnPosix`); Windows has no
+  // /usr/bin/tar, and the structural scan needs none of it.
+  if (process.platform === "win32") return;
+  const cache = tmp("octx870-npm-12.2.3-");
+  const tgz = join(cache, "npm-12.2.3.tgz");
+  const response = await fetch(NPM_TGZ_URL);
+  if (!response.ok) throw new Error(`fetching ${NPM_TGZ_URL} failed: HTTP ${response.status}`);
+  writeFileSync(tgz, Buffer.from(await response.arrayBuffer()), { flag: "wx" });
+  const got = `sha512-${createHash("sha512").update(readFileSync(tgz)).digest("base64")}`;
+  if (got !== NPM_PIN_SRI) throw new Error(`npm-12.2.3.tgz hashes to ${got}, not the pinned ${NPM_PIN_SRI}`);
+  const extract = join(cache, "extract");
+  mkdirSync(extract);
+  const result = Bun.spawnSync({ cmd: ["/usr/bin/tar", "-xzf", tgz, "-C", extract] });
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  npmTarball = tgz;
+  npmTree = join(extract, "package");
+});
 
 // ── The structural scan ────────────────────────────────────────────────────────────────────────
 describe("release.yml's credential job scans clean and every guard goes red", () => {
@@ -296,6 +324,54 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         workflowText().replace("      manifest_sha256: ${{ steps.stage-manifest.outputs.manifest_sha256 }}\n", ""),
         /exports no manifest_sha256/,
       ],
+      [
+        "a quoted node invocation is still node",
+        inPublish((job) =>
+          job.replace(
+            '          manifest_file="$RUNNER_TEMP/stage-manifest.txt"\n',
+            "          no''de -e \"1\"\n          manifest_file=\"$RUNNER_TEMP/stage-manifest.txt\"\n",
+          ),
+        ),
+        /invokes node/,
+      ],
+      [
+        "the install keeps the verified npm tarball for the tree proof",
+        inPublish((job) => job.replace('          cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"\n', "")),
+        /does not keep the verified npm tarball/,
+      ],
+      [
+        "the install proves the installed npm tree",
+        inPublish((job) =>
+          job.replace(
+            '          diff -r "$npm_pin_extract/package" "$npm_root"',
+            '          diff -r "$npm_pin_extract/packageX" "$npm_root"',
+          ),
+        ),
+        /install step does not prove the installed npm tree/,
+      ],
+      [
+        "the stage re-proves the npm tree before the first npm call",
+        inPublish((job) => {
+          const at = job.indexOf("      - name: Stage platform binaries first");
+          return (
+            job.slice(0, at) +
+            job
+              .slice(at)
+              .replace('diff -r "$npm_pin_extract/package" "$npm_root"', 'diff -r "$npm_pin_extract/packageX" "$npm_root"')
+          );
+        }),
+        /stage step does not check the node sha256 and the npm tree/,
+      ],
+      [
+        "the member set is read before pacote.manifest",
+        inPublish((job) => job.replace("                const members = [];", "                const membersX = [];")),
+        /before it reads the member set/,
+      ],
+      [
+        "a tarball path must be absolute",
+        inPublish((job) => job.replace("              if (!path.isAbsolute(tgz)) {", "              if (false) {")),
+        /does not refuse a tarball path that is not absolute/,
+      ],
     ];
     for (const [label, mutated, expected] of cases) {
       expect(mutated, `${label} did not change the file`).not.toBe(workflowText());
@@ -336,7 +412,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
     const other = join(dir, "other-bin");
     for (const path of [checkout, home, temp, bin, other]) mkdirSync(path, { recursive: true });
     for (const tool of ["npm", "node"]) {
-      writeFileSync(join(bin, tool), "#!/usr/bin/env bash\nexit 0\n");
+      writeFileSync(join(bin, tool), "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
       chmodSync(join(bin, tool), 0o755);
     }
     writeFileSync(
@@ -350,7 +426,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
     const paths = cleanRunnerPaths();
     if (setup.elsewhere) {
       const tool = join(paths.other, setup.elsewhere);
-      writeFileSync(tool, "#!/usr/bin/env bash\nexit 0\n");
+      writeFileSync(tool, "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
       chmodSync(tool, 0o755);
     }
     setup.before?.({ checkout: paths.checkout, home: paths.home, cache: paths.cache });
@@ -459,18 +535,11 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
   const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
   const REG = "--registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/";
   // The executed stage step is the real workflow text with the pinned linux-x64 node sha256
-  // replaced by THIS host node's sha256; the scanner separately pins the real value. The host
-  // node and npm's bundled pacote/tar stand in for the toolcache tree the job uses.
+  // replaced by THIS host node's sha256; the scanner separately pins the real value. The node is
+  // a copy of the host's (the one binary this suite cannot fetch portably); the npm tree is
+  // npm 12.2.3's own, extracted from the verified tarball in the beforeAll.
   const HOST_NODE = Bun.which("node") ?? "";
   const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
-  const HOST_NPM_ROOT =
-    process.env.OCTX_NPM_ROOT ??
-    (() => {
-      const out = Bun.spawnSync({ cmd: ["bash", "-c", "npm root -g"], env: process.env })
-        .stdout.toString()
-        .trim();
-      return out ? join(out, "npm") : "";
-    })();
   const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 
   interface Packed {
@@ -491,6 +560,8 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     crafted?: { file: string; bytes: Buffer };
     /** What the fake stage step compares `$node_bin`'s sha256 against; defaults to the host node's. */
     nodeShaOverride?: string;
+    /** Add a file to the fixture's installed npm tree, so the tree proof must refuse. */
+    npmTreeTamper?: boolean;
     /** Append a member after packing: a stray top-level package.json or a duplicate package/package.json. */
     memberIssue?: { file: string; kind: "stray" | "duplicate" };
     /** What the fake `npm prefix` reports; defaults to the workspace's physical path. */
@@ -581,14 +652,9 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     Buffer.from(JSON.stringify({ name, version, publishConfig: { access: "public" } }));
   const platformName = `@opum-ai/context-darwin-arm64`;
   const platformFile = `opum-ai-context-darwin-arm64-${X}.tgz`;
-  function cleanParts(name = platformName, version = X): Buffer[] {
-    return [
-      tarEntry("package/package.json", packageJson(name, version)),
-      tarEntry("package/bin/opum-context", Buffer.from("x")),
-    ];
-  }
   async function pacoteReads(tgz: string): Promise<{ name?: string; version?: string } | "refused"> {
-    const pacote = require(join(HOST_NPM_ROOT, "node_modules", "pacote"));
+    if (!npmTree) throw new Error("the npm-12.2.3 tree was not extracted; the beforeAll must run first");
+    const pacote = require(join(npmTree, "node_modules", "pacote"));
     try {
       const manifest = await pacote.manifest(`file:${tgz}`, {
         fullMetadata: true,
@@ -611,20 +677,23 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     const npmRoot = join(nodeRoot, "lib", "node_modules", "npm");
     const home = join(root, "home");
     const temp = join(root, "temp");
-    for (const path of [workspace, dist, bin, home, temp, join(npmRoot, "node_modules")])
+    for (const path of [workspace, dist, bin, home, temp, join(nodeRoot, "lib", "node_modules")])
       mkdirSync(path, { recursive: true });
-    // The pinned toolcache tree: a real node, and npm's bundled pacote/tar required by absolute path.
+    // The pinned toolcache tree: a real node, and npm 12.2.3's OWN tree (its bundled pacote/tar
+    // required by absolute path), extracted from the verified tarball rather than copied from the
+    // host's npm, which is a different major.
     if (!HOST_NODE || !HOST_NODE_SHA) throw new Error("node is not on PATH; the credential tests need a real node");
-    for (const module of ["pacote", "tar"]) {
-      const source = join(HOST_NPM_ROOT, "node_modules", module);
-      if (!existsSync(source))
-        throw new Error(`the host npm root has no ${module}; the pacote tests need npm's bundled modules`);
-      // COPIES, never symlinks: a write or chmod through a link into a host tree would change the
-      // host's own npm modules or node (the 2026-12-10 incident, OCTX-870).
-      cpSync(source, join(npmRoot, "node_modules", module), { recursive: true, dereference: true });
-    }
-    copyFileSync(HOST_NODE, join(bin, "node"));
+    if (!npmTree || !npmTarball)
+      throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
+    // COPIES, never symlinks: a write or chmod through a link into a host tree would change the
+    // host's own npm modules or node (the 2026-12-10 incident, OCTX-870). Symlinks INSIDE the
+    // extracted tree are copied as symlinks (dereference false), so `diff -r` compares like with
+    // like.
+    cpSync(npmTree, npmRoot, { recursive: true, dereference: false });
+    copyFileSync(HOST_NODE, join(bin, "node"), constants.COPYFILE_EXCL);
     chmodSync(join(bin, "node"), 0o755);
+    copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
+    if (options.npmTreeTamper) writeFileSync(join(npmRoot, "TAMPER"), "x", { flag: "wx" });
     writeFileSync(
       join(temp, ".npmrc"),
       "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=false",
@@ -763,6 +832,7 @@ fi
 if [ "$1 $2" = "stage publish" ]; then exit 0; fi
 exit 0
 `,
+      { flag: "wx" },
     );
     chmodSync(join(bin, "npm"), 0o755);
     if (options.tamperTarball)
@@ -981,11 +1051,18 @@ exit 0
     { memberIssue: { file: `opum-ai-context-darwin-arm64-${X}.tgz`, kind: "duplicate" } },
     "not the exact set this release's packer emits",
   );
-  refuses(
-    "refuses when the toolcache node's sha256 is not the pinned value",
-    { nodeShaOverride: "0".repeat(64) },
-    "not the pinned 33a44002",
-  );
+  test("the node sha256 check refuses before the first npm call", () => {
+    const ws = stageWorkspace({ nodeShaOverride: "0".repeat(64) });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("not the pinned 33a44002");
+    expect(ws.calls).toEqual([]);
+  });
+  test("the npm tree proof refuses when the installed tree is not the verified tarball's contents", () => {
+    const ws = stageWorkspace({ npmTreeTamper: true });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("is not the verified npm-12.2.3.tgz's package/ contents");
+    expect(ws.calls).toEqual([]);
+  });
   refuses(
     "refuses when npm's prefix is not the empty workspace",
     { npmPrefix: "/tmp/not-the-workspace" },
@@ -1036,6 +1113,18 @@ exit 0
         [
           pax("path", "package/a\nb"),
           tarEntry("package/package.json", packageJson(platformName, X)),
+          tarEntry("package/bin/opum-context", Buffer.from("x")),
+        ],
+        (reading) => reading !== "refused" && reading.name === platformName,
+      ],
+      [
+        // PARITY RED: the archive carries exactly the expected two members, but a pax path record
+        // with an embedded trailing newline makes GNU tar's view differ (an extra blank line), so
+        // the /usr/bin/tar member set refuses a tarball whose members look right in node-tar.
+        "a pax path with an embedded trailing newline: the expected members whose GNU view differs",
+        [
+          tarEntry("package/package.json", packageJson(platformName, X)),
+          pax("path", "package/bin/opum-context\n"),
           tarEntry("package/bin/opum-context", Buffer.from("x")),
         ],
         (reading) => reading !== "refused" && reading.name === platformName,
