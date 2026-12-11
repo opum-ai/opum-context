@@ -10,6 +10,8 @@
  * a Windows `.cmd` stub cannot shadow a real `.exe`).
  */
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { QuestSpawnResult } from "../src/adapters/quest";
 import {
   createQuestAdapter,
@@ -129,5 +131,34 @@ describe("OCTX-839: detectTrackerEnvironment reports the same order", () => {
   test("the workspace marker is still the legacy .quest/workspace.toml (DEC-305 (11) has not migrated it)", () => {
     const entry = trackerEntry(detectTrackerEnvironment("/repo", whichFrom([])), "quest");
     expect(entry?.marker).toBe(".quest/workspace.toml");
+  });
+});
+
+/**
+ * The contract exists in two places — the exported constants and the prose doc opum-e2e reads — and
+ * the two must not drift. The literals here are the CONTRACT (what a consumer may depend on): each
+ * exported constant must equal its literal, and the doc must name that literal. Renaming a constant
+ * or rewording the doc therefore reddens the suite instead of silently moving the contract.
+ */
+describe("OCTX-839: the contract doc and the exported constants name the same strings", () => {
+  const doc = readFileSync(join(import.meta.dir, "..", "docs", "reference", "tracker-binary-contract.md"), "utf8");
+  const CONTRACT_BINARY_ORDER = ["opum-tasks", "quest"] as const;
+  const CONTRACT_REFUSAL_CODE = "tracker.unavailable";
+  const CONTRACT_REFUSAL_FIELDS = ["not_found", "input.code", "input.binary", "input.probed"];
+
+  test("the exported probe order is the documented order", () => {
+    expect([...TRACKER_BINARY_NAMES]).toEqual([...CONTRACT_BINARY_ORDER]);
+    for (const name of CONTRACT_BINARY_ORDER) expect(doc).toContain(`\`${name}\``);
+  });
+
+  test("the exported refusal code is the documented code", () => {
+    expect(TRACKER_UNAVAILABLE_CODE).toBe(CONTRACT_REFUSAL_CODE);
+    // The TABLE ROW, not merely an occurrence: the literal also appears in prose, so a bare
+    // toContain would stay green while the field/value table drifted away from the code.
+    expect(doc).toContain("| `input.code` | `tracker.unavailable` |");
+  });
+
+  test("the doc names every refusal field a consumer asserts", () => {
+    for (const field of CONTRACT_REFUSAL_FIELDS) expect(doc).toContain(`\`${field}\``);
   });
 });
