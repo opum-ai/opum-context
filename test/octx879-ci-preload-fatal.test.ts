@@ -18,7 +18,10 @@ const WORKFLOW = join(REPO_ROOT, ".github", "workflows", "ci.yml");
 /** The six signatures the task names, with the one correction measured against the source: the
  * task's "is newer than the suite-start marker" does not exist anywhere in
  * test/preload-symlink-guard.ts; npmTreeNewerProblems emits "changed after the suite-start
- * marker". Matching the task's wording literally would protect nothing. */
+ * marker". Matching the task's wording literally would protect nothing. The last two are
+ * OCTX-881's throw sites, added by team-lead ruling 2026-12-11: the ubuntu retry decision does
+ * not require the ABSENCE of other fatals, so a log carrying one of them AND the epoll signature
+ * would otherwise be retried. */
 const EXPECTED_SIGNATURES = [
   "changed during the test run",
   "appeared during",
@@ -26,6 +29,8 @@ const EXPECTED_SIGNATURES = [
   "changed after the suite-start marker",
   "octx870 preload",
   "refusing to create",
+  "vanished mid-run",
+  "refusing to use it",
 ];
 
 function runScript(args: string[], cwd: string = REPO_ROOT) {
@@ -54,7 +59,7 @@ function scriptSignatures(): string[] {
 }
 
 describe("scripts/ci-preload-fatal.sh refuses a retry on attempt 1's log (OCTX-879)", () => {
-  test("the script's signature list is exactly the six the task names, with the measured correction", () => {
+  test("the script's signature list is the six the task names plus OCTX-881's two throw sites", () => {
     expect(scriptSignatures()).toEqual(EXPECTED_SIGNATURES);
   });
 
@@ -82,6 +87,17 @@ describe("scripts/ci-preload-fatal.sh refuses a retry on attempt 1's log (OCTX-8
     );
     expect(status).toBe(1);
     expect(stdout).toBe("changed during the test run");
+  });
+
+  test("red: the same masking case with OCTX-881's late 0-match throw refuses too", () => {
+    // The coupling ruling: the ubuntu retry needs only the epoll signature, so a log carrying
+    // that AND the new late-0-match throw would otherwise be retried.
+    const { status, stdout } = runOnLog(
+      "error: EEXIST: file already exists, epoll_ctl\n" +
+        "Error: /tmp/opum-host-baseline-1-0.json vanished mid-run; refusing to re-baseline\n",
+    );
+    expect(status).toBe(1);
+    expect(stdout).toBe("vanished mid-run");
   });
 
   test("green control: an unrelated assertion failure is NOT refused (the retry decision still runs)", () => {

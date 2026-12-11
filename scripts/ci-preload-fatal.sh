@@ -16,7 +16,8 @@
 # emitted by npmTreeNewerProblems is "changed after the suite-start marker", which is what is
 # matched here. Grep the emitting source (test/preload-symlink-guard.ts) before changing this
 # list -- a signature that matches nothing would silently protect nothing. The test suite
-# pins each entry to the emitting file.
+# pins each entry to the emitting file. The first six are OCTX-879's list; the last two are
+# OCTX-881's throw sites, added because the same masking shape reaches them.
 #
 # Scope: the ubuntu arm only. Windows and macOS retry only when EVERY failing test hung at the
 # per-test budget (scripts/ci-flake-classify.sh) or, on macOS, on the silent-wedge exit 124. A
@@ -56,6 +57,13 @@ signatures=(
   "changed after the suite-start marker"
   "octx870 preload"
   "refusing to create"
+  # OCTX-881's two new throw sites: the late 0-match baseline ("vanished mid-run") and the
+  # foreign-owned baseline ("refusing to use it"). Added by team-lead ruling 2026-12-11 because
+  # the ubuntu retry decision does not require the ABSENCE of other fatals: a log carrying one of
+  # these AND the epoll signature, or one of these AND an all-hangs classifier verdict, would
+  # otherwise be retried and the refusal hidden.
+  "vanished mid-run"
+  "refusing to use it"
 )
 
 matched=""
