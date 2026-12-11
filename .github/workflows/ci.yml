@@ -8,24 +8,26 @@ on:
     # campaign). `main` stays as the cross-OS + e2e integration checkpoint
     # (dev is fast-forwarded onto main).
     #
-    # NO REQUIRED CHECKS ARE CONFIGURED HERE YET, ON EITHER REF. Measured
-    # 2026-12-09: `gh api repos/opum-ai/opum-context/rulesets` returns []; so do
-    # `.../rules/branches/dev` and `.../rules/branches/main`. Positive controls in
-    # the same read: opum-app's dev returns deletion, non_fast_forward and
-    # required_status_checks, and lore-cli's ruleset list returns
-    # 22838594:require-ci-on-dev. An earlier revision of this comment cited that
-    # 22838594 as dev's ruleset here; it is lore-cli's, and this repository has
-    # no ruleset today. dec-1hqkxsq, pending with the operator 2026-12-09,
-    # proposes the opposite state: the CI contexts this file produces required on
-    # BOTH dev and main, with zero bypass actors and `promotion is manual`
-    # excluded. Read the ruleset live and name no count carried forward from
-    # this comment; a context matches by RENDERED job name, and some contain
-    # U+00B7, not an ASCII period:
+    # `dev` REQUIRES THIRTEEN CONTEXTS; `main` REQUIRES NONE. Measured
+    # 2026-12-11: `gh api repos/opum-ai/opum-context/rulesets` returns one active
+    # set, `dev - required checks (dec-1hqkxsq)` (id 29224569), targeting
+    # refs/heads/dev with zero bypass actors; `.../rules/branches/dev` carries its
+    # required_status_checks and `.../rules/branches/main` returns []. The
+    # contexts are the jobs this file produces, `promotion is manual` excluded:
+    # compile smoke (ubuntu); config test (newest Bun); docker e2e harness (real
+    # lore + backlog binaries); docusaurus scaffold smoke; explorer browser
+    # qualification (chromium · firefox · webkit); ladybug benchmark smoke
+    # (non-timing); lint · typecheck · test (ubuntu-latest and windows-latest);
+    # lore check (docs gate); mkdocs scaffold smoke; mod gate (opum-lore plugin);
+    # platform package set and lockfile pins (npm/ and bun.lock vs
+    # optionalDependencies); Tracker integrity. Read the ruleset live and name no
+    # count carried forward from this comment; a context matches by RENDERED job
+    # name, and some contain U+00B7, not an ASCII period:
     #   gh api repos/opum-ai/opum-context/rulesets
     #   gh api repos/opum-ai/opum-context/rules/branches/dev
     #   gh api repos/opum-ai/opum-context/rules/branches/main
     #
-    # THIS SHAPE IS WHAT MAKES THAT PROPOSED GATE SAFE. Once dev is gated, a
+    # THIS SHAPE IS WHAT MAKES THE DEV GATE SAFE. Now that dev is gated, a
     # direct push to dev triggers no run at all -- this trigger is `branches:
     # [main]` only -- so those checks could never be satisfied and GitHub would
     # refuse the push outright. GH013 was confirmed on 2026-08-31 in lore-cli,
@@ -120,10 +122,14 @@ env:
   # which is the window between this bump landing and quest's publish: lore's pair
   # lock otherwise leaves the docs gate and compile smoke unable to run at all.
   #
-  # This is quest-cli's dev squash of #782 (the 0.15.1 bump, DEC-290), resolved against the
-  # remote before it was written here. Remove this pin, and the three `source-ref`
-  # lines below, once quest 0.15.1 is on npm (LCLI-781); the action asserts the built
-  # quest reports the declared version, so a drifted ref fails by name.
+  # OCTX-893 (DEC-317 Q6): the pair bump moves Context and Tasks to 1.0.0 together.
+  # CLAUDE.md now declares 1.0.0, which is not on npm, so this ref is what CI reads
+  # until opum-tasks' own 1.0.0 bump lands. It is DELIBERATELY still the 0.15.1
+  # source (quest-cli's dev squash of #782, DEC-290), because no 1.0.0 commit exists
+  # yet; the action asserts the built quest reports the declared version, so the
+  # docs gate and compile smoke fail BY NAME on this ref until the repin lands.
+  # Once opum-tasks' bump squashes into its dev, repin this value to that dev squash
+  # SHA in the same PR before landing.
   QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e
 
 jobs:

@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/context",
-  "version": "0.15.1",
+  "version": "1.0.0",
   "author": "Opum AI",
   "repository": {
     "type": "git",
@@ -40,12 +40,12 @@
     "zod": "4.4.3"
   },
   "optionalDependencies": {
-    "@opum-ai/context-darwin-arm64": "0.15.1",
-    "@opum-ai/context-darwin-x64": "0.15.1",
-    "@opum-ai/context-linux-arm64": "0.15.1",
-    "@opum-ai/context-linux-x64": "0.15.1",
-    "@opum-ai/context-win32-arm64": "0.15.1",
-    "@opum-ai/context-win32-x64": "0.15.1"
+    "@opum-ai/context-darwin-arm64": "1.0.0",
+    "@opum-ai/context-darwin-x64": "1.0.0",
+    "@opum-ai/context-linux-arm64": "1.0.0",
+    "@opum-ai/context-linux-x64": "1.0.0",
+    "@opum-ai/context-win32-arm64": "1.0.0",
+    "@opum-ai/context-win32-x64": "1.0.0"
   },
   "bin": {
     "opum-context": "bin/opum-context.cjs"

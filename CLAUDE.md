@@ -92,14 +92,14 @@ command or file:line that re-reads them.
 ### Role
 
 Builds the `opum-context` CLI, published on npm as `@opum-ai/context`
-(`package.json:2`; version `0.15.1` at `:3`; read 2026-12-10T04:42Z), with
+(`package.json:2`; version `1.0.0` at `:3`; read 2026-12-11T18:56Z), with
 per-platform native packages under `npm/` (`@opum-ai/context-darwin-arm64`,
 `@opum-ai/context-darwin-x64`, `@opum-ai/context-linux-arm64`,
 `@opum-ai/context-linux-x64`, `@opum-ai/context-win32-x64`,
 `@opum-ai/context-win32-arm64`) and the `@opum-ai/lore` alias package at
 `npm/lore-alias`. It also ships the `opum-context` Claude Code plugin:
-`.claude-plugin/plugin.json` (name `opum-context`, version `0.15.1`) and
-`skills/context/SKILL.md` (read 2026-12-10T04:42Z). The repository carries zero
+`.claude-plugin/plugin.json` (name `opum-context`, version `1.0.0`) and
+`skills/context/SKILL.md` (read 2026-12-11T18:56Z). The repository carries zero
 git tags (`git tag --list | wc -l` = 0; read 2026-12-10T04:42Z) and its default
 branch is `dev` (read 2026-12-10T04:42Z). `README.md:1` still titles the project
 "lore" and describes lore rather than Opum Context; it is tracked as OCTX-861 and
@@ -147,12 +147,19 @@ ignored (`:931-1016`), that `ci.yml` is the only path-filtered workflow
 (`:1121-1131`, the assertion at `:1130`), and that the guard workflow below
 carries no path filter.
 
-**No rules are configured on either branch (read 2026-12-10T04:42Z).**
-`repos/opum-ai/opum-context/rulesets` returns `[]`, and `rules/branches/dev` and
-`rules/branches/main` both return `[]`. Nothing here is a required context.
-`ci.yml:11-26` records this state and notes that `dec-1hqkxsq`, pending with the
-operator, proposes gating both `dev` and `main`. Re-read the three API calls above
-rather than trusting a count.
+**`dev` requires thirteen contexts; `main` requires none (read 2026-12-11T19:14Z).**
+Ruleset `dev - required checks (dec-1hqkxsq)` (id `29224569`) is active, targets
+`refs/heads/dev`, and has zero bypass actors; `rules/branches/main` returns `[]`.
+The required contexts are the CI job names: `compile smoke (ubuntu)`, `config test
+(newest Bun)`, `docker e2e harness (real lore + backlog binaries)`, `docusaurus
+scaffold smoke`, `explorer browser qualification (chromium · firefox · webkit)`,
+`ladybug benchmark smoke (non-timing)`, `lint · typecheck · test (ubuntu-latest)`,
+`lint · typecheck · test (windows-latest)`, `lore check (docs gate)`, `mkdocs
+scaffold smoke`, `mod gate (opum-lore plugin)`, `platform package set and lockfile
+pins (npm/ and bun.lock vs optionalDependencies)`, and `Tracker integrity`;
+`promotion is manual` is not one. `ci.yml:11-26` records this state. Re-read the
+three API calls above rather than trusting a count, and match contexts by
+codepoint: the separators are U+00B7, not ASCII periods.
 
 **The landing-SHA run shape is NOT established here.** `origin/main` holds a
 single commit, `64e58c38ee4402ae63c910bd954bba0f00aa1a87` ("seed opum-context for
@@ -196,7 +203,7 @@ read, so the value names this repository's session: `opum-context-session`.
 <!-- quest:agent-instructions:begin -->
 # Quest agent instructions
 
-This project uses Quest CLI 0.15.1 for tracker operations. Run `quest manifest --json` to discover the supported command contract.
+This project uses Quest CLI 1.0.0 for tracker operations. Run `quest manifest --json` to discover the supported command contract.
 
 Read the matching guide before tracker work: `quest instructions overview` for the command set and machine contract, `quest instructions task-creation` before creating or splitting tasks, `quest instructions task-execution` before claiming, planning, or recording progress, `quest instructions task-finalization` before checking acceptance criteria or closing a task, and `quest instructions workspace` for initialization, managed instructions, and Backlog.md migration. `quest instructions --list` lists every guide. Search for an existing record with `quest search "<query>" --json` before creating one, and run `quest help <command>` for a command's options and examples.
 
