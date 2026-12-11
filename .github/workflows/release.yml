@@ -20,9 +20,26 @@ name: Release
 # mechanical sequence (version bump, the bin.lore flip, tag, dispatch).
 # Before TAGGING, re-base scripts/release-gate-probe.mjs onto the new binary behaviour of the
 # release being cut: the probe goes red BY DESIGN for the release after LCLI-771's (LCLI-751).
+#
+# OCTX-883 (DEC-317 Q11 and (a13)) adds the PACK-ONLY candidate mode. Dispatched with
+# `mode: candidate` from a NAMED BRANCH ref and no tag, it builds the ten tarballs at the
+# dispatched SHA and records candidate-receipt.json from the bytes it uploads. The `gate` job
+# resolves the mode, the branch ref, X (the committed package.json version) and N (the
+# `launcher_rc` input); `stage-plan` and `publish` carry an exact release-mode guard, so a
+# candidate dispatch reaches no stage, registry write, environment or credential step. Release
+# mode is the default, so every existing dispatch behaves as before. The consumer half — staging
+# a qualified candidate's stored files by candidate run id, verified against this receipt — is
+# OCTX-901, due before 28 December.
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "release runs the existing release path; candidate packs a 1.0.0-rc.N candidate from a named branch and reaches no stage, registry write, environment or credential step (OCTX-883, DEC-317 a13)."
+        type: choice
+        options:
+          - release
+          - candidate
+        default: release
       publish:
         description: "Stage every platform package and the launcher on npm with `npm stage publish` (DEC-331), under the npm-release environment's stage-only token. Nothing goes live: the operator approves the staged versions on npmjs.com, then dispatches release-verify.yml. Leave false to only build/package/dry-run."
         type: boolean
@@ -87,8 +104,86 @@ env:
   QUEST_SOURCE_REF: a5cf58b24da1b69309d8a9a0666cc70cac075d15
 
 jobs:
+  # OCTX-883 (DEC-317 Q11 and (a13)): the mode, ref, X and N resolver. Every job that can reach a
+  # stage, a registry write, an environment or a credential step is gated on this job's `mode`
+  # output, so a candidate dispatch cannot reach one. A dispatch is from a NAMED BRANCH ref and
+  # never a tag; a candidate's X comes from the committed package.json and its N is the
+  # `launcher_rc` dispatch input, never committed. The resolver writes nothing before every check
+  # has passed.
+  gate:
+    name: mode, ref, X and N resolver (OCTX-883)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.resolve.outputs.mode }}
+      proven_sha: ${{ steps.resolve.outputs.proven_sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      launcher_rc: ${{ steps.resolve.outputs.launcher_rc }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prove the checked-out commit is the dispatched one
+        shell: bash
+        env:
+          SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - name: Resolve the mode, the ref, X and N (OCTX-883)
+        id: resolve
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          MODE: ${{ inputs.mode }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          safe() { local q; q="$(printf '%q' "$1")"; printf '%s' "${q//%/%25}"; }
+          # A dispatch is from a NAMED BRANCH ref, never a tag: release.yml has no tag trigger, and
+          # a candidate is packed from the branch whose commit its receipt names (DEC-317 a13).
+          if [[ "$REF" == refs/tags/* ]]; then
+            echo "::error::release.yml must be dispatched from a named branch ref, never a tag: $(safe "$REF")"
+            exit 1
+          fi
+          if [[ "$REF" != refs/heads/* ]]; then
+            echo "::error::release.yml must be dispatched from a named branch ref (refs/heads/<name>), not $(safe "$REF")"
+            exit 1
+          fi
+          VERSION="$(node -p "require('./package.json').version")"
+          case "$MODE" in
+            release)
+              ;;
+            candidate)
+              if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$VERSION" = "0.0.0" ]; then
+                echo "::error::a candidate's X, read from the committed package.json, is $(safe "$VERSION"), not a stable X.Y.Z other than 0.0.0"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::mode $(safe "$MODE") is not release or candidate"
+              exit 1 ;;
+          esac
+          if ! [[ $LAUNCHER_RC =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in X-rc.N, N >= 1)"
+            exit 1
+          fi
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the dispatched sha $(safe "$SHA") is not 40 lowercase hex characters"
+            exit 1
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "proven_sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "launcher_rc=$LAUNCHER_RC" >> "$GITHUB_OUTPUT"
+
   setup:
     name: resolve the release platform matrix
+    needs: gate
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -1171,6 +1266,91 @@ jobs:
           # that release-verify reuses the same number in its expiry refusal.
           retention-days: 30
 
+  # OCTX-883 (DEC-317 Q11 and (a13)): the pack-only candidate. It runs only when the dispatch says
+  # `mode: candidate`, and it holds NO secret, NO environment and NO id-token. It downloads the
+  # package job's artifact, takes exactly the ten tarballs, writes candidate-receipt.json by
+  # hashing the bytes it uploads, re-hashes them against the written receipt, and uploads
+  # candidate-tarballs and candidate-receipt (both retained 45 days, the candidate contract's
+  # minimum). The receipt names the workflow FILE PATH — never the display name — and the
+  # candidate's identity is its integrity set, never its version.
+  candidate-receipt:
+    name: candidate receipt (pack only)
+    needs: [gate, setup, package]
+    if: ${{ needs.gate.outputs.mode == 'candidate' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.proven_sha }}
+          persist-credentials: false
+      - name: Prove the checked-out commit is the candidate's SHA
+        shell: bash
+        env:
+          PROVEN: ${{ needs.gate.outputs.proven_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$PROVEN"
+          test "$PROVEN" = "$GITHUB_SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          path: downloaded
+          merge-multiple: true
+      - name: Collect exactly the ten candidate tarballs
+        shell: bash
+        run: |
+          mkdir candidate-out
+          cp downloaded/*.tgz candidate-out/
+      - name: Write the candidate receipt, recomputing every tarball's integrity
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF: ${{ github.ref }}
+          SHA: ${{ needs.gate.outputs.proven_sha }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          LAUNCHER_RC: ${{ needs.gate.outputs.launcher_rc }}
+          PLATFORMS: ${{ needs.setup.outputs.namesSpace }}
+        run: |
+          mkdir candidate-receipt
+          node scripts/candidate-receipt.mjs \
+            --repository "$REPOSITORY" \
+            --workflow-ref "$WORKFLOW_REF" \
+            --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" \
+            --ref "$REF" \
+            --sha "$SHA" \
+            --version "$VERSION" \
+            --launcher-rc "$LAUNCHER_RC" \
+            --platforms "$PLATFORMS" \
+            --dir candidate-out \
+            --out candidate-receipt/candidate-receipt.json
+          cat candidate-receipt/candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Re-prove the uploaded bytes are the receipt's bytes
+        shell: bash
+        run: node scripts/candidate-receipt.mjs --verify --dir candidate-out --receipt candidate-receipt/candidate-receipt.json
+      - name: Upload the candidate tarballs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-tarballs
+          path: candidate-out/
+          if-no-files-found: error
+          retention-days: 45
+      - name: Upload the candidate receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-receipt
+          path: candidate-receipt/
+          if-no-files-found: error
+          retention-days: 45
+
   # LCLI-738, DEC-204 (b). Prove that the host binary this release QUALIFIED can do something the
   # previous published release cannot, on every platform in the matrix. The probe feature is where
   # the Codex skill lives (LCLI-771, re-based by LCLI-751): a bridge a binary from this tree writes
@@ -1409,8 +1589,9 @@ jobs:
     name: stage plan (parity, preflight, manifest; holds no credential)
     # Skipped on a publish:false rehearsal, like the credential job it feeds; the always-run
     # version-parity and release-window jobs still gate a rehearsal on their own (LCLI-620/634).
-    if: ${{ inputs.publish == true }}
-    needs: [setup, version-parity, release-window, breaking-bump, package, release-gate-probe, provenance-pre]
+    # OCTX-883: the exact release-mode guard keeps a candidate dispatch off this staging path.
+    if: ${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}
+    needs: [gate, setup, version-parity, release-window, breaking-bump, package, release-gate-probe, provenance-pre]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1708,14 +1889,15 @@ jobs:
     # Only runs on an explicit `publish: true` dispatch (the input defaults to false) — this
     # workflow is itself workflow_dispatch-only (never fires on a push or tag), so a real publish
     # always requires a maintainer to deliberately opt in on that one run.
-    if: ${{ inputs.publish == true }}
+    # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.
+    if: ${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}
     # DEC-331 (a7) option B, OCTX-870. THE CREDENTIAL JOB RUNS NO CHECKOUT AND NO REPOSITORY CODE:
     # only SHA-pinned actions, the version-pinned npm and inline pinned bash. Everything that needs
     # the tree or node -- the version-parity gate, the npm-release preflight (now requiring exactly
     # the branch main) and the manifest rebuilt from the artifact -- runs in the secret-free
     # `stage-plan` job, which hands this job only validated needs outputs. `package` supplies the
     # artifact id and the sha256 of the manifest text.
-    needs: [package, stage-plan]
+    needs: [gate, package, stage-plan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # LCLI-268, RESHAPED BY DEC-331. The environment is still an OUT-OF-FILE gate: it holds the

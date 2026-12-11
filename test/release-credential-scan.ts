@@ -198,6 +198,7 @@ export const NPM_FORMS = [
 export const NPM_WRAPPER =
   'npm() {\n  /usr/bin/env -i PATH="$PATH" HOME="$HOME" \\\n    NODE_AUTH_TOKEN="$NODE_AUTH_TOKEN" \\\n    NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \\\n    ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \\\n    ACTIONS_ID_TOKEN_REQUEST_TOKEN="$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\\n    GITHUB_ACTIONS="$GITHUB_ACTIONS" \\\n    GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \\\n    GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \\\n    GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \\\n    GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \\\n    GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \\\n    GITHUB_REPOSITORY_OWNER_ID="$GITHUB_REPOSITORY_OWNER_ID" \\\n    GITHUB_REF="$GITHUB_REF" \\\n    GITHUB_SHA="$GITHUB_SHA" \\\n    RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \\\n    GITHUB_RUN_ID="$GITHUB_RUN_ID" \\\n    GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \\\n    "$npm_bin" "$@" </dev/null\n}';
 const STAGE_PLAN_NEEDS = [
+  "gate",
   "setup",
   "version-parity",
   "release-window",
@@ -215,6 +216,9 @@ export const WORKFLOW_ENV = { QUEST_SOURCE_REF: "a5cf58b24da1b69309d8a9a0666cc70
 /** The exact workflow_dispatch input set: names, types and defaults. `publish` must default
  * false, and no added input may exist, so a plain dispatch can never reach the stage run. */
 export const DISPATCH_INPUTS: Record<string, { type: string; default: string | number | boolean }> = {
+  // OCTX-883 (DEC-317 a13): the pack-only mode. `release` is the default, so an existing
+  // dispatch still takes the release path.
+  mode: { type: "choice", default: "release" },
   publish: { type: "boolean", default: false },
   ladybug_scale_observation: { type: "boolean", default: false },
   acknowledge_dangling_provenance: { type: "string", default: "" },
@@ -289,10 +293,15 @@ export function credentialJobProblems(source: string): string[] {
   }
   if (job["runs-on"] !== "ubuntu-latest")
     problems.push(`the credential job runs-on is ${JSON.stringify(job["runs-on"])}, not exactly "ubuntu-latest"`);
-  if (job.if !== "${{ inputs.publish == true }}")
-    problems.push("the credential job does not carry exactly its publish:true condition");
-  if (JSON.stringify([job.needs].flat().sort()) !== '["package","stage-plan"]')
-    problems.push(`the credential job needs [${[job.needs].flat().join(", ")}], not exactly [package, stage-plan]`);
+  // OCTX-883: the exact release-mode guard AND the explicit publish:true dispatch. A candidate
+  // dispatch must never reach this job.
+  const RELEASE_ONLY_IF = "${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}";
+  if (job.if !== RELEASE_ONLY_IF)
+    problems.push("the credential job does not carry exactly its release-mode and publish:true condition");
+  if (JSON.stringify([job.needs].flat().sort()) !== '["gate","package","stage-plan"]')
+    problems.push(
+      `the credential job needs [${[job.needs].flat().join(", ")}], not exactly [gate, package, stage-plan]`,
+    );
   if (job.environment !== "npm-release") problems.push("the credential job is not in the npm-release environment");
   if (canon(job.concurrency) !== canon({ group: "release-publish", "cancel-in-progress": false }))
     problems.push("the credential job concurrency is not exactly group release-publish, cancel-in-progress false");
@@ -539,8 +548,9 @@ export function credentialJobProblems(source: string): string[] {
     if (JSON.stringify([job.needs].flat()).includes(STAGE_PLAN_JOB) === false)
       problems.push("the credential job does not need stage-plan");
     if ([stagePlan.needs].flat().includes(CREDENTIAL_JOB)) problems.push("stage-plan depends on the credential job");
-    if (stagePlan.if !== "${{ inputs.publish == true }}")
-      problems.push("stage-plan does not carry exactly its publish:true condition");
+    // OCTX-883: the same exact release-mode guard, so a candidate dispatch never plans a stage.
+    if (stagePlan.if !== "${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}")
+      problems.push("stage-plan does not carry exactly its release-mode and publish:true condition");
     if (canon(stagePlan.permissions) !== canon({ contents: "read", actions: "read" }))
       problems.push("stage-plan permissions are not exactly contents: read and actions: read");
     if (

@@ -1,0 +1,301 @@
+// OCTX-883: the pack-only candidate's receipt (DEC-317 Q11 and (a13)).
+//
+// A candidate is the packed tarball set from a named commit, and its identity is
+// the integrity set, never the version. This script writes `candidate-receipt.json`
+// beside the tarballs that the same workflow run uploads, and it RECOMPUTES every
+// tarball's sha512 itself: the integrity recorded is the hash of the bytes in the
+// directory that is uploaded, and a value it cannot verify is a refusal, never a
+// pass. `--verify` re-hashes the same bytes against a written receipt, so a file
+// that changed between the receipt and its upload refuses the run.
+//
+// The receipt's keys are fixed by the candidate contract: repository, workflow,
+// run_id, run_attempt, ref (github.ref), sha (40 lowercase hex) and tarballs[],
+// each tarball carrying name, version, filename and integrity. Integrity is
+// `sha512-<base64>`, the exact form of npm's dist.integrity. `workflow` is the
+// workflow FILE PATH, derived from GITHUB_WORKFLOW_REF — never the display name.
+//
+// The version is not the candidate's identity. X comes from the committed
+// package.json; N is the dispatch input (opum-context's `launcher_rc`) and is
+// never committed. The six platform packages are packed at X, the staged module
+// launcher and alias at X-rc.N, and the carried module launcher and alias at X.
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { isMain } from "./is-main.mjs";
+
+const SHA = /^[0-9a-f]{40}$/;
+/** A named branch ref, never a tag: the whole point of a candidate dispatch. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point.
+const BRANCH = /^refs\/heads\/[^\s\x00-\x1f\x7f]+$/;
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** The workflow is the FILE PATH Actions derives from GITHUB_WORKFLOW_REF. */
+const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+const COUNT = /^[1-9][0-9]{0,17}$/;
+const STABLE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+const RC = /^[1-9][0-9]*$/;
+const PLATFORM = /^[a-z0-9]+-[a-z0-9]+$/;
+const SCOPED = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+/** The exact form of npm's dist.integrity for a sha512 digest. */
+const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
+
+/** `sha512-<base64>` exactly as npm writes dist.integrity. */
+export function sha512Integrity(bytes) {
+  return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+}
+
+/** The tarball filename `npm pack` gives `<scope>/<name>@<version>`. */
+export function candidateFilename(name, version) {
+  return `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
+}
+
+/** @type {(message: string) => never} */
+const fail = (message) => {
+  throw new Error(message);
+};
+
+const string = (value, name) => {
+  if (typeof value !== "string" || value === "") fail(`${name} is empty or not a string`);
+  return value;
+};
+
+const messageOf = (error) => (error instanceof Error ? error.message : String(error));
+
+/** The directory's entries, sorted; an unreadable directory is a refusal, never an empty list. */
+const entries = (dir) => {
+  try {
+    return readdirSync(dir).sort();
+  } catch (error) {
+    throw new Error(`could not read the tarball directory ${JSON.stringify(dir)}: ${messageOf(error)}`);
+  }
+};
+
+/** The file's bytes; an unreadable file is a refusal, never empty bytes. */
+const bytesOf = (path) => {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    throw new Error(`could not read ${JSON.stringify(path)}: ${messageOf(error)}`);
+  }
+};
+
+/**
+ * GITHUB_WORKFLOW_REF is `<owner>/<repo>/.github/workflows/<file>@refs/...`. Strip the
+ * repository prefix and the ref suffix, and refuse anything that is not a workflow FILE
+ * PATH. The display name (e.g. "Release") never has this shape, so it is refused rather
+ * than silently recorded.
+ */
+export function deriveWorkflowPath(workflowRef, repository) {
+  const ref = string(workflowRef, "workflow_ref");
+  const repo = string(repository, "repository");
+  const prefix = `${repo}/`;
+  if (!ref.startsWith(prefix)) {
+    fail(`workflow_ref ${JSON.stringify(ref)} does not start with ${JSON.stringify(prefix)}`);
+  }
+  const match = /^(\.github\/workflows\/[^/]+\.ya?ml)@refs\/.*$/.exec(ref.slice(prefix.length));
+  if (match === null) {
+    fail(
+      `workflow_ref ${JSON.stringify(ref)} does not name a workflow file path followed by @refs/...; refusing the display name or any other form`,
+    );
+  }
+  const path = match[1];
+  if (path === undefined) fail(`workflow_ref ${JSON.stringify(ref)} names no workflow file path`);
+  if (!WORKFLOW.test(path)) fail(`workflow ${JSON.stringify(path)} is not a .github/workflows file path`);
+  return path;
+}
+
+/** The exact ten-tarball candidate set, in the contract's order (platforms first). */
+export function expectedCandidateTarballs({ version, launcherRc, platforms }) {
+  const x = string(version, "version");
+  if (!STABLE.test(x)) fail(`version ${JSON.stringify(x)} is not a stable X.Y.Z`);
+  if (x === "0.0.0") fail("version 0.0.0 is the pre-release placeholder, not a candidate's X");
+  const n = String(launcherRc);
+  if (!RC.test(n)) fail(`launcher_rc ${JSON.stringify(n)} is not a positive integer with no leading zero`);
+  if (!Array.isArray(platforms) || platforms.length === 0) fail("platforms is empty");
+  const seen = new Set();
+  for (const platform of platforms) {
+    if (typeof platform !== "string" || !PLATFORM.test(platform)) {
+      fail(`platform ${JSON.stringify(platform)} is not <os>-<cpu>`);
+    }
+    if (seen.has(platform)) fail(`platform ${JSON.stringify(platform)} is listed twice`);
+    seen.add(platform);
+  }
+  const rcVersion = `${x}-rc.${n}`;
+  const list = [];
+  for (const platform of platforms) list.push({ name: `@opum-ai/context-${platform}`, version: x });
+  // The module's STAGED launcher is X-rc.N; the X launcher is carried in the same artifact.
+  list.push({ name: "@opum-ai/context", version: rcVersion });
+  list.push({ name: "@opum-ai/context", version: x });
+  // The alias follows the same pairing: X-rc.N staged later, X carried for promotion.
+  list.push({ name: "@opum-ai/lore", version: rcVersion });
+  list.push({ name: "@opum-ai/lore", version: x });
+  return list.map((entry) => {
+    if (!SCOPED.test(entry.name)) fail(`candidate package name ${JSON.stringify(entry.name)} is not scoped`);
+    return { ...entry, filename: candidateFilename(entry.name, entry.version) };
+  });
+}
+
+/**
+ * Validate every receipt input, recompute each tarball's integrity from the bytes in
+ * `dir`, and return the receipt object. `dir` must hold EXACTLY the candidate's ten
+ * tarballs and nothing else, so the artifact cannot carry an extra or a missing file.
+ */
+export function buildCandidateReceipt(input) {
+  const repository = string(input.repository, "repository");
+  if (!REPOSITORY.test(repository)) fail(`repository ${JSON.stringify(repository)} is not owner/name`);
+  const workflow = deriveWorkflowPath(input.workflowRef, repository);
+  const runId = string(input.runId, "run_id");
+  if (!COUNT.test(runId) || !Number.isSafeInteger(Number(runId)))
+    fail(`run_id ${JSON.stringify(runId)} is not a positive integer`);
+  const runAttempt = string(input.runAttempt, "run_attempt");
+  if (!COUNT.test(runAttempt) || !Number.isSafeInteger(Number(runAttempt))) {
+    fail(`run_attempt ${JSON.stringify(runAttempt)} is not a positive integer`);
+  }
+  const ref = string(input.ref, "ref");
+  if (ref === "refs/tags" || ref.startsWith("refs/tags/")) {
+    fail(`ref ${JSON.stringify(ref)} is a tag; a candidate is dispatched from a named branch ref`);
+  }
+  if (!BRANCH.test(ref)) fail(`ref ${JSON.stringify(ref)} is not a named branch ref (refs/heads/<name>)`);
+  const sha = string(input.sha, "sha");
+  if (!SHA.test(sha)) fail(`sha ${JSON.stringify(sha)} is not 40 lowercase hex characters`);
+  const dir = string(input.dir, "dir");
+  const platforms = String(input.platforms ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const expected = expectedCandidateTarballs({ version: input.version, launcherRc: input.launcherRc, platforms });
+
+  const actual = entries(dir);
+  const wanted = expected.map((entry) => entry.filename).sort();
+  const missing = wanted.filter((filename) => !actual.includes(filename));
+  const extra = actual.filter((filename) => !wanted.includes(filename));
+  if (missing.length > 0 || extra.length > 0) {
+    fail(
+      `the tarball directory ${JSON.stringify(dir)} does not hold exactly the candidate's ${wanted.length} tarballs` +
+        `${missing.length > 0 ? `; missing ${missing.join(", ")}` : ""}` +
+        `${extra.length > 0 ? `; unexpected ${extra.join(", ")}` : ""}`,
+    );
+  }
+
+  const tarballs = expected.map((entry) => ({
+    name: entry.name,
+    version: entry.version,
+    filename: entry.filename,
+    integrity: sha512Integrity(bytesOf(join(dir, entry.filename))),
+  }));
+
+  return {
+    repository,
+    workflow,
+    run_id: Number(runId),
+    run_attempt: Number(runAttempt),
+    ref,
+    sha,
+    tarballs,
+  };
+}
+
+/**
+ * Re-hash every tarball in `dir` against `receiptPath` and refuse a mismatch. Used as
+ * the step immediately before the artifact upload, so the uploaded bytes are the bytes
+ * the receipt names.
+ */
+export function verifyCandidateReceipt({ dir, receiptPath }) {
+  const directory = string(dir, "dir");
+  const path = string(receiptPath, "receipt");
+  let receipt;
+  try {
+    receipt = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    fail(`could not read the candidate receipt ${JSON.stringify(path)}: ${messageOf(error)}`);
+  }
+  if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt))
+    fail("the candidate receipt is not an object");
+  if (!Array.isArray(receipt.tarballs) || receipt.tarballs.length === 0)
+    fail("the candidate receipt carries no tarballs");
+  const wanted = [];
+  for (const tarball of receipt.tarballs) {
+    if (tarball === null || typeof tarball !== "object" || Array.isArray(tarball))
+      fail("a receipt tarball is not an object");
+    const filename = string(tarball.filename, "tarball.filename");
+    const integrity = string(tarball.integrity, "tarball.integrity");
+    if (!INTEGRITY.test(integrity)) fail(`tarball ${JSON.stringify(filename)} carries a malformed integrity`);
+    wanted.push(filename);
+    const computed = sha512Integrity(bytesOf(join(directory, filename)));
+    if (computed !== integrity) {
+      fail(
+        `the tarball ${JSON.stringify(filename)} is ${computed}, not the receipt's ${integrity}; the receipt and the uploaded bytes must agree`,
+      );
+    }
+  }
+  const actual = entries(directory);
+  if (actual.length !== wanted.length || actual.some((filename) => !wanted.includes(filename))) {
+    fail(`the tarball directory ${JSON.stringify(directory)} does not hold exactly the receipt's tarballs`);
+  }
+  return receipt;
+}
+
+const USAGE =
+  'usage: candidate-receipt.mjs --repository <owner/name> --workflow-ref <GITHUB_WORKFLOW_REF> --run-id <id> --run-attempt <n> --ref <refs/heads/...> --sha <40-hex> --version <X> --launcher-rc <N> --platforms "<p1 p2 ...>" --dir <tarball dir> --out <file>\n' +
+  "       candidate-receipt.mjs --verify --dir <tarball dir> --receipt <file>";
+
+function main(argv) {
+  const flag = (name) => {
+    const at = argv.indexOf(`--${name}`);
+    return at === -1 ? undefined : argv[at + 1];
+  };
+  try {
+    if (argv.includes("--verify")) {
+      const dir = flag("dir");
+      const receipt = flag("receipt");
+      if (dir === undefined || dir === "" || receipt === undefined || receipt === "") {
+        console.error(USAGE);
+        return 2;
+      }
+      const verified = verifyCandidateReceipt({ dir, receiptPath: receipt });
+      console.log(
+        `candidate receipt verified: ${verified.tarballs.length} tarballs, ${verified.sha} at ${verified.ref} (${verified.workflow})`,
+      );
+      return 0;
+    }
+    const out = flag("out");
+    if (out === undefined || out === "") {
+      console.error(USAGE);
+      return 2;
+    }
+    const receipt = buildCandidateReceipt({
+      repository: flag("repository"),
+      workflowRef: flag("workflow-ref"),
+      runId: flag("run-id"),
+      runAttempt: flag("run-attempt"),
+      ref: flag("ref"),
+      sha: flag("sha"),
+      version: flag("version"),
+      launcherRc: flag("launcher-rc"),
+      platforms: flag("platforms"),
+      dir: flag("dir"),
+    });
+    writeFileSync(out, `${JSON.stringify(receipt, null, 2)}\n`);
+    console.log(
+      `candidate receipt: ${receipt.tarballs.length} tarballs at ${receipt.ref} ${receipt.sha} (${receipt.workflow})`,
+    );
+    return 0;
+  } catch (error) {
+    console.error(`::error::${workflowCommandData(error instanceof Error ? error.message : String(error))}`);
+    return 1;
+  }
+}
+
+/**
+ * Escape text for the DATA part of a workflow command (`::error::<data>`), per GitHub's
+ * rules: `%` -> `%25`, CR -> `%0D`, LF -> `%0A`. `%` goes first, or the `%` the other
+ * two introduce would itself be escaped. The runner reads the log line by line BEFORE
+ * it parses a command, so an unescaped interior line break would end this command and
+ * print whatever follows as a new one (LCLI-636).
+ * @param {string} text
+ */
+function workflowCommandData(text) {
+  return String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

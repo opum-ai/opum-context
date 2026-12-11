@@ -1,0 +1,332 @@
+// OCTX-883: the structural scanner over .github/workflows/release.yml's pack-only candidate mode
+// (DEC-317 Q11 and (a13)). It parses the YAML and scans the PARSED document, so a YAML comment
+// drops out while a `#` line inside a block scalar is still scanned. The candidate job's live
+// steps are pinned whole (uses/with, or the exact run text, env and id), so a softened command
+// (`|| true`), a removed re-proof step or a replaced invocation goes red rather than passing on a
+// substring. The mode resolver's run text is pinned byte for byte, with a mutant per hole.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import * as yaml from "js-yaml";
+
+export const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
+
+/** The gate's mode/ref/X/N resolver, byte for byte (OCTX-883). */
+export const RESOLVE_RUN = `safe() { local q; q="$(printf '%q' "$1")"; printf '%s' "\${q//%/%25}"; }
+# A dispatch is from a NAMED BRANCH ref, never a tag: release.yml has no tag trigger, and
+# a candidate is packed from the branch whose commit its receipt names (DEC-317 a13).
+if [[ "$REF" == refs/tags/* ]]; then
+  echo "::error::release.yml must be dispatched from a named branch ref, never a tag: $(safe "$REF")"
+  exit 1
+fi
+if [[ "$REF" != refs/heads/* ]]; then
+  echo "::error::release.yml must be dispatched from a named branch ref (refs/heads/<name>), not $(safe "$REF")"
+  exit 1
+fi
+VERSION="$(node -p "require('./package.json').version")"
+case "$MODE" in
+  release)
+    ;;
+  candidate)
+    if ! [[ $VERSION =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || [ "$VERSION" = "0.0.0" ]; then
+      echo "::error::a candidate's X, read from the committed package.json, is $(safe "$VERSION"), not a stable X.Y.Z other than 0.0.0"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "::error::mode $(safe "$MODE") is not release or candidate"
+    exit 1 ;;
+esac
+if ! [[ $LAUNCHER_RC =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in X-rc.N, N >= 1)"
+  exit 1
+fi
+if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::the dispatched sha $(safe "$SHA") is not 40 lowercase hex characters"
+  exit 1
+fi
+echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+echo "proven_sha=$SHA" >> "$GITHUB_OUTPUT"
+echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+echo "launcher_rc=$LAUNCHER_RC" >> "$GITHUB_OUTPUT"
+`;
+
+/** The mode input, pinned whole: a changed default or a widened option set is a reviewed change. */
+export const MODE_INPUT = {
+  description:
+    "release runs the existing release path; candidate packs a 1.0.0-rc.N candidate from a named branch and reaches no stage, registry write, environment or credential step (OCTX-883, DEC-317 a13).",
+  type: "choice",
+  options: ["release", "candidate"],
+  default: "release",
+};
+
+/** OCTX-883 (DEC-317 a13): the exact guard every release-only job carries. */
+export const RELEASE_ONLY_IF = "${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}";
+export const CANDIDATE_IF = "${{ needs.gate.outputs.mode == 'candidate' }}";
+/** The jobs that can reach a stage, a registry write, an environment or a credential step. */
+export const RELEASE_ONLY_JOBS = ["stage-plan", "publish"];
+
+const CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
+const SETUP_NODE = "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444";
+const DOWNLOAD = "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093";
+const UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
+const PROVEN = "${{ needs.gate.outputs.proven_sha }}";
+
+const CANDIDATE_HEAD_RUN = 'test "$(git rev-parse HEAD)" = "$PROVEN"\ntest "$PROVEN" = "$GITHUB_SHA"\n';
+const COLLECT_RUN = "mkdir candidate-out\ncp downloaded/*.tgz candidate-out/\n";
+const RECEIPT_RUN =
+  "mkdir candidate-receipt\n" +
+  "node scripts/candidate-receipt.mjs \\\n" +
+  '  --repository "$REPOSITORY" \\\n' +
+  '  --workflow-ref "$WORKFLOW_REF" \\\n' +
+  '  --run-id "$RUN_ID" \\\n' +
+  '  --run-attempt "$RUN_ATTEMPT" \\\n' +
+  '  --ref "$REF" \\\n' +
+  '  --sha "$SHA" \\\n' +
+  '  --version "$VERSION" \\\n' +
+  '  --launcher-rc "$LAUNCHER_RC" \\\n' +
+  '  --platforms "$PLATFORMS" \\\n' +
+  "  --dir candidate-out \\\n" +
+  "  --out candidate-receipt/candidate-receipt.json\n" +
+  'cat candidate-receipt/candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"\n';
+const REPROVE_RUN =
+  "node scripts/candidate-receipt.mjs --verify --dir candidate-out --receipt candidate-receipt/candidate-receipt.json";
+const RECEIPT_ENV = {
+  REPOSITORY: "${{ github.repository }}",
+  WORKFLOW_REF: "${{ github.workflow_ref }}",
+  RUN_ID: "${{ github.run_id }}",
+  RUN_ATTEMPT: "${{ github.run_attempt }}",
+  REF: "${{ github.ref }}",
+  SHA: PROVEN,
+  VERSION: "${{ needs.gate.outputs.version }}",
+  LAUNCHER_RC: "${{ needs.gate.outputs.launcher_rc }}",
+  PLATFORMS: "${{ needs.setup.outputs.namesSpace }}",
+};
+
+type Step = Record<string, unknown>;
+type Want = {
+  name?: string;
+  uses?: string;
+  with?: Record<string, unknown>;
+  run?: string;
+  env?: Record<string, string>;
+  id?: string;
+};
+
+/** The candidate job's live steps, in order, each pinned whole. */
+export const CANDIDATE_BODY: Want[] = [
+  { uses: CHECKOUT, with: { ref: PROVEN, "persist-credentials": false } },
+  { name: "Prove the checked-out commit is the candidate's SHA", run: CANDIDATE_HEAD_RUN, env: { PROVEN } },
+  { uses: SETUP_NODE, with: { "node-version": 24 } },
+  {
+    uses: DOWNLOAD,
+    with: {
+      "artifact-ids": "${{ needs.package.outputs.artifact_id }}",
+      path: "downloaded",
+      "merge-multiple": true,
+    },
+  },
+  { name: "Collect exactly the ten candidate tarballs", run: COLLECT_RUN },
+  { name: "Write the candidate receipt, recomputing every tarball's integrity", run: RECEIPT_RUN, env: RECEIPT_ENV },
+  { name: "Re-prove the uploaded bytes are the receipt's bytes", run: REPROVE_RUN },
+  {
+    name: "Upload the candidate tarballs",
+    uses: UPLOAD,
+    with: { name: "candidate-tarballs", path: "candidate-out/", "if-no-files-found": "error", "retention-days": 45 },
+  },
+  {
+    name: "Upload the candidate receipt",
+    uses: UPLOAD,
+    with: { name: "candidate-receipt", path: "candidate-receipt/", "if-no-files-found": "error", "retention-days": 45 },
+  },
+];
+export const CANDIDATE_KEYS = ["name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"];
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const runOf = (step: Step | undefined) => String(step?.run ?? "");
+const isCheckout = (step: Step | undefined) => /actions\/checkout@/.test(String(step?.uses ?? ""));
+
+/** Key-order-insensitive JSON, for exact `with:`/`env:` comparisons. */
+export function canon(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((entry) => canon(entry)).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canon(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Pins a job's live steps against a Want list; returns the problems, labelled by step number. */
+function pinSteps(label: string, steps: Step[], want: Want[]): string[] {
+  const problems: string[] = [];
+  if (steps.length !== want.length)
+    problems.push(`the ${label} job has ${steps.length} live steps, expected exactly ${want.length}`);
+  steps.forEach((step, index) => {
+    const expected = want[index];
+    if (expected === undefined) return;
+    const wantKeys = expected.uses
+      ? ["uses", "with", ...(expected.name !== undefined ? ["name"] : [])]
+      : ["name", "shell", "run", ...(expected.env ? ["env"] : []), ...(expected.id ? ["id"] : [])];
+    if (Object.keys(step).sort().join() !== wantKeys.sort().join()) {
+      problems.push(`${label} step ${index + 1} keys [${Object.keys(step)}] are not exactly [${wantKeys}]`);
+    }
+    if (expected.uses !== undefined) {
+      if (expected.name !== undefined && step.name !== expected.name) {
+        problems.push(`${label} step ${index + 1} name is not ${JSON.stringify(expected.name)}`);
+      }
+      if (String(step.uses).split(" ")[0] !== expected.uses)
+        problems.push(`${label} step ${index + 1} is not ${expected.uses}`);
+      if (canon(step.with) !== canon(expected.with)) {
+        problems.push(
+          `${label} step ${index + 1} (${expected.uses.split("@")[0]}) with: is not exactly its pinned keys and values`,
+        );
+      }
+    } else {
+      if (runOf(step) !== expected.run)
+        problems.push(`${label} step ${index + 1} run text is not byte for byte its pinned text`);
+      if (canon(step.env) !== canon(expected.env))
+        problems.push(`${label} step ${index + 1} env is not exactly its pinned env`);
+      if (step.name !== expected.name)
+        problems.push(`${label} step ${index + 1} name is not ${JSON.stringify(expected.name)}`);
+      if (step.shell !== "bash") problems.push(`${label} step ${index + 1} does not declare shell: bash`);
+    }
+  });
+  return problems;
+}
+
+/**
+ * Every structural problem in a release workflow text for the candidate mode. The clean file
+ * returns `[]`; each rule is mutated red in test/octx883-candidate-mode.test.ts.
+ */
+export function workflowProblems(source: string): string[] {
+  const problems: string[] = [];
+  let doc: {
+    on?: Record<string, unknown>;
+    jobs?: Record<string, Record<string, unknown>>;
+  };
+  try {
+    doc = yaml.load(source, { schema: yaml.JSON_SCHEMA }) as typeof doc;
+  } catch (error) {
+    return [`the workflow does not parse: ${messageOf(error)}`];
+  }
+  if (doc === null || typeof doc !== "object") return ["the workflow is not a mapping"];
+  if (Object.keys(doc.on ?? {}).join() !== "workflow_dispatch")
+    problems.push("the trigger is not workflow_dispatch only");
+
+  const dispatch = doc.on?.workflow_dispatch as { inputs?: Record<string, unknown> } | undefined;
+  if (canon(dispatch?.inputs?.mode) !== canon(MODE_INPUT)) {
+    problems.push(
+      `the workflow_dispatch mode input is not exactly the pinned release|candidate choice (found ${canon(dispatch?.inputs?.mode)})`,
+    );
+  }
+
+  // The gate: the byte-pinned resolver, its outputs, and a checkout bound to the dispatched SHA.
+  const gate = doc.jobs?.gate as Record<string, unknown> | undefined;
+  if (gate === undefined) {
+    problems.push("there is no gate job");
+  } else {
+    const steps = (gate.steps ?? []) as Step[];
+    const resolve = steps.find((step) => step.id === "resolve");
+    if (resolve === undefined) problems.push("the gate has no resolve step");
+    else if (runOf(resolve) !== RESOLVE_RUN) {
+      problems.push("the gate's mode/ref/version resolver run text is not byte for byte its pinned text");
+    }
+    const outputs = (gate.outputs ?? {}) as Record<string, unknown>;
+    if (outputs.mode !== "${{ steps.resolve.outputs.mode }}")
+      problems.push("the gate does not export mode from the resolver");
+    if (outputs.proven_sha !== "${{ steps.resolve.outputs.proven_sha }}") {
+      problems.push("the gate does not export proven_sha from the resolver");
+    }
+    if (outputs.version !== "${{ steps.resolve.outputs.version }}")
+      problems.push("the gate does not export version from the resolver");
+    if (outputs.launcher_rc !== "${{ steps.resolve.outputs.launcher_rc }}") {
+      problems.push("the gate does not export launcher_rc from the resolver");
+    }
+    const checkout = steps[0];
+    const checkoutWith = (checkout?.with ?? {}) as Record<string, unknown>;
+    if (
+      !isCheckout(checkout) ||
+      checkoutWith.ref !== "${{ github.sha }}" ||
+      checkoutWith["persist-credentials"] !== false
+    ) {
+      problems.push("the gate does not start with a checkout of the dispatched SHA and no persisted credential");
+    }
+    if (resolve !== undefined && resolve.shell !== "bash")
+      problems.push("the gate resolver does not declare shell: bash");
+  }
+
+  // The exact release-mode guard on every job that can reach a stage, registry write, environment
+  // or credential step, so deleting one goes red.
+  for (const name of RELEASE_ONLY_JOBS) {
+    const job = doc.jobs?.[name] as Record<string, unknown> | undefined;
+    if (job === undefined) {
+      problems.push(`there is no ${name} job`);
+      continue;
+    }
+    if (job.if !== RELEASE_ONLY_IF) {
+      problems.push(`job ${name} is not gated on exactly the release mode (if: ${JSON.stringify(job.if)})`);
+    }
+    if (![job.needs].flat().includes("gate")) problems.push(`job ${name} does not need the gate`);
+  }
+
+  // Nothing outside the publish job may name an environment, an npm token or an id-token.
+  for (const [name, job] of Object.entries(doc.jobs ?? {})) {
+    if (name === "publish") continue;
+    if (job.environment !== undefined) problems.push(`job ${name} names an environment`);
+    if (/id-token/i.test(JSON.stringify(job))) problems.push(`job ${name} mentions id-token`);
+    if (/NODE_AUTH_TOKEN|NPM_TOKEN|NPM_STAGE_TOKEN/i.test(JSON.stringify(job))) {
+      problems.push(`job ${name} carries an npm token variable`);
+    }
+  }
+
+  // The candidate job: candidate-only, pack-only, and every step pinned whole.
+  const candidate = doc.jobs?.["candidate-receipt"] as Record<string, unknown> | undefined;
+  if (candidate === undefined) {
+    problems.push("there is no candidate-receipt job");
+  } else {
+    if (Object.keys(candidate).sort().join() !== CANDIDATE_KEYS.slice().sort().join()) {
+      problems.push(`the candidate-receipt job keys [${Object.keys(candidate)}] are not exactly [${CANDIDATE_KEYS}]`);
+    }
+    if (candidate.if !== CANDIDATE_IF) {
+      problems.push(
+        `the candidate-receipt job is not gated on exactly the candidate mode (if: ${JSON.stringify(candidate.if)})`,
+      );
+    }
+    if (canon([candidate.needs].flat().slice().sort()) !== canon(["gate", "package", "setup"])) {
+      problems.push("the candidate-receipt job does not need exactly the gate, setup and package");
+    }
+    if (canon(candidate.permissions) !== canon({ contents: "read" })) {
+      problems.push("the candidate-receipt job permissions are not exactly contents: read");
+    }
+    if (candidate["timeout-minutes"] !== 20)
+      problems.push("the candidate-receipt job timeout is not exactly 20 minutes");
+    const steps = (candidate.steps ?? []) as Step[];
+    const text = JSON.stringify(candidate) + "\n" + steps.map(runOf).join("\n");
+    if (/registry\.npmjs\.org|NODE_AUTH_TOKEN|NPM_TOKEN|NPM_STAGE_TOKEN|\bsecrets\b|id-token|environment/i.test(text)) {
+      problems.push("the candidate-receipt job names a registry, a token, a secret, an id-token or an environment");
+    }
+    if (/\b(?:npm|bun|yarn|pnpm|npx|bunx)\b[^\n]*\b(?:publish|stage)\b/i.test(text)) {
+      problems.push("the candidate-receipt job runs a stage or publish command");
+    }
+    if (steps.some((step) => step.if !== undefined)) problems.push("a candidate-receipt step has an if:");
+    problems.push(...pinSteps("candidate-receipt", steps, CANDIDATE_BODY));
+    const uploads = steps.filter((step) => /actions\/upload-artifact@/.test(String(step.uses ?? "")));
+    if (uploads.length !== 2)
+      problems.push(`the candidate-receipt job has ${uploads.length} upload-artifact steps, expected exactly 2`);
+  }
+
+  // The new jobs must not interpolate an expression into a run body: every input reaches the
+  // shell through env.
+  for (const name of ["gate", "candidate-receipt"]) {
+    for (const step of ((doc.jobs?.[name]?.steps ?? []) as Step[]).filter((entry) => entry.run !== undefined)) {
+      if (runOf(step).includes("${{")) problems.push(`the ${name} job interpolates an expression into run:`);
+    }
+  }
+
+  return problems;
+}
+
+/** The clean release workflow text, as shipped. */
+export const releaseText = () => readFileSync(WORKFLOW_PATH, "utf8");

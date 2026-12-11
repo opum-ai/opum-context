@@ -110,8 +110,10 @@ describe("release.yml publish job stays safely gated", () => {
   test("the publish job requires an explicit publish:true dispatch", () => {
     const doc = loadWorkflow();
     expect(doc.jobs.publish).toBeDefined();
+    // OCTX-883 (DEC-317 a13): the same job also carries the exact release-mode guard, so a
+    // candidate dispatch can never reach the credential path. Both clauses are one expression.
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax (release.yml's own `if:` value), not a JS template placeholder.
-    expect(doc.jobs.publish?.if).toBe("${{ inputs.publish == true }}");
+    expect(doc.jobs.publish?.if).toBe("${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}");
   });
 
   test("the publish job depends on packages produced by matching-host qualification", () => {

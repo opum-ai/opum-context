@@ -164,7 +164,8 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
   test("positive control: the real file yields zero problems, and it is the job the scanner read", () => {
     expect(credentialJobProblems(workflowText())).toEqual([]);
     const publish = workflow().jobs.publish;
-    expect(publish.needs).toEqual(["package", "stage-plan"]);
+    // OCTX-883: `gate` carries the mode output the exact release guard reads.
+    expect(publish.needs).toEqual(["gate", "package", "stage-plan"]);
     expect(publish.steps).toHaveLength(6);
     expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
   });
@@ -291,11 +292,14 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         /job stage-plan names id-token/,
       ],
       [
-        "needs exactly package and stage-plan",
+        "needs exactly gate, package and stage-plan",
         inPublish((job) =>
-          job.replace("    needs: [package, stage-plan]\n", "    needs: [package, stage-plan, version-parity]\n"),
+          job.replace(
+            "    needs: [gate, package, stage-plan]\n",
+            "    needs: [gate, package, stage-plan, version-parity]\n",
+          ),
         ),
-        /needs \[.*\], not exactly \[package, stage-plan\]/,
+        /needs \[.*\], not exactly \[gate, package, stage-plan\]/,
       ],
       [
         "inputs only via needs outputs",
