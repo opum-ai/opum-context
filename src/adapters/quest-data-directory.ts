@@ -8,9 +8,9 @@
  *               refuses inside Quest itself, not here.
  *   - `both`:   both present ((a9)). A read takes `.opum/tasks/` and prints
  *               {@link QUEST_BOTH_PRESENT_READ_NOTICE} on stderr once per invocation: Context
- *               may never spawn Quest (a rollup cache hit) and does not otherwise forward
- *               Quest's stderr, so it must surface the state itself. A write is refused inside
- *               Quest until the two are reconciled.
+ *               drops Quest's own stderr, and on a rollup cache hit only the task list is
+ *               skipped (the probe still runs), so it must surface the state itself. A write is
+ *               refused inside Quest until the two are reconciled.
  *   - `none`:   neither -- an uninitialised workspace.
  *
  * Pure on purpose: the filesystem probe lives in {@link resolveQuestDataDirectory}, so the

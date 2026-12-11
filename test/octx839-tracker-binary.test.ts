@@ -135,10 +135,9 @@ describe("OCTX-839: detectTrackerEnvironment reports the same order", () => {
     expect(trackerEntry(environment, "jira")).toMatchObject({ installed: true, binary: "jira", binaries: ["jira"] });
   });
 
-  test("the workspace marker names the new .opum/tasks/workspace.toml and accepts the legacy one", () => {
+  test("the workspace marker follows the active Quest data directory (new when none is present)", () => {
     const entry = trackerEntry(detectTrackerEnvironment("/repo", whichFrom([])), "quest");
     expect(entry?.marker).toBe(".opum/tasks/workspace.toml");
-    expect(entry?.markers).toEqual([".opum/tasks/workspace.toml", ".quest/workspace.toml"]);
   });
 });
 

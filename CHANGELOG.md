@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Context reads Opum Tasks 1.0.0's `.opum/tasks/` data directory as well as the legacy `.quest/`** (OCTX-896, OTSK-600 / DEC-305 (11) / DEC-317 Q3, (a6) Q4, (a9)). A fresh `quest init` under Tasks 1.0.0 writes `.opum/tasks/`, and Context now finds that workspace: the workspace gate, the `lore check`/`lore sync` rollup cache digest and `lore init`'s readiness probe all follow the same new/legacy/both/none classification Tasks uses. A legacy-only workspace keeps reading; when both directories exist, a read takes `.opum/tasks/` and prints one warning on stderr, because Quest may not run at all (a rollup cache hit).
+- **Context reads Opum Tasks 1.0.0's `.opum/tasks/` data directory as well as the legacy `.quest/`** (OCTX-896, OTSK-600 / DEC-305 (11) / DEC-317 Q3, (a6) Q4, (a9)). A fresh `quest init` under Tasks 1.0.0 writes `.opum/tasks/`, and Context now finds that workspace: the workspace gate, the `lore check`/`lore sync` rollup cache digest and `lore init`'s readiness probe all follow the same new/legacy/both/none classification Tasks uses. A legacy-only workspace keeps reading; when both directories exist, a read takes `.opum/tasks/` and Context prints one warning on stderr, because it drops Quest's own stderr and skips the task list on a cache hit (the probe still runs).
 
 ### Changed
 

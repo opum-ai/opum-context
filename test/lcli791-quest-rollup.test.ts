@@ -698,7 +698,7 @@ describe("a both-state rollup surfaces the notice, including on a cache hit (OCT
       }),
       ids(2),
     );
-    expect(second.list).toBe(0); // cache hit: Quest never runs...
+    expect(second.list).toBe(0); // cache hit: only the task list is skipped (the probe still runs)
     expect(hitWarn).toEqual([`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`]); // ...but the notice still fires
   });
 });

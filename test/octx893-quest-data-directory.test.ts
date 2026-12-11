@@ -4,7 +4,7 @@
  * (11) / DEC-317 Q3, (a6) Q4, (a9)). The four kinds are new, legacy, both and none; the same
  * classifier drives the workspace gate, the rollup cache digest and the `lore init` readiness probe.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,7 +75,12 @@ describe("the workspace gate requires the active directory's marker; refuses non
       const active = kind === "legacy" ? QUEST_LEGACY_DATA_DIRECTORY : QUEST_NEW_DATA_DIRECTORY;
       writeFileSync(join(root, active, "workspace.toml"), "schemaVersion = 1\n");
       const calls: string[][] = [];
-      const error = await createQuestAdapter(root, { spawn: recorder(calls), binary: "opum-tasks", warn: () => {} })
+      const lines: string[] = [];
+      const error = await createQuestAdapter(root, {
+        spawn: recorder(calls),
+        binary: "opum-tasks",
+        warn: (line) => lines.push(line),
+      })
         .probe()
         .then(
           () => null,
@@ -84,6 +89,8 @@ describe("the workspace gate requires the active directory's marker; refuses non
       // It got PAST the workspace gate: whatever failed, it is not the not-initialized refusal.
       expect(error?.message).not.toBe("Quest workspace is not initialized");
       expect(calls.length).toBeGreaterThan(0);
+      // N2: only the both state warns; new and legacy are silent.
+      expect(lines).toEqual(kind === "both" ? [`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`] : []);
     });
   }
 
@@ -117,20 +124,28 @@ describe("the workspace gate requires the active directory's marker; refuses non
   });
 });
 
-describe("the both-present state is surfaced on Context's own stderr", () => {
-  test("one notice per adapter, even when probe runs twice", async () => {
+describe("the both-present notice latches across adapters for one root", () => {
+  test("two adapters for one root emit ONE line on the real stderr", async () => {
     scratch();
     mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
     mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
     writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
-    const lines: string[] = [];
-    const spawn = async () => {
-      throw new Error("spawn reached");
-    };
-    const adapter = createQuestAdapter(root, { spawn, binary: "opum-tasks", warn: (line) => lines.push(line) });
-    await adapter.probe().catch(() => {});
-    await adapter.probe().catch(() => {});
-    expect(lines).toEqual([`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`]);
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const spawn = async () => {
+        throw new Error("spawn reached");
+      };
+      // Production builds SEVERAL adapters per run (sync's two reconcile reads; retrieval's
+      // stale-index path). The module-scoped latch must stop the second from printing again.
+      const first = createQuestAdapter(root, { spawn, binary: "opum-tasks" });
+      const second = createQuestAdapter(root, { spawn, binary: "opum-tasks" });
+      await first.probe().catch(() => {});
+      await second.probe().catch(() => {});
+      const notices = write.mock.calls.filter(([line]) => String(line).includes("both the legacy"));
+      expect(notices.length).toBe(1);
+    } finally {
+      write.mockRestore();
+    }
   });
 });
 
@@ -182,7 +197,7 @@ describe("the rollup cache digest follows the data directory (LCLI-791, OCTX-893
   });
 });
 
-describe("lore init's readiness probe accepts either workspace marker", () => {
+describe("lore init's readiness probe follows the active data directory", () => {
   const which = (name: string) => (name === "quest" ? "/stub/bin/quest" : null);
   const initialized = () => trackerEntry(detectTrackerEnvironment(root, which), "quest")?.initialized;
 
@@ -197,5 +212,14 @@ describe("lore init's readiness probe accepts either workspace marker", () => {
     expect(initialized()).toBe(true); // both
     rmSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
     expect(initialized()).toBe(true); // new only
+  });
+
+  test("a legacy marker beside an EMPTY .opum/tasks/ is NOT ready (the active marker is missing)", () => {
+    scratch();
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_LEGACY_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    // both -> the active directory is .opum/tasks/, so readiness and the adapter gate agree on false
+    expect(initialized()).toBe(false);
   });
 });

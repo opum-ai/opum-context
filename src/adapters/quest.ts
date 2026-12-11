@@ -22,7 +22,6 @@ import { dataPath } from "./data-directory";
 import {
   QUEST_BOTH_PRESENT_READ_NOTICE,
   QUEST_DATA_DIRECTORIES,
-  QUEST_NEW_DATA_DIRECTORY,
   questWorkspaceMarker,
   resolveQuestDataDirectory,
 } from "./quest-data-directory";
@@ -32,6 +31,9 @@ import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability 
 export const QUEST_SCHEMA_VERSION = 1;
 export const QUEST_TIMEOUT_ENV_VAR = "OPUM_CONTEXT_QUEST_TIMEOUT_MS";
 export const DEFAULT_QUEST_TIMEOUT_MS = 30_000;
+
+/** Roots whose both-present notice has already been printed in this process (DEC-317 (a9)). */
+const warnedRoots = new Set<string>();
 
 /**
  * The stable discriminator on a pair-version rejection, so a caller can act on THAT failure
@@ -463,17 +465,28 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
   let warnedBoth = false;
 
   function assertWorkspace(): void {
+    const kind = resolveQuestDataDirectory(root);
     if (!workspaceInitialized(root))
       throw new LoreError("validation", "Quest workspace is not initialized", "run `quest init`", {
         code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
-        workspace: join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"),
+        workspace: join(root, questWorkspaceMarker(kind)),
       });
     // DEC-317 (a9): surface the both-present state at Context's own seam. Quest prints its own
-    // notice, but Context drops its stderr on exit 0 and never runs Quest at all on a rollup cache
-    // hit, so the read would otherwise be silent. Once per adapter (one per invocation).
-    if (!warnedBoth && resolveQuestDataDirectory(root) === "both") {
-      warnedBoth = true;
-      (options.warn ?? ((line: string) => process.stderr.write(line)))(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+    // notice, but Context drops its stderr on exit 0, and on a rollup cache hit only the task list
+    // is skipped (the probe still spawns --version, manifest and status-flow), so the read would
+    // otherwise be silent. A run builds SEVERAL adapters (sync's two reconcile reads; retrieval's
+    // stale-index path), so the default path latches by ROOT at module scope; an injected warn
+    // keeps a per-adapter latch, which is what a test captures.
+    if (kind === "both") {
+      if (options.warn !== undefined) {
+        if (!warnedBoth) {
+          warnedBoth = true;
+          options.warn(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+        }
+      } else if (!warnedRoots.has(root)) {
+        warnedRoots.add(root);
+        process.stderr.write(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+      }
     }
   }
 

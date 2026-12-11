@@ -33,6 +33,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
 import { resolveTrackerBinary, TRACKER_BINARY_NAMES, TRACKER_INSTALL_REMEDY } from "./quest";
+import { questWorkspaceMarker, resolveQuestDataDirectory } from "./quest-data-directory";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
@@ -60,13 +61,6 @@ export interface TrackerEnvironmentEntry {
    * describe it, the same way {@link binary} and {@link package} are carried for the remedy text.
    */
   readonly marker: string | undefined;
-  /**
-   * Every marker file that signals readiness when a backend moved its data directory. The quest
-   * backend accepts a new `.opum/tasks/workspace.toml` or a legacy `.quest/workspace.toml`
-   * (OTSK-600 / DEC-305 (11) / DEC-317); {@link marker} stays the primary name a stop prints.
-   * `undefined` means "read {@link marker} alone", as for every backend that never moved.
-   */
-  readonly markers?: readonly string[];
 }
 
 /** One entry per backend `lore init` can offer, in the order the wizard presents them. */
@@ -87,26 +81,11 @@ const BACKENDS = [
     binaries: TRACKER_BINARY_NAMES,
     package: "@opum-ai/tasks",
     marker: ".opum/tasks/workspace.toml",
-    markers: [".opum/tasks/workspace.toml", ".quest/workspace.toml"],
   },
   // A bare `backlog/` directory is NOT a project (LCLI-358.5): `backlog init` writes `config.yml`
   // inside it, and any repository may happen to have a directory by that name.
-  {
-    backend: "backlog",
-    binary: "backlog",
-    binaries: ["backlog"],
-    package: "backlog.md",
-    marker: "backlog/config.yml",
-    markers: undefined,
-  },
-  {
-    backend: "jira",
-    binary: "jira",
-    binaries: ["jira"],
-    package: "@salient-ai/jira-cli",
-    marker: undefined,
-    markers: undefined,
-  },
+  { backend: "backlog", binary: "backlog", binaries: ["backlog"], package: "backlog.md", marker: "backlog/config.yml" },
+  { backend: "jira", binary: "jira", binaries: ["jira"], package: "@salient-ai/jira-cli", marker: undefined },
 ] as const;
 
 /**
@@ -121,20 +100,18 @@ export function detectTrackerEnvironment(
 ): TrackerEnvironment {
   return BACKENDS.map((entry) => {
     const resolved = resolveTrackerBinary(which, entry.binaries);
+    // The quest backend moved its data directory (OTSK-600 / DEC-305 (11) / DEC-317), so its
+    // readiness marker follows the ACTIVE directory, exactly as the adapter's workspace gate
+    // classifies. Every other backend keeps its single fixed marker.
+    const marker = entry.backend === "quest" ? questWorkspaceMarker(resolveQuestDataDirectory(root)) : entry.marker;
     return {
       backend: entry.backend,
       binary: resolved ?? entry.binary,
       binaries: entry.binaries,
       package: entry.package,
       installed: resolved !== undefined,
-      initialized:
-        entry.markers !== undefined
-          ? entry.markers.some((marker) => existsSync(join(root, marker)))
-          : entry.marker === undefined
-            ? undefined
-            : existsSync(join(root, entry.marker)),
-      marker: entry.marker,
-      markers: entry.markers,
+      initialized: marker === undefined ? undefined : existsSync(join(root, marker)),
+      marker,
     };
   });
 }
