@@ -603,8 +603,8 @@ function readHostBaseline(path: string, pidStartMs: number, mustExist: boolean):
   const drift = Math.abs(parsed.pidStartMs - pidStartMs);
   if (drift > 5000)
     throw new Error(
-      `${path} records process start ${parsed.pidStartMs}, this process started ${pidStartMs} (${drift} ms apart); ` +
-        "a clock step over 5 s is fatal rather than a silent re-baseline",
+      `${path} records process start ${parsed.pidStartMs}, this process started ${pidStartMs} (${drift} ms apart): ` +
+        `clock step over 5 s, or a dead run's leftover for a recycled pid: delete ${path} if no bun test with pid ${process.pid} is running`,
     );
   return parsed;
 }
@@ -705,22 +705,11 @@ const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
 
 // Ruling 9 (2026-12-11), as built: the run-keyed baseline must not survive to a same-pid later run,
 // and Bun's test runner offers no exit hook to remove it (measured; see sweepDeadBaselines). The
-// SWEEP now lives in resolveHostBaselinePath and runs on a first load only: the file's existence,
-// not a process symbol, is the dedupe, because the symbol does not survive a per-file preload
-// evaluation under --isolate (measured 2026-12-11). The exit handler below is kept for any
-// non-test entry point that does run it; under --isolate each file registers one, which is
-// harmless because it is idempotent and bun test never fires it.
-const BASELINE_CLEANUP = Symbol.for("octx870.host-baseline-cleanup");
-if (CHECK_HOST_RUNTIME && !(process as any)[BASELINE_CLEANUP]) {
-  (process as any)[BASELINE_CLEANUP] = true;
-  process.on("exit", () => {
-    try {
-      rmSync(HOST_BASELINE_PATH, { force: true });
-    } catch {
-      // best effort: an exit hook must not turn a clean run red
-    }
-  });
-}
+// SWEEP lives in resolveHostBaselinePath and runs on a first load only: the file's existence, not a
+// process symbol, is the dedupe, because the symbol does not survive a per-file preload evaluation
+// under --isolate (measured 2026-12-11). NO exit handler is registered (round-3 ruling): bun test
+// never fires one, and ~170 per-file evaluations would add ~170 listeners. A non-test entry point
+// that preloads this module leaves its baseline for the next run's sweep.
 
 // ── job 3: the home npm state, read-only ──────────────────────────────────────────────────────
 const home = homedir();

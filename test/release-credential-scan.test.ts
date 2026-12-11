@@ -2354,7 +2354,9 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
       loadHostBaseline([bin], later, { path: null, written: false }, { nowMs: startNow + 10_000, uptimeMs: 0 }),
     );
     expect(message).toContain(later);
-    expect(message).toMatch(/clock step over 5 s/);
+    expect(message).toMatch(
+      /clock step over 5 s, or a dead run's leftover for a recycled pid: delete .* if no bun test with pid \d+ is running/,
+    );
   });
 
   test("red: a baseline deleted between two loads of one instance is 'vanished', not a re-baseline", () => {
@@ -2368,6 +2370,16 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     const message = thrownBy(() => loadHostBaseline([bin], baseline, state));
     expect(message).toContain(baseline);
     expect(message).toMatch(/vanished mid-run/);
+  });
+
+  test("red: a baseline that cannot be written is fatal, not swallowed", () => {
+    const dir = tmp("octx870-baseline-unwritable-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 5), { flag: "wx" });
+    const target = join(dir, "absent-subdir", "b.json");
+    const message = thrownBy(() => loadHostBaseline([bin], target));
+    expect(message).toContain(target);
+    expect(message).toMatch(/could not be written/);
   });
 
   test("red: two baselines for one pid with starts 10 s apart are refused, not guessed", () => {
