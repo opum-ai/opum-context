@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/context-darwin-x64",
-  "version": "0.15.1",
+  "version": "1.0.0",
   "description": "lore compiled binary for macOS (Intel, x64, baseline). Do not depend on this directly — install @opum-ai/context.",
   "publishConfig": {
     "access": "public"

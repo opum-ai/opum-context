@@ -63,7 +63,8 @@ permissions:
   contents: read
 
 env:
-  # LCLI-784, DEC-55 (ODOC-556, the 0.15.1 pair cut). The opum-ai/quest-cli commit that carries the
+  # LCLI-784, DEC-55. The opum-ai/opum-tasks commit (the Quest CLI's source since opum-ai/quest-cli
+  # was frozen, DEC-316/DEC-319) that carries the
   # Quest version CLAUDE.md's managed block declares, read by .github/actions/setup-quest ONLY when
   # that version is neither on npm nor staged as a release candidate.
   #
@@ -72,17 +73,18 @@ env:
   # receipt, whose pair lock needs a lore binary from a lore release run, and this run is that run:
   # without a source build the cycle never closes. (Measured: run 41314948217 failed all six probe
   # legs at setup-quest with notarget @opum-ai/quest@0.15.0.) 0.14.1 crossed the same way (LCLI-714)
-  # and LCLI-750 dropped the pin afterwards; LCLI-781 drops this one, with ci.yml's, once quest 0.15.1
-  # is on npm latest.
+  # and LCLI-750 dropped the pin afterwards; LCLI-781 would drop this one, with ci.yml's, once quest's
+  # declared version is on npm latest. The OCTX-893 pair bump keeps it until quest 1.0.0 publishes.
   #
   # This file carries its own copy because a workflow_dispatch run executes THIS file from the
   # dispatch ref's tree and cannot read ci.yml's env. The two may name different commits; both must
   # carry the declared version, and setup-quest asserts the built quest reports it, so a ref that
   # does not fails loudly as a ref problem.
   #
-  # It names quest-cli's dev squash 7f6ab548 (#782), whose package.json reads 0.15.1 (verified against the remote
-  # before it was written here: a composed 40-hex id answers like a real one from every query).
-  QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e
+  # OCTX-893: for the paired 1.0.0 bump it names opum-tasks' dev squash a5cf58b24da1b69309d8a9a0666cc70cac075d15
+  # (#70), whose package.json reads @opum-ai/tasks 1.0.0 (verified against the remote by ref before it was
+  # written here: a composed 40-hex id answers like a real one from every query).
+  QUEST_SOURCE_REF: a5cf58b24da1b69309d8a9a0666cc70cac075d15
 
 jobs:
   setup:

@@ -18,8 +18,10 @@ import {
   type QuestSpawn,
   type QuestSpawnResult,
   questListCacheKey,
+  questTreeDigest,
   referenceKey,
 } from "../src/adapters/quest";
+import { QUEST_BOTH_PRESENT_READ_NOTICE } from "../src/adapters/quest-data-directory";
 import { dedupeTaskIds } from "../src/commands/link";
 import { gatherReconciliation, resolveRollupDetails, resolveTaskDetails } from "../src/commands/reconcile-shared";
 import type { LoreError } from "../src/errors";
@@ -379,12 +381,11 @@ describe("the list is cached by the .quest tree hash", () => {
 });
 
 describe("the CALL SITE uses the full cache key, not a bare or constant-keyed digest (review F1)", () => {
-  // treeKey hashes every FILE under .quest (path + bytes). `beforeEach` leaves .quest with only the
-  // empty tasks/ DIRECTORY, so no file contributes and the tree digest is sha256(""). The expected
-  // key is therefore computable WITHOUT calling the implementation's own treeKey.
-  const emptyTreeDigest = () => createHash("sha256").digest("hex");
-  const fullKey = () =>
-    questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: emptyTreeDigest() });
+  // treeKey hashes every FILE under the Quest data directory (path + bytes). `beforeEach` leaves
+  // .quest with only the empty tasks/ DIRECTORY, so no file contributes; the expected key is still
+  // computed through the exported digest, but the call site must compose it with BOTH versions.
+  const treeDigest = () => questTreeDigest(root) ?? "";
+  const fullKey = () => questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: treeDigest() });
   const cacheFile = () => join(root, ".opum/context", "cache", "quest", "task-list.json");
   const cachedItems = (n: number) =>
     ids(n).map((id, k) => ({
@@ -413,7 +414,7 @@ describe("the CALL SITE uses the full cache key, not a bare or constant-keyed di
     await resolveRollupDetails(adapterFor(2, counts), ids(2));
     const written = JSON.parse(readFileSync(cacheFile(), "utf8")) as { key: string };
     expect(written.key).toBe(fullKey());
-    expect(written.key).not.toBe(emptyTreeDigest()); // a bare-digest key is NOT the full key
+    expect(written.key).not.toBe(treeDigest()); // a bare-digest key is NOT the full key
   });
 });
 
@@ -633,6 +634,72 @@ describe("the reference key folds exactly as Quest's findTask does (review F2, F
     expect(cappedError.message).toContain('"T-1"');
     expect(cappedError.message).not.toContain('"T-12"'); // the 9th and later are summarised
     expect(cappedError.message).toContain("and 4 more");
+  });
+});
+
+describe("the list is cached by the .opum/tasks tree hash too (OCTX-893)", () => {
+  function writeNewTask(name: string, body: string) {
+    mkdirSync(join(root, ".opum/tasks", "tasks"), { recursive: true });
+    writeFileSync(join(root, ".opum/tasks", "tasks", `${name}.json`), body);
+  }
+
+  test("a cold read, a cache hit, then an edit under .opum/tasks is a miss", async () => {
+    rmSync(join(root, ".quest"), { recursive: true, force: true }); // new layout only
+    writeNewTask("T-1", '{"id":"T-1"}');
+    writeNewTask("T-2", '{"id":"T-2"}');
+
+    const first: Counts = { list: 0, view: 0, total: 0 };
+    await resolveRollupDetails(adapterFor(2, first), ids(2));
+    expect(first.list).toBe(1); // cold miss
+
+    const second: Counts = { list: 0, view: 0, total: 0 };
+    await resolveRollupDetails(adapterFor(2, second), ids(2));
+    expect(second.list).toBe(0); // cache hit under .opum/tasks
+
+    writeNewTask("T-2", '{"id":"T-2","status":"Done"}');
+    const third: Counts = { list: 0, view: 0, total: 0 };
+    await resolveRollupDetails(adapterFor(2, third), ids(2));
+    expect(third.list).toBe(1); // the edit under .opum/tasks invalidated the key
+  });
+});
+
+describe("a both-state rollup surfaces the notice, including on a cache hit (OCTX-893)", () => {
+  function bothLayout() {
+    mkdirSync(join(root, ".opum/tasks", "tasks"), { recursive: true });
+    writeFileSync(join(root, ".opum/tasks/workspace.toml"), "schemaVersion = 1\n");
+    writeFileSync(join(root, ".quest/workspace.toml"), "schemaVersion = 1\n");
+    writeFileSync(join(root, ".opum/tasks/tasks/T-1.json"), '{"id":"T-1"}');
+    writeFileSync(join(root, ".opum/tasks/tasks/T-2.json"), '{"id":"T-2"}');
+  }
+
+  test("one line on the miss and one on the hit; the hit spawns no list", async () => {
+    bothLayout();
+    const missWarn: string[] = [];
+    const first: Counts = { list: 0, view: 0, total: 0 };
+    await resolveRollupDetails(
+      createQuestAdapter(root, {
+        spawn: fakeQuest(2, first),
+        workspaceInitialized: () => true,
+        warn: (line) => missWarn.push(line),
+      }),
+      ids(2),
+    );
+    expect(first.list).toBe(1);
+    expect(missWarn).toEqual([`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`]);
+
+    // A FRESH adapter, so the warned-once flag is fresh; the cache entry from the first run stands.
+    const hitWarn: string[] = [];
+    const second: Counts = { list: 0, view: 0, total: 0 };
+    await resolveRollupDetails(
+      createQuestAdapter(root, {
+        spawn: fakeQuest(2, second),
+        workspaceInitialized: () => true,
+        warn: (line) => hitWarn.push(line),
+      }),
+      ids(2),
+    );
+    expect(second.list).toBe(0); // cache hit: only the task list is skipped (the probe still runs)
+    expect(hitWarn).toEqual([`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`]); // ...but the notice still fires
   });
 });
 

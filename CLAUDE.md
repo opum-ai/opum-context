@@ -92,14 +92,14 @@ command or file:line that re-reads them.
 ### Role
 
 Builds the `opum-context` CLI, published on npm as `@opum-ai/context`
-(`package.json:2`; version `0.15.1` at `:3`; read 2026-12-10T04:42Z), with
+(`package.json:2`; version `1.0.0` at `:3`; read 2026-12-11T18:56Z), with
 per-platform native packages under `npm/` (`@opum-ai/context-darwin-arm64`,
 `@opum-ai/context-darwin-x64`, `@opum-ai/context-linux-arm64`,
 `@opum-ai/context-linux-x64`, `@opum-ai/context-win32-x64`,
 `@opum-ai/context-win32-arm64`) and the `@opum-ai/lore` alias package at
 `npm/lore-alias`. It also ships the `opum-context` Claude Code plugin:
-`.claude-plugin/plugin.json` (name `opum-context`, version `0.15.1`) and
-`skills/context/SKILL.md` (read 2026-12-10T04:42Z). The repository carries zero
+`.claude-plugin/plugin.json` (name `opum-context`, version `1.0.0`) and
+`skills/context/SKILL.md` (read 2026-12-11T18:56Z). The repository carries zero
 git tags (`git tag --list | wc -l` = 0; read 2026-12-10T04:42Z) and its default
 branch is `dev` (read 2026-12-10T04:42Z). `README.md:1` still titles the project
 "lore" and describes lore rather than Opum Context; it is tracked as OCTX-861 and
@@ -138,21 +138,28 @@ ref. Do not carry lore-cli's tag or handshake figures here.
 
 ### Constraints and couplings to respect
 
-**CI triggers (measured 2026-12-10T04:52Z).** `ci.yml` runs on `push` to `main`
-only (`ci.yml:4,42`), with a `paths-ignore` list for Markdown and docs
-(`ci.yml:69-80`); `pull_request` is deliberately unfiltered (`ci.yml:87`), and a
-manual `workflow_dispatch` exists (`ci.yml:91`). `test/ci-workflow.test.ts` pins
+**CI triggers (measured 2026-12-11T21:41Z).** `ci.yml` runs on `push` to `main`
+only (`ci.yml:4,44`), with a `paths-ignore` list for Markdown and docs
+(`ci.yml:71-82`); `pull_request` is deliberately unfiltered (`ci.yml:89`), and a
+manual `workflow_dispatch` exists (`ci.yml:93`). `test/ci-workflow.test.ts` pins
 the exact job key list (`:88-102`), that `CLAUDE.md` and `README.md` are NOT
 ignored (`:931-1016`), that `ci.yml` is the only path-filtered workflow
 (`:1121-1131`, the assertion at `:1130`), and that the guard workflow below
 carries no path filter.
 
-**No rules are configured on either branch (read 2026-12-10T04:42Z).**
-`repos/opum-ai/opum-context/rulesets` returns `[]`, and `rules/branches/dev` and
-`rules/branches/main` both return `[]`. Nothing here is a required context.
-`ci.yml:11-26` records this state and notes that `dec-1hqkxsq`, pending with the
-operator, proposes gating both `dev` and `main`. Re-read the three API calls above
-rather than trusting a count.
+**`dev` requires thirteen contexts; `main` requires none (read 2026-12-11T19:14Z).**
+Ruleset `dev - required checks (dec-1hqkxsq)` (id `29224569`) is active, targets
+`refs/heads/dev`, and has zero bypass actors; `rules/branches/main` returns `[]`.
+The required contexts are the CI job names: `compile smoke (ubuntu)`, `config test
+(newest Bun)`, `docker e2e harness (real lore + backlog binaries)`, `docusaurus
+scaffold smoke`, `explorer browser qualification (chromium · firefox · webkit)`,
+`ladybug benchmark smoke (non-timing)`, `lint · typecheck · test (ubuntu-latest)`,
+`lint · typecheck · test (windows-latest)`, `lore check (docs gate)`, `mkdocs
+scaffold smoke`, `mod gate (opum-lore plugin)`, `platform package set and lockfile
+pins (npm/ and bun.lock vs optionalDependencies)`, and `Tracker integrity`;
+`promotion is manual` is not one. `ci.yml:11-28` records this state. Re-read the
+three API calls above rather than trusting a count, and match contexts by
+codepoint: the separators are U+00B7, not ASCII periods.
 
 **The landing-SHA run shape is NOT established here.** `origin/main` holds a
 single commit, `64e58c38ee4402ae63c910bd954bba0f00aa1a87` ("seed opum-context for
@@ -169,16 +176,16 @@ a commit onto `main` that `dev` never has and breaks the fast-forward relationsh
 `main` has no ruleset (the dated rules read earlier in this section), so this is
 procedure, not a gate.
 
-**Guards (measured 2026-12-10T04:51Z).** `promotion is manual` is a job in
-`ci.yml` (`ci.yml:683`, `if` at `:684`). The push-side guard is its own unfiltered
+**Guards (measured 2026-12-11T21:41Z).** `promotion is manual` is a job in
+`ci.yml` (`ci.yml:708`, `if` at `:709`). The push-side guard is its own unfiltered
 workflow, `main-fast-forward-guard.yml` (`on: push: branches: [main]` at
 `:19-21`; job `main is fast-forward of dev` at `:57`). `test/ci-workflow.test.ts`
 pins the guard's trigger set, the absence of path filters, its job name and its
 non-cancellable concurrency (`:1091-1111`).
 
-**Release is dispatch-only (measured 2026-12-10T04:52Z).** `release.yml` is
-`workflow_dispatch` only (`release.yml:22`) with `publish` defaulting to `false`
-(`:24-27`); `release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing
+**Release is dispatch-only (measured 2026-12-11T21:41Z).** `release.yml` is
+`workflow_dispatch` only (`release.yml:23-24`) with `publish` defaulting to `false`
+(`:26-29`); `release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing
 on `main` publishes to a registry on a push. If that trigger ever changes,
 promotion becomes an irreversible action and goes to this session's own user
 instead of the orchestrator.
@@ -196,7 +203,7 @@ read, so the value names this repository's session: `opum-context-session`.
 <!-- quest:agent-instructions:begin -->
 # Quest agent instructions
 
-This project uses Quest CLI 0.15.1 for tracker operations. Run `quest manifest --json` to discover the supported command contract.
+This project uses Quest CLI 1.0.0 for tracker operations. Run `quest manifest --json` to discover the supported command contract.
 
 Read the matching guide before tracker work: `quest instructions overview` for the command set and machine contract, `quest instructions task-creation` before creating or splitting tasks, `quest instructions task-execution` before claiming, planning, or recording progress, `quest instructions task-finalization` before checking acceptance criteria or closing a task, and `quest instructions workspace` for initialization, managed instructions, and Backlog.md migration. `quest instructions --list` lists every guide. Search for an existing record with `quest search "<query>" --json` before creating one, and run `quest help <command>` for a command's options and examples.
 

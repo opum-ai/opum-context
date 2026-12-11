@@ -33,6 +33,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
 import { resolveTrackerBinary, TRACKER_BINARY_NAMES, TRACKER_INSTALL_REMEDY } from "./quest";
+import { questWorkspaceMarker, resolveQuestDataDirectory } from "./quest-data-directory";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
@@ -56,7 +57,7 @@ export interface TrackerEnvironmentEntry {
   readonly initialized: boolean | undefined;
   /**
    * The repository-local file {@link initialized} is read from, or `undefined` when the backend has
-   * none. Carried so a stop can NAME the missing marker (`.quest/workspace.toml`) rather than
+   * none. Carried so a stop can NAME the missing marker (`.opum/tasks/workspace.toml`) rather than
    * describe it, the same way {@link binary} and {@link package} are carried for the remedy text.
    */
   readonly marker: string | undefined;
@@ -79,7 +80,7 @@ const BACKENDS = [
     binary: "opum-tasks",
     binaries: TRACKER_BINARY_NAMES,
     package: "@opum-ai/tasks",
-    marker: ".quest/workspace.toml",
+    marker: ".opum/tasks/workspace.toml",
   },
   // A bare `backlog/` directory is NOT a project (LCLI-358.5): `backlog init` writes `config.yml`
   // inside it, and any repository may happen to have a directory by that name.
@@ -99,14 +100,18 @@ export function detectTrackerEnvironment(
 ): TrackerEnvironment {
   return BACKENDS.map((entry) => {
     const resolved = resolveTrackerBinary(which, entry.binaries);
+    // The quest backend moved its data directory (OTSK-600 / DEC-305 (11) / DEC-317), so its
+    // readiness marker follows the ACTIVE directory, exactly as the adapter's workspace gate
+    // classifies. Every other backend keeps its single fixed marker.
+    const marker = entry.backend === "quest" ? questWorkspaceMarker(resolveQuestDataDirectory(root)) : entry.marker;
     return {
       backend: entry.backend,
       binary: resolved ?? entry.binary,
       binaries: entry.binaries,
       package: entry.package,
       installed: resolved !== undefined,
-      initialized: entry.marker === undefined ? undefined : existsSync(join(root, entry.marker)),
-      marker: entry.marker,
+      initialized: marker === undefined ? undefined : existsSync(join(root, marker)),
+      marker,
     };
   });
 }

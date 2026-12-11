@@ -23,7 +23,7 @@
     "additiveFields": ["fixture_extension.schema", "fixture_extension.seed", "fixture_extension.ordinal", "fixture_extension.unicode"]
   },
   "expected": {
-    "canonicalExportSha256": "sha256:6fe9c961e09f63682f742d4fcaf71055783beccecf08c76cf569dfcce80f19d3",
+    "canonicalExportSha256": "sha256:e241026e78dba7cfaf6555547313a87595885ad7987a2f813af22f69d158a47a",
     "sourceInventorySha256": "sha256:75cd7667a2eca19415b7530f8f9609029d4226e9b4695d4bed3b0f630145b1cc",
     "taskSnapshotSha256": "sha256:5ac079806e7c721a80236dbeb31d5d3ae54210571bd936756844dd100ba97963"
   }

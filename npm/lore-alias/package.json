@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/lore",
-  "version": "0.15.1",
+  "version": "1.0.0",
   "description": "Compatibility alias for @opum-ai/context: the legacy lore command, kept until at least 1 April 2027.",
   "license": "MIT",
   "author": "Opum AI",
@@ -23,6 +23,6 @@
     "access": "public"
   },
   "dependencies": {
-    "@opum-ai/context": "0.15.1"
+    "@opum-ai/context": "1.0.0"
   }
 }

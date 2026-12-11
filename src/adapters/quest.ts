@@ -19,12 +19,21 @@ import { VERSION } from "../meta";
 import type { BacklogComment, BacklogCriterion, BacklogTask, BacklogTaskDetail, ListTasksOptions } from "./backlog";
 import { CASE_FOLD_MAP } from "./case-fold-table";
 import { dataPath } from "./data-directory";
+import {
+  QUEST_BOTH_PRESENT_READ_NOTICE,
+  QUEST_DATA_DIRECTORIES,
+  questWorkspaceMarker,
+  resolveQuestDataDirectory,
+} from "./quest-data-directory";
 import { compareSemver, parseSemver } from "./semver";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
 export const QUEST_SCHEMA_VERSION = 1;
 export const QUEST_TIMEOUT_ENV_VAR = "OPUM_CONTEXT_QUEST_TIMEOUT_MS";
 export const DEFAULT_QUEST_TIMEOUT_MS = 30_000;
+
+/** Roots whose both-present notice has already been printed in this process (DEC-317 (a9)). */
+const warnedRoots = new Set<string>();
 
 /**
  * The stable discriminator on a pair-version rejection, so a caller can act on THAT failure
@@ -203,6 +212,11 @@ export interface QuestAdapterOptions {
   readonly spawn?: QuestSpawn;
   /** Injectable workspace gate; production requires Quest's durable workspace marker. */
   readonly workspaceInitialized?: QuestWorkspaceInitialized;
+  /**
+   * Where the both-directories read notice goes. Defaults to `process.stderr.write`, which is the
+   * CLI's stderr; injectable so a test can capture it without touching the real stream.
+   */
+  readonly warn?: (line: string) => void;
   /**
    * Explicit actor context for Quest writes. Falls back to `OPUM_CONTEXT_QUEST_ACTOR` /
    * `OPUM_CONTEXT_QUEST_ACTOR_KIND` / `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` when omitted; resolved (and
@@ -440,15 +454,40 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
   const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const workspaceInitialized =
-    options.workspaceInitialized ?? ((workspaceRoot) => existsSync(join(workspaceRoot, ".quest", "workspace.toml")));
+    options.workspaceInitialized ??
+    ((workspaceRoot) => {
+      // A data directory alone is not a workspace: Quest's marker file must be inside the
+      // directory the classification makes active (new preferred, legacy for a legacy-only tree).
+      const kind = resolveQuestDataDirectory(workspaceRoot);
+      return kind !== "none" && existsSync(join(workspaceRoot, questWorkspaceMarker(kind)));
+    });
   let capability: Promise<TrackerCapability> | undefined;
+  let warnedBoth = false;
 
   function assertWorkspace(): void {
+    const kind = resolveQuestDataDirectory(root);
     if (!workspaceInitialized(root))
       throw new LoreError("validation", "Quest workspace is not initialized", "run `quest init`", {
         code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
-        workspace: join(root, ".quest", "workspace.toml"),
+        workspace: join(root, questWorkspaceMarker(kind)),
       });
+    // DEC-317 (a9): surface the both-present state at Context's own seam. Quest prints its own
+    // notice, but Context drops its stderr on exit 0, and on a rollup cache hit only the task list
+    // is skipped (the probe still spawns --version, manifest and status-flow), so the read would
+    // otherwise be silent. A run builds SEVERAL adapters (sync's two reconcile reads; retrieval's
+    // stale-index path), so the default path latches by ROOT at module scope; an injected warn
+    // keeps a per-adapter latch, which is what a test captures.
+    if (kind === "both") {
+      if (options.warn !== undefined) {
+        if (!warnedBoth) {
+          warnedBoth = true;
+          options.warn(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+        }
+      } else if (!warnedRoots.has(root)) {
+        warnedRoots.add(root);
+        process.stderr.write(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+      }
+    }
   }
 
   async function invoke(args: readonly string[], _operation: string): Promise<QuestSpawnResult> {
@@ -1175,38 +1214,55 @@ export function questListCacheKey(parts: {
 }
 
 /**
- * The cross-run cache for the rollup list (LCLI-791): `<root>/.lore/cache/quest/task-list.json`,
- * holding the listed records and the key they were read under. The key is a hash of lore's version,
- * quest's version and every file under `<root>/.quest` (path and bytes), so any task edit, add, move
- * or removal is a different key, and so is a different lore or quest. Reading the tree costs file
- * reads but no spawn, which is the cost this exists to remove. Every failure here (unreadable tree,
- * missing, corrupt or unwritable cache file) is a miss, never an error. A cache that parses and holds
- * the matching key but a malformed record for a LINKED id raises the same drift the uncached read
- * would, since records are validated lazily; only tampering reaches it.
- *
- * A write is skipped unless the tree still hashes to the key it was read under: a quest write that
- * lands during the list would otherwise leave post-write records under the pre-write key, to be
- * served as current if `.quest` later returns byte for byte to the old tree (a git restore).
+ * The digest of every file under the Quest data directories that exist (path and bytes), so any
+ * task edit, add, move or removal changes the cache key, and so does a different lore or quest.
+ * When both the new and the legacy layout are present, BOTH are hashed: a change in either
+ * invalidates the cache rather than being silently ignored, leaving Quest to report the state.
  */
-function questListCache(root: string, questVersion: string) {
-  const file = join(root, dataPath(root, ".lore/cache/quest/task-list.json"));
-  function treeKey(): string | undefined {
-    try {
-      const hash = createHash("sha256");
-      const tree = join(root, ".quest");
+export function questTreeDigest(root: string): string | undefined {
+  const directories = QUEST_DATA_DIRECTORIES.filter((directory) => existsSync(join(root, directory)));
+  if (directories.length === 0) return undefined;
+  try {
+    const hash = createHash("sha256");
+    for (const directory of directories) {
+      const tree = join(root, directory);
       const files = (readdirSync(tree, { recursive: true, withFileTypes: true }) as Dirent[])
         .filter((entry) => entry.isFile())
         .map((entry) => join(entry.parentPath, entry.name))
         .sort();
       for (const path of files)
         hash
-          .update(`${path.slice(tree.length)}\0`)
+          .update(`${directory}/${path.slice(tree.length + 1)}\0`)
           .update(readFileSync(path))
           .update("\0");
-      return questListCacheKey({ loreVersion: VERSION, questVersion, treeDigest: hash.digest("hex") });
-    } catch {
-      return undefined;
+      hash.update(`\0${directory}\0`);
     }
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The cross-run cache for the rollup list (LCLI-791): `<root>/.lore/cache/quest/task-list.json`,
+ * holding the listed records and the key they were read under. The key is a hash of lore's version,
+ * quest's version and {@link questTreeDigest}'s digest of the Quest data directories, so any task
+ * edit, add, move or removal is a different key, and so is a different lore or quest. Reading the
+ * tree costs file reads but no spawn, which is the cost this exists to remove. Every failure here
+ * (unreadable tree, missing, corrupt or unwritable cache file) is a miss, never an error. A cache
+ * that parses and holds the matching key but a malformed record for a LINKED id raises the same
+ * drift the uncached read would, since records are validated lazily; only tampering reaches it.
+ *
+ * A write is skipped unless the tree still hashes to the key it was read under: a quest write that
+ * lands during the list would otherwise leave post-write records under the pre-write key, to be
+ * served as current if the tree later returns byte for byte to the old one (a git restore).
+ */
+function questListCache(root: string, questVersion: string) {
+  const file = join(root, dataPath(root, ".lore/cache/quest/task-list.json"));
+  function treeKey(): string | undefined {
+    const treeDigest = questTreeDigest(root);
+    if (treeDigest === undefined) return undefined;
+    return questListCacheKey({ loreVersion: VERSION, questVersion, treeDigest });
   }
   const key = treeKey();
   return {

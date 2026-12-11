@@ -211,7 +211,7 @@ export const STAGE_PLAN_OUTPUT_KEYS = ["manifest", "artifact_id", "version", "la
 /** The only workflow-level env the credential job may inherit (the quest source pin); any other
  * key reaches the credential job without touching its pinned body, so it is refused. A
  * workflow-level `defaults:` is refused for the same reason. */
-export const WORKFLOW_ENV = { QUEST_SOURCE_REF: "7f6ab5480eb37571d419d3f6e447f102d5c2e13e" };
+export const WORKFLOW_ENV = { QUEST_SOURCE_REF: "a5cf58b24da1b69309d8a9a0666cc70cac075d15" };
 /** The exact workflow_dispatch input set: names, types and defaults. `publish` must default
  * false, and no added input may exist, so a plain dispatch can never reach the stage run. */
 export const DISPATCH_INPUTS: Record<string, { type: string; default: string | number | boolean }> = {
