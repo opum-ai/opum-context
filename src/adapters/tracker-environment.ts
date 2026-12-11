@@ -56,10 +56,17 @@ export interface TrackerEnvironmentEntry {
   readonly initialized: boolean | undefined;
   /**
    * The repository-local file {@link initialized} is read from, or `undefined` when the backend has
-   * none. Carried so a stop can NAME the missing marker (`.quest/workspace.toml`) rather than
+   * none. Carried so a stop can NAME the missing marker (`.opum/tasks/workspace.toml`) rather than
    * describe it, the same way {@link binary} and {@link package} are carried for the remedy text.
    */
   readonly marker: string | undefined;
+  /**
+   * Every marker file that signals readiness when a backend moved its data directory. The quest
+   * backend accepts a new `.opum/tasks/workspace.toml` or a legacy `.quest/workspace.toml`
+   * (OTSK-600 / DEC-305 (11) / DEC-317); {@link marker} stays the primary name a stop prints.
+   * `undefined` means "read {@link marker} alone", as for every backend that never moved.
+   */
+  readonly markers?: readonly string[];
 }
 
 /** One entry per backend `lore init` can offer, in the order the wizard presents them. */
@@ -79,12 +86,27 @@ const BACKENDS = [
     binary: "opum-tasks",
     binaries: TRACKER_BINARY_NAMES,
     package: "@opum-ai/tasks",
-    marker: ".quest/workspace.toml",
+    marker: ".opum/tasks/workspace.toml",
+    markers: [".opum/tasks/workspace.toml", ".quest/workspace.toml"],
   },
   // A bare `backlog/` directory is NOT a project (LCLI-358.5): `backlog init` writes `config.yml`
   // inside it, and any repository may happen to have a directory by that name.
-  { backend: "backlog", binary: "backlog", binaries: ["backlog"], package: "backlog.md", marker: "backlog/config.yml" },
-  { backend: "jira", binary: "jira", binaries: ["jira"], package: "@salient-ai/jira-cli", marker: undefined },
+  {
+    backend: "backlog",
+    binary: "backlog",
+    binaries: ["backlog"],
+    package: "backlog.md",
+    marker: "backlog/config.yml",
+    markers: undefined,
+  },
+  {
+    backend: "jira",
+    binary: "jira",
+    binaries: ["jira"],
+    package: "@salient-ai/jira-cli",
+    marker: undefined,
+    markers: undefined,
+  },
 ] as const;
 
 /**
@@ -105,8 +127,14 @@ export function detectTrackerEnvironment(
       binaries: entry.binaries,
       package: entry.package,
       installed: resolved !== undefined,
-      initialized: entry.marker === undefined ? undefined : existsSync(join(root, entry.marker)),
+      initialized:
+        entry.markers !== undefined
+          ? entry.markers.some((marker) => existsSync(join(root, marker)))
+          : entry.marker === undefined
+            ? undefined
+            : existsSync(join(root, entry.marker)),
       marker: entry.marker,
+      markers: entry.markers,
     };
   });
 }

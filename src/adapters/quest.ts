@@ -21,6 +21,11 @@ import { CASE_FOLD_MAP } from "./case-fold-table";
 import { dataPath } from "./data-directory";
 import { compareSemver, parseSemver } from "./semver";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
+import {
+  QUEST_DATA_DIRECTORIES,
+  QUEST_NEW_DATA_DIRECTORY,
+  resolveQuestDataDirectory,
+} from "./quest-data-directory";
 
 export const QUEST_SCHEMA_VERSION = 1;
 export const QUEST_TIMEOUT_ENV_VAR = "OPUM_CONTEXT_QUEST_TIMEOUT_MS";
@@ -440,14 +445,14 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
   const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const workspaceInitialized =
-    options.workspaceInitialized ?? ((workspaceRoot) => existsSync(join(workspaceRoot, ".quest", "workspace.toml")));
+    options.workspaceInitialized ?? ((workspaceRoot) => resolveQuestDataDirectory(workspaceRoot) !== "none");
   let capability: Promise<TrackerCapability> | undefined;
 
   function assertWorkspace(): void {
     if (!workspaceInitialized(root))
       throw new LoreError("validation", "Quest workspace is not initialized", "run `quest init`", {
         code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
-        workspace: join(root, ".quest", "workspace.toml"),
+        workspace: join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"),
       });
   }
 
@@ -1175,38 +1180,55 @@ export function questListCacheKey(parts: {
 }
 
 /**
- * The cross-run cache for the rollup list (LCLI-791): `<root>/.lore/cache/quest/task-list.json`,
- * holding the listed records and the key they were read under. The key is a hash of lore's version,
- * quest's version and every file under `<root>/.quest` (path and bytes), so any task edit, add, move
- * or removal is a different key, and so is a different lore or quest. Reading the tree costs file
- * reads but no spawn, which is the cost this exists to remove. Every failure here (unreadable tree,
- * missing, corrupt or unwritable cache file) is a miss, never an error. A cache that parses and holds
- * the matching key but a malformed record for a LINKED id raises the same drift the uncached read
- * would, since records are validated lazily; only tampering reaches it.
- *
- * A write is skipped unless the tree still hashes to the key it was read under: a quest write that
- * lands during the list would otherwise leave post-write records under the pre-write key, to be
- * served as current if `.quest` later returns byte for byte to the old tree (a git restore).
+ * The digest of every file under the Quest data directories that exist (path and bytes), so any
+ * task edit, add, move or removal changes the cache key, and so does a different lore or quest.
+ * When both the new and the legacy layout are present, BOTH are hashed: a change in either
+ * invalidates the cache rather than being silently ignored, leaving Quest to report the state.
  */
-function questListCache(root: string, questVersion: string) {
-  const file = join(root, dataPath(root, ".lore/cache/quest/task-list.json"));
-  function treeKey(): string | undefined {
-    try {
-      const hash = createHash("sha256");
-      const tree = join(root, ".quest");
+export function questTreeDigest(root: string): string | undefined {
+  const directories = QUEST_DATA_DIRECTORIES.filter((directory) => existsSync(join(root, directory)));
+  if (directories.length === 0) return undefined;
+  try {
+    const hash = createHash("sha256");
+    for (const directory of directories) {
+      const tree = join(root, directory);
       const files = (readdirSync(tree, { recursive: true, withFileTypes: true }) as Dirent[])
         .filter((entry) => entry.isFile())
         .map((entry) => join(entry.parentPath, entry.name))
         .sort();
       for (const path of files)
         hash
-          .update(`${path.slice(tree.length)}\0`)
+          .update(`${directory}/${path.slice(tree.length + 1)}\0`)
           .update(readFileSync(path))
           .update("\0");
-      return questListCacheKey({ loreVersion: VERSION, questVersion, treeDigest: hash.digest("hex") });
-    } catch {
-      return undefined;
+      hash.update(`\0${directory}\0`);
     }
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The cross-run cache for the rollup list (LCLI-791): `<root>/.lore/cache/quest/task-list.json`,
+ * holding the listed records and the key they were read under. The key is a hash of lore's version,
+ * quest's version and {@link questTreeDigest}'s digest of the Quest data directories, so any task
+ * edit, add, move or removal is a different key, and so is a different lore or quest. Reading the
+ * tree costs file reads but no spawn, which is the cost this exists to remove. Every failure here
+ * (unreadable tree, missing, corrupt or unwritable cache file) is a miss, never an error. A cache
+ * that parses and holds the matching key but a malformed record for a LINKED id raises the same
+ * drift the uncached read would, since records are validated lazily; only tampering reaches it.
+ *
+ * A write is skipped unless the tree still hashes to the key it was read under: a quest write that
+ * lands during the list would otherwise leave post-write records under the pre-write key, to be
+ * served as current if the tree later returns byte for byte to the old one (a git restore).
+ */
+function questListCache(root: string, questVersion: string) {
+  const file = join(root, dataPath(root, ".lore/cache/quest/task-list.json"));
+  function treeKey(): string | undefined {
+    const treeDigest = questTreeDigest(root);
+    if (treeDigest === undefined) return undefined;
+    return questListCacheKey({ loreVersion: VERSION, questVersion, treeDigest });
   }
   const key = treeKey();
   return {

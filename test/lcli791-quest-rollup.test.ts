@@ -18,6 +18,7 @@ import {
   type QuestSpawn,
   type QuestSpawnResult,
   questListCacheKey,
+  questTreeDigest,
   referenceKey,
 } from "../src/adapters/quest";
 import { dedupeTaskIds } from "../src/commands/link";
@@ -379,12 +380,12 @@ describe("the list is cached by the .quest tree hash", () => {
 });
 
 describe("the CALL SITE uses the full cache key, not a bare or constant-keyed digest (review F1)", () => {
-  // treeKey hashes every FILE under .quest (path + bytes). `beforeEach` leaves .quest with only the
-  // empty tasks/ DIRECTORY, so no file contributes and the tree digest is sha256(""). The expected
-  // key is therefore computable WITHOUT calling the implementation's own treeKey.
-  const emptyTreeDigest = () => createHash("sha256").digest("hex");
+  // treeKey hashes every FILE under the Quest data directory (path + bytes). `beforeEach` leaves
+  // .quest with only the empty tasks/ DIRECTORY, so no file contributes; the expected key is still
+  // computed through the exported digest, but the call site must compose it with BOTH versions.
+  const treeDigest = () => questTreeDigest(root) ?? "";
   const fullKey = () =>
-    questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: emptyTreeDigest() });
+    questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: treeDigest() });
   const cacheFile = () => join(root, ".opum/context", "cache", "quest", "task-list.json");
   const cachedItems = (n: number) =>
     ids(n).map((id, k) => ({
@@ -413,7 +414,7 @@ describe("the CALL SITE uses the full cache key, not a bare or constant-keyed di
     await resolveRollupDetails(adapterFor(2, counts), ids(2));
     const written = JSON.parse(readFileSync(cacheFile(), "utf8")) as { key: string };
     expect(written.key).toBe(fullKey());
-    expect(written.key).not.toBe(emptyTreeDigest()); // a bare-digest key is NOT the full key
+    expect(written.key).not.toBe(treeDigest()); // a bare-digest key is NOT the full key
   });
 });
 

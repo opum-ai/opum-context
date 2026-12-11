@@ -1,0 +1,69 @@
+/**
+ * Where a Quest workspace's tracker records live (OTSK-600 / DEC-305 (11) / DEC-317 Q3,
+ * (a6) Q4, (a9)), mirrored from opum-tasks' own `src/domain/data-directory.ts` so Context
+ * and Tasks agree on one answer instead of each deciding for itself.
+ *
+ *   - `new`:    only `.opum/tasks/` -- the migrated layout Opum Tasks 1.0.0's `init` writes.
+ *   - `legacy`: only `.quest/` -- not yet migrated. Reads keep working ((a6) Q4); a write
+ *               refuses inside Quest itself, not here.
+ *   - `both`:   both present ((a9)). Quest reads `.opum/tasks/`, prints its own stderr
+ *               notice, and refuses a write until the two are reconciled -- Context does
+ *               not restate that policy, it only has to FIND the workspace and let Quest
+ *               report the state.
+ *   - `none`:   neither -- an uninitialised workspace.
+ *
+ * Pure on purpose: the filesystem probe lives in {@link resolveQuestDataDirectory}, so the
+ * policy is testable without a directory.
+ */
+import { statSync } from "node:fs";
+import { join } from "node:path";
+
+export const QUEST_NEW_DATA_DIRECTORY = ".opum/tasks";
+export const QUEST_LEGACY_DATA_DIRECTORY = ".quest";
+
+/** Declared data directories, newest first: the preference the classifier applies. */
+export const QUEST_DATA_DIRECTORIES = [QUEST_NEW_DATA_DIRECTORY, QUEST_LEGACY_DATA_DIRECTORY] as const;
+
+export type QuestDataDirectoryKind = "new" | "legacy" | "both" | "none";
+
+export function classifyQuestDataDirectory(presence: {
+  readonly hasNew: boolean;
+  readonly hasLegacy: boolean;
+}): QuestDataDirectoryKind {
+  if (presence.hasNew) return presence.hasLegacy ? "both" : "new";
+  return presence.hasLegacy ? "legacy" : "none";
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // Only a definite "not there" reads as absent; a permission or I/O error must surface
+    // rather than classify a workspace as uninitialised.
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+/** Classify `root`'s Quest data directory from what is on disk (mirrors opum-tasks). */
+export function resolveQuestDataDirectory(root: string): QuestDataDirectoryKind {
+  return classifyQuestDataDirectory({
+    hasNew: isDirectory(join(root, QUEST_NEW_DATA_DIRECTORY)),
+    hasLegacy: isDirectory(join(root, QUEST_LEGACY_DATA_DIRECTORY)),
+  });
+}
+
+/**
+ * The directory a read uses for a classification: `legacy` reads the legacy directory so a
+ * not-yet-migrated workspace keeps working; every other kind (including `none`) reads the
+ * new one, matching opum-tasks' `activeDataDirectory`.
+ */
+export function activeQuestDataDirectory(kind: QuestDataDirectoryKind): string {
+  return kind === "legacy" ? QUEST_LEGACY_DATA_DIRECTORY : QUEST_NEW_DATA_DIRECTORY;
+}
+
+/** The `workspace.toml` marker for a classification; `none` names the new marker init writes. */
+export function questWorkspaceMarker(kind: QuestDataDirectoryKind): string {
+  return join(activeQuestDataDirectory(kind), "workspace.toml");
+}
