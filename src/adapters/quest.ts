@@ -107,7 +107,10 @@ export function isQuestWorkspaceNotInitializedFailure(error: unknown): boolean {
   );
 }
 const QUEST_VERSION_SET_HINT = `Quest ${VERSION} is required`;
-const QUEST_VERSION_GATE_MESSAGE = "`quest --version` did not report a quest version";
+/** The version-gate refusal, naming the binary that actually answered (F1 makes that a choice). */
+function questVersionGateMessage(binary: string): string {
+  return `\`${binary} --version\` did not report a quest version`;
+}
 /**
  * Env vars an operator or a delegated agent session sets to declare who a Quest write is on
  * behalf of (LCLI-434). Read only at the point of an actual write — `probe`/`statusFlow`/`listTasks`
@@ -140,7 +143,19 @@ export function isQuestActorContextFailure(error: unknown): boolean {
   );
 }
 const ACTOR_CONTEXT_HINT = `set ${QUEST_ACTOR_ENV_VAR} and ${QUEST_ACTOR_KIND_ENV_VAR} before this command, e.g. ${QUEST_ACTOR_ENV_VAR}=jdoe ${QUEST_ACTOR_KIND_ENV_VAR}=human (add ${QUEST_ACCOUNTABLE_HUMAN_ENV_VAR}=<their id> for kind=delegated-agent), or pass an explicit actor to the Quest adapter's own API`;
-const INSTALL_HINT = `install @opum-ai/quest@${VERSION} and ensure the \`quest\` binary is on PATH`;
+/**
+ * The remedy for an absent tracker (F1, opum-doc's fidelity check of #75 on ODOC-664). ADR 4's
+ * published install is Core and then `opum add tasks`, which is pair-aware; the direct module
+ * install is the fallback and is PINNED to this module's version, because the exact pair lock
+ * (LCLI-650) would otherwise let `latest` hand the user a Tasks the next command refuses.
+ *
+ * Exported so `lore init`'s readiness stop and its not-installed summary line give the same
+ * remedy as the adapter's refusal, rather than a second copy that can drift.
+ */
+export const TRACKER_INSTALL_REMEDY =
+  "install Opum Core and add Tasks: `npm i -g @opum-ai/core`, then `opum add tasks` " +
+  `(or \`npm i -g @opum-ai/tasks@${VERSION}\`)`;
+const INSTALL_HINT = TRACKER_INSTALL_REMEDY;
 const REQUIRED_COMMANDS = [
   ["manifest", "manifest.registry", false],
   ["version", null, false],
@@ -179,6 +194,12 @@ export interface QuestActorContext {
 
 export interface QuestAdapterOptions {
   readonly binary?: string;
+  /**
+   * The PATH probe used to pick the binary when {@link binary} is not given. Injectable so the
+   * presence order can be tested on every platform without PATH stubs (a `.cmd` stub cannot
+   * shadow a `.exe` on Windows); production uses `Bun.which`.
+   */
+  readonly which?: (name: string) => string | null;
   readonly spawn?: QuestSpawn;
   /** Injectable workspace gate; production requires Quest's durable workspace marker. */
   readonly workspaceInitialized?: QuestWorkspaceInitialized;
@@ -362,8 +383,61 @@ export function bunQuestSpawn(root: string, binary = "quest"): QuestSpawn {
 /** This adapter's {@link TrackerAdapter.sourceAdapterVersion} (LCLI-494). */
 export const QUEST_SOURCE_ADAPTER_VERSION = "quest-json/1";
 
+/**
+ * The tracker binary names, tried in order, by PRESENCE on PATH (DEC-305 (a3)(iii); pair-lock ADR
+ * clause 3). `opum-tasks` is the module Opum Tasks ships; `quest` is the alias that keeps this
+ * working through the alias window (until at least 2027-04-01).
+ *
+ * Presence decides, once. A present-but-broken `opum-tasks` is never retried as `quest`: falling
+ * back on an ERROR would let a broken newer binary silently select an older one, and the pair lock
+ * would then compare the wrong member and bless it.
+ */
+export const TRACKER_BINARY_NAMES = ["opum-tasks", "quest"] as const;
+
+/**
+ * The stable discriminator on the tracker-unavailable refusal, carried in the error's `input.code`
+ * beside `probed` (the ordered names that were looked for), so a caller can act on THAT failure —
+ * the tracker cannot be run at all, and nothing was written — without matching message text.
+ */
+export const TRACKER_UNAVAILABLE_CODE = "tracker.unavailable";
+
+/**
+ * The name attempted when neither binary is present, so the refusal is produced once, at the
+ * transport. It is the MODULE, not the legacy alias (F1): at 1.0.0 a new user installs Opum Tasks,
+ * and the alias exists only for existing users, so naming `quest` in the refusal would send them
+ * to a package ADR 8 retires.
+ */
+const TRACKER_FALLBACK_BINARY = "opum-tasks";
+
+/**
+ * The first of {@link TRACKER_BINARY_NAMES} present on PATH, or `undefined` when none is. A broken
+ * PATH reads as "not installed" rather than throwing, the same way `detectTrackerEnvironment` does.
+ */
+export function resolveTrackerBinary(
+  which: (name: string) => string | null = (name) => Bun.which(name),
+  names: readonly string[] = TRACKER_BINARY_NAMES,
+): string | undefined {
+  for (const name of names) {
+    try {
+      if (which(name) !== null) return name;
+    } catch {
+      // A PATH lookup that throws cannot tell us the binary exists; treat it as absent.
+    }
+  }
+  return undefined;
+}
+
+/** The single refusal for a tracker CLI that cannot be started, whichever name was attempted. */
+function trackerUnavailable(binary: string): LoreError {
+  return new LoreError("not_found", "the tracker CLI is not installed or not on PATH", INSTALL_HINT, {
+    code: TRACKER_UNAVAILABLE_CODE,
+    binary,
+    probed: [...TRACKER_BINARY_NAMES],
+  });
+}
+
 export function createQuestAdapter(root: string, options: QuestAdapterOptions = {}): TrackerAdapter {
-  const binary = options.binary ?? "quest";
+  const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const workspaceInitialized =
     options.workspaceInitialized ?? ((workspaceRoot) => existsSync(join(workspaceRoot, ".quest", "workspace.toml")));
@@ -383,12 +457,11 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     } catch (cause) {
       if (cause instanceof LoreError) throw cause;
       const code = errnoCode(cause);
-      if (code === "ENOENT")
-        throw new LoreError("not_found", "the `quest` CLI is not installed or not on PATH", INSTALL_HINT, { binary });
+      if (code === "ENOENT") throw trackerUnavailable(binary);
       throw new LoreError(
         code === "EACCES" || code === "EPERM" ? "denied" : "validation",
-        `could not start \`quest\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
-        "ensure the `quest` binary is executable and on PATH",
+        `could not start \`${binary}\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
+        `ensure the \`${binary}\` binary is executable and on PATH`,
         { binary, code },
       );
     }
@@ -417,7 +490,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     const versionResult = await invoke(["--version"], "--version");
     const reported = versionResult.stdout.trim();
     if (versionResult.exitCode !== 0 || !reported)
-      throw new LoreError("validation", QUEST_VERSION_GATE_MESSAGE, QUEST_VERSION_SET_HINT);
+      throw new LoreError("validation", questVersionGateMessage(binary), QUEST_VERSION_SET_HINT);
     const mismatch = pairVersionMismatch(reported);
     if (mismatch !== undefined) throw mismatch;
     const version = reported;
@@ -552,7 +625,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
 
 /** Public Quest Backlog migration lifecycle; no Quest storage is read by Lore. */
 export function createQuestBacklogMigration(root: string, options: QuestAdapterOptions = {}): QuestBacklogMigration {
-  const binary = options.binary ?? "quest";
+  const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const probe = createQuestAdapter(root, options).probe;
   async function data(args: readonly string[], expectedKind: string): Promise<unknown> {
@@ -563,12 +636,11 @@ export function createQuestBacklogMigration(root: string, options: QuestAdapterO
     } catch (cause) {
       if (cause instanceof LoreError) throw cause;
       const code = errnoCode(cause);
-      if (code === "ENOENT")
-        throw new LoreError("not_found", "the `quest` CLI is not installed or not on PATH", INSTALL_HINT, { binary });
+      if (code === "ENOENT") throw trackerUnavailable(binary);
       throw new LoreError(
         code === "EACCES" || code === "EPERM" ? "denied" : "validation",
-        `could not start \`quest\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
-        "ensure the `quest` binary is executable and on PATH",
+        `could not start \`${binary}\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
+        `ensure the \`${binary}\` binary is executable and on PATH`,
         { binary, code },
       );
     }

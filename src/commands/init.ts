@@ -1678,10 +1678,17 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
     // Backlog's requirement is a FLOOR it enforces (LCLI-370); quest's is the exact pair (LCLI-650),
     // already carried by the pinned command. Naming the floor is what the ADR's O4 text does.
     const requirement = entry.backend === "backlog" ? ` (${MIN_BACKLOG_VERSION} or newer)` : "";
+    // F1: the quest remedy is ADR 4's core-then-add sentence, which already names what to install;
+    // wrapping it in "install <package> with your own package manager" would say it twice, and the
+    // package is the module now, not the alias.
+    const how =
+      entry.backend === "quest"
+        ? installCommandFor(entry)
+        : `install ${entry.package}${requirement} with your own package manager (\`${installCommandFor(entry)}\`)`;
     const steps =
       entry.initialized === true
-        ? `install ${entry.package}${requirement} with your own package manager (\`${installCommandFor(entry)}\`), then rerun \`lore init\``
-        : `install ${entry.package}${requirement} with your own package manager (\`${installCommandFor(entry)}\`), run \`${initCommand}\`, then rerun \`lore init\``;
+        ? `${how}, then rerun \`lore init\``
+        : `${how}, run \`${initCommand}\`, then rerun \`lore init\``;
     return new LoreError(
       "not_found",
       `the \`${entry.binary}\` CLI is required for the ${entry.backend} tracker and is not on PATH`,

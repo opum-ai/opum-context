@@ -86,8 +86,8 @@ function task(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   };
 }
 
-function adapter(spawn: QuestSpawn, workspaceInitialized = () => true) {
-  return createQuestAdapter("/repo", { spawn, workspaceInitialized });
+function adapter(spawn: QuestSpawn, workspaceInitialized = () => true, which?: (name: string) => string | null) {
+  return createQuestAdapter("/repo", { spawn, workspaceInitialized, which });
 }
 
 describe("Quest 0.2 tracker adapter", () => {
@@ -156,20 +156,26 @@ describe("Quest 0.2 tracker adapter", () => {
         throw cause;
       };
     }
+    // `which` is pinned to "nothing present" so this test does not read the runner's PATH: since
+    // F1 the absent-case name is the module (`opum-tasks`), and on a runner with neither binary the
+    // old expectation of `quest` failed for a reason unrelated to transport-error mapping.
+    const absent = () => null;
     const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
     await expect(
       createQuestBacklogMigration("/repo", {
         spawn: failingMigrationSpawn(denied),
         workspaceInitialized: () => true,
+        which: absent,
       }).preview("/source"),
-    ).rejects.toMatchObject({ type: "denied", input: { binary: "quest", code: "EACCES" } });
+    ).rejects.toMatchObject({ type: "denied", input: { binary: "opum-tasks", code: "EACCES" } });
 
     await expect(
       createQuestBacklogMigration("/repo", {
         spawn: failingMigrationSpawn(new Error("spawn failed")),
         workspaceInitialized: () => true,
+        which: absent,
       }).preview("/source"),
-    ).rejects.toMatchObject({ type: "validation", message: "could not start `quest`: spawn failed" });
+    ).rejects.toMatchObject({ type: "validation", message: "could not start `opum-tasks`: spawn failed" });
   });
 
   test("refuses an uninitialized workspace before spawning Quest", async () => {
@@ -960,13 +966,16 @@ describe("quest adapter structured criteria", () => {
   });
 
   test("output that is not a version at all is refused as a pair mismatch, never matched by accident", async () => {
-    await expect(adapter(spawnVersion("")).probe()).rejects.toMatchObject({
+    // `which` is pinned so the refusal names the binary the probe resolved, not the runner's PATH
+    // (F1: the absent-case name is the module).
+    const absent = () => null;
+    await expect(adapter(spawnVersion(""), undefined, absent).probe()).rejects.toMatchObject({
       type: "validation",
-      message: "`quest --version` did not report a quest version",
+      message: "`opum-tasks --version` did not report a quest version",
     });
     // Garbage is not equal to lore's version, so it takes the same refusal a wrong version does —
     // and the hint cannot name a side as behind, because there is no version to order.
-    const garbage = await adapter(spawnVersion("quest version alpha"))
+    const garbage = await adapter(spawnVersion("quest version alpha"), undefined, absent)
       .probe()
       .then(
         () => undefined,

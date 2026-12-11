@@ -205,8 +205,8 @@ rm -rf /tmp/no-git-probe
 mkdir -p /tmp/tracker-probe && (cd /tmp/tracker-probe && git init -q && mkdir -p .quest && : > .quest/workspace.toml)
 step_fail "LCLI-358.2 (ADR-0024): --tracker quest with no quest on PATH stops with the pinned install remedy (not_found, exit 3)" 3 \
   '.error_type == "not_found"
-   and (.message | test("not on PATH"))
-   and (.hint | test("@opum-ai/quest@[0-9]"))
+   and (.hint | test("@opum-ai/tasks@[0-9]"))
+   and (.hint | test("opum add tasks"))
    and (.hint | test("quest init") | not)' \
   -- bash -c 'cd /tmp/tracker-probe && lore init --tracker quest --json'
 check "LCLI-358.2 (ADR-0024): the stopped run wrote nothing at all" \
