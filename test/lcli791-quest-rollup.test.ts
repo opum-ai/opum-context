@@ -384,8 +384,7 @@ describe("the CALL SITE uses the full cache key, not a bare or constant-keyed di
   // .quest with only the empty tasks/ DIRECTORY, so no file contributes; the expected key is still
   // computed through the exported digest, but the call site must compose it with BOTH versions.
   const treeDigest = () => questTreeDigest(root) ?? "";
-  const fullKey = () =>
-    questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: treeDigest() });
+  const fullKey = () => questListCacheKey({ loreVersion: VERSION, questVersion: VERSION, treeDigest: treeDigest() });
   const cacheFile = () => join(root, ".opum/context", "cache", "quest", "task-list.json");
   const cachedItems = (n: number) =>
     ids(n).map((id, k) => ({

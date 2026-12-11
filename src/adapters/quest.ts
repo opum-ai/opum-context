@@ -19,13 +19,9 @@ import { VERSION } from "../meta";
 import type { BacklogComment, BacklogCriterion, BacklogTask, BacklogTaskDetail, ListTasksOptions } from "./backlog";
 import { CASE_FOLD_MAP } from "./case-fold-table";
 import { dataPath } from "./data-directory";
+import { QUEST_DATA_DIRECTORIES, QUEST_NEW_DATA_DIRECTORY, resolveQuestDataDirectory } from "./quest-data-directory";
 import { compareSemver, parseSemver } from "./semver";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
-import {
-  QUEST_DATA_DIRECTORIES,
-  QUEST_NEW_DATA_DIRECTORY,
-  resolveQuestDataDirectory,
-} from "./quest-data-directory";
 
 export const QUEST_SCHEMA_VERSION = 1;
 export const QUEST_TIMEOUT_ENV_VAR = "OPUM_CONTEXT_QUEST_TIMEOUT_MS";
