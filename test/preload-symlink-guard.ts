@@ -72,6 +72,29 @@ const {
 } = fs;
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 
+/** The prefix EVERY deliberate fatal this preload throws carries (OCTX-879 review, 2026-12-11).
+ *
+ * scripts/ci-preload-fatal.sh matches ONLY this sentinel, anchored to the line Bun prints for a
+ * thrown preload error. Measured on the pinned Bun 1.3.14 (2026-12-11) for all THREE routes this
+ * module can fail a run through -- a load-time throw, an afterEach throw, and an afterAll throw,
+ * including the multi-line afterAll the ~/.npm check emits:
+ *
+ *     error: OCTX870_PRELOAD_FATAL: <first line of the message>
+ *
+ * at column 0, followed by the stack and (for the two hook routes) a `(fail)` line. The list this
+ * sentinel replaced matched MESSAGE TEXT anywhere in the log, including the `(pass) <describe> >
+ * <test name> [Xms]` lines Bun prints for every passing test; this suite's test names quote those
+ * messages, so the old gate refused every retry on any attempt that ran it (measured in a real
+ * ubuntu job log, run 48810616853 job 150072871110). An anchored `error: ` line cannot be a
+ * `(pass)`, `(fail)` or `(skip)` line. */
+export const PRELOAD_FATAL_SENTINEL = "OCTX870_PRELOAD_FATAL:";
+
+/** Build every deliberate fatal through this helper, never `new Error` directly: the static test
+ * in test/octx879-ci-preload-fatal.test.ts asserts no bare `throw preloadFatal(` remains. */
+function preloadFatal(message: string): Error {
+  return new Error(`${PRELOAD_FATAL_SENTINEL} ${message}`);
+}
+
 /** Resolve symlinks in the deepest existing ancestor, then re-append the missing tail. Bun has no
  * portable realpath that tolerates a missing leaf, and fixtures routinely link to paths that do
  * not exist yet (a dangling link is a case under test). */
@@ -238,25 +261,25 @@ function installLinkGuard(mod: any): void {
   if (typeof symlinkSync === "function")
     mod.symlinkSync = (target: string, path: string, type?: unknown) => {
       const problem = linkTargetProblem(target, path);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw preloadFatal(problem);
       return symlinkSync.call(mod, target, path, type);
     };
   if (typeof symlink === "function")
     mod.symlink = (target: string, path: string, type: unknown, callback?: unknown) => {
       const problem = linkTargetProblem(target, path);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw preloadFatal(problem);
       return symlink.call(mod, target, path, type, callback);
     };
   if (typeof linkSync === "function")
     mod.linkSync = (existingPath: string, newPath: string) => {
       const problem = hardLinkProblem(existingPath);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw preloadFatal(problem);
       return linkSync.call(mod, existingPath, newPath);
     };
   if (typeof link === "function")
     mod.link = (existingPath: string, newPath: string, callback?: unknown) => {
       const problem = hardLinkProblem(existingPath);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw preloadFatal(problem);
       return link.call(mod, existingPath, newPath, callback);
     };
   const promises = mod.promises;
@@ -266,12 +289,12 @@ function installLinkGuard(mod: any): void {
     const promisesLink = promises.link;
     promises.symlink = (target: string, path: string, type?: unknown) => {
       const problem = linkTargetProblem(target, path);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw preloadFatal(problem);
       return promisesSymlink.call(promises, target, path, type);
     };
     promises.link = (existingPath: string, newPath: string) => {
       const problem = hardLinkProblem(existingPath);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw preloadFatal(problem);
       return promisesLink.call(promises, existingPath, newPath);
     };
   }
@@ -514,7 +537,7 @@ export function findRunBaseline(pid: number, nowMs: number, uptimeMs: number, di
   try {
     names = readdirSync(dir);
   } catch (error) {
-    throw new Error(`could not read ${dir} to find this run's host baseline: ${(error as Error).message}`);
+    throw preloadFatal(`could not read ${dir} to find this run's host baseline: ${(error as Error).message}`);
   }
   const mine = names.filter((name) => BASELINE_NAME.exec(name)?.[1] === String(pid)).sort();
   if (mine.length === 0) return null;
@@ -524,32 +547,35 @@ export function findRunBaseline(pid: number, nowMs: number, uptimeMs: number, di
     try {
       info = lstatSync(path);
     } catch (error) {
-      throw new Error(
+      throw preloadFatal(
         `${path} matched the run-keyed baseline pattern but could not be inspected: ${(error as Error).message}`,
       );
     }
     if (!info.isFile())
-      throw new Error(`${path} matched the run-keyed baseline pattern but is not a regular file; refusing to use it`);
+      throw preloadFatal(
+        `${path} matched the run-keyed baseline pattern but is not a regular file; refusing to use it`,
+      );
     const owner = baselineOwnerProblem(info.uid);
     if (owner !== null)
-      throw new Error(`${path} matched the run-keyed baseline pattern but is ${owner}; refusing to use it`);
+      throw preloadFatal(`${path} matched the run-keyed baseline pattern but is ${owner}; refusing to use it`);
   }
   if (paths.length === 1) return paths[0]!;
   const starts = paths.map((path) => {
     try {
       const parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
       if (parsed === null || typeof parsed !== "object" || typeof parsed.pidStartMs !== "number")
-        throw new Error("no numeric pidStartMs");
+        // NOT a preload fatal: this is caught immediately and wrapped by the fatal below.
+        throw new TypeError("no numeric pidStartMs");
       return parsed.pidStartMs;
     } catch (error) {
-      throw new Error(
+      throw preloadFatal(
         `${path} exists but could not be read as a baseline (${(error as Error).message}); refusing to guess which file this run wrote`,
       );
     }
   });
   const spread = Math.max(...starts) - Math.min(...starts);
   if (spread > 5000)
-    throw new Error(
+    throw preloadFatal(
       `${dir} holds ${paths.length} host baselines for pid ${pid} whose recorded starts span ${spread} ms; ` +
         "refusing to guess which one this run wrote",
     );
@@ -580,7 +606,7 @@ export function resolveHostBaselinePath(pid: number, nowMs: number, uptimeMs: nu
   const existing = findRunBaseline(pid, nowMs, uptimeMs, dir);
   if (existing !== null) return existing;
   if (uptimeMs > VANISHED_BASELINE_AFTER_MS)
-    throw new Error(
+    throw preloadFatal(
       `${dir} holds no host baseline for pid ${pid} after ${Math.round(uptimeMs)} ms of uptime; ` +
         "this run wrote its baseline there and it vanished mid-run; refusing to re-baseline",
     );
@@ -608,7 +634,7 @@ export interface HostBaselineResult {
 function readHostBaseline(path: string, pidStartMs: number, mustExist: boolean): BaselineFile | null {
   if (!existsSync(path)) {
     if (mustExist)
-      throw new Error(
+      throw preloadFatal(
         `${path} vanished mid-run: this run wrote its host baseline there and a later load cannot find it; refusing to re-baseline`,
       );
     return null;
@@ -617,7 +643,7 @@ function readHostBaseline(path: string, pidStartMs: number, mustExist: boolean):
   try {
     parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
   } catch (error) {
-    throw new Error(
+    throw preloadFatal(
       `${path} exists but could not be read as a baseline (${(error as Error).message}); refusing to re-baseline over it`,
     );
   }
@@ -627,12 +653,12 @@ function readHostBaseline(path: string, pidStartMs: number, mustExist: boolean):
     typeof parsed.pidStartMs !== "number" ||
     !Array.isArray(parsed.binaries)
   )
-    throw new Error(
+    throw preloadFatal(
       `${path} is not a host baseline (no numeric pidStartMs and a binaries array); refusing to re-baseline over it`,
     );
   const drift = Math.abs(parsed.pidStartMs - pidStartMs);
   if (drift > 5000)
-    throw new Error(
+    throw preloadFatal(
       `${path} records process start ${parsed.pidStartMs}, this process started ${pidStartMs} (${drift} ms apart): ` +
         `clock step over 5 s, or a dead run's leftover for a recycled pid: delete ${path} if no bun test with pid ${process.pid} is running`,
     );
@@ -652,7 +678,7 @@ function writeHostBaseline(path: string, value: BaselineFile): void {
     } catch {
       // the temp cleanup is best effort; the write failure below is what must be reported
     }
-    throw new Error(
+    throw preloadFatal(
       `${path} could not be written (${(error as Error).message}); the host-runtime gate cannot run without its baseline`,
     );
   }
@@ -671,12 +697,12 @@ export function loadHostBaseline(
     // Fail closed and name the input: Bun.which returning null is the caller's own error, but a
     // path handed here that does not exist must not become a silently shorter watch list.
     if (!existsSync(whichPath))
-      throw new Error(`${whichPath} is missing at the first load; the host-runtime gate cannot run without it`);
+      throw preloadFatal(`${whichPath} is missing at the first load; the host-runtime gate cannot run without it`);
     const realPath = realpathSync(whichPath);
     const link = linkFields(whichPath);
     const file = statFields(realPath);
     if (file.size < 4096)
-      throw new Error(`${realPath} is under 4 KiB: a stub, not a real binary; restore it before running`);
+      throw preloadFatal(`${realPath} is under 4 KiB: a stub, not a real binary; restore it before running`);
     return { whichPath, realPath, link, file };
   });
 
@@ -689,14 +715,14 @@ export function loadHostBaseline(
       // An `existing` entry with no current match is fatal: a watch list that quietly shortened
       // between files of one run would stop comparing the very binary the baseline recorded.
       if (now === undefined)
-        throw new Error(
+        throw preloadFatal(
           `${baselinePath}'s baseline names ${entry.whichPath}, which is not present in this load; ` +
             "refusing to drop a recorded host binary from the gate",
         );
       const linkField = statFieldChanged(entry.link, now.link);
-      if (linkField !== null) throw new Error(statFieldProblem(now.whichPath, entry.link, now.link, linkField));
+      if (linkField !== null) throw preloadFatal(statFieldProblem(now.whichPath, entry.link, now.link, linkField));
       const fileField = statFieldChanged(entry.file, now.file);
-      if (fileField !== null) throw new Error(statFieldProblem(now.realPath, entry.file, now.file, fileField));
+      if (fileField !== null) throw preloadFatal(statFieldProblem(now.realPath, entry.file, now.file, fileField));
     }
   }
 
@@ -725,7 +751,7 @@ const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
         const found = Bun.which(name);
         // Fail closed and name the missing tool: filtering nulls here would silently watch nothing.
         if (found === null)
-          throw new Error(`${name} is not on PATH at the first load; the host-runtime gate cannot run without it`);
+          throw preloadFatal(`${name} is not on PATH at the first load; the host-runtime gate cannot run without it`);
         return found;
       }),
       HOST_BASELINE_PATH,
@@ -899,7 +925,7 @@ afterEach(() => {
     console.warn(formatNpmWarnings(verdict.warnings)!);
     npmStatBaseline = npmStatPaths.map(fileSnapshot);
   }
-  if (fatal.length > 0) throw new Error(fatal.join("\n"));
+  if (fatal.length > 0) throw preloadFatal(fatal.join("\n"));
 });
 
 // The ONE recursive check for this test FILE (Bun's --isolate reloads this preload per file): it
@@ -929,5 +955,5 @@ afterAll(() => {
   if (verdict.warnings.length > 0) console.warn(formatNpmWarnings(verdict.warnings)!);
   rmSync(markerDir, { recursive: true, force: true });
   const fatal = [...unreadable, ...verdict.fatal];
-  if (fatal.length > 0) throw new Error(fatal.join("\n"));
+  if (fatal.length > 0) throw preloadFatal(fatal.join("\n"));
 }, 60_000);

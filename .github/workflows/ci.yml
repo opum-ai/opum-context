@@ -338,6 +338,24 @@ jobs:
             if [[ "${lore_bun_status}" -eq 0 ]]; then
               exit 0
             fi
+            # OCTX-879: a preload fatal from test/preload-symlink-guard.ts is a HOST-STATE change
+            # -- a retry cannot fix it, and a retry that goes green hides both the change and the
+            # evidence for it. The epoll retry below must never mask one, so this runs FIRST and
+            # FAILS CLOSED: a scan error (classifier exit 2) also refuses. The script matches ONE
+            # anchored sentinel, never message text: an earlier message list was defeated by bun's
+            # own "(pass) <describe> > <test name>" lines, which quote the guard's messages.
+            # Only this arm is gated: windows and macOS retry only when EVERY failing test hung at
+            # the per-test budget (or, on macOS, on the silent-wedge exit 124), and a preload
+            # refusal is neither.
+            lore_preload_status=0
+            lore_preload_fatal=$(bash scripts/ci-preload-fatal.sh "${lore_bun_log}") || lore_preload_status=$?
+            if [[ "${lore_preload_status}" -eq 1 ]]; then
+              echo "::error::attempt 1's log carries the preload-fatal sentinel ('${lore_preload_fatal}'). A retry cannot fix a host-state change and would hide it, so this job is red. Not retrying."
+              exit 1
+            elif [[ "${lore_preload_status}" -ne 0 ]]; then
+              echo "::error::could not scan attempt 1's log for the preload-fatal sentinel (exit ${lore_preload_status}); failing closed rather than retrying."
+              exit 1
+            fi
             # LCLI-659: the race's THIRD presentation. It hangs a few tests, each dies at its own
             # per-test budget, and the suite COMPLETES with those as failures -- so the status is
             # neither 124 nor accompanied by the EEXIST line, and the two older signals below are
