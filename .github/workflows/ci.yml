@@ -116,21 +116,22 @@ permissions:
   contents: read
 
 env:
-  # LCLI-775, DEC-55 (ODOC-556 pair release 0.15.1): the opum-ai/quest-cli commit that
-  # carries the Quest version CLAUDE.md's managed block declares. Read by
+  # LCLI-775, DEC-55: the opum-ai/opum-tasks commit (the Quest CLI's source since
+  # opum-ai/quest-cli was frozen, DEC-316/DEC-319) that carries the Quest version
+  # CLAUDE.md's managed block declares. Read by
   # .github/actions/setup-quest ONLY when that version does not install from npm,
   # which is the window between this bump landing and quest's publish: lore's pair
   # lock otherwise leaves the docs gate and compile smoke unable to run at all.
   #
   # OCTX-893 (DEC-317 Q6): the pair bump moves Context and Tasks to 1.0.0 together.
-  # CLAUDE.md now declares 1.0.0, which is not on npm, so this ref is what CI reads
-  # until opum-tasks' own 1.0.0 bump lands. It is DELIBERATELY still the 0.15.1
-  # source (quest-cli's dev squash of #782, DEC-290), because no 1.0.0 commit exists
-  # yet; the action asserts the built quest reports the declared version, so the
-  # docs gate and compile smoke fail BY NAME on this ref until the repin lands.
-  # Once opum-tasks' bump squashes into its dev, repin this value to that dev squash
-  # SHA in the same PR before landing.
-  QUEST_SOURCE_REF: 7f6ab5480eb37571d419d3f6e447f102d5c2e13e
+  # CLAUDE.md declares 1.0.0, which is not on npm until quest's publish, so this ref
+  # is what CI reads in the window. It is REPINNED to opum-tasks' dev squash
+  # a5cf58b24da1b69309d8a9a0666cc70cac075d15 (opum-ai/opum-tasks#70, DEC-290), whose
+  # package.json reads @opum-ai/tasks 1.0.0 (verified against the remote by ref before
+  # it was written here). The action asserts the built quest reports the declared
+  # version, so a ref that does not carry 1.0.0 fails the docs gate and compile smoke
+  # BY NAME.
+  QUEST_SOURCE_REF: a5cf58b24da1b69309d8a9a0666cc70cac075d15
 
 jobs:
   check:

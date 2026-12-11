@@ -5,7 +5,7 @@ description: >
   `npm install -g "@opum-ai/quest@<version>"` — then, when it is not, the
   launcher staged under npm's `release-candidate` tag IF that tag carries the
   declared version's base (X-rc.N for a declared X), and otherwise — only when a
-  caller passes `source-ref` — a build of opum-ai/quest-cli at that ref. Whatever
+  caller passes `source-ref` — a build of opum-ai/opum-tasks at that ref. Whatever
   path installed it, the resulting `quest` is asserted to report the declared
   version.
 inputs:
@@ -14,7 +14,7 @@ inputs:
     required: true
   source-ref:
     description: >
-      OPTIONAL escape hatch (LCLI-750). The opum-ai/quest-cli ref to build when
+      OPTIONAL escape hatch (LCLI-750). The opum-ai/opum-tasks ref to build when
       `version` is not on npm and no staged release candidate carries it. Leave it
       unset in steady state: the published binary is what users get, and nothing
       then needs hand-moving on a pair bump. A caller crossing an interim window
@@ -147,9 +147,16 @@ runs:
           echo "::error::setup-quest's source fallback does not support Windows runners (this runner is $RUNNER_OS): its shim is an extensionless bash script, which a bare-name lookup cannot resolve there. A Windows caller needs a different mechanism — see ADR-0023 and DEC-55."
           exit 1
         fi
-        dest="$RUNNER_TEMP/quest-cli"
+        dest="$RUNNER_TEMP/opum-tasks"
         # A blob-filtered clone of a public repository: no token, no credentials,
         # and no access to anything this workflow's GITHUB_TOKEN could reach.
+        #
+        # OCTX-893: the Quest CLI source lives in opum-ai/opum-tasks, not the
+        # frozen opum-ai/quest-cli (DEC-316/DEC-319 froze quest-cli and pointed
+        # at opum-tasks). A 1.0.0 commit exists only in opum-tasks, so the pin
+        # and this URL must name the SAME repository: the cat-file guard below
+        # fails by name when they do not, because `quest-cli` still carries the
+        # old 0.15.1 pin and would fail only later as a version mismatch.
         #
         # NOT `git fetch origin <sha>`, and NOT the codeload tarball. Both were
         # measured: `git fetch --depth 1 origin <sha>` is refused by this remote
@@ -158,14 +165,14 @@ runs:
         # but no file contents — 916 KB and about a second — after which the
         # pinned commit is already present and a sparse checkout fetches only the
         # blobs the source run needs (2.7 MB, measured).
-        git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/quest-cli.git "$dest"
+        git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/opum-tasks.git "$dest"
         git -C "$dest" cat-file -e "$QUEST_SOURCE_REF^{commit}" 2>/dev/null || {
-          echo "::error::the pinned quest-cli ref $QUEST_SOURCE_REF is not a commit in the cloned repository. Verify the ref against the remote rather than assuming the clone is broken: a 40-character value that resolves nowhere is usually a composed or mistyped id, and a string that denotes no object answers identically from every query (measured — the ref this workflow first carried had its first eight characters right and the rest invented)."
+          echo "::error::the pinned opum-tasks ref $QUEST_SOURCE_REF is not a commit in the cloned repository. Verify the ref against the remote rather than assuming the clone is broken: a 40-character value that resolves nowhere is usually a composed or mistyped id, and a string that denotes no object answers identically from every query (measured — the ref this workflow first carried had its first eight characters right and the rest invented)."
           exit 1
         }
         git -C "$dest" sparse-checkout set src package.json bun.lock tsconfig.json
         git -C "$dest" checkout --quiet "$QUEST_SOURCE_REF"
-        # Frozen, with the bun .bun-version pins: quest-cli's lockfile was written
+        # Frozen, with the bun .bun-version pins: opum-tasks' lockfile was written
         # by that same runtime, so a different bun compares against another
         # runtime's lock and fails for a reason that has nothing to do with the
         # version under test.

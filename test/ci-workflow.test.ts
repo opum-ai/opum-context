@@ -520,12 +520,12 @@ describe("ci.yml docs gate (LCLI-504)", () => {
   test("the build step puts the shim it writes onto PATH, and installs frozen", () => {
     const run = loadSetupQuest().runs.steps[2]?.run ?? "";
     expect(run).toContain(
-      'git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/quest-cli.git "$dest"',
+      'git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/opum-tasks.git "$dest"',
     );
     expect(run).toContain('cat-file -e "$QUEST_SOURCE_REF^{commit}"');
     expect(run).toContain("sparse-checkout set src package.json bun.lock tsconfig.json");
     expect(run).toContain('checkout --quiet "$QUEST_SOURCE_REF"');
-    // The `.bun-version` pin matters: quest-cli's lockfile was written by that runtime.
+    // The `.bun-version` pin matters: opum-tasks' lockfile was written by that runtime.
     expect(run).toContain("bun install --frozen-lockfile");
     // ONE directory, captured once and used for both the write and the PATH entry.
     // A shim written to a directory that is not the one appended to `GITHUB_PATH`
