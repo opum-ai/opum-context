@@ -1130,3 +1130,25 @@ describe("the main fast-forward guard has its own unfiltered workflow (LCLI-605)
     expect(filtered).toEqual(["ci.yml"]);
   });
 });
+
+describe("the test preload's CI detection has one unambiguous source (OCTX-870)", () => {
+  // This checks one thing only: no workflow sets `env.CI` at the workflow, job or step level. It is
+  // not a complete CI policy, and does not need to be — GITHUB_ACTIONS === "true" is the decisive
+  // signal the preload reads, so the runner's own `CI` is left at its default.
+  test("no workflow sets a CI env key at any level", () => {
+    const files = readdirSync(WORKFLOWS_DIR).filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+    // Positive control: an empty sweep would pass vacuously.
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const doc = yaml.load(readFileSync(join(WORKFLOWS_DIR, file), "utf8"), { schema: yaml.JSON_SCHEMA }) as any;
+      expect(doc, file).toBeTruthy();
+      expect(doc.env?.CI, `${file}: workflow env sets CI`).toBeUndefined();
+      for (const [jobId, job] of Object.entries<any>(doc.jobs ?? {})) {
+        expect(job?.env?.CI, `${file}: job ${jobId} env sets CI`).toBeUndefined();
+        for (const [index, step] of (job?.steps ?? []).entries()) {
+          expect(step?.env?.CI, `${file}: job ${jobId} step ${index} env sets CI`).toBeUndefined();
+        }
+      }
+    }
+  });
+});

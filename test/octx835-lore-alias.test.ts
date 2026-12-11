@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MODULE_NAME, validateAliasManifest } from "../scripts/lore-alias-package.mjs";
@@ -399,16 +408,24 @@ test("the alias package builds no binary of its own", () => {
 test("npm pack publishes exactly the launcher, the README and the licence", () => {
   // `npm` is `npm.cmd` on Windows, and a bare name resolves no PATHEXT there.
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const result = spawnSync(npm, ["pack", "--dry-run", "--json"], {
-    encoding: "utf8",
-    cwd: join(ROOT, "npm/lore-alias"),
-    timeout: 120_000,
-  });
-  expect(result.status).toBe(0);
-  const packed = JSON.parse(result.stdout) as
-    | { files: { path: string }[] }[]
-    | Record<string, { files: { path: string }[] }>;
-  const entry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
-  const files = (entry?.files ?? []).map((file) => file.path).sort();
-  expect(files).toEqual(["LICENSE", "README.md", "bin/lore.cjs", "package.json"]);
+  // npm writes ~/.npm/_logs on every run; keep its cache inside a temp dir so the global preload's
+  // ~/.npm watch sees no host-state change.
+  const cache = mkdtempSync(join(tmpdir(), "octx835-npm-cache-"));
+  try {
+    const result = spawnSync(npm, ["pack", "--dry-run", "--json"], {
+      encoding: "utf8",
+      cwd: join(ROOT, "npm/lore-alias"),
+      timeout: 120_000,
+      env: { ...process.env, npm_config_cache: cache, npm_config_update_notifier: "false" },
+    });
+    expect(result.status).toBe(0);
+    const packed = JSON.parse(result.stdout) as
+      | { files: { path: string }[] }[]
+      | Record<string, { files: { path: string }[] }>;
+    const entry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
+    const files = (entry?.files ?? []).map((file) => file.path).sort();
+    expect(files).toEqual(["LICENSE", "README.md", "bin/lore.cjs", "package.json"]);
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
 });

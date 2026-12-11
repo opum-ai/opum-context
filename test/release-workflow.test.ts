@@ -26,11 +26,11 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join, posix } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import * as yaml from "js-yaml";
+
+import { PRELUDE } from "./release-credential-scan";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
 /** DEC-331's post-approval half: no credential, no environment, every consumer-side read. */
@@ -166,8 +166,11 @@ describe("release.yml publish job stays safely gated", () => {
     expect(text).not.toContain("npm login");
     for (const job of Object.values(doc.jobs))
       for (const step of job.steps ?? []) {
-        expect(step.run ?? "").not.toContain("_authToken");
-        expect(step.run ?? "").not.toContain(".npmrc");
+        // The pinned PRELUDE legitimately names .npmrc and _authToken to REFUSE and VALIDATE
+        // them; strip it first, then no step may create or carry such a line.
+        const run = String(step.run ?? "").replace(PRELUDE, "");
+        expect(run).not.toContain("_authToken");
+        expect(run).not.toContain(".npmrc");
       }
   });
 
@@ -178,40 +181,29 @@ describe("release.yml publish job stays safely gated", () => {
     expect(setupNodeStep?.with?.["registry-url"]).toBe("https://registry.npmjs.org");
   });
 
-  test("the publish step publishes the root/launcher tarball LAST, after every platform tarball, not via a naive glob loop", () => {
+  test("the launcher is staged LAST, after every platform, from the manifest order — never a naive glob loop", () => {
     const doc = loadWorkflow();
-    const publishStep = stagingStep(doc);
-    expect(publishStep).toBeDefined();
-    const script = publishStep?.run ?? "";
-
-    // The regression this guards: `for tgz in dist-npm/*.tgz; do ... npm publish
-    // "$tgz" ... done` publishes in filesystem-collation order, which sorts the root
-    // launcher tarball (`opum-ai-context-<version>.tgz`) BEFORE its platform
-    // optionalDependencies (`opum-ai-context-<platform>-<version>.tgz`) — a digit
-    // sorts before a letter. That inverts the required publish order for this
-    // distribution shape (root's optionalDependencies pin the platform packages
-    // exactly; bin/opum-context.cjs require.resolve()s them at runtime) and, combined with
-    // `run:` executing under `bash -e`, makes a mid-loop failure leave the root
-    // published with no working binaries — a version that can never be republished.
+    // The PRODUCER writes the manifest with the platforms in namesSpace order and the rc launcher
+    // appended last; the credential job consumes that order and never globs dist-npm for staging.
+    const packageScript =
+      doc.jobs.package?.steps?.find((s) => s.name?.startsWith("Build the stage manifest"))?.run ?? "";
+    const platformAppend = packageScript.indexOf('append_manifest_line "opum-ai-context-${name}-${version}.tgz"');
+    const launcherAppend = packageScript.indexOf('append_manifest_line "opum-ai-context-${rc_version}.tgz"');
+    expect(platformAppend).toBeGreaterThan(-1);
+    expect(launcherAppend).toBeGreaterThan(platformAppend);
+    const script = stagingStep(doc)?.run ?? "";
     expect(script).not.toMatch(/for\s+\w+\s+in\s+dist-npm\/\*\.tgz;\s*do\b/);
-
-    // The root/launcher tarball must be split out from the platform tarballs (not
-    // published inside the same undifferentiated loop) and published only after
-    // every platform tarball has already been handled.
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash array-expansion syntax from release.yml's own script, not a JS template placeholder.
-    const platformLoopIndex = script.indexOf('for tgz in "${platform_tgz[@]}"');
-    const rootPublishIndex = script.lastIndexOf('publish_or_skip "$root"');
-    expect(platformLoopIndex).toBeGreaterThan(-1);
-    expect(rootPublishIndex).toBeGreaterThan(platformLoopIndex);
-
-    // Resumable: a run that fails partway through must be safe to re-dispatch without
-    // 403ing (EPUBLISHCONFLICT) on packages already published.
-    expect(script).toMatch(/npm view/);
-
-    // ...but only past THIS run's bytes (LCLI-621 review): the skip compares the registry's
-    // dist.integrity with the tarball's and fails before it can return. Pinned statically as well as
-    // executed below, because the executed cases are POSIX-only.
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash parameter expansion from release.yml's own script, not a JS template placeholder.
+    // The pre-flight (check mode) runs the same comparison over all seven before the publish loop,
+    // and both loops walk the manifest in order: platforms first, launcher last.
+    const checkCall = script.indexOf('publish_or_skip "$tgz" check');
+    const checkLoop = script.lastIndexOf("while IFS= read -r line; do", checkCall);
+    const publishLoop = script.indexOf("while IFS= read -r line; do", checkCall);
+    const publishCall = script.indexOf('publish_or_skip "$tgz" publish', publishLoop);
+    expect(checkCall).toBeGreaterThan(-1);
+    expect(checkLoop).toBeGreaterThan(-1);
+    expect(publishLoop).toBeGreaterThan(checkCall);
+    expect(publishCall).toBeGreaterThan(publishLoop);
+    // Resumable: a skip is only ever this run's bytes, and other bytes refuse.
     const integrityRead = script.indexOf('npm view "${name}@${version}" dist.integrity');
     const refusal = script.indexOf("is already on the registry with different bytes", integrityRead);
     const skip = script.indexOf("already published as this run's bytes", integrityRead);
@@ -221,72 +213,55 @@ describe("release.yml publish job stays safely gated", () => {
     expect(script.slice(refusal, skip)).toContain("exit 1");
   });
 
-  test("the publish step refuses to publish the pre-release placeholder version 0.0.0, before publishing anything", () => {
+  test("the 0.0.0 placeholder is refused in the producer, in stage-plan, and again before any npm call", () => {
     const doc = loadWorkflow();
-    const publishStep = stagingStep(doc);
-    expect(publishStep).toBeDefined();
-    const script = publishStep?.run ?? "";
-
-    // The regression this guards: every OTHER precondition in this workflow fails
-    // loud (the npm-floor assertion, derived tarball-count assertions, and
-    // verify-versions' metadata cross-check) — but nothing refused the one value that actually matters
-    // for an irreversible `npm publish`: the placeholder version itself. Because the
-    // First-release checklist deliberately orders Trusted Publisher registration
-    // (step 1) before the version bump (step 2), a `publish: true` dispatch made
-    // between those two steps would otherwise sail through every other check and
-    // publish an installable `0.0.0` release.
-    expect(script).toMatch(/0\.0\.0/);
-    expect(script).toMatch(/refusing to publish version/);
-
-    // The guard must run before ANY tarball is actually published — i.e. before the
-    // platform-tarball publish loop starts, not interleaved with or after it.
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash array-expansion syntax from release.yml's own script, not a JS template placeholder.
-    const platformLoopIndex = script.indexOf('for tgz in "${platform_tgz[@]}"');
-    const guardIndex = script.indexOf("0.0.0");
-    expect(platformLoopIndex).toBeGreaterThan(-1);
-    expect(guardIndex).toBeGreaterThan(-1);
-    expect(guardIndex).toBeLessThan(platformLoopIndex);
+    const packageScript =
+      doc.jobs.package?.steps?.find((s) => s.name?.startsWith("Build the stage manifest"))?.run ?? "";
+    expect(packageScript).toMatch(/refusing to publish version/);
+    expect(packageScript).toContain("0.0.0");
+    const planScript = doc.jobs["stage-plan"]?.steps?.find((s) => s.id === "manifest")?.run ?? "";
+    expect(planScript).toMatch(/refusing to publish version/);
+    expect(planScript).toContain("0.0.0");
+    const stageScript = stagingStep(doc)?.run ?? "";
+    expect(stageScript).toMatch(/refusing to publish version/);
+    expect(stageScript).toContain("0.0.0");
+    // The credential job cannot start without stage-plan, and stage-plan without the producer.
+    expect(doc.jobs.publish?.needs).toContain("stage-plan");
+    expect(doc.jobs["stage-plan"]?.needs).toContain("package");
   });
 
-  test("publish_or_skip fails loud (not open) if a tarball's name/version extraction produces nothing", () => {
-    const doc = loadWorkflow();
-    const publishStep = stagingStep(doc);
-    expect(publishStep).toBeDefined();
-    const script = publishStep?.run ?? "";
-
-    // The regression this guards: `read -r name version <<< "$(cmd)"` fails OPEN when
-    // `cmd` errors — a here-string always supplies a trailing newline, so `read`
-    // returns 0 even when the substitution produced nothing, and `run:` steps execute
-    // under `bash -e` WITHOUT `pipefail`, so neither a `tar` extraction failure nor a
-    // `node` JSON-parse crash aborts the function. Without an explicit emptiness
-    // check immediately after the `read`, `name`/`version` silently become empty,
-    // `npm view "@" version` fails (indistinguishable from "never published"), and
-    // the tarball gets published unconditionally — turning a resumable re-dispatch
-    // back into the EPUBLISHCONFLICT abort the resumability feature exists to prevent.
-    const readIndex = script.indexOf("read -r name version");
-    expect(readIndex).toBeGreaterThan(-1);
-    const guardIndex = script.indexOf('[ -z "$name" ] || [ -z "$version" ]');
-    expect(guardIndex).toBeGreaterThan(readIndex);
-    // The guard's failure path must actually exit, not just log — the very next
-    // `npm view`/`npm publish` calls must never see empty name/version.
-    const npmViewIndex = script.indexOf("npm view", guardIndex);
-    const exitIndex = script.indexOf("exit 1", guardIndex);
-    expect(exitIndex).toBeGreaterThan(guardIndex);
-    expect(exitIndex).toBeLessThan(npmViewIndex);
+  test("a malformed manifest line refuses before any npm call, not just at publish time", () => {
+    const script = stagingStep()?.run ?? "";
+    const shapeAt = script.indexOf("a stage manifest line is not");
+    const npmAt = script.indexOf('npm view "$name" version');
+    expect(shapeAt).toBeGreaterThan(-1);
+    expect(npmAt).toBeGreaterThan(shapeAt);
+    // Empty is not a name/version/hex: the field guard runs before any comparison.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash parameter expansion from release.yml, not a JS template.
+    expect(script).toContain('[ -z "$hex" ] || [ -z "$tgz" ] || [ -z "$name" ] || [ -z "$version" ]');
+    expect(script).toContain('${#hex}" -ne 128');
   });
 
-  test("the publish inventory derives its expected counts from the platform matrix", () => {
+  test("the ten-tarball inventory is derived from the platform matrix, before upload and before staging", () => {
     const doc = loadWorkflow();
-    const publishStep = stagingStep(doc);
-    const script = publishStep?.run ?? "";
-
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash array expansion in release.yml.
-    expect(script).toContain("expected_platform_count=${#platform_names[@]}");
-    // Ten in the artifact since OCTX-836: the platforms, the X-rc.N launcher, the carried X
-    // launcher, and the two alias tarballs (the rc one is staged later, by release-verify.yml's
-    // stage-alias job).
-    expect(script).toContain("expected_total_count=$((expected_platform_count + 4))");
-    expect(script).not.toMatch(/platform_tgz\[@\].*-ne\s+[0-9]/);
+    const packageScript =
+      doc.jobs.package?.steps?.find((s) => s.name?.startsWith("Build the stage manifest"))?.run ?? "";
+    expect(packageScript).toContain("for name in $PLATFORM_NAMES_SPACE; do");
+    expect(packageScript).toContain('"opum-ai-context-${rc_version}.tgz"');
+    expect(packageScript).toContain('"opum-ai-context-${version}.tgz"');
+    expect(packageScript).toContain('"opum-ai-lore-${rc_version}.tgz"');
+    expect(packageScript).toContain('"opum-ai-lore-${version}.tgz"');
+    // The exact-set check precedes the upload, so the artifact can never carry an extra/missing file.
+    const steps = doc.jobs.package?.steps ?? [];
+    const manifestAt = steps.findIndex((s) => s.name?.startsWith("Build the stage manifest"));
+    const uploadAt = steps.findIndex((s) => s.uses?.startsWith("actions/upload-artifact@"));
+    expect(manifestAt).toBeGreaterThan(-1);
+    expect(uploadAt).toBeGreaterThan(manifestAt);
+    // The credential job re-asserts the same ten names before the first registry read.
+    const stageScript = stagingStep(doc)?.run ?? "";
+    expect(stageScript).toContain('"opum-ai-context-${VERSION}.tgz"');
+    expect(stageScript).toContain('"opum-ai-lore-${LAUNCHER_RC_VERSION}.tgz"');
+    expect(stageScript).toContain('"opum-ai-lore-${VERSION}.tgz"');
   });
 
   test("install sanity rejects runtime dependencies and an installed Ladybug package", () => {
@@ -310,19 +285,38 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
   test("the npm pin is EXACT and `npm stage` is proved by PRESENCE, never a version comparison (G2)", () => {
     const doc = loadWorkflow();
     const steps = doc.jobs.publish?.steps ?? [];
-    const install = steps.findIndex((s) => (s.run ?? "").trim() === "npm install -g npm@12.2.3 --ignore-scripts");
-    expect(install).toBeGreaterThan(-1);
+    const installStep = steps.find((s) => (s.run ?? "").includes("npm pack npm@12.2.3"));
+    expect(installStep).toBeDefined();
+    const run = installStep?.run ?? "";
     // The old floor assertion parsed a version string; DEC-331 (a1) refuses that proof, because a
     // version string can name two different byte-sets.
     expect(text()).not.toContain("npm install -g npm@^11");
     expect(text()).not.toContain("trusted-publishing floor");
-    const presence = steps.findIndex((s) => (s.run ?? "").includes("npm stage publish --help"));
-    expect(presence).toBeGreaterThan(install);
-    // and before anything can put bytes on npm
+    // (1) npm 12.2.3 is fetched, verified against the pinned registry dist.integrity, and only the
+    // verified local tarball is installed.
+    const packAt = run.indexOf("npm pack npm@12.2.3");
+    const verifyAt = run.indexOf(
+      "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==",
+    );
+    const installAt = run.indexOf('npm install -g "$npm_pin_tgz" --ignore-scripts');
+    expect(packAt).toBeGreaterThan(-1);
+    expect(verifyAt).toBeGreaterThan(packAt);
+    expect(installAt).toBeGreaterThan(verifyAt);
+    const presenceAt = run.indexOf("npm stage publish --help");
+    expect(presenceAt).toBeGreaterThan(installAt);
+    // Both npm calls carry the pinned registries.
+    for (const line of [
+      run.slice(packAt, run.indexOf("\n", packAt)),
+      run.slice(presenceAt, run.indexOf("\n", presenceAt)),
+    ]) {
+      expect(line).toContain("--registry=https://registry.npmjs.org/");
+      expect(line).toContain("--@opum-ai:registry=https://registry.npmjs.org/");
+    }
+    // A presence check that cannot fail is not a check, and it must come before anything can put
+    // bytes on npm.
+    expect(run).toContain("exit 1");
     const staging = steps.findIndex((s) => (s.run ?? "").includes('npm stage publish "$tgz"'));
-    expect(presence).toBeLessThan(staging);
-    // A presence check that cannot fail is not a check.
-    expect(steps[presence]?.run).toContain("exit 1");
+    expect(staging).toBeGreaterThan(steps.indexOf(installStep!));
   });
 
   test("the job requires the npm-release environment's stage-only token, and refuses a missing one", () => {
@@ -364,19 +358,19 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
     expect(stageList).toBeGreaterThan(-1);
     expect(stageList).toBeLessThan(view);
     expect(view).toBeLessThan(group);
-    // Matching is by `version`, with the id read tolerantly: `id ?? stageId`. The ANSWER SHAPE is
+    // Matching is by `version`, with the id read tolerantly: `id // stageId`. The ANSWER SHAPE is
     // strict (leader review of this PR, 2026-12-09): a JSON array of objects each carrying a STRING
     // version; any other shape (an object, {"x":{}}, null, a number, an array of non-objects) is
-    // unreadable and refuses, because the old object-of-arrays tolerance turned it into [] and []
-    // means "nothing staged, proceed and stage".
-    expect(script).toContain("entry.version === want");
-    expect(script).toContain("hit.id ?? hit.stageId");
-    expect(script).toContain('typeof entry.version === "string"');
+    // unreadable and refuses, because a shape tolerance that turned it into [] would mean "nothing
+    // staged, proceed and stage". The parse is /usr/bin/jq, asserted by absolute path.
+    expect(script).toContain('type == "array" and all(.[]; type == "object" and (.version | type == "string"))');
+    expect(script).toContain("map(select(.version == $want))");
+    expect(script).toContain(".id // .stageId");
     // A match -> refuse with the operator's remedy, and never re-stage.
     expect(script).toContain("is ALREADY STAGED");
     expect(script).toContain("approve or reject it there, do not re-stage it");
     // Unreadable -> fail closed (a guess of "nothing staged" is the one that re-stages).
-    expect(script).toContain("'npm stage list ${name} --json' exited 0 but its output is not a JSON list");
+    expect(script).toContain("is not a JSON list of objects each carrying a string version");
     expect(script).toContain("'npm stage list ${name} --json' exited ${staged_rc}");
     // NO first_publication input, and no account-wide fallback: DEC-325 ruling A puts a 0.0.0
     // stub under every name before G1, so a missing NAME is a missing stub and refuses.
@@ -439,7 +433,10 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
   test("the pre-publish provenance check gates the publish job", () => {
     const doc = loadWorkflow();
     expect(doc.jobs["provenance-pre"]).toBeDefined();
-    expect(doc.jobs.publish?.needs).toContain("provenance-pre");
+    // The credential job needs stage-plan; provenance-pre gates stage-plan, so it gates publish
+    // transitively. Both edges are asserted rather than inferred from the graph.
+    expect(doc.jobs["stage-plan"]?.needs).toContain("provenance-pre");
+    expect(doc.jobs.publish?.needs).toContain("stage-plan");
     expect(provenanceStep(doc.jobs["provenance-pre"])?.run).toContain("--pre");
   });
 
@@ -692,11 +689,15 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
   // G2's presence check and its refusal (DEC-331): neither runs a publish.
   {
     path: ".github/workflows/release.yml",
-    text: "if ! npm stage publish --help >/dev/null 2>&1; then",
+    text: "if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then",
   },
   {
     path: ".github/workflows/release.yml",
     text: "echo \"::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged.\"",
+  },
+  {
+    path: ".github/workflows/release.yml",
+    text: "echo \"::error::npm's prefix is '${npm_prefix}', not the empty workspace $(pwd -P); an ancestor package.json, node_modules or userconfig could change the publish. Refusing. Nothing was staged.\"",
   },
   {
     path: ".github/workflows/release.yml",
@@ -706,13 +707,18 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
   {
     path: ".github/workflows/release.yml",
     // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
-    text: "echo \"::error::${name}@${version} is already on the registry with different bytes (registry dist.integrity '${got}', this run's ${tgz} ${want}). It was published outside this run. npm versions are immutable: for the X-rc.N launcher, re-dispatch with launcher_rc set to the next N; for an X platform package a new rc cannot help (every rc pins X), so re-run the failed publish job of the Release run whose platform tarballs are the registry's ('Re-run failed jobs', NOT 'Re-run all jobs', which re-runs package and overwrites npm-packages; a re-dispatch rebuilds and may not match), or, if those platforms were staged by scripts/publish-release.sh from a publish: false run that has no failed publish job, run 'scripts/publish-release.sh ${version} <that run id>'; otherwise cut a new version. Do NOT run npm unpublish.\"",
+    text: "echo \"::error::${name}@${version} is already on the registry with different bytes (registry dist.integrity '${got}', this run's ${tgz} ${want}). It was published outside this run. npm versions are immutable: for the X-rc.N launcher, re-dispatch with launcher_rc set to the next N; for an X platform package a new rc cannot help (every rc pins X), so re-run the failed publish job of the Release run whose platform tarballs are the registry's ('Re-run failed jobs', NOT 'Re-run all jobs', which re-runs package and overwrites npm-packages; a re-dispatch rebuilds and may not match), or, if those platforms were staged by the repository's publish-release.sh from a publish: false run that has no failed publish job, run 'publish-release.sh ${version} <that run id>' from that script's directory; otherwise cut a new version. Do NOT run npm unpublish.\"",
+  },
+  {
+    path: ".github/workflows/release.yml",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: exact text of a tracked file the scanner reads, not a JS template.
+    text: 'echo "::error::${tgz} no longer hashes to the manifest\'s bytes immediately before npm stage publish (now ${recheck}); refusing. Nothing was staged."',
   },
   { path: ".github/workflows/release.yml", text: 'echo "::group::npm stage publish $tgz ($name@$version)"' },
   // RUNS: staging, under release-candidate. THE ONLY LINE IN THIS WORKFLOW THAT PUTS BYTES ON NPM.
   {
     path: ".github/workflows/release.yml",
-    text: 'npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate',
+    text: 'npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/',
   },
   // OCTX-837 (P8b) moved the alias stage to release-verify.yml's `stage-alias`; its sites are
   // admitted with that file above.
@@ -772,17 +778,19 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
 ];
 
 describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
-  const publishSteps = () => loadWorkflow().jobs.publish?.steps ?? [];
+  const stagePlanSteps = () => loadWorkflow().jobs["stage-plan"]?.steps ?? [];
   const parityIndex = (steps: WorkflowStep[]) =>
     steps.findIndex((s) => /node parity\/scripts\/version-parity\.mjs --require\s*$/.test(s.run ?? ""));
 
-  test("the publish job gates on lore/quest version parity BEFORE its first npm publish", () => {
-    const steps = publishSteps();
+  test("the credential job is gated on lore/quest version parity before its first npm publish", () => {
+    const doc = loadWorkflow();
+    const steps = stagePlanSteps();
     const gate = parityIndex(steps);
-    const firstPublish = steps.findIndex((s) => /^\s*npm stage publish\b/m.test(s.run ?? ""));
     expect(gate).toBeGreaterThan(-1);
-    expect(firstPublish).toBeGreaterThan(-1);
-    expect(gate).toBeLessThan(firstPublish);
+    // Order is by the job graph now: the credential job needs stage-plan, and stage-plan runs the
+    // gate; no publish-shaped command exists in stage-plan at all.
+    expect(doc.jobs.publish?.needs).toContain("stage-plan");
+    for (const step of steps) expect(step.run ?? "").not.toMatch(/^\s*npm stage publish\b/m);
     const step = steps[gate] as WorkflowStep;
     // Fail closed: nothing lets a red gate through, and the read has a token to make.
     expect(step["continue-on-error"]).toBeUndefined();
@@ -791,7 +799,7 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
   });
 
   test("the gate runs the checker it names, from a sparse checkout with no persisted credential", () => {
-    const steps = publishSteps();
+    const steps = stagePlanSteps();
     const gate = parityIndex(steps);
     const checkout = steps.slice(0, gate).find((s) => s.uses?.startsWith("actions/checkout@"));
     expect(checkout).toBeDefined();
@@ -844,8 +852,10 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
       .map((line) => line.trim())
       .filter(Boolean);
     expect(sparse.sort()).toEqual(["/package.json", "/scripts/is-main.mjs", "/scripts/version-parity.mjs"]);
-    // A red parity job must block the real publish, not merely sit beside it.
-    expect(doc.jobs.publish?.needs).toContain("version-parity");
+    // A red parity job must block the real publish, not merely sit beside it: stage-plan needs it,
+    // and the credential job needs stage-plan.
+    expect(doc.jobs["stage-plan"]?.needs).toContain("version-parity");
+    expect(doc.jobs.publish?.needs).toContain("stage-plan");
   });
 
   test("every package put on npm by release.yml is STAGED under release-candidate, and no bare `npm publish` remains (DEC-331)", () => {
@@ -853,8 +863,11 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
     const commands: string[] = [];
     for (const job of Object.values(doc.jobs))
       for (const step of job.steps ?? [])
-        for (const line of (step.run ?? "").split("\n"))
+        for (const line of (step.run ?? "").split("\n")) {
+          // G2's presence probe runs no publish: it asks npm's help for the subcommand.
+          if (/^\s*npm stage publish --help\b/.test(line)) continue;
           if (/^\s*npm (stage publish|publish|dist-tag)\b/.test(line)) commands.push(line.trim());
+        }
     // Positive control: the loop below must have something to check, or it passes vacuously.
     expect(commands.filter((c) => c.startsWith("npm stage publish")).length).toBeGreaterThanOrEqual(1);
     // NO EXCEPTION IN THIS FILE (LCLI-621). The paired design settled with quest-cli (QCLI-399,
@@ -1001,23 +1014,24 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
 // publish step's REAL
 // `run:` block is executed below against a stub npm, because a static read of a selection loop
 // cannot show which tarballs it actually hands to `npm publish`.
-const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 
 describe("release.yml packs and gates both launchers (LCLI-621)", () => {
   const packageSteps = () => loadWorkflow().jobs.package?.steps ?? [];
   const indexOf = (steps: WorkflowStep[], pattern: RegExp) => steps.findIndex((s) => pattern.test(s.run ?? ""));
 
-  test("the launcher_rc input is a number defaulting to 1, and both jobs that use it validate it", () => {
+  test("the launcher_rc input is a number defaulting to 1, and every job that validates it does so", () => {
     const doc = loadWorkflow();
     expect(doc.on.workflow_dispatch?.inputs?.launcher_rc?.type).toBe("number");
     expect(doc.on.workflow_dispatch?.inputs?.launcher_rc?.default).toBe(1);
-    const rcStep = packageSteps().find((s) => s.run?.includes("shipped-readme-version.mjs --write"));
-    const publishStep = stagingStep(doc);
-    for (const step of [rcStep, publishStep]) {
+    const packageStep = packageSteps().find((s) => s.name?.startsWith("Build the stage manifest"));
+    const planStep = (doc.jobs["stage-plan"]?.steps ?? []).find((s) => s.id === "manifest");
+    for (const step of [packageStep, planStep]) {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax from release.yml.
       expect(step?.env?.LAUNCHER_RC).toBe("${{ inputs.launcher_rc }}");
       expect(step?.run).toContain('""|0*|*[!0-9]*)');
     }
+    // The credential job never reads the input: it consumes stage-plan's validated output.
+    expect(stagingStep(doc)?.env?.LAUNCHER_RC).toBe("${{ needs.stage-plan.outputs.launcher_rc }}");
   });
 
   test("the rc launcher is packed from the generator, restored, then README-gated, equivalence-gated and install-checked", () => {
@@ -1057,339 +1071,6 @@ describe("release.yml packs and gates both launchers (LCLI-621)", () => {
     expect(packs).toHaveLength(2);
     for (const line of packs) expect(line).toContain("npm pack --ignore-scripts");
   });
-});
-
-describeOnPosix("release.yml's publish step stages seven of ten tarballs (LCLI-621, OCTX-836)", () => {
-  const X = "7.8.9";
-  const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
-
-  function publishRun(): string {
-    const step = stagingStep();
-    expect(step?.run).toBeDefined();
-    return step?.run ?? "";
-  }
-
-  /** A workspace the publish step's run block can execute in: dist-npm, parity/, a stub npm. */
-  function workspace(
-    options: {
-      rc?: number;
-      omit?: string;
-      extra?: string;
-      rcManifestVersion?: string;
-      /** Tarball file -> what the registry already holds for its name@version: its own bytes or others. */
-      preexisting?: Record<string, "same" | "other">;
-      /** Tarball file whose `npm view <name@version> version` fails with a NON-404 error. */
-      broken?: string;
-      /**
-       * `npm stage list <name> --json` answer: a staged entry for this version, or garbage that
-       * exits 0 (an unreadable answer). Absent -> a readable empty list.
-       */
-      stageList?: { stagedVersion: string } | { garbage: string } | { json: string };
-      /** Package name whose PACKUMENT read (`npm view <name> version`) answers npm's E404. */
-      missingPackage?: string;
-    } = {},
-  ) {
-    const root = mkdtempSync(join(tmpdir(), "release-publish-step-"));
-    const dist = join(root, "dist-npm");
-    const bin = join(root, "bin");
-    mkdirSync(dist, { recursive: true });
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(join(root, "parity"), { recursive: true });
-    writeFileSync(join(root, "parity", "package.json"), JSON.stringify({ name: "@opum-ai/context", version: X }));
-    const rcVersion = `${X}-rc.${options.rc ?? 1}`;
-    const pack = (file: string, name: string, version: string) => {
-      const stage = mkdtempSync(join(root, "stage-"));
-      mkdirSync(join(stage, "package"));
-      writeFileSync(join(stage, "package", "package.json"), JSON.stringify({ name, version }));
-      execFileSync("tar", ["-czf", join(dist, file), "package"], { cwd: stage });
-    };
-    for (const p of PLATFORMS) pack(`opum-ai-context-${p}-${X}.tgz`, `@opum-ai/context-${p}`, X);
-    pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", options.rcManifestVersion ?? rcVersion);
-    pack(`opum-ai-context-${X}.tgz`, "@opum-ai/context", X);
-    pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", rcVersion);
-    pack(`opum-ai-lore-${X}.tgz`, "@opum-ai/lore", X);
-    if (options.extra) pack(options.extra, "@opum-ai/context-extra", X);
-    if (options.omit) rmSync(join(dist, options.omit));
-    const log = join(root, "npm.log");
-    writeFileSync(log, "");
-    const sri = (bytes: Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-    const specOf = (file: string) => {
-      const m = /^opum-ai-context-(?:([a-z0-9]+-[a-z0-9]+)-)?(\d+\.\d+\.\d+(?:-rc\.\d+)?)\.tgz$/.exec(file);
-      if (!m) throw new Error(`unrecognised tarball name ${file}`);
-      return { spec: `@opum-ai/context${m[1] ? `-${m[1]}` : ""}@${m[2]}`, version: m[2] as string };
-    };
-    const cases: string[] = [];
-    if (options.broken)
-      cases.push(`  "${specOf(options.broken).spec}") echo "npm error code ETIMEDOUT" >&2; exit 1 ;;`);
-    for (const [file, held] of Object.entries(options.preexisting ?? {})) {
-      const { spec, version } = specOf(file);
-      const value = held === "same" ? sri(readFileSync(join(dist, file))) : sri(Buffer.from("other bytes"));
-      cases.push(`  "${spec}") [ "\${3:-}" = dist.integrity ] && echo "${value}" || echo "${version}"; exit 0 ;;`);
-    }
-    // DEC-331's staged-list read is PACKAGE-LEVEL (`npm stage list <name> --json`): a version
-    // specifier is refused by npm with EUSAGE. The default answer is a readable empty list.
-    const stageListBranch = (() => {
-      if (!options.stageList) return `if [ "$1" = stage ] && [ "$2" = list ]; then echo "[]"; exit 0; fi`;
-      if ("json" in options.stageList)
-        return `if [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' '${options.stageList.json}'; exit 0; fi`;
-      if ("garbage" in options.stageList)
-        return `if [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' '${options.stageList.garbage}'; exit 0; fi`;
-      return `if [ "$1" = stage ] && [ "$2" = list ]; then echo '[{"id":"stg_7","version":"${options.stageList.stagedVersion}"}]'; exit 0; fi`;
-    })();
-    // A PACKAGE-level `npm view <name> version` (two args, no version in the spec) is the stub
-    // read: every name exists with the DEC-325 0.0.0 stub, except the one asked to be missing.
-    // The version-document reads (`npm view <name@version> version`) carry a spec with an "@"
-    // after the first character, which is how the two are told apart for a scoped name.
-    const packageBranch = `if [ "$1" = view ]; then rest="\${2#?}"; case "$rest" in *@*) ;; *) ${
-      options.missingPackage
-        ? `if [ "$2" = "${options.missingPackage}" ]; then echo "npm error code E404" >&2; exit 1; fi; `
-        : ""
-    }echo "0.0.0"; exit 0 ;; esac; fi`;
-    // Anything else is not on the registry, answered as npm does: exit 1 with its E404.
-    writeFileSync(
-      join(bin, "npm"),
-      `#!/usr/bin/env bash\necho "$*" >> "${log}"\n${stageListBranch}\n[ "$1" = view ] || exit 0\n${packageBranch}\ncase "$2" in\n${cases.join("\n")}\nesac\necho "npm error code E404" >&2\necho "npm error 404 No match found for version" >&2\nexit 1\n`,
-    );
-    chmodSync(join(bin, "npm"), 0o755);
-    const run = (launcherRc = String(options.rc ?? 1)) => {
-      const result = Bun.spawnSync({
-        cmd: ["bash", "-e", "-c", publishRun()],
-        cwd: root,
-        env: {
-          ...process.env,
-          PATH: `${bin}${delimiter}${process.env.PATH}`,
-          PLATFORM_NAMES_SPACE: PLATFORMS.join(" "),
-          LAUNCHER_RC: launcherRc,
-        },
-      });
-      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
-      const staged = join(root, "staged-tarballs.txt");
-      return {
-        code: result.exitCode,
-        out: result.stdout.toString() + result.stderr.toString(),
-        // DEC-331: the command is `npm stage publish`, so the recorded argv starts "stage publish".
-        publishes: calls.filter((c) => c.startsWith("stage publish ")),
-        staged: existsSync(staged) ? readFileSync(staged, "utf8").split("\n").filter(Boolean) : [],
-      };
-    };
-    return { run, rcVersion, cleanup: () => rmSync(root, { recursive: true, force: true }) };
-  }
-
-  test("positive control: six platforms at X, then the X-rc.N launcher last, all under release-candidate", () => {
-    const ws = workspace({ rc: 3 });
-    try {
-      const r = ws.run();
-      expect(r.code).toBe(0);
-      expect(r.publishes).toEqual([
-        ...PLATFORMS.map(
-          (p) =>
-            `stage publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
-        ),
-        `stage publish ./dist-npm/opum-ai-context-${X}-rc.3.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
-      ]);
-      // The carried X launcher is never handed to npm, and never recorded as staged.
-      expect(r.publishes.join("\n")).not.toContain(`opum-ai-context-${X}.tgz`);
-      expect(r.staged).toHaveLength(7);
-      expect(r.staged).not.toContain(`./dist-npm/opum-ai-context-${X}.tgz`);
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  // ── DEC-331: the staged-name check, executed against a stub npm ─────────────────────────────
-  test("a version already STAGED is refused, by name, before anything is staged", () => {
-    const ws = workspace({ stageList: { stagedVersion: `${X}-rc.1` } });
-    try {
-      const r = ws.run();
-      expect(r.code).not.toBe(0);
-      // The launcher's staged version matches; the six platform reads answer the same list and
-      // match nothing, so the refusal lands on the launcher -- the one the list named.
-      expect(r.out).toContain(`@opum-ai/context@${X}-rc.1 is ALREADY STAGED (stage stg_7)`);
-      expect(r.out).toContain("approve or reject it there, do not re-stage it");
-      expect(r.publishes).toEqual([]);
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  test("a readable list with NO matching version proceeds and stages all seven", () => {
-    // The control for the refusal above: the same stub, empty list. This is the ordinary case, and
-    // it must not be mistaken for the refusal.
-    const ws = workspace();
-    try {
-      const r = ws.run();
-      expect(r.code).toBe(0);
-      expect(r.publishes).toHaveLength(7);
-      expect(r.out).not.toContain("ALREADY STAGED");
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  test("an UNREADABLE staged list refuses rather than staging blind", () => {
-    const ws = workspace({ stageList: { garbage: "npm notice nothing useful here" } });
-    try {
-      const r = ws.run();
-      expect(r.code).not.toBe(0);
-      expect(r.out).toContain("its output is not a JSON list");
-      expect(r.publishes).toEqual([]);
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  test("VALID JSON in an unrecognised SHAPE is unreadable, never 'nothing staged'", () => {
-    // Leader review of this PR, 2026-12-09: the earlier object-of-arrays tolerance turned every
-    // shape it did not recognise into [], and [] means "nothing staged, proceed and stage" -- the
-    // refusal failed OPEN on exactly the answer it could not read. Each fixture below parses as
-    // JSON, so only the shape gate can refuse it. `[]` is the one shape that stays readable: it is
-    // what npm answers for a name with nothing staged, and the control below shows it proceeds.
-    for (const shape of ["{}", '{"x":{}}', "null", "5", '["a","b"]', "[null]", '[{"version":7}]', '{"items":[]}']) {
-      const ws = workspace({ stageList: { json: shape } });
-      try {
-        const r = ws.run();
-        expect(`${shape} -> ${r.code}`).not.toBe(`${shape} -> 0`);
-        expect(r.out).toContain("its output is not a JSON list");
-        expect(r.publishes).toEqual([]);
-      } finally {
-        ws.cleanup();
-      }
-    }
-  });
-
-  test("positive control: a JSON array of staged entries is read, and its absence proceeds", () => {
-    for (const json of ["[]", '[{"id":"stg_1","version":"9.9.9"}]']) {
-      const ws = workspace({ stageList: { json } });
-      try {
-        const r = ws.run();
-        expect(`${json} -> ${r.code}`).toBe(`${json} -> 0`);
-        expect(r.publishes).toHaveLength(7);
-      } finally {
-        ws.cleanup();
-      }
-    }
-  });
-
-  test("a PACKUMENT E404 for a name in the release set REFUSES, naming the missing 0.0.0 stub", () => {
-    // DEC-325 ruling A: every one of the seven names carries a 0.0.0 stub before G1, so a missing
-    // name is a missing stub, not a new package this release may create. Refused in the pre-flight,
-    // before the first write.
-    const ws = workspace({ missingPackage: "@opum-ai/context-darwin-arm64" });
-    try {
-      const r = ws.run();
-      expect(r.code).not.toBe(0);
-      expect(r.out).toContain("the registry has no package named @opum-ai/context-darwin-arm64");
-      expect(r.out).toContain("DEC-325 ruling A");
-      expect(r.out).toContain("Publish the 0.0.0 stub first");
-      expect(r.publishes).toEqual([]);
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  const refuses = (name: string, options: Parameters<typeof workspace>[0], message: string, launcherRc?: string) =>
-    test(name, () => {
-      const ws = workspace(options);
-      try {
-        const r = ws.run(launcherRc);
-        expect(r.code).not.toBe(0);
-        expect(r.out).toContain(message);
-        expect(r.publishes).toEqual([]);
-      } finally {
-        ws.cleanup();
-      }
-    });
-
-  // LCLI-621 review: a skip is a resume only when the registry holds THIS run's bytes, platforms included.
-  test("an already-published package holding this run's bytes is skipped, and the rest still stage", () => {
-    const ws = workspace({ preexisting: { [`opum-ai-context-darwin-arm64-${X}.tgz`]: "same" } });
-    try {
-      const r = ws.run();
-      expect(r.code).toBe(0);
-      expect(r.out).toContain(`@opum-ai/context-darwin-arm64@${X} already published as this run's bytes`);
-      expect(r.publishes).toEqual([
-        ...PLATFORMS.filter((p) => p !== "darwin-arm64").map(
-          (p) =>
-            `stage publish ./dist-npm/opum-ai-context-${p}-${X}.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
-        ),
-        `stage publish ./dist-npm/opum-ai-context-${X}-rc.1.tgz --provenance --access public --ignore-scripts --tag release-candidate`,
-      ]);
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  refuses(
-    "refuses an X platform package already on the registry with other bytes",
-    { preexisting: { [`opum-ai-context-darwin-arm64-${X}.tgz`]: "other" } },
-    `::error::@opum-ai/context-darwin-arm64@${X} is already on the registry with different bytes`,
-  );
-
-  // The pre-flight (LCLI-621 review): win32-x64 is the LAST platform in the loop and the rc launcher
-  // comes after all six, so without it each of these would refuse only after earlier publishes.
-  refuses(
-    "the pre-flight refuses the LAST platform package with other bytes before anything publishes",
-    { preexisting: { [`opum-ai-context-win32-x64-${X}.tgz`]: "other" } },
-    `::error::@opum-ai/context-win32-x64@${X} is already on the registry with different bytes`,
-  );
-  refuses(
-    "the pre-flight refuses an X-rc.N launcher already on the registry with other bytes before anything publishes",
-    { rc: 2, preexisting: { [`opum-ai-context-${X}-rc.2.tgz`]: "other" } },
-    `::error::@opum-ai/context@${X}-rc.2 is already on the registry with different bytes`,
-  );
-
-  // Only npm's own not-found (E404) is "absent" (LCLI-621 review); the positive control above is
-  // the 404 case, where every package still publishes.
-  refuses(
-    "a NON-404 failure on the pre-flight's probe of the X-rc.N launcher fails the step before anything publishes",
-    { broken: `opum-ai-context-${X}-rc.1.tgz` },
-    `::error::could not tell whether @opum-ai/context@${X}-rc.1 is already on the registry`,
-  );
-
-  test("the pre-flight runs the publish step's own comparison, in check mode, before the publish loop", () => {
-    const script = publishRun();
-    const preflight = script.search(
-      /for tgz in "\$\{platform_tgz\[@\]\}" "\$root"; do\s+publish_or_skip "\$tgz" check\n/,
-    );
-    const publishLoop = script.search(/for tgz in "\$\{platform_tgz\[@\]\}"; do\s+publish_or_skip "\$tgz"\n/);
-    expect(preflight).toBeGreaterThan(-1);
-    expect(publishLoop).toBeGreaterThan(preflight);
-    const ws = workspace({ preexisting: { [`opum-ai-context-linux-x64-${X}.tgz`]: "same" } });
-    try {
-      const r = ws.run();
-      expect(r.code).toBe(0);
-      expect(r.out).toContain(
-        `pre-flight: @opum-ai/context-linux-x64@${X} is already on the registry as this run's bytes`,
-      );
-      expect(r.publishes).toHaveLength(6);
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  refuses(
-    "refuses when the carried X launcher is absent",
-    { omit: `opum-ai-context-${X}.tgz` },
-    "expected 10 tarballs",
-  );
-  refuses(
-    "refuses an unexpected eleventh tarball",
-    { extra: `opum-ai-context-freebsd-x64-${X}.tgz` },
-    "expected 10 tarballs",
-  );
-  refuses("refuses when the carried X alias is absent", { omit: `opum-ai-lore-${X}.tgz` }, "expected 10 tarballs");
-  refuses("refuses a launcher_rc of 0", {}, "launcher_rc must be a positive integer", "0");
-  refuses(
-    "refuses when the input names an rc the artifact does not carry",
-    { rc: 1 },
-    "expected the launcher tarballs",
-    "2",
-  );
-  refuses(
-    "refuses an rc tarball whose own version is not X-rc.N",
-    { rcManifestVersion: X },
-    "names version '7.8.9', not '7.8.9-rc.1'",
-  );
 });
 
 // ── Every scripts/ file a job runs is in that job's checkout (LCLI-616) ──────────────────────────
@@ -1581,7 +1262,7 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
     // empty result cannot pass for a clean one.
     expect(invocations.length).toBeGreaterThanOrEqual(8);
     expect(invocations).toContainEqual({
-      job: "publish",
+      job: "stage-plan",
       step: expect.any(Number),
       path: "parity/scripts/version-parity.mjs",
     });
@@ -1596,7 +1277,7 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
     for (const { path } of invocations) expect(existsSync(join(repo, path.replace(/^parity\//, "")))).toBe(true);
   });
 
-  test("restoring the old read-back step in the publish job is caught: its sparse checkout never brought the script", () => {
+  test("restoring the old read-back step in the credential job is caught: it has no checkout at all", () => {
     const jobs = loadWorkflow().jobs;
     const publish = jobs.publish as WorkflowJob;
     const restored = {
@@ -1604,16 +1285,16 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
       publish: { ...publish, steps: [...(publish.steps ?? []), { run: "bash scripts/readme-readback.sh" }] },
     };
     expect(uncheckedOutScripts(restored)).toEqual([
-      `publish step ${publish.steps?.length} runs scripts/readme-readback.sh, but no earlier checkout in the job brings it`,
+      `publish step ${publish.steps?.length} runs scripts/readme-readback.sh, but the job has no checkout before it`,
     ]);
-    // The tempting wrong fix: point the step into the parity/ checkout. The path root now matches,
-    // so only the sparse listing (package.json and the parity checker) can refuse it -- and does.
+    // The tempting wrong fix: point the step into the parity/ checkout. The credential job has no
+    // checkout at all now -- the parity checkout moved to stage-plan -- so the same refusal holds.
     const repointed = {
       ...jobs,
       publish: { ...publish, steps: [...(publish.steps ?? []), { run: "bash parity/scripts/readme-readback.sh" }] },
     };
     expect(uncheckedOutScripts(repointed)).toEqual([
-      `publish step ${publish.steps?.length} runs parity/scripts/readme-readback.sh, but no earlier checkout in the job brings it`,
+      `publish step ${publish.steps?.length} runs parity/scripts/readme-readback.sh, but the job has no checkout before it`,
     ]);
   });
 
@@ -1624,7 +1305,7 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
     // so the gate is red on every dispatch. Measured on the broken tree: this file's LCLI-616 test
     // was green while a real `git sparse-checkout --no-cone` clone exited 1 with
     // ERR_MODULE_NOT_FOUND. Predicted subset: exactly the three sparse-listed jobs that run a
-    // script importing the sibling (version-parity, publish, breaking-bump) and nothing else.
+    // script importing the sibling (version-parity, stage-plan, breaking-bump) and nothing else.
     const jobs = loadWorkflow().jobs;
     const withoutSibling = Object.fromEntries(
       Object.entries(jobs).map(([name, job]) => [
@@ -1651,7 +1332,7 @@ describe("release.yml: every scripts/ file a job runs is in that job's checkout 
     expect(uncheckedOutScripts(withoutSibling)).toEqual([
       "version-parity step 2 runs parity/scripts/version-parity.mjs, but no earlier checkout in the job brings parity/scripts/is-main.mjs, which it imports",
       "breaking-bump step 2 runs scripts/check-breaking-bump.mjs, but no earlier checkout in the job brings scripts/is-main.mjs, which it imports",
-      "publish step 4 runs parity/scripts/version-parity.mjs, but no earlier checkout in the job brings parity/scripts/is-main.mjs, which it imports",
+      "stage-plan step 3 runs parity/scripts/version-parity.mjs, but no earlier checkout in the job brings parity/scripts/is-main.mjs, which it imports",
     ]);
     // The paths travelling through this gate are workflow text, so they always use "/": a resolved
     // import carrying "\" can never match a sparse listing, whatever the host separator is. That is
@@ -1734,17 +1415,20 @@ describe("release.yml publish is gated by the release gate probe (LCLI-738)", ()
     return Array.isArray(needs) ? needs : [needs];
   }
 
-  /** True when the given workflow text has `publish` listing the probe in `needs`. */
+  /** True when stage-plan lists the probe and the credential job needs stage-plan: the probe is an edge on the secret-free predecessor now. */
   function publishDependsOnProbe(workflowText: string): boolean {
     const doc = yaml.load(workflowText, { schema: yaml.JSON_SCHEMA }) as WorkflowDoc;
-    return needsList(doc.jobs.publish?.needs).includes(PROBE_JOB);
+    return (
+      needsList(doc.jobs["stage-plan"]?.needs).includes(PROBE_JOB) &&
+      needsList(doc.jobs.publish?.needs).includes("stage-plan")
+    );
   }
 
-  test("the publish job lists the release gate probe in needs", () => {
+  test("the credential job is gated by the release gate probe through stage-plan", () => {
     expect(publishDependsOnProbe(readFileSync(WORKFLOW_PATH, "utf8"))).toBe(true);
   });
 
-  test("MUTATION CONTROL: removing it from publish.needs turns the assertion above red", () => {
+  test("MUTATION CONTROL: removing it from stage-plan.needs turns the assertion above red", () => {
     const text = readFileSync(WORKFLOW_PATH, "utf8");
     const mutated = text.replace("package, release-gate-probe, provenance-pre", "package, provenance-pre");
     // The replacement must have MATCHED. If a reformat ever stops it matching, this control

@@ -6,14 +6,16 @@ name: Release
 # and packages every platform artifact and proves the npx/launcher mechanism resolves
 # the right binary end-to-end (LCLI-9 AC#1/AC#2) — the `publish` job below simply does
 # not run. The `version-parity` job runs either way (LCLI-620), so a rehearsal still
-# refuses a mismatched lore/quest pair. Setting `publish: true` additionally runs that job,
-# which STAGES every platform package and the root launcher on npm with `npm stage publish`
-# under the npm-release environment's stage-only token (DEC-331, superseding DEC-251's OIDC
-# trusted-publishing path), all under the release-candidate dist-tag: the platforms at X and
-# the launcher at X-rc.N, with the X launcher carried in the artifact and never staged
-# (LCLI-621, Article 3.5). Nothing is live when it ends: the operator approves the staged
-# versions on npmjs.com with 2FA, then dispatches release-verify.yml, which is where every
-# consumer-side registry read, the window waits and the attestation gate (G3) run.
+# refuses a mismatched lore/quest pair. Setting `publish: true` additionally runs `stage-plan`
+# (the secret-free half: parity, the npm-release preflight, and the manifest rebuilt from the
+# downloaded artifact) and then the credential `publish` job, which STAGES every platform package
+# and the root launcher on npm with `npm stage publish` under the npm-release environment's
+# stage-only token (DEC-331, superseding DEC-251's OIDC trusted-publishing path), all under the
+# release-candidate dist-tag: the platforms at X and the launcher at X-rc.N, with the X launcher
+# carried in the artifact and never staged (LCLI-621, Article 3.5). Nothing is live when it ends:
+# the operator approves the staged versions on npmjs.com with 2FA, then dispatches
+# release-verify.yml, which is where every consumer-side registry read, the window waits and the
+# attestation gate (G3) run.
 # see docs/runbooks/release-publishing.md's First-release checklist for the full
 # mechanical sequence (version bump, the bin.lore flip, tag, dispatch).
 # Before TAGGING, re-base scripts/release-gate-probe.mjs onto the new binary behaviour of the
@@ -108,14 +110,15 @@ jobs:
           namesSpace=$(node -e "console.log(JSON.parse(process.argv[1]).map((p) => p.name).join(' '))" "$matrix")
           echo "namesSpace=$namesSpace" >> "$GITHUB_OUTPUT"
 
-  # LCLI-620, constitution Article 3 clause 6, on EVERY dispatch. The publish job's own parity
-  # step (below) only runs when publish is true, because that whole job is skipped otherwise --
-  # so before this job a publish:false rehearsal went green on a mismatched lore/quest pair,
-  # where quest-cli's release.yml already refused (QCLI-386; OPAG-465 AC1). Deliberately no `if:`
-  # on inputs.publish, and `publish` lists it in `needs:`, so a real publish cannot start without
-  # it. The publish job's step stays as the re-check nearest the irreversible `npm stage publish`:
-  # the qualification jobs in between can run a long time, and quest-cli main can move.
-  # Same checker, same two-file sparse checkout of the dispatched commit, same fail-closed read.
+  # LCLI-620, constitution Article 3 clause 6, on EVERY dispatch. The credential job's parity
+  # check now runs in the secret-free stage-plan job (DEC-331 a7, OCTX-870), which also only runs
+  # when publish is true -- so before this job a publish:false rehearsal went green on a mismatched
+  # lore/quest pair, where quest-cli's release.yml already refused (QCLI-386; OPAG-465 AC1).
+  # Deliberately no `if:` on inputs.publish, and `stage-plan` lists it in `needs:`, so a real
+  # publish cannot start without it. stage-plan's step stays as the re-check nearest the
+  # irreversible `npm stage publish`: the qualification jobs in between can run a long time, and
+  # quest-cli main can move. Same checker, same two-file sparse checkout of the dispatched commit,
+  # same fail-closed read.
   version-parity:
     name: lore/quest version parity (constitution Article 3 clause 6)
     runs-on: ubuntu-latest
@@ -147,7 +150,7 @@ jobs:
         run: node parity/scripts/version-parity.mjs --require
 
   # LCLI-634, and the same shape as version-parity above: no `if:` on inputs.publish, and the
-  # publish job lists this one in `needs:`, so a malformed window variable cannot reach a staging
+  # stage-plan job lists this one in `needs:`, so a malformed window variable cannot reach a staging
   # job and a publish:false rehearsal refuses exactly what a real staging run would.
   #
   # WHY THIS EXISTS AT ALL. Both window variables are release-path inputs whose only checks used to
@@ -192,8 +195,8 @@ jobs:
           # an unescaped line break in the value would end this command and print the rest of the
           # value as a forged one (the same rule release-provenance.mjs applies to --acknowledge).
           #
-          # Exit 2, like the scripts' refusals. Nothing was published: this job gates the publish job,
-          # so a red here means the staging never started.
+          # Exit 2, like the scripts' refusals. Nothing was published: this job gates stage-plan,
+          # and the credential job needs stage-plan, so a red here means the staging never started.
           window_re='^(0|[1-9][0-9]{0,8})$'
           refuse_unless_whole_seconds() {
             if ! [[ $2 =~ $window_re ]]; then
@@ -210,7 +213,7 @@ jobs:
   # lore's from the dispatched commit (its package.json version, after the bump is in), and
   # quest-cli's BY REF through the GitHub API on main -- the same ref the version-parity gate
   # above reads (the checker's CLI default is dev; release prep passes --next before the bump).
-  # Same shape as version-parity: no `if:`, no `needs:`, `publish` lists it, any read failure
+  # Same shape as version-parity: no `if:`, no `needs:`, `stage-plan` lists it, any read failure
   # refuses (an unreadable quest changelog is not a clean one), and the sparse checkout carries
   # exactly the files the checker reads — INCLUDING THE SIBLING IT IMPORTS, scripts/is-main.mjs
   # (LCLI-637): without it the module does not load (ERR_MODULE_NOT_FOUND) and the gate never
@@ -779,7 +782,7 @@ jobs:
           package_reports=()
           while IFS= read -r report; do
             package_reports+=(--package-report "$report")
-          done < <(find qualification-inputs/packages -type f -name 'ladybug-package-qualification-*.json' -print | sort)
+          done < <(find qualification-inputs/packages -type f -name 'ladybug-package-qualification-*.json' -print | /usr/bin/sort)
           bun benchmark/ladybug/qualification-evidence.ts \
             --linux-benchmark "$benchmark_report" \
             --gates "$gate_policy" \
@@ -817,6 +820,14 @@ jobs:
     name: package + install-sanity (dry-run, never publishes)
     needs: [setup, package-qualification, ladybug-qualification-evidence]
     runs-on: ubuntu-latest
+    # The producer half of DEC-331 (a7)'s manifest handshake (OCTX-870). `artifact_id` is the
+    # uploaded npm-packages artifact; `manifest_sha256` is the sha256 of the staging set's text
+    # (one `<sha512hex>  ./dist-npm/<file>  <name>  <version>` line per STAGED tarball, platforms
+    # in namesSpace order and the X-rc.N launcher last). Only the hash leaves this job: stage-plan
+    # rebuilds the same text from the downloaded artifact and refuses unless the two agree.
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.stage-manifest.outputs.manifest_sha256 }}
     env:
       PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
     steps:
@@ -927,7 +938,7 @@ jobs:
         run: |
           version="$(node -p "require('./package.json').version")"
           rc_version="${version}-rc.${LAUNCHER_RC}"
-          scratch="$(mktemp -d)"
+          scratch="$(/usr/bin/mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
           cp -R npm/lore-alias/. "$scratch/"
           VERSION="$version" RC="$rc_version" SCRATCH="$scratch" node --input-type=module -e '
@@ -950,8 +961,8 @@ jobs:
           # four entries npm packs, so a stray file copied into npm/lore-alias/ cannot ride along.
           assert_entries() {
             local tgz="$1" expected actual
-            expected="$(printf '%s\n' package/LICENSE package/README.md package/bin/lore.cjs package/package.json | sort)"
-            actual="$(tar -tzf "$tgz" | sort)"
+            expected="$(printf '%s\n' package/LICENSE package/README.md package/bin/lore.cjs package/package.json | /usr/bin/sort)"
+            actual="$(tar -tzf "$tgz" | /usr/bin/sort)"
             if [ "$actual" != "$expected" ]; then
               echo "::error::$tgz does not ship exactly the alias file list"
               echo "expected:"; printf '%s\n' "$expected"
@@ -1061,7 +1072,90 @@ jobs:
           }
           sanity "$ROOT_TARBALL" "$expected"
           sanity "$RC_TARBALL" "$LAUNCHER_RC_VERSION"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: "Build the stage manifest: the seven staged tarballs' sha512, name and version (DEC-331 a7, OCTX-870)"
+        id: stage-manifest
+        # THE PRODUCER HALF of the credential job's manifest handshake. The credential job never
+        # parses a tarball and runs no repository code, so the staging set's text must be built
+        # here, where the whole tree and node are available. One line per STAGED tarball:
+        #   <sha512hex>  ./dist-npm/<file>  <name>  <version>
+        # with the six platforms in namesSpace order and the X-rc.N launcher LAST. Only its sha256
+        # leaves this job; stage-plan rebuilds the same text from the downloaded artifact and
+        # refuses unless the hashes match. The exact ten-name check also runs here, before upload,
+        # so the artifact can never carry an extra or a missing tarball.
+        env:
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          case "$LAUNCHER_RC" in
+            ""|0*|*[!0-9]*)
+              echo "::error::launcher_rc must be a positive integer with no leading zero (X-rc.N, N >= 1); got '${LAUNCHER_RC}'"
+              exit 1 ;;
+          esac
+          version="$(node -p "require('./package.json').version")"
+          if [ -z "$version" ] || [ "$version" = "0.0.0" ]; then
+            echo "::error::refusing to publish version '${version}' — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
+            exit 1
+          fi
+          rc_version="${version}-rc.${LAUNCHER_RC}"
+          # EXACTLY ten tarballs, asserted before upload: six platforms at X, the staged X-rc.N
+          # launcher, the carried X launcher, and the two aliases (the rc alias is staged later by
+          # release-verify.yml). A naming or count drift fails here instead of at release time.
+          expected="$RUNNER_TEMP/expected-tarballs.txt"
+          actual="$RUNNER_TEMP/actual-tarballs.txt"
+          : > "$expected"
+          for name in $PLATFORM_NAMES_SPACE; do
+            printf '%s\n' "opum-ai-context-${name}-${version}.tgz" >> "$expected"
+          done
+          printf '%s\n' \
+            "opum-ai-context-${rc_version}.tgz" \
+            "opum-ai-context-${version}.tgz" \
+            "opum-ai-lore-${rc_version}.tgz" \
+            "opum-ai-lore-${version}.tgz" >> "$expected"
+          sort -o "$expected" "$expected"
+          ( cd dist-npm && printf '%s\n' *.tgz | /usr/bin/sort ) > "$actual"
+          if ! diff -u "$expected" "$actual"; then
+            echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (six platforms at ${version}, the ${rc_version} launcher, the carried ${version} launcher and the two aliases); refusing before upload."
+            exit 1
+          fi
+          manifest="$RUNNER_TEMP/stage-manifest.txt"
+          : > "$manifest"
+          # append_manifest_line <file> <expected package name> <expected version>. Both halves of
+          # every staged tarball's identity are read from its own package/package.json, so a
+          # tarball whose manifest disagrees with the file name refuses here, not at staging.
+          append_manifest_line() {
+            local file="$1" want_name="$2" want_version="$3"
+            local path="./dist-npm/$file" line name pkg_version
+            if [ ! -f "$path" ]; then
+              echo "::error::dist-npm is missing ${file}; refusing."
+              exit 1
+            fi
+            line="$(/usr/bin/shasum -a 512 "$path")"
+            read -r name pkg_version <<< "$(tar -xzOf "$path" package/package.json | node -e '
+              let data = "";
+              process.stdin.on("data", (chunk) => { data += chunk; });
+              process.stdin.on("end", () => {
+                const pkg = JSON.parse(data);
+                process.stdout.write(`${pkg.name} ${pkg.version}`);
+              });
+            ')"
+            if [ -z "$name" ] || [ -z "$pkg_version" ]; then
+              echo "::error::could not read name/version from ${path} (unexpected tarball layout?); refusing."
+              exit 1
+            fi
+            if [ "$name" != "$want_name" ] || [ "$pkg_version" != "$want_version" ]; then
+              echo "::error::${file} names ${name}@${pkg_version}, not ${want_name}@${want_version}; refusing."
+              exit 1
+            fi
+            printf '%s  %s  %s\n' "$line" "$name" "$pkg_version" >> "$manifest"
+          }
+          for name in $PLATFORM_NAMES_SPACE; do
+            append_manifest_line "opum-ai-context-${name}-${version}.tgz" "@opum-ai/context-${name}" "$version"
+          done
+          append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
+          echo "manifest_sha256=$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "the stage manifest names the seven staged tarballs; its sha256 is this job's output"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-packages
           path: dist-npm/
@@ -1091,7 +1185,8 @@ jobs:
   # from npm's `latest` dist-tag -- deliberately NOT `release-candidate`, which is where this run
   # stages -- so the control is the release users actually have.
   #
-  # publish lists this job in `needs:`, so no real publish can start without both arms: the fresh
+  # stage-plan lists this job in `needs:`, and the credential job needs stage-plan, so no real
+  # publish can start without both arms: the fresh
   # binary accepts the feature and the previous one rejects it with the exact rejection it prints.
   # The job itself has no `if:`, so a publish:false rehearsal runs it too.
   #
@@ -1295,297 +1390,1027 @@ jobs:
             node scripts/release-provenance.mjs --pre
           fi
 
-  publish:
-    name: publish (npm stage, DEC-331)
-    # Only runs on an explicit `publish: true` dispatch (the input defaults to
-    # false) — this workflow is itself workflow_dispatch-only (never fires on a
-    # push or tag), so a real publish always requires a maintainer to
-    # deliberately opt in on that one run, never as a side effect of any other
-    # trigger.
+  # ── DEC-331 (a7) option B, OCTX-870: the secret-free half of the staging run ─────────────────
+  #
+  # Everything that needs the repository or node happens HERE, in a job that holds no credential:
+  # the version-parity gate, the npm-release environment preflight, and the stage manifest rebuilt
+  # from the downloaded artifact. The credential job below receives ONLY validated `needs` outputs
+  # (the artifact id, the manifest text, the version and the launcher rc), so it can keep no
+  # checkout and run no repository code.
+  #
+  # THE PREFLIGHT IS TIGHTENED HERE (OCTX-853 + OCTX-870). It now reads BOTH the environment and
+  # its deployment branch policies and requires custom_branch_policies true, protected_branches
+  # false, and a policy list that is EXACTLY the branch `main` -- release.yml dispatches from main
+  # and the environment is main-restricted. A tag policy, an extra branch, a wildcard or
+  # custom_branch_policies false all refuse.
+  stage-plan:
+    name: stage plan (parity, preflight, manifest; holds no credential)
+    # Skipped on a publish:false rehearsal, like the credential job it feeds; the always-run
+    # version-parity and release-window jobs still gate a rehearsal on their own (LCLI-620/634).
     if: ${{ inputs.publish == true }}
-    # provenance-pre gates this job: a rewrite that dangled an already-published version's
-    # attestation must stop the release rather than be added to (LCLI-481).
     needs: [setup, version-parity, release-window, breaking-bump, package, release-gate-probe, provenance-pre]
     runs-on: ubuntu-latest
-    # LCLI-268, RESHAPED BY DEC-331. This is still an OUT-OF-FILE gate, on top of (not instead of)
-    # the `if:` guard above, and the environment is still what makes it one -- but the credential
-    # it guards changed. Under DEC-331 the job authenticates with the npm-release environment's
-    # stage-only granular token, not (only) OIDC trusted publishing, so the environment carries a
-    # real stored credential and its protection rules ARE the control: it is restricted to branch
-    # `main` and requires a human approval, both repo-admin Settings evaluated by GitHub's
-    # deployment subsystem, so a forged copy of this file on another branch cannot dispatch itself
-    # into a run that holds the token. `environment:` is INERT on its own: referencing an
-    # environment that has no protection rules auto-creates it with none, so this line is only the
-    # workflow's half of the control; its other half is the operator's npm-release setup
-    # (DEC-325) and docs/runbooks/release-publishing.md.
-    #
-    # The operator hands the ref restriction `main` and the token at the 18 Dec sitting; this
-    # workflow only NAMES the environment and reads exactly one secret from it.
-    environment: npm-release
-    # Job-scoped (not workflow-scoped): only serializes overlapping runs of THIS job —
-    # two `publish: true` dispatches queued back-to-back run one after the other rather
-    # than interleaving their `npm stage publish` calls, which the resumable skip-check
-    # (below) tolerates but does not need to race against. Dry-run-only dispatches
-    # (the common case) never touch this job, so they are unaffected and can still run
-    # concurrently. `cancel-in-progress: false` because canceling a real publish
-    # mid-flight is worse than queuing behind it.
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
-    # id-token: write is scoped to ONLY this job — the workflow-level
-    # `permissions:` block above stays `contents: read`, so no other job in
-    # this workflow (including this one's own upstream dependencies) can mint
-    # an OIDC token.
+    timeout-minutes: 15
     permissions:
       contents: read
-      # The OCTX-853 preflight reads the npm-release environment policy through the
-      # API with the job token; read-only, and the only scope this adds.
+      # The environment-policy read below; read-only, and the only scope this job adds.
       actions: read
-      id-token: write
+    outputs:
+      manifest: ${{ steps.manifest.outputs.manifest }}
+      artifact_id: ${{ steps.manifest.outputs.artifact_id }}
+      version: ${{ steps.manifest.outputs.version }}
+      launcher_rc_version: ${{ steps.manifest.outputs.launcher_rc_version }}
+      launcher_rc: ${{ steps.manifest.outputs.launcher_rc }}
+    env:
+      PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: npm-packages
-          path: dist-npm
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      # LCLI-613, constitution Article 3 clause 6: this job otherwise has no checkout (it
-      # publishes the packed tarballs), so the parity gate brings exactly two files: the
-      # checker and the package.json of the commit this run was dispatched on -- the commit
-      # verify-versions already bound every tarball's version to. Sparse, in its own
-      # directory, and without persisted credentials, so the only job holding id-token: write
-      # gains no working tree and no token on disk.
       - name: Check out the version-parity gate (package.json and its checker only)
+        # A sparse, credential-free checkout. The manifest rebuild below reads only the downloaded
+        # tarballs, never this tree, so nothing here reaches the credential job.
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           path: parity
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          # Anchored with a leading "/": in non-cone mode a bare "package.json" matches at ANY
-          # depth (7 tracked here, measured with git ls-files --ignored), not just the root (LCLI-613 N1).
-          #
-          # /scripts/is-main.mjs is what the checker imports (LCLI-637): this job holds
-          # id-token: write, and without the sibling node fails to load the module, so the gate
-          # that guards the first publish never runs. measured in a real --no-cone sparse clone.
+          # Anchored (LCLI-613 N1): in non-cone mode a bare "package.json" matches at ANY depth.
+          # /scripts/is-main.mjs is the sibling the checker imports (LCLI-637): without it node
+          # cannot load the module and the gate never runs.
           sparse-checkout: |
             /package.json
             /scripts/version-parity.mjs
             /scripts/is-main.mjs
-      # OCTX-853, from opum-doc's review of opum-tasks#38 and the tightening at
-      # opum-tasks#43 (a33bed9): an environment GitHub creates implicitly the first
-      # time a job names it has no protection, so a dispatch against it silently
-      # turns a "protected" publish into an unguarded one. DEC-331 (a1)(3)
-      # configures a BRANCH policy (opum-context dispatches from main), which
-      # GitHub stores as a custom deployment branch policy; a wait timer or
-      # required reviewers alone leave every branch and tag deployable. This READS
-      # the policy and refuses before any other credential is read; it never
-      # creates, edits or bypasses the environment (that is the operator's DEC-325
-      # setup). Placed after the parity checkout,
-      # which carries no credential, and before the parity gate, the job's first
-      # other token reader.
-      - name: Preflight -- npm-release has a custom deployment branch/tag policy (OCTX-853)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          path: dist-npm
+          merge-multiple: true
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.24.0
+      # Refuse unless quest-cli's package.json on its main names this same version (Article 3
+      # clause 6). Same checker, same two-file sparse checkout, same fail-closed read as the
+      # always-run `version-parity` job; here it re-checks nearest the credential job.
+      - name: Gate on lore/quest version parity (constitution Article 3 clause 6)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node parity/scripts/version-parity.mjs --require
+      - name: Preflight -- npm-release admits exactly the branch main (OCTX-853, OCTX-870)
+        # DEC-331 (a1)(3) configures a BRANCH policy (opum-context dispatches from main), which
+        # GitHub stores as a custom deployment branch policy. This READS the policy and refuses
+        # before the credential job runs; it never creates, edits or bypasses the environment.
+        # The list must be EXACTLY [{name: main, type: branch}]: a tag policy, an extra branch, a
+        # wildcard, or custom_branch_policies false all leave a ref deployable that this release
+        # never uses, and all refuse.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           policy="$RUNNER_TEMP/npm-release-environment.json"
+          branches="$RUNNER_TEMP/npm-release-branch-policies.json"
           err="$RUNNER_TEMP/npm-release-environment.err"
           if ! gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release" > "$policy" 2> "$err"; then
-            status=$(grep -oE 'HTTP [0-9]{3}' "$err" | tail -1 | cut -d' ' -f2 || true)
+            status=$(/usr/bin/grep -oE 'HTTP [0-9]{3}' "$err" | tail -1 | /usr/bin/cut -d' ' -f2 || true)
             case "$status" in
               404)
-                printf '%s\n' "::error::there is no npm-release environment in ${GITHUB_REPOSITORY} (HTTP 404). An absent environment is an unguarded one: create it with a custom deployment branch/tag policy before releasing. Refusing."
-                ;;
+                printf '%s\n' "::error::there is no npm-release environment in ${GITHUB_REPOSITORY} (HTTP 404). An absent environment is an unguarded one: create it with a custom deployment branch policy admitting only main before releasing. Refusing." ;;
               403)
-                printf '%s\n' "::error::the job token cannot read the npm-release environment (HTTP 403). Reading it needs repository read access (GitHub REST, Get an environment); if GITHUB_TOKEN is not granted that here, the guard cannot tell an unguarded environment from an unreadable one. Refusing rather than treating an unreadable policy as a configured one."
-                ;;
+                printf '%s\n' "::error::the job token cannot read the npm-release environment (HTTP 403). Reading it needs repository read access (GitHub REST, Get an environment); an unreadable policy is not a configured one. Refusing." ;;
               *)
-                printf '%s\n' "::error::could not read the npm-release environment (HTTP ${status:-unknown}: $(tail -1 "$err")). Refusing."
-                ;;
+                printf '%s\n' "::error::could not read the npm-release environment (HTTP ${status:-unknown}: $(tail -1 "$err")). Refusing." ;;
             esac
             exit 1
           fi
-          node -e 'const fs=require("node:fs");let p;try{p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"))}catch(e){console.error("::error::could not read the npm-release environment response ("+e.message+"); an unreadable policy is not a configured policy, so refusing");process.exit(1)}if(p===null||typeof p!=="object"||Array.isArray(p)){console.error("::error::the npm-release environment response is not an object; an unreadable policy is not a configured policy, so refusing");process.exit(1)}const bp=p.deployment_branch_policy;const custom=bp!==null&&typeof bp==="object"&&!Array.isArray(bp)&&bp.custom_branch_policies===true;if(!custom){console.error("::error::the npm-release environment has no deployment branch/tag policy with custom_branch_policies: true. DEC-331 (a1)(3) configures a BRANCH policy (opum-context dispatches from main), which GitHub stores as a custom deployment branch policy; a wait timer or required reviewers alone leave every branch and tag deployable, so a job dispatched from any ref publishes unguarded. Configure a custom deployment branch/tag policy before releasing. Refusing.");process.exit(1)}const rules=Array.isArray(p.protection_rules)?p.protection_rules.length:0;console.log("npm-release has a custom deployment branch/tag policy"+(rules===0?"":" and "+rules+" protection rule(s)")+"; proceeding.")' "$policy"
-      # Refuse unless quest-cli's package.json on its main names this same version. The rule is
-      # quest-cli's scripts/qualification/version-parity.mjs (QCLI-386), mirrored in
-      # scripts/version-parity.mjs; quest-cli's release.yml runs the mirror against lore-cli.
-      # quest-cli is public, so the job's own token reads it. Any read failure refuses: there is
-      # no continue-on-error here and no input or variable that skips it.
-      # test/release-workflow.test.ts pins that this runs before the first stage.
-      - name: Gate on lore/quest version parity (constitution Article 3 clause 6)
+          if ! gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release/deployment-branch-policies" > "$branches" 2> "$err"; then
+            status=$(/usr/bin/grep -oE 'HTTP [0-9]{3}' "$err" | tail -1 | /usr/bin/cut -d' ' -f2 || true)
+            printf '%s\n' "::error::could not read the npm-release deployment branch policies (HTTP ${status:-unknown}: $(tail -1 "$err")). Whether the environment admits exactly main rests on that answer, so refusing."
+            exit 1
+          fi
+          POLICY="$policy" BRANCHES="$branches" node -e '
+            const fs = require("node:fs");
+            const read = (path) => {
+              try { return JSON.parse(fs.readFileSync(path, "utf8")); }
+              catch (error) {
+                console.error(`::error::could not read ${path} (${error.message}); an unreadable policy is not a configured policy, so refusing.`);
+                process.exit(1);
+              }
+            };
+            const policy = read(process.env.POLICY);
+            if (policy === null || typeof policy !== "object" || Array.isArray(policy)) {
+              console.error("::error::the npm-release environment response is not an object; refusing.");
+              process.exit(1);
+            }
+            const bp = policy.deployment_branch_policy;
+            const object = bp !== null && typeof bp === "object" && !Array.isArray(bp);
+            if (!object || bp.custom_branch_policies !== true || bp.protected_branches !== false) {
+              console.error("::error::the npm-release environment does not have deployment_branch_policy custom_branch_policies: true and protected_branches: false. DEC-331 (a1)(3) configures a CUSTOM branch policy admitting only main; a protected-branches-only policy or custom_branch_policies false leaves every branch and tag deployable. Refusing.");
+              process.exit(1);
+            }
+            const branches = read(process.env.BRANCHES);
+            const list = branches !== null && typeof branches === "object" && !Array.isArray(branches) && Array.isArray(branches.branch_policies) ? branches.branch_policies : null;
+            const exact = branches !== null && typeof branches === "object" && !Array.isArray(branches) && branches.total_count === 1 && list !== null && list.length === 1
+              && list[0] !== null && typeof list[0] === "object" && !Array.isArray(list[0])
+              && list[0].name === "main" && list[0].type === "branch";
+            if (!exact) {
+              console.error("::error::the npm-release deployment branch policy does not admit exactly the branch main (one entry, name main, type branch). A tag policy, an extra branch, a wildcard or custom_branch_policies false all refuse: release.yml dispatches from main, so any other entry is a ref this release never uses. Refusing.");
+              process.exit(1);
+            }
+            console.log("npm-release admits exactly the branch main; proceeding.");
+          '
+      - name: Rebuild the stage manifest from the artifact and emit the validated outputs
+        id: manifest
+        # The consumer half of the handshake. Rebuild the SAME text the package job hashed, from
+        # the downloaded tarballs, and refuse unless its sha256 equals needs.package.outputs.
+        # manifest_sha256. The text is emitted through GITHUB_OUTPUT with a fixed delimiter, plus
+        # the version, launcher rc and artifact id the credential job may use -- validated here so
+        # that job can trust them.
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: node parity/scripts/version-parity.mjs --require
-      # NO WINDOW REFUSAL IN THIS JOB ANY MORE (DEC-331). LCLI-634 put this job's own copy of the
-      # REGISTRY_WINDOW_SECONDS refusal here because this job was the visibility wait's scope: it
-      # declares an environment, so it resolved the environment-level value first. Under DEC-331
-      # the visibility wait -- and every other consumer-side registry read -- moved to
-      # release-verify.yml, which declares NO environment and therefore reads the repository or
-      # organisation value, exactly the scope the always-run `release-window` job already refuses.
-      # This job no longer reads REGISTRY_WINDOW_SECONDS at all, so a refusal here would red a
-      # staging run for a value nothing in it uses. release-verify.yml carries the grammar refusal
-      # for BOTH window variables, nearest their readers.
-      - name: Upgrade npm to the exact pin that carries `npm stage` (DEC-331, G2)
-        # THE PIN IS EXACT AND THE PROOF IS PRESENCE, NEVER A VERSION COMPARISON. DEC-331 (a1)
-        # settles the rule: "the npm pin is 12.2.3 or later, proved by the presence of `npm stage`,
-        # not by a version comparison". Measured 2026-12-09 by presence: `npm stage publish --help`
-        # exits 0 on npm 12.2.3 and 1 on 11.5.1, so the two are distinguishable without trusting a
-        # version string that can name two different byte-sets.
-        #
-        # `node-version: 24` above resolves to whatever the latest 24.x ships, which is not
-        # guaranteed to carry `npm stage`; installing the pin makes the capability a property of
-        # this step rather than of a future Node release.
-        run: npm install -g npm@12.2.3 --ignore-scripts
-      - name: Assert `npm stage` is present, before anything touches the registry (DEC-331, G2)
-        # THE FAILURE THIS PREVENTS IS A RELEASE THAT DIES ON ITS FIRST STAGE, after the platform
-        # qualification has run for an hour. Presence, not version: the subcommand answering for
-        # `--help` is the capability this job needs, and a version string cannot prove it.
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          ARTIFACT_ID: ${{ needs.package.outputs.artifact_id }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.package.outputs.manifest_sha256 }}
         run: |
-          echo "npm $(npm --version) on PATH at $(command -v npm)"
-          if ! npm stage publish --help >/dev/null 2>&1; then
+          set -euo pipefail
+          case "$LAUNCHER_RC" in
+            ""|0*|*[!0-9]*)
+              echo "::error::launcher_rc must be a positive integer with no leading zero (X-rc.N, N >= 1); got '${LAUNCHER_RC}'"
+              exit 1 ;;
+          esac
+          if ! [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::the package job's artifact id '${ARTIFACT_ID}' is not a positive integer; refusing."
+            exit 1
+          fi
+          version="$(node -p "require('./parity/package.json').version")"
+          if [ -z "$version" ] || [ "$version" = "0.0.0" ]; then
+            echo "::error::refusing to publish version '${version}' — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
+            exit 1
+          fi
+          rc_version="${version}-rc.${LAUNCHER_RC}"
+          manifest="$RUNNER_TEMP/stage-manifest.txt"
+          : > "$manifest"
+          node_bin="$(command -v node)"
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          if [ ! -x /usr/bin/tar ] || [ ! -x /usr/bin/jq ] || [ ! -d "$npm_root/node_modules/pacote" ] || [ ! -d "$npm_root/node_modules/tar" ]; then
+            echo "::error::the pinned tools or the node root's bundled pacote/tar are missing; refusing."
+            exit 1
+          fi
+          node_cwd="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$node_cwd"' EXIT
+          # The same pacote read the credential job applies: here it is the pacote bundled with
+          # the setup-node 24.24.0 toolchain's npm, while the credential job installs and uses
+          # npm 12.2.3's own bundled pacote. A tarball that pacote (strip:1, LAST package.json
+          # wins) parses differently from /usr/bin/tar refuses here too.
+          append_manifest_line() {
+            local file="$1" want_name="$2" want_version="$3"
+            local path="./dist-npm/$file" line name pkg_version manifest_json tgz_abs
+            local ref_file="$RUNNER_TEMP/gnu-members.txt"
+            local expected_file="$RUNNER_TEMP/expected-members.txt"
+            local actual_file="$RUNNER_TEMP/actual-members.txt"
+            local err_file="$RUNNER_TEMP/pacote-check.err"
+            if [ ! -f "$path" ]; then
+              echo "::error::the downloaded artifact is missing ${file}; refusing."
+              exit 1
+            fi
+            case "$file" in
+              "opum-ai-context-${rc_version}.tgz")
+                printf '%s\n' package/LICENSE package/README.md package/bin/opum-context.cjs package/package.json ;;
+              "opum-ai-context-win32-"*"-${version}.tgz")
+                printf '%s\n' package/bin/opum-context.exe package/package.json ;;
+              "opum-ai-context-"*"-${version}.tgz")
+                printf '%s\n' package/bin/opum-context package/package.json ;;
+              *)
+                echo "::error::${file} is not one of this release's staged tarballs; refusing."
+                exit 1 ;;
+            esac | /usr/bin/sort > "$expected_file"
+            /usr/bin/tar -tzf "$path" > "$ref_file" || { echo "::error::could not list ${path}; refusing."; exit 1; }
+            /usr/bin/sort "$ref_file" > "$actual_file"
+            if ! /usr/bin/diff -u "$expected_file" "$actual_file"; then
+              echo "::error::${file}'s member list is not the exact set this release's packer emits; refusing."
+              exit 1
+            fi
+            tgz_abs="$(pwd -P)/${path#./}"
+            manifest_json="$(cd "$node_cwd" && /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const root = process.argv[3];
+              const tgz = process.argv[1];
+              const referenceFile = process.argv[2];
+              if (![root, tgz, referenceFile].every(path.isAbsolute)) {
+                console.error(`refusing a non-absolute path: root=${root} tgz=${tgz} referenceFile=${referenceFile}`);
+                process.exit(1);
+              }
+              let canonicalRoot;
+              try {
+                canonicalRoot = fs.realpathSync(root);
+              } catch (error) {
+                console.error(`refusing a missing or unreadable npm root ${root}: ${error.message}`);
+                process.exit(1);
+              }
+              if (canonicalRoot !== root) {
+                console.error(`refusing a non-canonical npm root: ${root} resolves to ${canonicalRoot}`);
+                process.exit(1);
+              }
+              const pacote = require(`${root}/node_modules/pacote`);
+              const tar = require(`${root}/node_modules/tar`);
+              (async () => {
+                const members = [];
+                const warnings = [];
+                await tar.list({
+                  file: tgz,
+                  strict: true,
+                  onwarn: (code, message) => { warnings.push(`${code}: ${message}`); },
+                  onentry: (entry) => { members.push(entry.path); },
+                });
+                if (warnings.length) {
+                  console.error(warnings.join("\n"));
+                  process.exit(1);
+                }
+                const reference = fs.readFileSync(referenceFile, "utf8").split("\n").filter((line) => line !== "");
+                if (members.length !== reference.length || members.some((member, index) => member !== reference[index])) {
+                  console.error("node-tar and /usr/bin/tar list different members");
+                  process.exit(1);
+                }
+                let jsonCount = 0;
+                for (const member of members) {
+                  if (member === "package/package.json") { jsonCount += 1; continue; }
+                  if (member.startsWith("package/")) continue;
+                  if (member.startsWith("/") || member.startsWith("./") || member.includes("..")) {
+                    console.error(`refusing member ${member}`);
+                    process.exit(1);
+                  }
+                  console.error(`member outside package/: ${member}`);
+                  process.exit(1);
+                }
+                if (jsonCount !== 1) {
+                  console.error(`found ${jsonCount} package/package.json members`);
+                  process.exit(1);
+                }
+                const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true, cache: `${process.cwd()}/c` });
+                process.stdout.write(JSON.stringify(manifest));
+              })().catch((error) => {
+                console.error(error && error.stack ? error.stack : String(error));
+                process.exit(1);
+              });
+            ' "$tgz_abs" "$ref_file" "$npm_root_real" </dev/null 2> "$err_file")" || {
+              /bin/cat "$err_file"
+              echo "::error::${file} is not a tarball pacote reads as exactly one package/package.json under package/; refusing."
+              exit 1
+            }
+            if ! printf '%s' "$manifest_json" | /usr/bin/jq -e '.publishConfig == {"access":"public"} and (has("tag") | not)' >/dev/null 2>&1; then
+              echo "::error::pacote reads ${file} with a publishConfig or tag key this release refuses; refusing."
+              exit 1
+            fi
+            name="$(printf '%s' "$manifest_json" | /usr/bin/jq -r '.name')"
+            pkg_version="$(printf '%s' "$manifest_json" | /usr/bin/jq -r '.version')"
+            if [ -z "$name" ] || [ -z "$pkg_version" ]; then
+              echo "::error::pacote read no name/version from ${file}; refusing."
+              exit 1
+            fi
+            if [ "$name" != "$want_name" ] || [ "$pkg_version" != "$want_version" ]; then
+              echo "::error::${file} names ${name}@${pkg_version}, not ${want_name}@${want_version}; refusing."
+              exit 1
+            fi
+            line="$(/usr/bin/shasum -a 512 "$path")"
+            printf '%s  %s  %s\n' "$line" "$name" "$pkg_version" >> "$manifest"
+          }
+          for name in $PLATFORM_NAMES_SPACE; do
+            append_manifest_line "opum-ai-context-${name}-${version}.tgz" "@opum-ai/context-${name}" "$version"
+          done
+          append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
+          got="$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')"
+          if [ "$got" != "$EXPECTED_MANIFEST_SHA256" ]; then
+            echo "::error::the manifest rebuilt from the downloaded artifact hashes to ${got}, not the package job's ${EXPECTED_MANIFEST_SHA256}. The artifact is not the bytes package built; refusing. Nothing was staged."
+            exit 1
+          fi
+          delim="OCTX870_STAGE_MANIFEST_END"
+          if /usr/bin/grep -qxF "$delim" "$manifest"; then
+            echo "::error::the stage manifest contains the output delimiter ${delim}; refusing."
+            exit 1
+          fi
+          {
+            printf 'manifest<<%s\n' "$delim"
+            /bin/cat "$manifest"
+            printf '\n'
+            printf '%s\n' "$delim"
+          } >> "$GITHUB_OUTPUT"
+          {
+            printf 'artifact_id=%s\n' "$ARTIFACT_ID"
+            printf 'version=%s\n' "$version"
+            printf 'launcher_rc_version=%s\n' "$rc_version"
+            printf 'launcher_rc=%s\n' "$LAUNCHER_RC"
+          } >> "$GITHUB_OUTPUT"
+          echo "the stage manifest matches the package job's sha256; the credential job receives it through needs outputs only"
+
+  publish:
+    name: publish (npm stage, DEC-331)
+    # Only runs on an explicit `publish: true` dispatch (the input defaults to false) — this
+    # workflow is itself workflow_dispatch-only (never fires on a push or tag), so a real publish
+    # always requires a maintainer to deliberately opt in on that one run.
+    if: ${{ inputs.publish == true }}
+    # DEC-331 (a7) option B, OCTX-870. THE CREDENTIAL JOB RUNS NO CHECKOUT AND NO REPOSITORY CODE:
+    # only SHA-pinned actions, the version-pinned npm and inline pinned bash. Everything that needs
+    # the tree or node -- the version-parity gate, the npm-release preflight (now requiring exactly
+    # the branch main) and the manifest rebuilt from the artifact -- runs in the secret-free
+    # `stage-plan` job, which hands this job only validated needs outputs. `package` supplies the
+    # artifact id and the sha256 of the manifest text.
+    needs: [package, stage-plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # LCLI-268, RESHAPED BY DEC-331. The environment is still an OUT-OF-FILE gate: it holds the
+    # stage-only token, and its protection rules (branch `main`, human approval) are the control
+    # that keeps a forged copy of this file on another branch from dispatching itself into a run
+    # that holds it. `stage-plan` READS and enforces the branch-policy half before this job starts.
+    environment: npm-release
+    # Job-scoped (not workflow-scoped): only serializes overlapping runs of THIS job, so two
+    # `publish: true` dispatches queue rather than interleave their `npm stage publish` calls.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    # id-token: write is scoped to ONLY this job, and `actions: read` is GONE: the preflight that
+    # needed it moved to stage-plan. The workflow-level `permissions:` above stays `contents: read`.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # The artifact by ID, from the package job's output (validated in stage-plan before this job
+      # runs). `merge-multiple: true` lays the tarballs directly in dist-npm, never a subdirectory.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          path: dist-npm
+          merge-multiple: true
+      # registry-url makes setup-node write $RUNNER_TEMP/.npmrc:
+      #   //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+      #   registry=https://registry.npmjs.org/
+      #   always-auth=false
+      # The prelude in every run step below asserts those exact bytes (measured against
+      # actions/setup-node v5.0.0's src/authutil.ts at the pinned SHA), so the registry cannot be
+      # redirected between setup-node and the first npm call. package-manager-cache: false turns
+      # OFF setup-node's default (it caches whatever packageManager is detected), so this job adds
+      # no cache action and no cache configuration to the credential path.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.24.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # G2 (DEC-331): the pin is EXACT and the capability is proved by PRESENCE, never by a version
+      # comparison. `--ignore-scripts` matters: this global install runs in the job that will hold
+      # the token, and no lifecycle script may run here.
+      - name: Install the exact npm pin that carries `npm stage` (DEC-331, G2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm() { /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$npm_bin" "$@" </dev/null; }
+          # The pinned node is the official node-v24.24.0-linux-x64 distribution: its .tar.gz
+          # archive (node-v24.24.0-linux-x64.tar.gz) has sha256
+          # dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 (nodejs.org's
+          # SHASUMS256.txt for v24.24.0). The prelude above checks bin/node's sha256; this comment
+          # retains the archive identity the pin was derived from.
+          # (1) npm 12.2.3 IS INSTALLED FROM A VERIFIED TARBALL. `npm pack` fetches it, the file's
+          # sha512 is compared to the registry's pinned dist.integrity BEFORE it is installed, and
+          # only that verified file is installed, with --ignore-scripts.
+          [ -x /usr/bin/openssl ] || { echo "::error::/usr/bin/openssl is missing; refusing. Nothing was staged."; exit 1; }
+          npm_pin_dir="$(/usr/bin/mktemp -d)"
+          npm pack npm@12.2.3 --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ --pack-destination "$npm_pin_dir" >/dev/null
+          npm_pin_tgz="$npm_pin_dir/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::npm pack did not produce ${npm_pin_tgz}; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$npm_pin_tgz" | /usr/bin/openssl base64 -A)"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the npm@12.2.3 tarball hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm install -g "$npm_pin_tgz" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          # Keep the verified tarball for the stage step's tree proof; the pin directory goes away.
+          /bin/cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"
+          /bin/rm -rf "$npm_pin_dir"
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
             echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
             exit 1
           fi
+          echo "the exact npm pin at ${npm_bin} carries 'npm stage' (presence, never a version comparison)"
+      # A missing or placeholder token must fail HERE, not as an E404 on the first stage. The value
+      # is never printed; only its length is echoed, because an empty, placeholder or one-character
+      # value is otherwise indistinguishable from a real one until npm refuses it mid-loop.
       - name: Require the npm-release environment's stage-only token (DEC-331)
-        # A MISSING TOKEN MUST FAIL HERE, NOT AS AN E404 ON THE FIRST STAGE. This job authenticates
-        # with exactly one credential: the npm-release environment's stage-only granular token
-        # (DEC-325; the operator sets it at the 18 Dec sitting). It is read from that environment's
-        # secret and nowhere else -- the workflow creates no credential and touches no other token.
-        #
-        # THE VALUE IS NEVER PRINTED, NOT EVEN PARTIALLY. The length is echoed because an empty,
-        # placeholder or one-character value is otherwise indistinguishable from a real one until
-        # npm refuses it mid-loop; the length of a token is not the token.
-        #
-        # `XXXXX-XXXXX-XXXXX-XXXXX` is `actions/setup-node`'s own placeholder, written into the
-        # job's .npmrc whenever `registry-url` is set and no token was configured. Under trusted
-        # publishing that placeholder was harmless; under DEC-331 a placeholder is a broken
-        # credential and must stop the job rather than reach `npm stage publish`.
-        #
-        # RESIDUAL RISK, STATED RATHER THAN HIDDEN: npm still attempts the OIDC exchange first and
-        # silently falls back to a configured token when that exchange fails, so a run whose OIDC
-        # is broken can stage WITHOUT provenance instead of failing. DEC-331's G3 is what catches
-        # that after approval: release-verify.yml runs `--require-attestations`, which fails a
-        # staged-then-approved version that carries no attestation. This is the same reason the
-        # job keeps `id-token: write`.
+        shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
         run: |
-          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | tr -d '[:space:]')"
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | /usr/bin/tr -d '[:space:]')"
           case "$token" in
             ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
               echo "::error::the npm-release environment's NPM_STAGE_TOKEN secret is empty, a placeholder, or literally 'undefined'. This job authenticates with that stage-only granular token and with nothing else (DEC-331); set it on the npm-release environment (DEC-325). Nothing was staged."
               exit 2 ;;
           esac
           echo "the npm-release stage-only token is present (${#token} characters; its value is never printed)"
+      # ORDER IS LOAD-BEARING: the root launcher's optionalDependencies pin the platform packages at
+      # an EXACT version, and bin/opum-context.cjs require.resolve()s them at runtime. The manifest
+      # lists the six platforms in namesSpace order and the X-rc.N launcher LAST, so a mid-loop
+      # failure leaves nothing installable and a reject on npmjs.com clears it.
+      #
+      # RESUMABLE, ONCE APPROVED: `publish_or_skip` first refuses a version that is STAGED but not
+      # yet approved (a re-stage is not a resume, DEC-331), then checks the registry for a version
+      # already PUBLISHED and skips it only when its bytes are this run's. The pre-flight runs the
+      # same comparison in check mode over all seven before the first write.
+      #
+      # STAGED, NEVER `latest`: every stage carries `--tag release-candidate`; `latest` moves only
+      # through scripts/promote-latest.mjs after opum-cli-e2e's pair receipt verifies.
+      #
+      # NOTHING IS LIVE WHEN THIS JOB ENDS (DEC-331). The versions sit staged and unapproved; the
+      # operator approves them on npmjs.com with 2FA, and only then does release-verify.yml read
+      # the registry. This job therefore makes NO post-stage registry read of its own.
+      #
+      # THE CREDENTIAL JOB RUNS NO REPOSITORY CODE. The staged set arrives as the package job's
+      # manifest text through stage-plan's validated output; its sha256 is checked before any
+      # tarball is read, and only `/usr/bin/shasum -a 512 -c` reads the files. Ten tarballs arrive (six platforms
+      # at X, the X-rc.N launcher, the carried X launcher and the two aliases); only the manifest's
+      # seven are staged. The X launcher is CARRIED, NEVER STAGED, and the two aliases are staged
+      # later by release-verify.yml. `npm` is a function whose every call is `/usr/bin/env -i` with an exact
+      # pass-through list -- the variables npm 12.2.3's provenance path reads, cited in the function.
       - name: Stage platform binaries first, launcher LAST (resumable) with `npm stage` (DEC-331)
-        # ORDER IS LOAD-BEARING: the root launcher's optionalDependencies pin the
-        # platform packages at an EXACT version, and bin/opum-context.cjs require.resolve()s them
-        # at runtime. Staging root first would (a) leave a window where an operator approving the
-        # set publishes a launcher whose platform deps do not exist, and (b) on any mid-loop
-        # failure leave the root staged at a version whose approvals are now half a release. Root
-        # last means a partial failure leaves nothing installable and a reject on npmjs.com clears
-        # it.
-        #
-        # RESUMABLE, ONCE APPROVED: `run:` blocks execute under `bash -e`, so the first failing
-        # `npm stage publish` aborts the loop. `publish_or_skip` first refuses a version that is
-        # STAGED but not yet approved (a re-stage is not a resume, DEC-331), then checks the
-        # registry for a version already PUBLISHED and skips it when its bytes are this run's, so
-        # re-dispatching after a partial failure -- or after the operator approved a partial set
-        # and the rest went out -- completes the rest instead of being permanently stuck.
-        #
-        # STAGED, NEVER `latest` (constitution Article 3 clause 5, LCLI-613). Every stage carries
-        # `--tag release-candidate`: nothing here sets `latest`, and `latest` moves only through
-        # scripts/promote-latest.mjs once opum-cli-e2e's pair receipt for this version verifies,
-        # quest first and then lore. test/release-workflow.test.ts fails on any publish-shaped
-        # command in this file without the tag.
-        #
-        # NOTHING IS LIVE WHEN THIS JOB ENDS (DEC-331). The versions sit staged and unapproved;
-        # the operator approves them on npmjs.com with 2FA, and only then does release-verify.yml
-        # read the registry. This job therefore makes NO post-stage registry read of its own: the
-        # dispatch notice at the end names the verify run.
-        #
-        # This job has no full checkout (only the packed tarballs and the two-file parity
-        # checkout), so the platform set comes from `needs.setup.outputs.namesSpace` (the same
-        # single source of truth every other job derives its platform list from).
-        #
-        # TEN TARBALLS ARRIVE, SEVEN ARE STAGED (Article 3 clause 5 as amended by ODOC-302,
-        # LCLI-621; DEC-317 Q11 a1, OCTX-836). The artifact carries the six platform tarballs
-        # at X, the launcher at X-rc.N, the launcher at X, and the alias at X-rc.N and X. The
-        # two alias tarballs are present but NOT staged until OCTX-837 (P8b), and under DEC-331
-        # (a1)(2) that stage moves to release-verify.yml's post-approval run. The staged
-        # launcher is the X-rc.N one, named exactly from X (parity/package.json, the dispatched
-        # commit's) and this dispatch's launcher_rc input. The X launcher is CARRIED, NEVER
-        # STAGED: it reaches `latest` later by a fresh publish, only after the pair receipt
-        # verifies. Every tarball must be one of those ten by name, asserted, so a naming/count
-        # drift fails loud instead of silently staging the wrong thing last (or not at all).
+        shell: bash
         env:
-          PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
-          LAUNCHER_RC: ${{ inputs.launcher_rc }}
-          # The one credential this job holds, from the npm-release environment and nowhere else.
-          # setup-node's `registry-url` writes `_authToken=${NODE_AUTH_TOKEN}` into .npmrc, which
-          # is how `npm stage publish` and `npm stage list` authenticate.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
-          # npm logs the ONE line that says why the OIDC exchange was refused at verbose only:
-          #   log.verbose('oidc', `Failed token exchange request with body message: ${...}`)
-          # At the default loglevel that failure is swallowed (oidc.js returns undefined), npm falls
-          # back to the token above, and the stage can succeed WITHOUT provenance -- which DEC-331's
-          # G3 then refuses on the verify run. This env var turns the next such run into an answer
-          # instead of another theory about why a staged version carries no attestation.
-          #
-          # Checked before enabling, because this repo is public and so are these logs: npm's
-          # `redactLog` is applied to argv, error messages and audit URIs -- NOT to every
-          # verbose line -- so verbose is not blanket-safe by construction. It is safe HERE
-          # because oidc.js never logs the exchanged token (only "Successfully retrieved and
-          # set token"), registry auth travels as a header rather than in the logged URL, and
-          # the redact matchers catch an `npm_`-prefixed token anywhere they do apply. If a
-          # future npm starts logging credentials at verbose, this env var is the thing to pull.
-          NPM_CONFIG_LOGLEVEL: verbose
+          MANIFEST: ${{ needs.stage-plan.outputs.manifest }}
+          MANIFEST_SHA256: ${{ needs.package.outputs.manifest_sha256 }}
+          VERSION: ${{ needs.stage-plan.outputs.version }}
+          LAUNCHER_RC_VERSION: ${{ needs.stage-plan.outputs.launcher_rc_version }}
+          LAUNCHER_RC: ${{ needs.stage-plan.outputs.launcher_rc }}
         run: |
-          # `publish_or_skip <tgz> check` makes the SAME registry comparison and stages nothing:
-          # the pre-flight below runs it over all seven before the first write (LCLI-621 review).
-          publish_or_skip() {
-            local tgz="$1" mode="${2:-publish}"
-            local name version
-            # Here-string (not a heredoc): the RHS is a command substitution whose
-            # output ("name version", space-separated) `read` splits into the two
-            # variables below.
-            read -r name version <<< "$(tar -xzOf "$tgz" package/package.json | node -e '
-              let data = "";
-              process.stdin.on("data", (chunk) => { data += chunk; });
-              process.stdin.on("end", () => {
-                const pkg = JSON.parse(data);
-                console.log(pkg.name, pkg.version);
-              });
-            ')"
-            # `read ... <<< "$(cmd)"` fails OPEN if `cmd` errors: a here-string always
-            # supplies a trailing newline, so `read` sees at least one (empty) line and
-            # returns 0 regardless of whether `tar`/`node` above actually produced
-            # anything — and `run:` steps execute under `bash -e` WITHOUT `pipefail`, so
-            # neither a `tar` extraction failure nor a `node` JSON-parse crash aborts
-            # this function on their own. Without this guard, `name`/`version` silently
-            # become empty, `npm view "@" version` fails (indistinguishable from "not
-            # published"), and the tarball below gets published unconditionally —
-            # turning a resumable re-dispatch back into the EPUBLISHCONFLICT abort this
-            # function exists to prevent.
-            if [ -z "$name" ] || [ -z "$version" ]; then
-              echo "::error::could not read name/version from $tgz (unexpected tarball layout?)"
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1) THE NODE BINARY IS PINNED AND IDENTITY-CHECKED BEFORE ANYTHING USES IT (the prelude
+          # above checks its sha256). The trust anchor is GitHub's hosted runner image plus
+          # SHA-pinned actions/setup-node, which extracted the official node-v24.24.0-linux-x64
+          # distribution. The prelude's check is the identity and drift check: it catches a mistyped
+          # version, a replaced toolcache entry or bytes that drifted from what this job reasons about.
+          if [ "$(command -v jq)" != "/usr/bin/jq" ] || [ ! -x /usr/bin/jq ] || [ ! -x /usr/bin/tar ] || [ ! -x /usr/bin/xxd ] || [ ! -x /usr/bin/base64 ] || [ ! -d "$npm_root/node_modules/pacote" ] || [ ! -d "$npm_root/node_modules/tar" ]; then
+            echo "::error::the pinned tools or the pinned npm root's bundled pacote/tar are missing; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          # (2) The ONE node invocation runs from an EMPTY temp directory outside the checkout, so
+          # no npm userconfig or package.json can be read, under /usr/bin/env -i with no token.
+          node_cwd="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$node_cwd"' EXIT
+          # npm 12.2.3's publish path reads the TARBALL through pacote (npm's lib/commands/publish.js:313
+          # calls pacote.manifest) and flattens its publishConfig into npm options; pacote's
+          # node-tar reads <strip:1>/package.json, the LAST package.json if a tarball carries more
+          # than one, and its parser can diverge from /usr/bin/tar's (pax records, zero blocks,
+          # signed checksums, GNU sparse names). A publishConfig carrying https-proxy, proxy,
+          # strict-ssl: false, ca, cafile or registry would route the stage PUT (and its token)
+          # through a proxy /usr/bin/env -i cannot stop, a second package.json is a different document from
+          # the one the manifest named, and a top-level `tag` key is read by publish.js:115. So
+          # every staged tarball is read by the SAME pacote the publish uses, under /usr/bin/env -i with no
+          # token: its manifest must name the manifest's package@version with publishConfig exactly
+          # {"access":"public"} and no tag key, and node-tar's strict member list must equal
+          # /usr/bin/tar -tzf's list exactly, every member under package/, exactly one
+          # package/package.json, no absolute, dot-slash or dot-dot member.
+          check_staged_tarball() {
+            local tgz="$1" want_name="$2" want_version="$3"
+            local ref_file="$RUNNER_TEMP/gnu-members.txt"
+            local expected_file="$RUNNER_TEMP/expected-members.txt"
+            local actual_file="$RUNNER_TEMP/actual-members.txt"
+            local err_file="$RUNNER_TEMP/pacote-check.err"
+            local manifest_json tgz_abs
+            # The exact member set this release's packer emits for this tarball: the platform
+            # packages ship package/package.json plus package/bin/<binary>, and both launchers ship
+            # package/LICENSE, package/README.md, package/bin/opum-context.cjs and package/package.json.
+            case "$tgz" in
+              "./dist-npm/opum-ai-context-${LAUNCHER_RC_VERSION}.tgz")
+                printf '%s\n' package/LICENSE package/README.md package/bin/opum-context.cjs package/package.json ;;
+              "./dist-npm/opum-ai-context-win32-"*"-${VERSION}.tgz")
+                printf '%s\n' package/bin/opum-context.exe package/package.json ;;
+              "./dist-npm/opum-ai-context-"*"-${VERSION}.tgz")
+                printf '%s\n' package/bin/opum-context package/package.json ;;
+              *)
+                echo "::error::${tgz} is not one of this release's staged tarballs; refusing. Nothing was staged."
+                exit 1 ;;
+            esac | /usr/bin/sort > "$expected_file"
+            /usr/bin/tar -tzf "$tgz" > "$ref_file" || { echo "::error::could not list ${tgz}; refusing. Nothing was staged."; exit 1; }
+            /usr/bin/sort "$ref_file" > "$actual_file"
+            if ! /usr/bin/diff -u "$expected_file" "$actual_file"; then
+              echo "::error::${tgz}'s member list is not the exact set this release's packer emits; refusing. Nothing was staged."
               exit 1
             fi
-            # A MISSING NAME IS A MISSING STUB (DEC-325 ruling A, DEC-331). The operator publishes a
-            # 0.0.0 stub for every one of the seven @opum-ai/context names BEFORE G1, so by the time
-            # a real release runs every name exists with `latest` on 0.0.0. A packument 404 for a
-            # name in this release's set is therefore not "a new package": it is a missing stub,
-            # and staging against it would either fail npm's own way or leave a version the
-            # registry cannot describe. Refused here, by name, before anything is written.
-            #
-            # Read FIRST, before the staged-list check, because a 404 for the NAME makes the
-            # staged list's answer meaningless.
+            tgz_abs="$(pwd -P)/${tgz#./}"
+            manifest_json="$(cd "$node_cwd" && /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const root = process.argv[3];
+              const tgz = process.argv[1];
+              const referenceFile = process.argv[2];
+              if (![root, tgz, referenceFile].every(path.isAbsolute)) {
+                console.error(`refusing a non-absolute path: root=${root} tgz=${tgz} referenceFile=${referenceFile}`);
+                process.exit(1);
+              }
+              let canonicalRoot;
+              try {
+                canonicalRoot = fs.realpathSync(root);
+              } catch (error) {
+                console.error(`refusing a missing or unreadable npm root ${root}: ${error.message}`);
+                process.exit(1);
+              }
+              if (canonicalRoot !== root) {
+                console.error(`refusing a non-canonical npm root: ${root} resolves to ${canonicalRoot}`);
+                process.exit(1);
+              }
+              const pacote = require(`${root}/node_modules/pacote`);
+              const tar = require(`${root}/node_modules/tar`);
+              (async () => {
+                const members = [];
+                const warnings = [];
+                await tar.list({
+                  file: tgz,
+                  strict: true,
+                  onwarn: (code, message) => { warnings.push(`${code}: ${message}`); },
+                  onentry: (entry) => { members.push(entry.path); },
+                });
+                if (warnings.length) {
+                  console.error(warnings.join("\n"));
+                  process.exit(1);
+                }
+                const reference = fs.readFileSync(referenceFile, "utf8").split("\n").filter((line) => line !== "");
+                if (members.length !== reference.length || members.some((member, index) => member !== reference[index])) {
+                  console.error("node-tar and /usr/bin/tar list different members");
+                  process.exit(1);
+                }
+                let jsonCount = 0;
+                for (const member of members) {
+                  if (member === "package/package.json") { jsonCount += 1; continue; }
+                  if (member.startsWith("package/")) continue;
+                  if (member.startsWith("/") || member.startsWith("./") || member.includes("..")) {
+                    console.error(`refusing member ${member}`);
+                    process.exit(1);
+                  }
+                  console.error(`member outside package/: ${member}`);
+                  process.exit(1);
+                }
+                if (jsonCount !== 1) {
+                  console.error(`found ${jsonCount} package/package.json members`);
+                  process.exit(1);
+                }
+                const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true, cache: `${process.cwd()}/c` });
+                process.stdout.write(JSON.stringify(manifest));
+              })().catch((error) => {
+                console.error(error && error.stack ? error.stack : String(error));
+                process.exit(1);
+              });
+            ' "$tgz_abs" "$ref_file" "$npm_root_real" </dev/null 2> "$err_file")" || {
+              /bin/cat "$err_file"
+              echo "::error::${tgz} is not a tarball npm 12.2.3 reads as exactly one package/package.json under package/; refusing. Nothing was staged."
+              exit 1
+            }
+            if ! printf '%s' "$manifest_json" | /usr/bin/jq -e --arg name "$want_name" --arg version "$want_version" '.name == $name and .version == $version and .publishConfig == {"access":"public"} and (has("tag") | not)' >/dev/null 2>&1; then
+              echo "::error::pacote reads ${tgz} as a manifest that is not ${want_name}@${want_version} with publishConfig exactly the public access key and no top-level tag key; refusing. Nothing was staged."
+              exit 1
+            fi
+          }
+          manifest_file="$RUNNER_TEMP/stage-manifest.txt"
+          check_file="$RUNNER_TEMP/stage-manifest.check"
+          printf '%s' "$MANIFEST" > "$manifest_file"
+          manifest_got="$(/usr/bin/shasum -a 256 "$manifest_file" | /usr/bin/awk '{print $1}')"
+          if [ "$manifest_got" != "$MANIFEST_SHA256" ]; then
+            echo "::error::the stage manifest hashes to ${manifest_got}, not the package job's ${MANIFEST_SHA256}; refusing before any registry read. Nothing was staged."
+            exit 1
+          fi
+          case "$VERSION" in
+            ""|0.0.0)
+              echo "::error::refusing to publish version '${VERSION}' — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
+              exit 1 ;;
+          esac
+          if [ "$LAUNCHER_RC_VERSION" != "${VERSION}-rc.${LAUNCHER_RC}" ]; then
+            echo "::error::the staged launcher version ${LAUNCHER_RC_VERSION} is not ${VERSION}-rc.${LAUNCHER_RC}; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ "$(/usr/bin/wc -l < "$manifest_file" | /usr/bin/tr -d '[:space:]')" != "7" ]; then
+            echo "::error::the stage manifest does not hold exactly seven lines (six platforms and the X-rc.N launcher); refusing. Nothing was staged."
+            exit 1
+          fi
+          while IFS= read -r line; do
+            read -r hex tgz name version <<< "$line" || true
+            if [ -z "$hex" ] || [ -z "$tgz" ] || [ -z "$name" ] || [ -z "$version" ] || [ "${#hex}" -ne 128 ]; then
+              echo "::error::a stage manifest line is not '<sha512hex>  <path>  <name>  <version>'; refusing. Nothing was staged."
+              exit 1
+            fi
+            case "$hex" in
+              *[!0-9a-f]*) echo "::error::a stage manifest line's sha512 is not lowercase hexadecimal; refusing. Nothing was staged."; exit 1 ;;
+            esac
+            case "$tgz" in
+              "./dist-npm/opum-ai-context-${LAUNCHER_RC_VERSION}.tgz")
+                if [ "$name" != "@opum-ai/context" ] || [ "$version" != "$LAUNCHER_RC_VERSION" ]; then
+                  echo "::error::${tgz} is manifested as ${name}@${version}, not @opum-ai/context@${LAUNCHER_RC_VERSION}; refusing. Nothing was staged."
+                  exit 1
+                fi ;;
+              "./dist-npm/opum-ai-context-"*"-${VERSION}.tgz")
+                platform="${tgz#./dist-npm/opum-ai-context-}"
+                platform="${platform%-${VERSION}.tgz}"
+                if [ "$name" != "@opum-ai/context-${platform}" ] || [ "$version" != "$VERSION" ]; then
+                  echo "::error::${tgz} is manifested as ${name}@${version}, not @opum-ai/context-${platform}@${VERSION}; refusing. Nothing was staged."
+                  exit 1
+                fi ;;
+              *)
+                echo "::error::a stage manifest line names ${tgz}, which is not one of this release's staged tarballs; refusing. Nothing was staged."
+                exit 1 ;;
+            esac
+            case "$name" in
+              @opum-ai/*) ;;
+              *) echo "::error::a stage manifest line does not name an @opum-ai package; refusing. Nothing was staged."; exit 1 ;;
+            esac
+            check_staged_tarball "$tgz" "$name" "$version"
+          done < "$manifest_file"
+          /usr/bin/awk '{print $1"  "$2}' "$manifest_file" > "$check_file"
+          if ! /usr/bin/shasum -a 512 -c "$check_file" > "$RUNNER_TEMP/stage-manifest.check.log" 2>&1; then
+            /bin/cat "$RUNNER_TEMP/stage-manifest.check.log"
+            echo "::error::a downloaded tarball does not match the stage manifest's sha512 (a byte changed, a file is missing, or the manifest is malformed); refusing. Nothing was staged."
+            exit 1
+          fi
+          ( cd dist-npm && /bin/ls -1A | /usr/bin/sort ) > "$RUNNER_TEMP/actual-tarballs.txt"
+          {
+            /usr/bin/awk '{print $2}' "$manifest_file" | /usr/bin/sed -e 's#^\./dist-npm/##'
+            printf '%s\n' "opum-ai-context-${VERSION}.tgz" "opum-ai-lore-${LAUNCHER_RC_VERSION}.tgz" "opum-ai-lore-${VERSION}.tgz" "alias-sha512.txt"
+          } | /usr/bin/sort > "$RUNNER_TEMP/expected-tarballs.txt"
+          if ! /usr/bin/diff -u "$RUNNER_TEMP/expected-tarballs.txt" "$RUNNER_TEMP/actual-tarballs.txt"; then
+            echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (the seven staged ones, the carried X launcher and the two aliases) plus alias-sha512.txt; refusing. Nothing was staged."
+            exit 1
+          fi
+          # npm is a function so every invocation is `/usr/bin/env -i` with THIS exact MINIMAL pass-through
+          # list. The list is what npm 12.2.3's provenance path reads, by file and line:
+          #   lib/utils/oidc.js:136-139      ACTIONS_ID_TOKEN_REQUEST_* for the OIDC exchange
+          #   lib/utils/oidc.js:122          NPM_ID_TOKEN is read first but is never set on GitHub
+          #                                  Actions, so it is deliberately not passed: an unset
+          #                                  value is exactly the GitHub request-based path.
+          #   node_modules/ci-info/index.js:18,52  GITHUB_ACTIONS (CI appears only as the
+          #                                  `!== "false"` bypass at line 18; unset is equivalent
+          #                                  and is not passed)
+          #   libnpmpublish/lib/provenance.js:20,22,37,43-45,50,52,58,61
+          #                                  GITHUB_ACTIONS selects the GitHub branch; then
+          #                                  GITHUB_WORKFLOW_REF, GITHUB_REPOSITORY,
+          #                                  GITHUB_SERVER_URL, GITHUB_EVENT_NAME,
+          #                                  GITHUB_REPOSITORY_ID, GITHUB_REPOSITORY_OWNER_ID,
+          #                                  GITHUB_REF, GITHUB_SHA, RUNNER_ENVIRONMENT,
+          #                                  GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT. Line 67 begins the
+          #                                  GitLab branch, which this job never takes.
+          #   @sigstore/sign/dist/identity/ci.js:49-50  ACTIONS_ID_TOKEN_REQUEST_* (again)
+          # plus PATH/HOME for the process, with NODE_AUTH_TOKEN and NPM_CONFIG_USERCONFIG for the
+          # userconfig line, and nothing else.
+          npm() {
+            /usr/bin/env -i PATH="$PATH" HOME="$HOME" \
+              NODE_AUTH_TOKEN="$NODE_AUTH_TOKEN" \
+              NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \
+              ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN="$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+              GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
+              GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+              GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+              GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+              GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \
+              GITHUB_REPOSITORY_OWNER_ID="$GITHUB_REPOSITORY_OWNER_ID" \
+              GITHUB_REF="$GITHUB_REF" \
+              GITHUB_SHA="$GITHUB_SHA" \
+              RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              "$npm_bin" "$@" </dev/null
+          }
+          # PROVE npm resolves no project above the empty workspace: an ancestor package.json,
+          # node_modules or userconfig would otherwise change the publish. npm reports the physical
+          # path (Node's process.cwd), so compare it to `pwd -P`.
+          npm_prefix="$(npm prefix --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)"
+          if [ "$npm_prefix" != "$(pwd -P)" ]; then
+            echo "::error::npm's prefix is '${npm_prefix}', not the empty workspace $(pwd -P); an ancestor package.json, node_modules or userconfig could change the publish. Refusing. Nothing was staged."
+            exit 1
+          fi
+          publish_or_skip() {
+            local tgz="$1" mode="${2:-publish}" name="$3" version="$4" want="$5"
             local pkg_probe pkg_rc=0
-            pkg_probe="$(npm view "$name" version 2>&1)" || pkg_rc=$?
+            pkg_probe="$(npm view "$name" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || pkg_rc=$?
             if [ "$pkg_rc" -ne 0 ]; then
-              if grep -qE 'E404|No match found' <<< "$pkg_probe"; then
+              if /usr/bin/grep -qE 'E404|No match found' <<< "$pkg_probe"; then
                 echo "::error::the registry has no package named ${name} (npm view exited ${pkg_rc} with npm's not-found; its output is above). DEC-325 ruling A has the operator publish a 0.0.0 stub for all seven @opum-ai/context names before G1, so a missing name means its stub is missing. Publish the 0.0.0 stub first; do NOT infer that this release should create the name. Nothing was staged."
                 exit 1
               fi
@@ -1593,98 +2418,45 @@ jobs:
               echo "::error::could not read the packument of ${name}: npm view exited ${pkg_rc} without npm's not-found (E404); its output is above. A missing stub and a failed read are different answers, so this step stops rather than guessing. Re-run once npm view answers."
               exit 1
             fi
-            # ALREADY STAGED IS NOT ALREADY PUBLISHED (DEC-331; leader verdict condition, corrected
-            # against a measurement). Under `npm stage publish` a version sits on the registry
-            # STAGED, unapproved and not visible to `npm view`, until the operator approves it on
-            # npmjs.com. A re-run must therefore refuse to stage it again: a second stage is not a
-            # resume, it is either refused by npm after the loop has begun or -- worse -- leaves an
-            # operator approving one set while this run believes it staged another. The staged list
-            # is authoritative for "waiting on the operator"; the `npm view` probe below stays
-            # authoritative for "already published", which is exactly how a re-run resumes AFTER
-            # approval.
-            #
-            # PACKAGE-LEVEL, MATCHED BY VERSION -- `npm stage list <name@version>` DOES NOT WORK.
-            # Measured on npm 12.2.3 (opum-tasks worker, 2026-12-09): a version specifier is refused
-            # with EUSAGE "Version specifiers are not supported for listing staged packages". A
-            # spec-scoped read would therefore take the error path on EVERY release -- a gate that
-            # can never pass, and one found only at release time. So the list is read for the NAME
-            # and the release's own version is matched inside it.
-            #
-            # FAIL CLOSED on an unreadable answer: guessing "nothing staged" is the one wrong guess
-            # that re-stages, and guessing "staged" would leave an operator approving what this run
-            # never staged. Only a readable answer with no matching version proceeds. `npm stage
-            # list` needs the token (it is E401 unauthenticated), which is why this runs here, in
-            # the job that carries NODE_AUTH_TOKEN.
             local staged_json staged_rc=0
-            staged_json="$(npm stage list "$name" --json 2>&1)" || staged_rc=$?
+            staged_json="$(npm stage list "$name" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || staged_rc=$?
             if [ "$staged_rc" -ne 0 ]; then
               printf '%s\n' "$staged_json"
               echo "::error::could not read whether ${name}@${version} is already staged: 'npm stage list ${name} --json' exited ${staged_rc}; its output is above. A re-stage of an unapproved version is not a resume, so this step stops rather than guessing. Re-run once 'npm stage list' answers."
               exit 1
             fi
-            local staged_match
-            staged_match="$(printf '%s' "$staged_json" | node -e '
-              let data = "";
-              process.stdin.on("data", (chunk) => { data += chunk; });
-              process.stdin.on("end", () => {
-                const want = process.argv[1];
-                let parsed;
-                try { parsed = JSON.parse(data); } catch { process.stdout.write("unreadable"); return; }
-                // ONE SHAPE, THE ONE G1 MEASURES (leader review of the OCTX-850 PR): a JSON array
-                // whose every element is an object carrying a STRING version. Anything else -- an
-                // object, {"x":{}}, null, a number, an array of non-objects -- is UNREADABLE, and
-                // unreadable refuses. The earlier object-of-arrays tolerance turned every
-                // unexpected shape into [], and [] means "nothing staged, proceed and stage":
-                // the refusal failed OPEN on exactly the answer it could not recognise.
-                const shaped =
-                  Array.isArray(parsed) &&
-                  parsed.every(
-                    (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && typeof entry.version === "string",
-                  );
-                if (!shaped) { process.stdout.write("unreadable"); return; }
-                const hit = parsed.find((entry) => entry.version === want);
-                if (!hit) { process.stdout.write("none"); return; }
-                process.stdout.write(`match:${hit.id ?? hit.stageId ?? "an unpublished id"}`);
-              });
-            ' "$version")"
-            if [ "$staged_match" = unreadable ]; then
+            if ! printf '%s' "$staged_json" | /usr/bin/jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null 2>&1; then
               printf '%s\n' "$staged_json"
-              echo "::error::'npm stage list ${name} --json' exited 0 but its output is not a JSON list (shown above). Whether this version is already staged rests on that answer, so the step stops rather than staging blind: approve or reject it on npmjs.com, or re-run once the command answers with JSON."
+              echo "::error::'npm stage list ${name} --json' exited 0 but its output is not a JSON list of objects each carrying a string version (shown above). Whether this version is already staged rests on that answer, so the step stops rather than staging blind: approve or reject it on npmjs.com, or re-run once the command answers with JSON."
               exit 1
             fi
+            local staged_match
+            staged_match="$(printf '%s' "$staged_json" | /usr/bin/jq -r --arg want "$version" 'map(select(.version == $want)) | .[0] | if . == null then "none" else "match:\(.id // .stageId // "an unpublished id")" end')" || { printf '%s\n' "$staged_json"; echo "::error::'npm stage list ${name} --json' exited 0 but the staged list could not be read; refusing rather than staging blind. Nothing was staged."; exit 1; }
             case "$staged_match" in
               match:*)
                 echo "::error::${name}@${version} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve or reject it there, do not re-stage it. If it was rejected, the launcher takes the next X-rc.N; a platform package needs a new X; do NOT run npm unpublish."
                 exit 1 ;;
             esac
-            # `npm view` exits non-zero for a name@version that has never been published —
-            # that is the expected/common case, hence the explicit guard rather than
-            # letting `bash -e` treat it as a failure. But ONLY npm's own not-found (E404) means
-            # absent (LCLI-621 review): a timeout or a 5xx read as absent would let the pre-flight
-            # pass a taken X-rc.N and refuse only after six platform publishes. Any other failure,
-            # or an exit 0 that printed nothing, fails the step.
             local probe probe_rc=0 present=false
-            probe="$(npm view "${name}@${version}" version 2>&1)" || probe_rc=$?
+            probe="$(npm view "${name}@${version}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || probe_rc=$?
             if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
               present=true
-            elif [ "$probe_rc" -eq 0 ] || ! grep -qE 'E404|No match found for version' <<< "$probe"; then
+            elif [ "$probe_rc" -eq 0 ] || ! /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
               printf '%s\n' "$probe"
               echo "::error::could not tell whether ${name}@${version} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404); its output is above. Whether it is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."
               exit 1
             fi
             if [ "$present" = true ]; then
-              # ALREADY PUBLISHED IS A RESUME ONLY AS THESE BYTES (LCLI-621 review). Anything else
-              # was published outside this run -- an earlier Release run, a hand publish -- and a
-              # skip would stage it under THIS run's qualification. For a platform package that is
-              # the bad case: an X-rc.N launcher pins the platforms at exactly X, so it would
-              # install the registry's bytes, not this run's. Compared by dist.integrity (sha512,
-              # what npm verifies installs against), the same field scripts/publish-release.sh
-              # compares; an unreadable integrity fails too, since that match was never observed.
-              local want got
-              want="sha512-$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$tgz")"
-              got="$(npm view "${name}@${version}" dist.integrity | tr -d '[:space:]')"
-              if [ -z "$got" ] || [ "$got" != "$want" ]; then
-                echo "::error::${name}@${version} is already on the registry with different bytes (registry dist.integrity '${got}', this run's ${tgz} ${want}). It was published outside this run. npm versions are immutable: for the X-rc.N launcher, re-dispatch with launcher_rc set to the next N; for an X platform package a new rc cannot help (every rc pins X), so re-run the failed publish job of the Release run whose platform tarballs are the registry's ('Re-run failed jobs', NOT 'Re-run all jobs', which re-runs package and overwrites npm-packages; a re-dispatch rebuilds and may not match), or, if those platforms were staged by scripts/publish-release.sh from a publish: false run that has no failed publish job, run 'scripts/publish-release.sh ${version} <that run id>'; otherwise cut a new version. Do NOT run npm unpublish."
+              local got_raw got_rc=0 got
+              got_raw="$(npm view "${name}@${version}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || got_rc=$?
+              got="$(printf '%s' "$got_raw" | /usr/bin/tr -d '[:space:]')"
+              if [ "$got_rc" -ne 0 ] || [ -z "$got" ]; then
+                printf '%s\n' "$got_raw"
+                echo "::error::could not read the registry dist.integrity of ${name}@${version}: npm view exited ${got_rc}; its output is above. Whether this package is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."
+                exit 1
+              fi
+              if [ "$got" != "$want" ]; then
+                echo "::error::${name}@${version} is already on the registry with different bytes (registry dist.integrity '${got}', this run's ${tgz} ${want}). It was published outside this run. npm versions are immutable: for the X-rc.N launcher, re-dispatch with launcher_rc set to the next N; for an X platform package a new rc cannot help (every rc pins X), so re-run the failed publish job of the Release run whose platform tarballs are the registry's ('Re-run failed jobs', NOT 'Re-run all jobs', which re-runs package and overwrites npm-packages; a re-dispatch rebuilds and may not match), or, if those platforms were staged by the repository's publish-release.sh from a publish: false run that has no failed publish job, run 'publish-release.sh ${version} <that run id>' from that script's directory; otherwise cut a new version. Do NOT run npm unpublish."
                 exit 1
               fi
               if [ "$mode" = check ]; then
@@ -1695,140 +2467,87 @@ jobs:
               return 0
             fi
             if [ "$mode" = check ]; then return 0; fi
-            # THE DEC-331 LINE, and the only command in this workflow that puts bytes on npm.
-            # `--provenance` is what makes the attestation G3 reads exist at all; `--ignore-scripts`
-            # stops any lifecycle script in a packed manifest from running inside the job that holds
-            # the token; `--access public` is a belt, because every shipped manifest now also carries
-            # `publishConfig.access: "public"` and a missing one would otherwise stage a scoped
-            # package restricted; `--tag release-candidate` keeps `latest` untouched.
-            echo "::group::npm stage publish $tgz ($name@$version)"
-            npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate
-            echo "::endgroup::"
-          }
-
-          shopt -s nullglob
-          read -r -a platform_names <<< "$PLATFORM_NAMES_SPACE"
-          expected_platform_count=${#platform_names[@]}
-          # Six platform tarballs, two launchers and two aliases (the aliases carried until P8b).
-          expected_total_count=$((expected_platform_count + 4))
-          # `./` is LOAD-BEARING, not style. npm parses a bare relative path containing a slash
-          # as a GitHub shorthand: `npm publish dist-npm/x.tgz` resolves to
-          # `github:dist-npm/x.tgz` and fails trying to `git ls-remote
-          # ssh://git@github.com/dist-npm/x.tgz.git`. The `./` prefix forces the file
-          # interpretation. Reproduced locally on 2026-08-30: the bare form errors EALLOWGIT
-          # ("Refusing to fetch github:dist-npm/..."), the `./` form reads the tarball and
-          # reports the right name and version.
-          #
-          # This bit the FIRST EVER `publish: true` dispatch (run 33295294957) -- every job
-          # before it passed, then the publish died on the first platform package. The path had
-          # never been exercised because LCLI-278 prohibited that input, so a bug in the one job
-          # that only runs at release time sat here from the day it was written.
-          all_tgz=(./dist-npm/*.tgz)
-          if [ "${#all_tgz[@]}" -ne "$expected_total_count" ]; then
-            echo "::error::expected ${expected_total_count} tarballs in dist-npm (${expected_platform_count} platform + the X-rc.N launcher + the carried X launcher + the X-rc.N alias + the carried X alias), found ${#all_tgz[@]}"
-            ls -la dist-npm
-            exit 1
-          fi
-
-          case "$LAUNCHER_RC" in
-            ""|0*|*[!0-9]*)
-              echo "::error::launcher_rc must be a positive integer with no leading zero; got '${LAUNCHER_RC}'"
-              exit 1 ;;
-          esac
-          version="$(node -p "require('./parity/package.json').version")"
-          launcher_rc_version="${version}-rc.${LAUNCHER_RC}"
-          # The ONLY launcher this job stages.
-          root="./dist-npm/opum-ai-context-${launcher_rc_version}.tgz"
-          # Carried for the later fresh publish of X to latest, and never handed to npm here.
-          carried="./dist-npm/opum-ai-context-${version}.tgz"
-          # The rc alias is staged by release-verify.yml's stage-alias job after verify (OCTX-837);
-          # the X alias is carried and is never handed to npm by this job.
-          alias_rc="./dist-npm/opum-ai-lore-${launcher_rc_version}.tgz"
-          alias_final="./dist-npm/opum-ai-lore-${version}.tgz"
-          if [ ! -f "$root" ] || [ ! -f "$carried" ] || [ ! -f "$alias_rc" ] || [ ! -f "$alias_final" ]; then
-            echo "::error::expected the launcher tarballs $root (staged) and $carried (carried, never staged), and the alias tarballs $alias_rc and $alias_final, in dist-npm"
-            ls -la dist-npm
-            exit 1
-          fi
-
-          platform_tgz=()
-          for tgz in "${all_tgz[@]}"; do
-            if [ "$tgz" = "$root" ] || [ "$tgz" = "$carried" ] || [ "$tgz" = "$alias_rc" ] || [ "$tgz" = "$alias_final" ]; then continue; fi
-            is_platform=false
-            for name in "${platform_names[@]}"; do
-              if [ "$tgz" = "./dist-npm/opum-ai-context-${name}-${version}.tgz" ]; then is_platform=true; fi
-            done
-            if [ "$is_platform" != true ]; then
-              echo "::error::unexpected tarball in dist-npm: $tgz (neither a platform package at ${version}, one of the two launchers, nor one of the two aliases)"
+            # (5) IMMEDIATELY BEFORE THE WRITE: the SAME tarball path still hashes to the manifest's
+            # bytes, so the file handed to the pinned npm is the file the checks read.
+            local recheck
+            recheck="sha512-$(/usr/bin/shasum -a 512 "$tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+            if [ "$recheck" != "$want" ]; then
+              echo "::error::${tgz} no longer hashes to the manifest's bytes immediately before npm stage publish (now ${recheck}); refusing. Nothing was staged."
               exit 1
             fi
-            platform_tgz+=("$tgz")
-          done
-          if [ "${#platform_tgz[@]}" -ne "$expected_platform_count" ]; then
-            echo "::error::expected ${expected_platform_count} platform tarballs, found ${#platform_tgz[@]}"
-            ls -la dist-npm
-            exit 1
-          fi
-
-          # Refuse to publish the pre-release placeholder version. Every other
-          # precondition in this workflow fails loud (the npm floor assertion above,
-          # the derived tarball-count asserts above and verify-versions' metadata
-          # cross-check in the `verify-versions` job) — this is the only irreversible
-          # action in the repo, and the First-release checklist deliberately orders
-          # Trusted Publisher registration (step 1) BEFORE the version bump (step 2),
-          # so a `publish: true` dispatch made between those two steps would otherwise
-          # sail through every other check and publish an installable `0.0.0`
-          # release, staging it for promotion. Checked against the staged launcher's own
-          # package.json, which must name exactly X-rc.N (verify-versions already proved
-          # every platform manifest shares X).
-          root_version="$(tar -xzOf "$root" package/package.json | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>console.log(JSON.parse(d).version));')"
-          if [ -z "$root_version" ] || [ "$version" = "0.0.0" ]; then
-            echo "::error::refusing to publish version '${version}' (launcher '${root_version}') — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
-            exit 1
-          fi
-          if [ "$root_version" != "$launcher_rc_version" ]; then
-            echo "::error::the staged launcher tarball names version '${root_version}', not '${launcher_rc_version}'"
-            exit 1
-          fi
-          echo "staging platform packages at ${version} and the launcher at ${launcher_rc_version}; the ${version} launcher is carried, not staged"
-          # The run's own record of exactly what it staged, never the carried X launcher. Under
-          # DEC-331 nothing in THIS job reads it: release-verify.yml derives the same set from the
-          # approved release's package.json and launcher_rc, because a separate workflow cannot see
-          # this workspace. It stays as the staging run's evidence of its own scope, and the
-          # executed test in test/release-workflow.test.ts reads it to prove the X launcher is not
-          # recorded as staged.
-          printf '%s\n' "${platform_tgz[@]}" "$root" > staged-tarballs.txt
-
-          # PRE-FLIGHT, before the first write (LCLI-621 review): a package already on the registry
-          # with other bytes fails the job here, with nothing published, rather than after the
-          # platforms ahead of it in the loop went out. publish_or_skip re-checks at publish time.
-          for tgz in "${platform_tgz[@]}" "$root"; do
-            publish_or_skip "$tgz" check
-          done
-
-          for tgz in "${platform_tgz[@]}"; do
-            publish_or_skip "$tgz"
-          done
-          publish_or_skip "$root"
+            echo "::group::npm stage publish $tgz ($name@$version)"
+            npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+            echo "::endgroup::"
+          }
+          while IFS= read -r line; do
+            read -r hex tgz name version <<< "$line" || true
+            want="sha512-$(printf '%s' "$hex" | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+            publish_or_skip "$tgz" check "$name" "$version" "$want"
+          done < "$manifest_file"
+          while IFS= read -r line; do
+            read -r hex tgz name version <<< "$line" || true
+            want="sha512-$(printf '%s' "$hex" | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+            publish_or_skip "$tgz" publish "$name" "$version" "$want"
+          done < "$manifest_file"
       - name: Say how to verify this staging run after the operator approves it
-        # NOTHING IS VERIFIED HERE (DEC-331). The staging run ends at the stage step: the versions
-        # are staged and unapproved, so a registry read now would describe a state that is not the
-        # release. The consumer-side reads -- visibility, content and the attestations G3 requires
-        # -- all run in release-verify.yml, dispatched from `main` (the npm-release environment's
-        # ref) once the operator has approved the staged versions on npmjs.com with 2FA.
-        #
-        # The command is printed so the operator pastes it rather than reconstructing it from the
-        # run id and launcher_rc by hand. `--ref ${GITHUB_REF_NAME}` is this staging run's own ref;
-        # that is `main` whenever the npm-release environment admitted the run.
+        # NOTHING IS VERIFIED HERE (DEC-331). The versions are staged and unapproved, so a registry
+        # read now would describe a state that is not the release. The command is printed so the
+        # operator pastes it. `--ref ${GITHUB_REF_NAME}` is this staging run's own ref; that is
+        # `main` whenever the npm-release environment admitted the run.
+        shell: bash
+        env:
+          LAUNCHER_RC: ${{ needs.stage-plan.outputs.launcher_rc }}
         run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # NOTICE HOLDS NO TOKEN AND RUNS NO NPM, so it does not re-run the (1b) npm tree proof or
+          # re-check the retained tarball's sha512: those guard every step that can reach an npm
+          # call. This step only prints the verification command for the operator.
           echo "::notice::STAGED, NOT PUBLISHED. Nothing is live until the operator approves these versions on npmjs.com with 2FA (DEC-331). Do not re-dispatch this workflow to check them: a re-stage is refused, and the checks run here:"
           echo "::notice::gh workflow run release-verify.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f run_id=${GITHUB_RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
-      # NO README READ-BACK HERE (LCLI-616). This job only STAGES, and a staged X-rc.N never sets
-      # npm's package-level `readme`: only the final X launcher's fresh publish onto `latest` does
-      # (OPAG-474). So A4 of the shipped-README contract (LCLI-510) runs in
-      # scripts/promote-latest.mjs, after that publish, as scripts/readme-readback.sh against the X
-      # tarball's own package.json and README.md; the rationale lives in that script's header. It
-      # used to be this job's last step, and this job's sparse checkout never carried the script,
-      # so every `publish: true` run concluded failure and promote-latest.mjs, which requires
-      # `success`, could not take it. test/release-workflow.test.ts now pins that every scripts/
-      # file a job runs is in that job's checkout.
