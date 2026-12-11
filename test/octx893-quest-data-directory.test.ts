@@ -43,8 +43,8 @@ describe("the Quest data-directory classifier mirrors opum-tasks", () => {
     expect(activeQuestDataDirectory("legacy")).toBe(QUEST_LEGACY_DATA_DIRECTORY);
     expect(activeQuestDataDirectory("both")).toBe(QUEST_NEW_DATA_DIRECTORY);
     expect(activeQuestDataDirectory("none")).toBe(QUEST_NEW_DATA_DIRECTORY);
-    expect(questWorkspaceMarker("new")).toBe(join(QUEST_NEW_DATA_DIRECTORY, "workspace.toml"));
-    expect(questWorkspaceMarker("legacy")).toBe(join(QUEST_LEGACY_DATA_DIRECTORY, "workspace.toml"));
+    expect(questWorkspaceMarker("new")).toBe(`${QUEST_NEW_DATA_DIRECTORY}/workspace.toml`);
+    expect(questWorkspaceMarker("legacy")).toBe(`${QUEST_LEGACY_DATA_DIRECTORY}/workspace.toml`);
   });
 
   test("the on-disk probe classifies all four kinds", () => {

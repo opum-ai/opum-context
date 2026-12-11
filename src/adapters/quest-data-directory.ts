@@ -64,9 +64,12 @@ export function activeQuestDataDirectory(kind: QuestDataDirectoryKind): string {
   return kind === "legacy" ? QUEST_LEGACY_DATA_DIRECTORY : QUEST_NEW_DATA_DIRECTORY;
 }
 
-/** The `workspace.toml` marker for a classification; `none` names the new marker init writes. */
+/** The `workspace.toml` marker for a classification; `none` names the new marker init writes.
+ * Returned with forward slashes (a POSIX-style relative path) so the string is stable across
+ * platforms and equals the declared data-directory names; `join(root, marker)` still normalizes
+ * it for filesystem access. */
 export function questWorkspaceMarker(kind: QuestDataDirectoryKind): string {
-  return join(activeQuestDataDirectory(kind), "workspace.toml");
+  return `${activeQuestDataDirectory(kind)}/workspace.toml`;
 }
 
 /** What a read prints on stderr, never stdout, when both directories exist (DEC-317 (a9)). */
