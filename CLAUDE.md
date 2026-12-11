@@ -138,10 +138,10 @@ ref. Do not carry lore-cli's tag or handshake figures here.
 
 ### Constraints and couplings to respect
 
-**CI triggers (measured 2026-12-10T04:52Z).** `ci.yml` runs on `push` to `main`
-only (`ci.yml:4,42`), with a `paths-ignore` list for Markdown and docs
-(`ci.yml:69-80`); `pull_request` is deliberately unfiltered (`ci.yml:87`), and a
-manual `workflow_dispatch` exists (`ci.yml:91`). `test/ci-workflow.test.ts` pins
+**CI triggers (measured 2026-12-11T21:41Z).** `ci.yml` runs on `push` to `main`
+only (`ci.yml:4,44`), with a `paths-ignore` list for Markdown and docs
+(`ci.yml:71-82`); `pull_request` is deliberately unfiltered (`ci.yml:89`), and a
+manual `workflow_dispatch` exists (`ci.yml:93`). `test/ci-workflow.test.ts` pins
 the exact job key list (`:88-102`), that `CLAUDE.md` and `README.md` are NOT
 ignored (`:931-1016`), that `ci.yml` is the only path-filtered workflow
 (`:1121-1131`, the assertion at `:1130`), and that the guard workflow below
@@ -157,7 +157,7 @@ scaffold smoke`, `explorer browser qualification (chromium · firefox · webkit)
 `lint · typecheck · test (windows-latest)`, `lore check (docs gate)`, `mkdocs
 scaffold smoke`, `mod gate (opum-lore plugin)`, `platform package set and lockfile
 pins (npm/ and bun.lock vs optionalDependencies)`, and `Tracker integrity`;
-`promotion is manual` is not one. `ci.yml:11-26` records this state. Re-read the
+`promotion is manual` is not one. `ci.yml:11-28` records this state. Re-read the
 three API calls above rather than trusting a count, and match contexts by
 codepoint: the separators are U+00B7, not ASCII periods.
 
@@ -176,16 +176,16 @@ a commit onto `main` that `dev` never has and breaks the fast-forward relationsh
 `main` has no ruleset (the dated rules read earlier in this section), so this is
 procedure, not a gate.
 
-**Guards (measured 2026-12-10T04:51Z).** `promotion is manual` is a job in
-`ci.yml` (`ci.yml:683`, `if` at `:684`). The push-side guard is its own unfiltered
+**Guards (measured 2026-12-11T21:41Z).** `promotion is manual` is a job in
+`ci.yml` (`ci.yml:708`, `if` at `:709`). The push-side guard is its own unfiltered
 workflow, `main-fast-forward-guard.yml` (`on: push: branches: [main]` at
 `:19-21`; job `main is fast-forward of dev` at `:57`). `test/ci-workflow.test.ts`
 pins the guard's trigger set, the absence of path filters, its job name and its
 non-cancellable concurrency (`:1091-1111`).
 
-**Release is dispatch-only (measured 2026-12-10T04:52Z).** `release.yml` is
-`workflow_dispatch` only (`release.yml:22`) with `publish` defaulting to `false`
-(`:24-27`); `release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing
+**Release is dispatch-only (measured 2026-12-11T21:41Z).** `release.yml` is
+`workflow_dispatch` only (`release.yml:23-24`) with `publish` defaulting to `false`
+(`:26-29`); `release-verify.yml` is `workflow_dispatch` only (`:22-23`). Nothing
 on `main` publishes to a registry on a push. If that trigger ever changes,
 promotion becomes an irreversible action and goes to this session's own user
 instead of the orchestrator.

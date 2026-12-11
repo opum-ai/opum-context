@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 1.0.0 begins the version line that continues from `lore` 0.15.1. The pre-1.0 history follows in full below, under a heading naming the old product, because the version line continues (DEC-317 Q7). The `lore` command remains available through the `@opum-ai/lore` alias package, and the package itself still ships as `@opum-ai/context` with the `opum-context` executable.
 
+### Added
+
+- **Context reads Opum Tasks 1.0.0's `.opum/tasks/` data directory as well as the legacy `.quest/`** (OCTX-896, OTSK-600 / DEC-305 (11) / DEC-317 Q3, (a6) Q4, (a9)). A fresh `quest init` under Tasks 1.0.0 writes `.opum/tasks/`, and Context now finds that workspace: the workspace gate, the `lore check`/`lore sync` rollup cache digest and `lore init`'s readiness probe all follow the same new/legacy/both/none classification Tasks uses. A legacy-only workspace keeps reading; when both directories exist, a read takes `.opum/tasks/` and prints one warning on stderr, because Quest may not run at all (a rollup cache hit).
+
 ### Changed
 
 - **The `context` and `tasks` verbs are renamed `pack` and `rollup`** (OCTX-827, DEC-317 Q10). `lore pack <id>` compiles a token-budgeted context pack and `lore rollup <id>` shows a concept's live task rollup; behaviour, flags and output are unchanged. The output envelope kinds (`context.export`, `tasks.rollup`) and the managed `lore:tasks` block name are machine contract and are NOT renamed. `lore agent context` is a different command and is unchanged. The old verbs are no longer accepted by the module; the `lore` alias will keep them behind its legacy marker for the alias window (DEC-317 (a6) Q1, later PR).

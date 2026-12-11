@@ -12,6 +12,7 @@ import { createQuestAdapter, questTreeDigest } from "../src/adapters/quest";
 import {
   activeQuestDataDirectory,
   classifyQuestDataDirectory,
+  QUEST_BOTH_PRESENT_READ_NOTICE,
   QUEST_LEGACY_DATA_DIRECTORY,
   QUEST_NEW_DATA_DIRECTORY,
   questWorkspaceMarker,
@@ -58,7 +59,7 @@ describe("the Quest data-directory classifier mirrors opum-tasks", () => {
   });
 });
 
-describe("the workspace gate accepts new, legacy and both; refuses none", () => {
+describe("the workspace gate requires the active directory's marker; refuses none", () => {
   function recorder(calls: string[][]) {
     return async (args: readonly string[]) => {
       calls.push([...args]);
@@ -67,12 +68,14 @@ describe("the workspace gate accepts new, legacy and both; refuses none", () => 
   }
 
   for (const kind of ["new", "legacy", "both"] as const) {
-    test(`${kind}: the gate passes and the adapter proceeds to spawn`, async () => {
+    test(`${kind}: a marker in the active directory passes the gate`, async () => {
       scratch();
       if (kind !== "legacy") mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
       if (kind !== "new") mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+      const active = kind === "legacy" ? QUEST_LEGACY_DATA_DIRECTORY : QUEST_NEW_DATA_DIRECTORY;
+      writeFileSync(join(root, active, "workspace.toml"), "schemaVersion = 1\n");
       const calls: string[][] = [];
-      const error = await createQuestAdapter(root, { spawn: recorder(calls), binary: "opum-tasks" })
+      const error = await createQuestAdapter(root, { spawn: recorder(calls), binary: "opum-tasks", warn: () => {} })
         .probe()
         .then(
           () => null,
@@ -83,6 +86,21 @@ describe("the workspace gate accepts new, legacy and both; refuses none", () => 
       expect(calls.length).toBeGreaterThan(0);
     });
   }
+
+  test("an empty .opum/tasks/ (directory but no marker) is refused", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    const calls: string[][] = [];
+    const error = (await createQuestAdapter(root, { spawn: recorder(calls), binary: "opum-tasks" })
+      .probe()
+      .then(
+        () => null,
+        (cause: unknown) => cause as { message: string; input?: { workspace?: string } },
+      )) as { message: string; input?: { workspace?: string } };
+    expect(error.message).toBe("Quest workspace is not initialized");
+    expect(error.input?.workspace).toBe(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"));
+    expect(calls).toEqual([]);
+  });
 
   test("none: the gate refuses before any spawn and names the new marker", async () => {
     scratch();
@@ -96,6 +114,23 @@ describe("the workspace gate accepts new, legacy and both; refuses none", () => 
     expect(error.message).toBe("Quest workspace is not initialized");
     expect(error.input?.workspace).toBe(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"));
     expect(calls).toEqual([]);
+  });
+});
+
+describe("the both-present state is surfaced on Context's own stderr", () => {
+  test("one notice per adapter, even when probe runs twice", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    const lines: string[] = [];
+    const spawn = async () => {
+      throw new Error("spawn reached");
+    };
+    const adapter = createQuestAdapter(root, { spawn, binary: "opum-tasks", warn: (line) => lines.push(line) });
+    await adapter.probe().catch(() => {});
+    await adapter.probe().catch(() => {});
+    expect(lines).toEqual([`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`]);
   });
 });
 
@@ -137,8 +172,13 @@ describe("the rollup cache digest follows the data directory (LCLI-791, OCTX-893
     writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "tasks", "T-1.json"), '{"id":"T-1"}');
     writeFileSync(join(root, QUEST_LEGACY_DATA_DIRECTORY, "tasks", "T-1.json"), '{"id":"T-1"}');
     const first = questTreeDigest(root);
+    // A change under the ACTIVE new directory moves it...
+    writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "tasks", "T-1.json"), '{"id":"T-1","status":"Done"}');
+    const afterNew = questTreeDigest(root);
+    expect(afterNew).not.toBe(first);
+    // ...and so does a change under the legacy directory.
     writeFileSync(join(root, QUEST_LEGACY_DATA_DIRECTORY, "tasks", "T-1.json"), '{"id":"T-1","status":"Done"}');
-    expect(questTreeDigest(root)).not.toBe(first);
+    expect(questTreeDigest(root)).not.toBe(afterNew);
   });
 });
 

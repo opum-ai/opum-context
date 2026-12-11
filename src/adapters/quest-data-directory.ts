@@ -6,10 +6,11 @@
  *   - `new`:    only `.opum/tasks/` -- the migrated layout Opum Tasks 1.0.0's `init` writes.
  *   - `legacy`: only `.quest/` -- not yet migrated. Reads keep working ((a6) Q4); a write
  *               refuses inside Quest itself, not here.
- *   - `both`:   both present ((a9)). Quest reads `.opum/tasks/`, prints its own stderr
- *               notice, and refuses a write until the two are reconciled -- Context does
- *               not restate that policy, it only has to FIND the workspace and let Quest
- *               report the state.
+ *   - `both`:   both present ((a9)). A read takes `.opum/tasks/` and prints
+ *               {@link QUEST_BOTH_PRESENT_READ_NOTICE} on stderr once per invocation: Context
+ *               may never spawn Quest (a rollup cache hit) and does not otherwise forward
+ *               Quest's stderr, so it must surface the state itself. A write is refused inside
+ *               Quest until the two are reconciled.
  *   - `none`:   neither -- an uninitialised workspace.
  *
  * Pure on purpose: the filesystem probe lives in {@link resolveQuestDataDirectory}, so the
@@ -67,3 +68,7 @@ export function activeQuestDataDirectory(kind: QuestDataDirectoryKind): string {
 export function questWorkspaceMarker(kind: QuestDataDirectoryKind): string {
   return join(activeQuestDataDirectory(kind), "workspace.toml");
 }
+
+/** What a read prints on stderr, never stdout, when both directories exist (DEC-317 (a9)). */
+export const QUEST_BOTH_PRESENT_READ_NOTICE =
+  "Warning: both the legacy .quest/ and the new .opum/tasks/ exist; reading .opum/tasks/. Reconcile them by hand.";

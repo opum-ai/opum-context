@@ -19,7 +19,13 @@ import { VERSION } from "../meta";
 import type { BacklogComment, BacklogCriterion, BacklogTask, BacklogTaskDetail, ListTasksOptions } from "./backlog";
 import { CASE_FOLD_MAP } from "./case-fold-table";
 import { dataPath } from "./data-directory";
-import { QUEST_DATA_DIRECTORIES, QUEST_NEW_DATA_DIRECTORY, resolveQuestDataDirectory } from "./quest-data-directory";
+import {
+  QUEST_BOTH_PRESENT_READ_NOTICE,
+  QUEST_DATA_DIRECTORIES,
+  QUEST_NEW_DATA_DIRECTORY,
+  questWorkspaceMarker,
+  resolveQuestDataDirectory,
+} from "./quest-data-directory";
 import { compareSemver, parseSemver } from "./semver";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
@@ -204,6 +210,11 @@ export interface QuestAdapterOptions {
   readonly spawn?: QuestSpawn;
   /** Injectable workspace gate; production requires Quest's durable workspace marker. */
   readonly workspaceInitialized?: QuestWorkspaceInitialized;
+  /**
+   * Where the both-directories read notice goes. Defaults to `process.stderr.write`, which is the
+   * CLI's stderr; injectable so a test can capture it without touching the real stream.
+   */
+  readonly warn?: (line: string) => void;
   /**
    * Explicit actor context for Quest writes. Falls back to `OPUM_CONTEXT_QUEST_ACTOR` /
    * `OPUM_CONTEXT_QUEST_ACTOR_KIND` / `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` when omitted; resolved (and
@@ -441,8 +452,15 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
   const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const workspaceInitialized =
-    options.workspaceInitialized ?? ((workspaceRoot) => resolveQuestDataDirectory(workspaceRoot) !== "none");
+    options.workspaceInitialized ??
+    ((workspaceRoot) => {
+      // A data directory alone is not a workspace: Quest's marker file must be inside the
+      // directory the classification makes active (new preferred, legacy for a legacy-only tree).
+      const kind = resolveQuestDataDirectory(workspaceRoot);
+      return kind !== "none" && existsSync(join(workspaceRoot, questWorkspaceMarker(kind)));
+    });
   let capability: Promise<TrackerCapability> | undefined;
+  let warnedBoth = false;
 
   function assertWorkspace(): void {
     if (!workspaceInitialized(root))
@@ -450,6 +468,13 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
         code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
         workspace: join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"),
       });
+    // DEC-317 (a9): surface the both-present state at Context's own seam. Quest prints its own
+    // notice, but Context drops its stderr on exit 0 and never runs Quest at all on a rollup cache
+    // hit, so the read would otherwise be silent. Once per adapter (one per invocation).
+    if (!warnedBoth && resolveQuestDataDirectory(root) === "both") {
+      warnedBoth = true;
+      (options.warn ?? ((line: string) => process.stderr.write(line)))(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+    }
   }
 
   async function invoke(args: readonly string[], _operation: string): Promise<QuestSpawnResult> {
