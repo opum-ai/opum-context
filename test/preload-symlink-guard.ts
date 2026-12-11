@@ -390,9 +390,17 @@ const BASELINE_NAME = /^opum-host-baseline-(\d+)-(\d+)\.json$/;
  * baseline file was written for? Spawned only for a candidate leftover, so a clean runner (no
  * leftovers in its tmpdir) spawns nothing at all. */
 function pidElapsedSeconds(pid: number): number | null {
-  const result = Bun.spawnSync({ cmd: ["/bin/ps", "-o", "etime=", "-p", String(pid)] });
-  if (result.exitCode !== 0) return null;
-  const text = result.stdout.toString().trim();
+  // Windows has no /bin/ps and the host-runtime job never runs there; answer "unknown" rather than
+  // letting uv_spawn's ENOENT escape (it throws, unlike a non-zero exit).
+  if (process.platform === "win32") return null;
+  let text: string;
+  try {
+    const result = Bun.spawnSync({ cmd: ["/bin/ps", "-o", "etime=", "-p", String(pid)] });
+    if (result.exitCode !== 0) return null;
+    text = result.stdout.toString().trim();
+  } catch {
+    return null;
+  }
   const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(text);
   if (match === null) return null;
   const days = Number(match[1] ?? 0);

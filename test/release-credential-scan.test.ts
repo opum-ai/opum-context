@@ -81,12 +81,14 @@ function thrownBy(run: () => unknown): string {
   throw new Error("expected the call to throw, but it returned");
 }
 
-/** Block until the wall clock has moved past `ms` (ctime cannot be set back, so a ctime red needs
- * the rewrite to land in a later millisecond). Bounded so a frozen clock cannot hang the suite. */
+/** Block until the wall clock is safely past `ms` (ctime cannot be set back, so a ctime red needs
+ * the rewrite to land in a later tick). The 1100 ms margin covers filesystems with one-second
+ * timestamp granularity, which the ubuntu runner has shown (a 1 ms wait put the marker and the new
+ * file in the same ctime tick and the walk saw nothing). Bounded so a frozen clock cannot hang. */
 function waitPast(ms: number | null): void {
   const started = Date.now();
-  const target = ms ?? Date.now();
-  while (Date.now() <= target && Date.now() - started < 2000) Bun.sleepSync(1);
+  const target = (ms ?? Date.now()) + 1100;
+  while (Date.now() < target && Date.now() - started < 5000) Bun.sleepSync(5);
 }
 // The host runtime and the home npm state are watched by test/preload-symlink-guard.ts, which is
 // installed before this file loads: a stat-tuple check after every test and one recursive ~/.npm
