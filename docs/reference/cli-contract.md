@@ -44,7 +44,9 @@ process is started. The module reads `OPUM_CONTEXT_*`, and the legacy `LORE_*` n
 until at least 2027-04-01 (the alias window). If both are set, the new name wins.
 Using only a legacy name prints a one-line deprecation notice on stderr, never on
 stdout (DEC-317 Q5). This is not the only host read, and the list here is not
-exhaustive: `lore init`'s `trackerEnvironment` also reports `PATH` state.
+exhaustive: `lore init`'s `trackerEnvironment` also reports `PATH` state. Which
+tracker binary the module runs, and what it refuses with when there is none, is
+its own contract: see [Tracker binary contract](tracker-binary-contract.md).
 
 **A second exception, and the one place lore changes the host rather than only
 reading it: `lore agents --target <runtime> --force` updates that runtime's

@@ -27,6 +27,7 @@ const DETECTED_ENVIRONMENT: TrackerEnvironment = [
   {
     backend: "quest",
     binary: "quest",
+    binaries: ["opum-tasks", "quest"],
     package: "@opum-ai/quest",
     installed: true,
     initialized: true,
@@ -35,6 +36,7 @@ const DETECTED_ENVIRONMENT: TrackerEnvironment = [
   {
     backend: "backlog",
     binary: "backlog",
+    binaries: ["backlog"],
     package: "backlog.md",
     installed: true,
     initialized: true,
@@ -43,6 +45,7 @@ const DETECTED_ENVIRONMENT: TrackerEnvironment = [
   {
     backend: "jira",
     binary: "jira",
+    binaries: ["jira"],
     package: "@salient-ai/jira-cli",
     installed: true,
     initialized: undefined,

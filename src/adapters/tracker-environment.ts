@@ -33,15 +33,21 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
 import { VERSION } from "../meta";
+import { resolveTrackerBinary, TRACKER_BINARY_NAMES } from "./quest";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
   readonly backend: Exclude<TrackerBackend, "none">;
-  /** The executable name looked up on PATH. */
+  /**
+   * The executable name to report: the first of {@link binaries} found on PATH, else the legacy
+   * name the install command provides (so a "not installed" message and its remedy agree).
+   */
   readonly binary: string;
+  /** Every executable name this backend is looked for under, in order. */
+  readonly binaries: readonly string[];
   /** The npm package that provides {@link binary}, used verbatim in install commands and hints. */
   readonly package: string;
-  /** The PATH lookup of {@link binary}. */
+  /** Whether any of {@link binaries} is on PATH. */
   readonly installed: boolean;
   /**
    * Whether this repository is already set up for the backend. `undefined` means "not knowable from
@@ -59,34 +65,50 @@ export interface TrackerEnvironmentEntry {
 /** One entry per backend `lore init` can offer, in the order the wizard presents them. */
 export type TrackerEnvironment = readonly TrackerEnvironmentEntry[];
 
-/** The backend → binary/package/marker table. The single place these three facts are written down. */
+/**
+ * The backend → binary/package/marker table. The single place these facts are written down.
+ *
+ * The tracker row carries BOTH names, in the order the adapter spawns them (DEC-305 (a3)(iii)):
+ * `opum-tasks` is the Opum Tasks module, `quest` the alias that serves the alias window. `binary`
+ * stays the alias, because that is the command today's install hint provides; when the module is
+ * present, the reported name is the module.
+ */
 const BACKENDS = [
-  { backend: "quest", binary: "quest", package: "@opum-ai/quest", marker: ".quest/workspace.toml" },
+  {
+    backend: "quest",
+    binary: "quest",
+    binaries: TRACKER_BINARY_NAMES,
+    package: "@opum-ai/quest",
+    marker: ".quest/workspace.toml",
+  },
   // A bare `backlog/` directory is NOT a project (LCLI-358.5): `backlog init` writes `config.yml`
   // inside it, and any repository may happen to have a directory by that name.
-  { backend: "backlog", binary: "backlog", package: "backlog.md", marker: "backlog/config.yml" },
-  { backend: "jira", binary: "jira", package: "@salient-ai/jira-cli", marker: undefined },
+  { backend: "backlog", binary: "backlog", binaries: ["backlog"], package: "backlog.md", marker: "backlog/config.yml" },
+  { backend: "jira", binary: "jira", binaries: ["jira"], package: "@salient-ai/jira-cli", marker: undefined },
 ] as const;
 
-/** Look one backend's executable up on PATH, treating a broken PATH as "not installed". */
-function onPath(binary: string): boolean {
-  try {
-    return Bun.which(binary) !== null;
-  } catch {
-    return false;
-  }
-}
-
-/** Detect every backend's CLI and repository state for `root`. Never throws, never spawns a backend. */
-export function detectTrackerEnvironment(root: string): TrackerEnvironment {
-  return BACKENDS.map((entry) => ({
-    backend: entry.backend,
-    binary: entry.binary,
-    package: entry.package,
-    installed: onPath(entry.binary),
-    initialized: entry.marker === undefined ? undefined : existsSync(join(root, entry.marker)),
-    marker: entry.marker,
-  }));
+/**
+ * Detect every backend's CLI and repository state for `root`. Never throws, never spawns a backend.
+ *
+ * `which` is injectable for the same reason the adapter's is: the presence order must be testable
+ * on every platform, and a Windows `.cmd` stub cannot shadow a real `.exe`.
+ */
+export function detectTrackerEnvironment(
+  root: string,
+  which: (name: string) => string | null = (name) => Bun.which(name),
+): TrackerEnvironment {
+  return BACKENDS.map((entry) => {
+    const resolved = resolveTrackerBinary(which, entry.binaries);
+    return {
+      backend: entry.backend,
+      binary: resolved ?? entry.binary,
+      binaries: entry.binaries,
+      package: entry.package,
+      installed: resolved !== undefined,
+      initialized: entry.marker === undefined ? undefined : existsSync(join(root, entry.marker)),
+      marker: entry.marker,
+    };
+  });
 }
 
 /** The entry for one backend, or `undefined` for `none` (which has no CLI to detect). */
