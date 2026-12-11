@@ -2822,6 +2822,11 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
     expect(probe.output).toContain(join(probe.home, ".npm"));
     expect(probe.output).toContain("appeared during the test run");
     expect(probe.output).not.toContain("octx870 preload WARNING");
+    // The CI gate (scripts/ci-preload-fatal.sh, OCTX-879) refuses a retry only on this exact line,
+    // anchored at column 0. Asserting the shape here -- in a real child bun on every runner, not
+    // only where the gate happens to run -- reddens this suite if bun's "error: " prefix or the
+    // sentinel ever moves, instead of leaving the gate silently unable to match.
+    expect(probe.output).toMatch(/^error: OCTX870_PRELOAD_FATAL:/m);
   });
 
   test("(b) warn-only: with CI unset, the same write is a named WARNING and the run stays green", () => {
