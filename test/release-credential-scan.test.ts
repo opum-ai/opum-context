@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
+  baselineOwnerProblem,
   ciMode,
   classifyNpmChanges,
   fileProblem,
@@ -2370,6 +2371,57 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     const message = thrownBy(() => loadHostBaseline([bin], baseline, state));
     expect(message).toContain(baseline);
     expect(message).toMatch(/vanished mid-run/);
+  });
+
+  // OCTX-881 (1): a 0-match load is a first load only while the run is young. Under --isolate the
+  // preload re-evaluates per file, so by 60 s the baseline the first file wrote must already be
+  // found; a 0-match after that means it was deleted mid-run, and re-baselining would hide it.
+  test("red: a 0-match load after 60 s is 'vanished mid-run', not a re-baseline (injected uptime)", () => {
+    const dir = tmp("octx881-baseline-late-zero-");
+    const message = thrownBy(() => resolveHostBaselinePath(4250, 1_710_000_000_000, 60_001, dir));
+    expect(message).toContain(dir);
+    expect(message).toMatch(/vanished mid-run/);
+  });
+
+  test("green control: the same 0-match at exactly 60 s and at 59 s is still a first load", () => {
+    const dir = tmp("octx881-baseline-early-zero-");
+    // The comparison is a strict `>`: 60 000 ms is not "after 60 s".
+    expect(resolveHostBaselinePath(4251, 1_710_000_000_000, 60_000, dir)).toContain("opum-host-baseline-4251-");
+    expect(resolveHostBaselinePath(4252, 1_710_000_000_000, 59_000, dir)).toContain("opum-host-baseline-4252-");
+  });
+
+  test("green control: a later load after 60 s finds the file this run wrote (the --isolate case)", () => {
+    // Under --isolate every per-file load after the first MUST find the baseline. The new rule
+    // fires only on a 0-match, so a run longer than 60 s keeps working.
+    const dir = tmp("octx881-baseline-late-hit-");
+    const first = resolveHostBaselinePath(4253, 1_710_000_000_000, 0, dir);
+    writeFileSync(first, JSON.stringify({ pidStartMs: 1_710_000_000_000, binaries: [] }), { flag: "wx" });
+    expect(resolveHostBaselinePath(4253, 1_710_000_000_000 + 61_000, 61_000, dir)).toBe(first);
+  });
+
+  // OCTX-881 (2): a run-keyed baseline is this user's own file by definition. A regular file
+  // wearing the name but owned by someone else is neither used nor deleted. The predicate is
+  // tested directly because creating a foreign-owned file needs root.
+  test("red: a foreign-owned baseline is named and refused (predicate)", () => {
+    const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
+    expect(baselineOwnerProblem(uid + 1, uid)).toMatch(new RegExp(`owned by uid ${uid + 1}.*uid ${uid}`));
+    expect(baselineOwnerProblem(uid, uid)).toBeNull();
+  });
+
+  test("green: where getuid is unavailable (win32) ownership is not checked", () => {
+    expect(baselineOwnerProblem(1234, null)).toBeNull();
+  });
+
+  test("the baseline readers call the ownership predicate before using or deleting a file", () => {
+    // The predicate is proven above; this pins the WIRING, which no unprivileged test can exercise
+    // with a real foreign-owned file. A reader that dropped the call would silently accept one.
+    const source = readFileSync(join(import.meta.dir, "preload-symlink-guard.ts"), "utf8");
+    const start = (name: string) => source.indexOf(`export function ${name}`);
+    const end = (name: string) => start(name) + source.slice(start(name)).indexOf("\n}\n");
+    for (const name of ["findRunBaseline", "sweepDeadBaselines"]) {
+      expect(start(name)).toBeGreaterThan(-1);
+      expect(source.slice(start(name), end(name))).toContain("baselineOwnerProblem(info.uid)");
+    }
   });
 
   test("red: a baseline that cannot be written is fatal, not swallowed", () => {

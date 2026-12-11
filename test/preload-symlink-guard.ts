@@ -428,6 +428,20 @@ function runIsDead(pid: number, nameStartSecond: number, nowMs: number): boolean
   return nowMs - nameStartSecond * 1000 > 24 * 60 * 60 * 1000;
 }
 
+/** This process's effective uid, or null where `process.getuid` does not exist (win32). */
+function currentUid(): number | null {
+  return typeof process.getuid === "function" ? process.getuid() : null;
+}
+
+/** A run-keyed baseline is this user's own file by definition: this run created it under its own
+ * tmpdir. A regular file wearing the name but owned by someone else is neither used nor deleted
+ * (OCTX-881). Exported so the predicate can be tested without a real foreign-owned file, which
+ * needs root to create. */
+export function baselineOwnerProblem(fileUid: number, thisUid: number | null = currentUid()): string | null {
+  if (thisUid === null || fileUid === thisUid) return null;
+  return `owned by uid ${fileUid}, not this process's uid ${thisUid}`;
+}
+
 /** Best-effort hygiene for a mechanism Bun cannot close at exit (measured 2026-12-11: `bun test`
  * runs neither `exit` nor `beforeExit` handlers and never calls JS `process.exit`, so ruling 9's
  * literal "remove at process exit" is unavailable). Each run's first preload evaluation removes
@@ -457,6 +471,7 @@ export function sweepDeadBaselines(keep: string, dir: string = tmpdir()): void {
       continue;
     }
     if (!info.isFile()) continue;
+    if (baselineOwnerProblem(info.uid) !== null) continue;
     if (runIsDead(Number(match[1]), Number(match[2]), now)) {
       try {
         rmSync(path, { force: true });
@@ -515,6 +530,9 @@ export function findRunBaseline(pid: number, nowMs: number, uptimeMs: number, di
     }
     if (!info.isFile())
       throw new Error(`${path} matched the run-keyed baseline pattern but is not a regular file; refusing to use it`);
+    const owner = baselineOwnerProblem(info.uid);
+    if (owner !== null)
+      throw new Error(`${path} matched the run-keyed baseline pattern but is ${owner}; refusing to use it`);
   }
   if (paths.length === 1) return paths[0]!;
   const starts = paths.map((path) => {
@@ -542,18 +560,30 @@ export function findRunBaseline(pid: number, nowMs: number, uptimeMs: number, di
   return paths[best]!;
 }
 
+/** A first load happens within seconds of the process starting, and under --isolate every later
+ * file's load must find the file the first one wrote. A 0-match load after this much uptime means
+ * that file vanished mid-run, and re-baselining there would hide the deletion (OCTX-881). */
+const VANISHED_BASELINE_AFTER_MS = 60_000;
+
 /** The path this load must use. A found file is returned UNCHANGED: recomputing the name from the
  * clock would let a clock step (or a second-boundary straddle) rename the baseline, so the drift
  * check would open a missing file and silently re-baseline — the blocking defect this fixes.
  *
- * Only a first load (no file for this pid) sweeps dead runs' leftovers and names a new file. The
- * sweep's dedupe is the file's own existence, not a process symbol: under --isolate the symbol does
- * not survive, so a symbol-based guard would sweep on every one of ~170 per-file loads. A found
- * file is protected from the sweep by path equality; without that, a wall-clock step would make
- * `runIsDead` judge this live run dead and delete the very file the drift check must read. */
+ * Only a first load (no file for this pid) sweeps dead runs' leftovers and names a new file. A
+ * 0-match load late in the run is NOT a first load: the file this run wrote has vanished, so it is
+ * fatal rather than a silent re-baseline (OCTX-881). The sweep's dedupe is the file's own
+ * existence, not a process symbol: under --isolate the symbol does not survive, so a
+ * symbol-based guard would sweep on every one of ~170 per-file loads. A found file is protected
+ * from the sweep by path equality; without that, a wall-clock step would make `runIsDead` judge
+ * this live run dead and delete the very file the drift check must read. */
 export function resolveHostBaselinePath(pid: number, nowMs: number, uptimeMs: number, dir: string = tmpdir()): string {
   const existing = findRunBaseline(pid, nowMs, uptimeMs, dir);
   if (existing !== null) return existing;
+  if (uptimeMs > VANISHED_BASELINE_AFTER_MS)
+    throw new Error(
+      `${dir} holds no host baseline for pid ${pid} after ${Math.round(uptimeMs)} ms of uptime; ` +
+        "this run wrote its baseline there and it vanished mid-run; refusing to re-baseline",
+    );
   const path = hostBaselinePath(pid, processStartSecond(nowMs, uptimeMs), dir);
   sweepDeadBaselines(path, dir);
   return path;
