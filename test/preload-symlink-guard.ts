@@ -374,8 +374,8 @@ export function hostBinaryStatChanged(before: HostBinaryStat, after: HostBinaryS
  * a second boundary may write its own baseline once (a re-hash, never a wrong gate). A name
  * collision needs a recycled pid AND the same start second, which the drift check in
  * readHostBaseline still refuses. */
-export function hostBaselinePath(pid: number, startSecond: number): string {
-  return join(tmpdir(), `opum-host-baseline-${pid}-${startSecond}.json`);
+export function hostBaselinePath(pid: number, startSecond: number, dir: string = tmpdir()): string {
+  return join(dir, `opum-host-baseline-${pid}-${startSecond}.json`);
 }
 
 /** This process's start instant, in whole seconds (stable across isolated test files). */
@@ -467,6 +467,98 @@ export function sweepDeadBaselines(keep: string, dir: string = tmpdir()): void {
   }
 }
 
+/** The state a module instance carries between its own loads. Injected so a test can drive two
+ * loads of one run against a fixture path without touching the real run's state. */
+export interface HostBaselineRunState {
+  /** The path this module instance wrote, or null before its first write. */
+  path: string | null;
+  /** True once this module instance has written its baseline. */
+  written: boolean;
+}
+
+/** This pid's baseline file, chosen WITHOUT recomputing the name from the clock.
+ *
+ * Measured 2026-12-11 on Bun 1.4.4 (`bun test`, then `bun test --isolate`, two files whose preload
+ * appended a probe line): under --isolate — which is how CI runs — the preload re-evaluates once
+ * per file in the SAME process with a FRESH global scope. A `process[Symbol.for(...)]` value set
+ * by one file is ABSENT in the next (`prior=absent` twice, pid identical), while `process.uptime()`
+ * is process-wide (7 ms then 11 ms, same startMs). So the process symbol cannot carry the path
+ * across files; the file is the only state they share.
+ *
+ * Zero matches is a first load. One is this run's baseline. Two or more are refused UNLESS they
+ * record start instants within the same 5 s the drift check allows: that spread is the start-second
+ * straddle the jitter of `Date.now() - uptime()` can produce for two concurrent first loads of one
+ * run, so the file closest to this load's own start is chosen deterministically and the others are
+ * left for the sweep. A spread beyond 5 s means a recycled pid's leftover is present, and guessing
+ * would be the silent re-baseline the drift check exists to prevent.
+ *
+ * A name matching the pattern but not a regular file (a symlink, say) is FATAL: the sweep leaves
+ * such a name alone, and reading through it would import a foreign file as this run's baseline. */
+export function findRunBaseline(pid: number, nowMs: number, uptimeMs: number, dir: string = tmpdir()): string | null {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    throw new Error(`could not read ${dir} to find this run's host baseline: ${(error as Error).message}`);
+  }
+  const mine = names.filter((name) => BASELINE_NAME.exec(name)?.[1] === String(pid)).sort();
+  if (mine.length === 0) return null;
+  const paths = mine.map((name) => join(dir, name));
+  for (const path of paths) {
+    let info: import("node:fs").Stats;
+    try {
+      info = lstatSync(path);
+    } catch (error) {
+      throw new Error(
+        `${path} matched the run-keyed baseline pattern but could not be inspected: ${(error as Error).message}`,
+      );
+    }
+    if (!info.isFile())
+      throw new Error(`${path} matched the run-keyed baseline pattern but is not a regular file; refusing to use it`);
+  }
+  if (paths.length === 1) return paths[0]!;
+  const starts = paths.map((path) => {
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
+      if (parsed === null || typeof parsed !== "object" || typeof parsed.pidStartMs !== "number")
+        throw new Error("no numeric pidStartMs");
+      return parsed.pidStartMs;
+    } catch (error) {
+      throw new Error(
+        `${path} exists but could not be read as a baseline (${(error as Error).message}); refusing to guess which file this run wrote`,
+      );
+    }
+  });
+  const spread = Math.max(...starts) - Math.min(...starts);
+  if (spread > 5000)
+    throw new Error(
+      `${dir} holds ${paths.length} host baselines for pid ${pid} whose recorded starts span ${spread} ms; ` +
+        "refusing to guess which one this run wrote",
+    );
+  const target = nowMs - Math.round(uptimeMs);
+  let best = 0;
+  for (let index = 1; index < starts.length; index += 1)
+    if (Math.abs(starts[index]! - target) < Math.abs(starts[best]! - target)) best = index;
+  return paths[best]!;
+}
+
+/** The path this load must use. A found file is returned UNCHANGED: recomputing the name from the
+ * clock would let a clock step (or a second-boundary straddle) rename the baseline, so the drift
+ * check would open a missing file and silently re-baseline — the blocking defect this fixes.
+ *
+ * Only a first load (no file for this pid) sweeps dead runs' leftovers and names a new file. The
+ * sweep's dedupe is the file's own existence, not a process symbol: under --isolate the symbol does
+ * not survive, so a symbol-based guard would sweep on every one of ~170 per-file loads. A found
+ * file is protected from the sweep by path equality; without that, a wall-clock step would make
+ * `runIsDead` judge this live run dead and delete the very file the drift check must read. */
+export function resolveHostBaselinePath(pid: number, nowMs: number, uptimeMs: number, dir: string = tmpdir()): string {
+  const existing = findRunBaseline(pid, nowMs, uptimeMs, dir);
+  if (existing !== null) return existing;
+  const path = hostBaselinePath(pid, processStartSecond(nowMs, uptimeMs), dir);
+  sweepDeadBaselines(path, dir);
+  return path;
+}
+
 interface BaselineFile {
   pidStartMs: number;
   binaries: HostRuntimeSnapshot[];
@@ -480,10 +572,17 @@ export interface HostBaselineResult {
 
 /** A recycled pid must not inherit an older run's baseline, and a clock step must not silently
  * re-baseline over one: an unreadable file, a foreign shape, or a process-start instant more than
- * 5 s from this process's own is FATAL and names the file (leader ruling, 2026-12-11). Only an
- * ABSENT file is the first load. */
-function readHostBaseline(path: string, pidStartMs: number): BaselineFile | null {
-  if (!existsSync(path)) return null;
+ * 5 s from this process's own is FATAL and names the file (leader ruling, 2026-12-11). An ABSENT
+ * file is the first load in a fresh process, but a file this SAME module instance already wrote and
+ * that has since vanished is fatal: re-baselining there would hide a deletion mid-run. */
+function readHostBaseline(path: string, pidStartMs: number, mustExist: boolean): BaselineFile | null {
+  if (!existsSync(path)) {
+    if (mustExist)
+      throw new Error(
+        `${path} vanished mid-run: this run wrote its host baseline there and a later load cannot find it; refusing to re-baseline`,
+      );
+    return null;
+  }
   let parsed: BaselineFile;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
@@ -517,19 +616,27 @@ function writeHostBaseline(path: string, value: BaselineFile): void {
   try {
     writeFileSync(tmp, JSON.stringify(value), { flag: "wx" });
     renameSync(tmp, path);
-  } catch {
+  } catch (error) {
     try {
       rmSync(tmp, { force: true });
     } catch {
-      // best effort: a baseline that cannot be written only costs a re-hash in the next file
+      // the temp cleanup is best effort; the write failure below is what must be reported
     }
+    throw new Error(
+      `${path} could not be written (${(error as Error).message}); the host-runtime gate cannot run without its baseline`,
+    );
   }
 }
 
 /** Stat the binaries at load, hash ONLY when this process has no reusable baseline, and fail when
  * an input is missing or a tuple has already changed since an earlier file of this same run. */
-export function loadHostBaseline(whichPaths: string[], baselinePath: string): HostBaselineResult {
-  const pidStartMs = Date.now() - Math.round(process.uptime() * 1000);
+export function loadHostBaseline(
+  whichPaths: string[],
+  baselinePath: string,
+  state: HostBaselineRunState = { path: null, written: false },
+  clock: { nowMs: number; uptimeMs: number } = { nowMs: Date.now(), uptimeMs: process.uptime() * 1000 },
+): HostBaselineResult {
+  const pidStartMs = clock.nowMs - Math.round(clock.uptimeMs);
   const current = whichPaths.map((whichPath) => {
     // Fail closed and name the input: Bun.which returning null is the caller's own error, but a
     // path handed here that does not exist must not become a silently shorter watch list.
@@ -543,7 +650,9 @@ export function loadHostBaseline(whichPaths: string[], baselinePath: string): Ho
     return { whichPath, realPath, link, file };
   });
 
-  const existing = readHostBaseline(baselinePath, pidStartMs);
+  // Only a path THIS instance wrote is required to exist; a fixture path a test passes shares no
+  // history with the run, so its absence is still a first load.
+  const existing = readHostBaseline(baselinePath, pidStartMs, state.path === baselinePath && state.written);
   if (existing !== null) {
     for (const entry of existing.binaries) {
       const now = current.find((candidate) => candidate.whichPath === entry.whichPath);
@@ -568,12 +677,18 @@ export function loadHostBaseline(whichPaths: string[], baselinePath: string): Ho
     hashedNow = true;
     return { ...candidate, sha: sha256File(candidate.realPath) };
   });
-  if (existing === null || hashedNow) writeHostBaseline(baselinePath, { pidStartMs, binaries });
+  if (existing === null || hashedNow) {
+    writeHostBaseline(baselinePath, { pidStartMs, binaries });
+    state.path = baselinePath;
+    state.written = true;
+  }
   return { binaries, hashedNow };
 }
 
-const HOST_BASELINE_START_SECOND = processStartSecond(Date.now(), process.uptime() * 1000);
-const HOST_BASELINE_PATH = hostBaselinePath(process.pid, HOST_BASELINE_START_SECOND);
+const HOST_BASELINE_RUN_STATE: HostBaselineRunState = { path: null, written: false };
+const HOST_BASELINE_PATH = CHECK_HOST_RUNTIME
+  ? resolveHostBaselinePath(process.pid, Date.now(), process.uptime() * 1000)
+  : "";
 const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
   ? loadHostBaseline(
       ["node", "bun"].map((name) => {
@@ -584,19 +699,17 @@ const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
         return found;
       }),
       HOST_BASELINE_PATH,
+      HOST_BASELINE_RUN_STATE,
     ).binaries
   : [];
 
 // Ruling 9 (2026-12-11), as built: the run-keyed baseline must not survive to a same-pid later run,
 // and Bun's test runner offers no exit hook to remove it (measured; see sweepDeadBaselines). The
-// first preload evaluation of the PROCESS sweeps dead runs' leftovers; the `process` symbol dedupes
-// that across the ~170 per-file evaluations. The exit handler is kept for any non-test entry point
-// that does run it.
-const BASELINE_SWEPT = Symbol.for("octx870.host-baseline-swept");
-if (CHECK_HOST_RUNTIME && !(process as any)[BASELINE_SWEPT]) {
-  (process as any)[BASELINE_SWEPT] = true;
-  sweepDeadBaselines(HOST_BASELINE_PATH);
-}
+// SWEEP now lives in resolveHostBaselinePath and runs on a first load only: the file's existence,
+// not a process symbol, is the dedupe, because the symbol does not survive a per-file preload
+// evaluation under --isolate (measured 2026-12-11). The exit handler below is kept for any
+// non-test entry point that does run it; under --isolate each file registers one, which is
+// harmless because it is idempotent and bun test never fires it.
 const BASELINE_CLEANUP = Symbol.for("octx870.host-baseline-cleanup");
 if (CHECK_HOST_RUNTIME && !(process as any)[BASELINE_CLEANUP]) {
   (process as any)[BASELINE_CLEANUP] = true;
@@ -658,8 +771,8 @@ function npmTreeNewerProblemsFind(root: string, marker: string): string[] {
 
 /** The spawn-free arm. lstat semantics like `find` (a symlink is not followed and not descended),
  * and the root is tested too, as `find` tests its starting point. Compares ctime against the
- * marker's mtime, the same instant `-cnewer` uses. An unreadable directory is a problem, never
- * silence. */
+ * marker's ctime (its creation instant), the same field `-cnewer` uses, so a same-size rewrite with
+ * the mtime restored is still named. An unreadable directory is a problem, never silence. */
 function npmTreeNewerProblemsReadDir(root: string, marker: string): string[] {
   if (!existsSync(root)) return [];
   const markerMs = statSync(marker).ctimeMs;

@@ -36,6 +36,7 @@ import {
   fileSnapshot,
   fileSnapshotField,
   formatNpmWarnings,
+  type HostBaselineRunState,
   hardLinkProblem,
   hostBaselinePath,
   hostBinarySnapshot,
@@ -47,6 +48,7 @@ import {
   platformSupported,
   preloadState,
   processStartSecond,
+  resolveHostBaselinePath,
   statFieldChanged,
   sweepDeadBaselines,
 } from "./preload-symlink-guard";
@@ -2332,6 +2334,93 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(hostBaselinePath(7, 1710000000)).toBe(join(tmpdir(), "opum-host-baseline-7-1710000000.json"));
   });
 
+  // ── The run-keyed NAME must not move (blocking finding, 2026-12-11) ───────────────────────────
+  // Measured this day on Bun 1.4.4: under `bun test --isolate` (how CI runs) the preload re-evaluates
+  // per file with a fresh global scope and the same pid, so a process symbol is ABSENT in the next
+  // file while process.uptime() is process-wide. The file is the only shared state; a later load
+  // must find it by pid, never recompute its name from the clock, or a step would open a missing
+  // path and silently re-baseline — the defect itself.
+  test("red: a later load whose start second is 10 s off reuses the file and reaches the drift throw", () => {
+    const dir = tmp("octx870-baseline-clock-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 4), { flag: "wx" });
+    const startNow = 1_710_000_000_000;
+    const first = resolveHostBaselinePath(4242, startNow, 0, dir);
+    writeFileSync(first, JSON.stringify({ pidStartMs: startNow, binaries: [] }), { flag: "wx" });
+    // A later load 10 s on: recomputing the name would pick a path that does not exist.
+    const later = resolveHostBaselinePath(4242, startNow + 10_000, 0, dir);
+    expect(later).toBe(first);
+    const message = thrownBy(() =>
+      loadHostBaseline([bin], later, { path: null, written: false }, { nowMs: startNow + 10_000, uptimeMs: 0 }),
+    );
+    expect(message).toContain(later);
+    expect(message).toMatch(/clock step over 5 s/);
+  });
+
+  test("red: a baseline deleted between two loads of one instance is 'vanished', not a re-baseline", () => {
+    const dir = tmp("octx870-baseline-vanished-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 2), { flag: "wx" });
+    const baseline = join(dir, "baseline.json");
+    const state: HostBaselineRunState = { path: null, written: false };
+    loadHostBaseline([bin], baseline, state);
+    rmSync(baseline);
+    const message = thrownBy(() => loadHostBaseline([bin], baseline, state));
+    expect(message).toContain(baseline);
+    expect(message).toMatch(/vanished mid-run/);
+  });
+
+  test("red: two baselines for one pid with starts 10 s apart are refused, not guessed", () => {
+    const dir = tmp("octx870-baseline-ambiguous-");
+    const startNow = 1_710_000_000_000;
+    writeFileSync(
+      join(dir, "opum-host-baseline-4243-1710000000.json"),
+      JSON.stringify({ pidStartMs: startNow, binaries: [] }),
+      {
+        flag: "wx",
+      },
+    );
+    writeFileSync(
+      join(dir, "opum-host-baseline-4243-1710000010.json"),
+      JSON.stringify({ pidStartMs: startNow + 10_000, binaries: [] }),
+      { flag: "wx" },
+    );
+    const message = thrownBy(() => resolveHostBaselinePath(4243, startNow, 0, dir));
+    expect(message).toMatch(/refusing to guess/);
+  });
+
+  test("green: two baselines for one pid within 5 s are one run's start-second straddle", () => {
+    const dir = tmp("octx870-baseline-straddle-");
+    const startNow = 1_710_000_000_000;
+    const early = join(dir, "opum-host-baseline-4244-1710000000.json");
+    const late = join(dir, "opum-host-baseline-4244-1710000001.json");
+    writeFileSync(early, JSON.stringify({ pidStartMs: startNow, binaries: [] }), { flag: "wx" });
+    writeFileSync(late, JSON.stringify({ pidStartMs: startNow + 900, binaries: [] }), { flag: "wx" });
+    const chosen = resolveHostBaselinePath(4244, startNow + 200, 0, dir);
+    expect(chosen).toBe(early);
+    // Stable for a later load, so the choice cannot flip between files of one run.
+    expect(resolveHostBaselinePath(4244, startNow + 200, 0, dir)).toBe(chosen);
+  });
+
+  test("green: a later load reuses the file and does not sweep again (the file is the dedupe)", () => {
+    const dir = tmp("octx870-baseline-dedupe-");
+    const first = resolveHostBaselinePath(4245, 1_710_000_000_000, 0, dir);
+    writeFileSync(first, JSON.stringify({ pidStartMs: 1_710_000_000_000, binaries: [] }), { flag: "wx" });
+    const dead = join(dir, "opum-host-baseline-4246-0.json");
+    writeFileSync(dead, JSON.stringify({ pidStartMs: 0, binaries: [] }), { flag: "wx" });
+    expect(resolveHostBaselinePath(4245, 1_710_000_000_000, 0, dir)).toBe(first);
+    expect(existsSync(dead)).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("red: a symlink wearing this pid's baseline name is refused", () => {
+    const dir = tmp("octx870-baseline-link-name-");
+    const target = join(dir, "target");
+    writeFileSync(target, "{}", { flag: "wx" });
+    symlinkSync(target, join(dir, "opum-host-baseline-4247-1710000000.json"));
+    const message = thrownBy(() => resolveHostBaselinePath(4247, 1_710_000_000_000, 0, dir));
+    expect(message).toMatch(/not a regular file/);
+  });
+
   test("green: a recycled pid's stale baseline is refused, not silently re-baselined", () => {
     const dir = tmp("octx870-baseline-stale-");
     const bin = join(dir, "node");
@@ -2459,6 +2548,10 @@ describeOnPosix("the preload's recursive ~/.npm check, red/green on a fixture di
     writeFileSync(marker, "", { flag: "wx" });
     waitPast(statSync(marker).ctimeMs);
     writeFileSync(newFile, "new", { flag: "wx" });
+    // mtime BEFORE the marker, so only ctime can see the new file: the red goes quiet if this arm
+    // ever compares mtime (leader ruling, 2026-12-11).
+    const beforeMarker = new Date(statSync(marker).ctimeMs - 60_000);
+    utimesSync(newFile, beforeMarker, beforeMarker);
     const problems = npmTreeNewerProblems(root, marker);
     expect(problems.join("\n")).toContain(newFile);
     expect(problems.join("\n")).not.toContain(oldFile);
@@ -2497,9 +2590,31 @@ describeOnPosix("the preload's recursive ~/.npm check, red/green on a fixture di
     writeFileSync(marker, "", { flag: "wx" });
     waitPast(statSync(marker).ctimeMs);
     writeFileSync(newFile, "new", { flag: "wx" });
+    // mtime BEFORE the marker, so only ctime can see the new file: the red goes quiet if this arm
+    // ever compares mtime (leader ruling, 2026-12-11).
+    const beforeMarker = new Date(statSync(marker).ctimeMs - 60_000);
+    utimesSync(newFile, beforeMarker, beforeMarker);
     const problems = npmTreeNewerProblems(root, marker, "readdir");
     expect(problems.join("\n")).toContain(newFile);
     expect(problems.join("\n")).not.toContain(oldFile);
+  });
+
+  // Ruling 3 (2026-12-11): a check that cannot run is a failure, not silence. A subdirectory at mode
+  // 000 makes find exit non-zero and the readdir walk throw; both must say "could not check".
+  test("red: an unreadable subdirectory is a 'could not check' on BOTH arms", () => {
+    const dir = tmp("octx870-guard-locked-");
+    const root = join(dir, ".npm");
+    const locked = join(root, "_cacache", "locked");
+    mkdirSync(locked, { recursive: true });
+    const marker = join(dir, "marker");
+    writeFileSync(marker, "", { flag: "wx" });
+    chmodSync(locked, 0o000);
+    try {
+      expect(npmTreeNewerProblems(root, marker, "find").join("\n")).toMatch(/could not check /);
+      expect(npmTreeNewerProblems(root, marker, "readdir").join("\n")).toMatch(/could not check /);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   test("green: the SPAWN-FREE arm is silent when nothing changed, and on an absent root", () => {
@@ -2651,6 +2766,29 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
     expect(probe.output).toContain("octx870 preload WARNING");
     expect(probe.output).toContain(join(probe.home, ".npm"));
     expect(probe.output).toMatch(/mtime \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+  });
+
+  // Ruling 3 (2026-12-11): with CI unset the ~/.npm arm is warn-only, but a check that COULD NOT RUN
+  // is fatal everywhere. find exits non-zero on a directory it cannot read, so the child afterAll
+  // must fail with "could not check" rather than pass silently over the locked tree.
+  test("red: a locked ~/.npm subdirectory fails a ci:false child with 'could not check'", () => {
+    const probe = probeRun({
+      name: "locked-find",
+      ci: false,
+      body: "void home;",
+      setup: (home) => {
+        const locked = join(home, ".npm", "_cacache", "locked");
+        mkdirSync(locked, { recursive: true });
+        chmodSync(locked, 0o000);
+      },
+    });
+    try {
+      expect(probe.exitCode).not.toBe(0);
+      expect(probe.output).toContain("could not check");
+    } finally {
+      // The test's own cleanup cannot descend a 000 directory; restore it first.
+      chmodSync(join(probe.home, ".npm", "_cacache", "locked"), 0o755);
+    }
   });
 
   test("(c) red everywhere: a ~/.npmrc write fails the child run with CI set and without", () => {

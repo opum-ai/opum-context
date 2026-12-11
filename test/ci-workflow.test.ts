@@ -1132,10 +1132,9 @@ describe("the main fast-forward guard has its own unfiltered workflow (LCLI-605)
 });
 
 describe("the test preload's CI detection has one unambiguous source (OCTX-870)", () => {
-  // test/preload-symlink-guard.ts reads CI from either a conventional `CI` value or
-  // GITHUB_ACTIONS === "true". A workflow that sets a CI env key at any level could make the two
-  // disagree (or make a local-style false win on a runner), so none may: the runner's own
-  // GITHUB_ACTIONS is the CI signal, and `CI` stays the runner's default.
+  // This checks one thing only: no workflow sets `env.CI` at the workflow, job or step level. It is
+  // not a complete CI policy, and does not need to be — GITHUB_ACTIONS === "true" is the decisive
+  // signal the preload reads, so the runner's own `CI` is left at its default.
   test("no workflow sets a CI env key at any level", () => {
     const files = readdirSync(WORKFLOWS_DIR).filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
     // Positive control: an empty sweep would pass vacuously.
