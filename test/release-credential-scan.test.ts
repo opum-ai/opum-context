@@ -2,22 +2,28 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   constants,
   copyFileSync,
   cpSync,
   existsSync,
   link,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlink,
   symlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { symlink as symlinkPromise } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,18 +32,23 @@ import { gzipSync } from "node:zlib";
 import {
   ciMode,
   classifyNpmChanges,
+  fileProblem,
+  fileSnapshot,
+  fileSnapshotField,
   formatNpmWarnings,
   hardLinkProblem,
   hostBaselinePath,
   hostBinarySnapshot,
   hostBinaryStatChanged,
-  hostRuntimeProblem,
   linkTargetProblem,
   loadHostBaseline,
   npmTreeNewerProblems,
   npmWalker,
   platformSupported,
   preloadState,
+  processStartSecond,
+  statFieldChanged,
+  sweepDeadBaselines,
 } from "./preload-symlink-guard";
 import {
   credentialJobProblems,
@@ -57,6 +68,25 @@ function tmp(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   made.push(dir);
   return dir;
+}
+
+/** The message a call threw, so a red can assert it names a path (toThrow matches a substring but
+ * cannot also prove which path). */
+function thrownBy(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error("expected the call to throw, but it returned");
+}
+
+/** Block until the wall clock has moved past `ms` (ctime cannot be set back, so a ctime red needs
+ * the rewrite to land in a later millisecond). Bounded so a frozen clock cannot hang the suite. */
+function waitPast(ms: number | null): void {
+  const started = Date.now();
+  const target = ms ?? Date.now();
+  while (Date.now() <= target && Date.now() - started < 2000) Bun.sleepSync(1);
 }
 // The host runtime and the home npm state are watched by test/preload-symlink-guard.ts, which is
 // installed before this file loads: a stat-tuple check after every test and one recursive ~/.npm
@@ -619,6 +649,14 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         inPublish((job) => job.replace("/usr/bin/grep -qE 'E404|No match found'", "grep -qE 'E404|No match found'")),
         /invokes grep outside its absolute/,
       ],
+      [
+        // The prefix class includes a backtick (\\x60), so a bare command at the head of an old-style
+        // command substitution is refused exactly like one after `|` or `$(`. The mutation rewrites
+        // the prelude's common `| /usr/bin/awk` site as `| \`awk ...\``.
+        "a backtick command substitution with bare awk",
+        inPublish((job) => job.replace("| /usr/bin/awk '{print $1}')", "| `awk '{print $1}'`)")),
+        /invokes awk outside its absolute/,
+      ],
     ];
     // (d) every command is pinned by an absolute path: strip ALL of its prefixes in the publish
     // job and the quote-stripped body scan must refuse the bare name, whatever position it holds.
@@ -637,6 +675,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       "cp",
       "rm",
       "ls",
+      "diff",
     ]) {
       const absolute = ["cat", "cp", "rm", "ls"].includes(command) ? `/bin/${command}` : `/usr/bin/${command}`;
       cases.push([
@@ -2141,18 +2180,55 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(() => linkSync(join(dir, "real.md"), join(dir, "hard.md"))).not.toThrow();
   });
 
-  test("red: a stub-sized binary is refused, naming the path", () => {
+  test("red: a stub-sized binary is refused at the first load, naming the path", () => {
     const dir = tmp("octx870-guard-");
     const stub = join(dir, "node");
     writeFileSync(stub, "stub", { flag: "wx" });
-    expect(hostRuntimeProblem(stub, "0".repeat(64))).toMatch(/under 4 KiB/);
+    const message = thrownBy(() => loadHostBaseline([stub], join(dir, "baseline.json")));
+    expect(message).toContain(stub);
+    expect(message).toMatch(/under 4 KiB/);
   });
 
-  test("red: a changed host binary is named with its path", () => {
-    const dir = tmp("octx870-guard-");
+  test("red: a size change between two loads is named with its path", () => {
+    const dir = tmp("octx870-guard-size-");
     const binary = join(dir, "node");
     writeFileSync(binary, Buffer.alloc(5000), { flag: "wx" });
-    expect(hostRuntimeProblem(binary, "0".repeat(64))).toContain(binary);
+    const baseline = join(dir, "baseline.json");
+    loadHostBaseline([binary], baseline);
+    // Append one byte in place: same inode, new size. The four-field gate must name the path.
+    const fd = openSync(binary, "a");
+    try {
+      writeSync(fd, Buffer.from("x"));
+    } finally {
+      closeSync(fd);
+    }
+    const message = thrownBy(() => loadHostBaseline([binary], baseline));
+    expect(message).toContain(binary);
+    expect(message).toMatch(/'s size changed during the test run/);
+  });
+
+  test("red: a SAME-SIZE in-place rewrite with the mtime restored is caught by ctime", () => {
+    const dir = tmp("octx870-ctime-");
+    const binary = join(dir, "node");
+    const fixed = new Date(1710000000000);
+    writeFileSync(binary, Buffer.alloc(5000, 7), { flag: "wx" });
+    // An exact-second mtime the restore below can reproduce byte for byte.
+    utimesSync(binary, fixed, fixed);
+    const before = hostBinarySnapshot(binary);
+    // ctime cannot be set back; let the wall clock move so the rewrite's ctime is distinct.
+    waitPast(before.ctimeMs);
+    const fd = openSync(binary, "r+");
+    try {
+      writeSync(fd, Buffer.from([8]), 0, 1, 0);
+    } finally {
+      closeSync(fd);
+    }
+    utimesSync(binary, fixed, fixed);
+    const after = hostBinarySnapshot(binary);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.ino).toBe(before.ino);
+    expect(statFieldChanged(before, after)).toBe("ctimeMs");
   });
 
   test("red: an INODE-ONLY change is detected by the four-field stat gate", () => {
@@ -2191,6 +2267,17 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
 
   test("red when absent: the preload's global afterEach ran after the previous test", () => {
     expect(preloadState.afterEachRuns).toBeGreaterThan(afterEachSeenAtProbe);
+  });
+
+  // The counter above cannot, by itself, prove it reads the PRELOAD's instance: a second module
+  // instance would register its own afterEach and advance its own copy. The preload pushes each
+  // evaluation's state object onto a process-global list, so one entry that IS the imported object
+  // is the decisive same-instance measurement.
+  test("the imported preloadState is the preload's OWN module instance", () => {
+    const instances = (globalThis as any)[Symbol.for("octx.preload-instances")];
+    expect(Array.isArray(instances)).toBe(true);
+    expect(instances).toHaveLength(1);
+    expect(instances[0]).toBe(preloadState);
   });
 
   test("the predicates refuse an outside target and allow an in-temp one", () => {
@@ -2240,16 +2327,116 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
     expect(first.hashedNow).toBe(true);
     expect(second.hashedNow).toBe(false);
     expect(second.binaries[0]!.sha).toBe(first.binaries[0]!.sha);
-    expect(hostBaselinePath(7)).toBe(join(tmpdir(), "opum-host-baseline-7.json"));
+    expect(hostBaselinePath(7, 1710000000)).toBe(join(tmpdir(), "opum-host-baseline-7-1710000000.json"));
   });
 
-  test("green: a recycled pid's stale baseline is ignored and re-hashed", () => {
+  test("green: a recycled pid's stale baseline is refused, not silently re-baselined", () => {
     const dir = tmp("octx870-baseline-stale-");
     const bin = join(dir, "node");
     writeFileSync(bin, Buffer.alloc(5000, 3), { flag: "wx" });
     const baseline = join(dir, "baseline.json");
     writeFileSync(baseline, JSON.stringify({ pidStartMs: 0, binaries: [] }), { flag: "wx" });
-    expect(loadHostBaseline([bin], baseline).hashedNow).toBe(true);
+    const message = thrownBy(() => loadHostBaseline([bin], baseline));
+    expect(message).toContain(baseline);
+    expect(message).toMatch(/clock step over 5 s/);
+  });
+
+  // Ruling 9 as built, constraint (1): the sweep removes only regular files matching the run-keyed
+  // pattern. A symlink wearing the pattern survives (lstat is never followed), and a name that does
+  // not parse is left alone.
+  test.skipIf(process.platform === "win32")("red: the sweep never deletes a symlink or an unparsed name", () => {
+    const dir = tmp("octx870-sweep-shape-");
+    const target = join(dir, "target");
+    writeFileSync(target, "x", { flag: "wx" });
+    const link = join(dir, "opum-host-baseline-999999-0.json");
+    symlinkSync(target, link);
+    const legacy = join(dir, "opum-host-baseline-999999.json");
+    writeFileSync(legacy, "{}", { flag: "wx" });
+    sweepDeadBaselines(join(dir, "keep.json"), dir);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(legacy)).toBe(true);
+    expect(existsSync(target)).toBe(true);
+  });
+
+  // Ruling 9 as built, constraint (2): liveness is not enough. Our pid is alive, but a file naming
+  // it with a start-second that is not this process's belongs to a dead run and goes; the same pid
+  // with our own start-second is kept. (On a host without ps the 24 h backstop removes the second-0
+  // name, so the assertion holds there too.)
+  test("red: a live pid with a different start-second is a dead run, a matching one is kept", () => {
+    const dir = tmp("octx870-sweep-start-");
+    const startSecond = processStartSecond(Date.now(), process.uptime() * 1000);
+    const wrong = join(dir, `opum-host-baseline-${process.pid}-0.json`);
+    const right = join(dir, `opum-host-baseline-${process.pid}-${startSecond}.json`);
+    writeFileSync(wrong, "{}", { flag: "wx" });
+    writeFileSync(right, "{}", { flag: "wx" });
+    sweepDeadBaselines(join(dir, "keep.json"), dir);
+    expect(existsSync(wrong)).toBe(false);
+    expect(existsSync(right)).toBe(true);
+  });
+
+  // Ruling 4 (2026-12-11): every missing or unreadable input fails closed and names what it read.
+  test("red: a missing binary at the first load is fatal and names it", () => {
+    const dir = tmp("octx870-baseline-missing-");
+    const missing = join(dir, "node");
+    const message = thrownBy(() => loadHostBaseline([missing], join(dir, "baseline.json")));
+    expect(message).toContain(missing);
+    expect(message).toMatch(/is missing at the first load/);
+  });
+
+  test("red: a baseline entry with no current match is fatal and names the path", () => {
+    const dir = tmp("octx870-baseline-entry-");
+    const bin = join(dir, "node");
+    const other = join(dir, "bun");
+    writeFileSync(bin, Buffer.alloc(5000, 1), { flag: "wx" });
+    const baseline = join(dir, "baseline.json");
+    const first = loadHostBaseline([bin], baseline);
+    expect(first.hashedNow).toBe(true);
+    // Keep the recorded tuple but make it name a binary this load does not carry.
+    const parsed = JSON.parse(readFileSync(baseline, "utf8")) as {
+      pidStartMs: number;
+      binaries: Array<{ whichPath: string }>;
+    };
+    parsed.binaries[0]!.whichPath = other;
+    writeFileSync(baseline, JSON.stringify(parsed));
+    const message = thrownBy(() => loadHostBaseline([bin], baseline));
+    expect(message).toContain(other);
+    expect(message).toMatch(/which is not present in this load/);
+  });
+
+  test("red: an unreadable baseline is fatal, not a silent re-baseline", () => {
+    const dir = tmp("octx870-baseline-unreadable-");
+    const bin = join(dir, "node");
+    writeFileSync(bin, Buffer.alloc(5000, 1), { flag: "wx" });
+    const baseline = join(dir, "baseline.json");
+    writeFileSync(baseline, "{ not json", { flag: "wx" });
+    const message = thrownBy(() => loadHostBaseline([bin], baseline));
+    expect(message).toContain(baseline);
+    expect(message).toMatch(/could not be read as a baseline/);
+  });
+
+  // Ruling 7: the ~/.npmrc snapshot uses the same four-field comparison, so a same-size rewrite
+  // with the mtime put back still moves ctime and is named.
+  test("red: a same-size ~/.npmrc rewrite with the mtime restored moves ctime", () => {
+    const dir = tmp("octx870-npmrc-ctime-");
+    const npmrc = join(dir, ".npmrc");
+    const fixed = new Date(1710000000000);
+    writeFileSync(npmrc, "registry=https://registry.npmjs.org/\n", { flag: "wx" });
+    utimesSync(npmrc, fixed, fixed);
+    const before = fileSnapshot(npmrc);
+    waitPast(before.ctimeMs);
+    const fd = openSync(npmrc, "r+");
+    try {
+      writeSync(fd, Buffer.from("X"), 0, 1, 0);
+    } finally {
+      closeSync(fd);
+    }
+    utimesSync(npmrc, fixed, fixed);
+    const after = fileSnapshot(npmrc);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.ino).toBe(before.ino);
+    expect(fileSnapshotField(before, after)).toBe("ctimeMs");
+    expect(fileProblem(before, after)).toMatch(/ctimeMs moved/);
   });
 });
 
@@ -2257,40 +2444,32 @@ describe("the test preload refuses an out-of-tree link and watches the host runt
 // The same exported function the preload's afterAll uses. It is given a FIXTURE directory, never
 // the real ~/.npm; mtimes are set explicitly so the red and green cases differ in one fact.
 describeOnPosix("the preload's recursive ~/.npm check, red/green on a fixture dir", () => {
-  test("red: `/usr/bin/find -newer <marker>` names a fixture path written after the marker", () => {
+  test("red: `/usr/bin/find -cnewer <marker>` names a fixture path changed after the marker", () => {
     const dir = tmp("octx870-guard-find-");
     const root = join(dir, ".npm");
     mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
     const oldFile = join(root, "_cacache", "tmp", "old");
     const newFile = join(root, "_cacache", "tmp", "new");
     const marker = join(dir, "marker");
-    const now = Date.now();
-    const before = new Date(now - 120_000);
-    const after = new Date(now - 60_000);
+    // ctime is the comparison point (and cannot be back-dated), so the fixture is ordered by
+    // creation: old before the marker, new after it, with the clock allowed to move.
     writeFileSync(oldFile, "old", { flag: "wx" });
     writeFileSync(marker, "", { flag: "wx" });
-    utimesSync(oldFile, before, before);
-    utimesSync(marker, after, after);
+    waitPast(statSync(marker).ctimeMs);
     writeFileSync(newFile, "new", { flag: "wx" });
-    utimesSync(newFile, new Date(now), new Date(now));
     const problems = npmTreeNewerProblems(root, marker);
     expect(problems.join("\n")).toContain(newFile);
     expect(problems.join("\n")).not.toContain(oldFile);
   });
 
-  test("green: the same check is silent when nothing under the fixture is newer", () => {
+  test("green: the same check is silent when nothing under the fixture changed after the marker", () => {
     const dir = tmp("octx870-guard-find-");
     const root = join(dir, ".npm");
     mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
     const file = join(root, "_cacache", "tmp", "file");
     const marker = join(dir, "marker");
-    const now = Date.now();
-    const before = new Date(now - 120_000);
-    const after = new Date(now + 60_000);
     writeFileSync(file, "x", { flag: "wx" });
     writeFileSync(marker, "", { flag: "wx" });
-    utimesSync(file, before, before);
-    utimesSync(marker, after, after);
     expect(npmTreeNewerProblems(root, marker)).toEqual([]);
   });
 
@@ -2305,36 +2484,30 @@ describeOnPosix("the preload's recursive ~/.npm check, red/green on a fixture di
     expect(npmWalker(false)).toBe("find");
   });
 
-  test("red: the SPAWN-FREE arm names a deep fixture path written after the marker", () => {
+  test("red: the SPAWN-FREE arm names a deep fixture path changed after the marker", () => {
     const dir = tmp("octx870-guard-readdir-");
     const root = join(dir, ".npm");
     mkdirSync(join(root, "_cacache", "index-v5", "aa", "bb"), { recursive: true });
     const oldFile = join(root, "_cacache", "index-v5", "aa", "bb", "old");
     const newFile = join(root, "_cacache", "index-v5", "aa", "bb", "new");
     const marker = join(dir, "marker");
-    const now = Date.now();
     writeFileSync(oldFile, "old", { flag: "wx" });
     writeFileSync(marker, "", { flag: "wx" });
-    utimesSync(oldFile, new Date(now - 120_000), new Date(now - 120_000));
-    utimesSync(marker, new Date(now - 60_000), new Date(now - 60_000));
+    waitPast(statSync(marker).ctimeMs);
     writeFileSync(newFile, "new", { flag: "wx" });
-    utimesSync(newFile, new Date(now), new Date(now));
     const problems = npmTreeNewerProblems(root, marker, "readdir");
     expect(problems.join("\n")).toContain(newFile);
     expect(problems.join("\n")).not.toContain(oldFile);
   });
 
-  test("green: the SPAWN-FREE arm is silent when nothing is newer, and on an absent root", () => {
+  test("green: the SPAWN-FREE arm is silent when nothing changed, and on an absent root", () => {
     const dir = tmp("octx870-guard-readdir-");
     const root = join(dir, ".npm");
     mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
     const file = join(root, "_cacache", "tmp", "file");
     const marker = join(dir, "marker");
-    const now = Date.now();
     writeFileSync(file, "x", { flag: "wx" });
     writeFileSync(marker, "", { flag: "wx" });
-    utimesSync(file, new Date(now - 120_000), new Date(now - 120_000));
-    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
     expect(npmTreeNewerProblems(root, marker, "readdir")).toEqual([]);
     expect(npmTreeNewerProblems(join(dir, "absent"), marker, "readdir")).toEqual([]);
   });
@@ -2347,11 +2520,8 @@ describeOnPosix("the preload's recursive ~/.npm check, red/green on a fixture di
     mkdirSync(join(root, "_cacache", "tmp"), { recursive: true });
     const file = join(root, "_cacache", "tmp", "file");
     const marker = join(dir, "marker");
-    const now = Date.now();
     writeFileSync(file, "x", { flag: "wx" });
     writeFileSync(marker, "", { flag: "wx" });
-    utimesSync(file, new Date(now - 120_000), new Date(now - 120_000));
-    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
     const original = Bun.spawnSync;
     let calls = 0;
     (Bun as any).spawnSync = (...args: any[]) => {
@@ -2381,6 +2551,12 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
     expect(ciMode({ CI: "FALSE" })).toBe(false);
     expect(ciMode({ CI: "1" })).toBe(true);
     expect(ciMode({ CI: "true" })).toBe(true);
+    // Positive control for the runner's own signal (ruling 5, 2026-12-11): GITHUB_ACTIONS=true is
+    // CI even when CI is unset or a local-style false, so a workflow that clears CI cannot make the
+    // watch warn-only on a runner.
+    expect(ciMode({ GITHUB_ACTIONS: "true" })).toBe(true);
+    expect(ciMode({ GITHUB_ACTIONS: "false" })).toBe(false);
+    expect(ciMode({ CI: "false", GITHUB_ACTIONS: "true" })).toBe(true);
   });
 
   test("classifyNpmChanges makes every ~/.npm change fatal under CI and a warning locally", () => {
@@ -2411,7 +2587,18 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
     home: string;
   }
 
-  function probeRun(options: { ci: boolean; name: string; body: string; setup?: (home: string) => void }): Probe {
+  function probeRun(options: {
+    ci: boolean;
+    name: string;
+    body: string;
+    setup?: (home: string) => void;
+    /** Replaces PATH in the child, so Bun.which resolves the fake binaries in it. */
+    path?: string;
+    /** Extra child env values (e.g. the fake node path the body appends to). */
+    envExtra?: Record<string, string>;
+    /** Replaces TMPDIR, so the pid-keyed baseline lands in a directory the test can inspect. */
+    tmp?: string;
+  }): Probe {
     const dir = tmp(`octx870-ruling-${options.name}-`);
     const home = join(dir, "home");
     mkdirSync(home, { recursive: true });
@@ -2421,7 +2608,7 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
       fixture,
       [
         `import { test } from "bun:test";`,
-        `import { mkdirSync, writeFileSync } from "node:fs";`,
+        `import { appendFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";`,
         `import { join } from "node:path";`,
         `test("probe", () => { const home = process.env.OCTX870_PROBE_HOME!; ${options.body} });`,
         "",
@@ -2429,8 +2616,19 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
       { flag: "wx" },
     );
     const env: Record<string, string | undefined> = { ...process.env, HOME: home, OCTX870_PROBE_HOME: home };
-    if (options.ci) env.CI = "true";
-    else delete env.CI;
+    // Both CI signals are pinned explicitly. On an Actions runner the inherited GITHUB_ACTIONS is
+    // "true", so a ci:false probe that only deleted CI would still read as CI and the warn-only
+    // arm would never run there.
+    if (options.ci) {
+      env.CI = "true";
+      env.GITHUB_ACTIONS = "true";
+    } else {
+      delete env.CI;
+      delete env.GITHUB_ACTIONS;
+    }
+    if (options.path !== undefined) env.PATH = options.path;
+    if (options.tmp !== undefined) env.TMPDIR = options.tmp;
+    Object.assign(env, options.envExtra ?? {});
     const result = Bun.spawnSync({ cmd: [BUN_PATH, "test", "--preload", PRELOAD, fixture], cwd: dir, env });
     return { exitCode: result.exitCode ?? -1, output: `${result.stdout.toString()}${result.stderr.toString()}`, home };
   }
@@ -2462,6 +2660,72 @@ describeOnPosix("the ~/.npm watch obeys the CI-vs-local ruling", () => {
       expect(probe.output).toContain("appeared during the test run");
       expect(probe.output).not.toContain("octx870 preload WARNING");
     }
+  });
+
+  // Ruling 3b (2026-12-11): the production path, end to end. PATH resolves node and bun to COPIED
+  // fake executables in a temp bin (never a symlink or hard link to a host binary -- the 2026-12-10
+  // incident), the test body appends one byte to the fake node, and the global afterEach must fail
+  // the child with the four-field gate's own size message.
+  test("red: a child that appends a byte to the watched node fails naming the size change", () => {
+    const dir = tmp("octx870-probe-size-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const template = join(dir, "fake-binary-template");
+    writeFileSync(template, Buffer.alloc(5000, 42), { flag: "wx" });
+    for (const name of ["node", "bun"]) {
+      const target = join(bin, name);
+      copyFileSync(template, target);
+      chmodSync(target, 0o755);
+    }
+    const fakeNode = join(bin, "node");
+    const fakeBun = join(bin, "bun");
+    const probe = probeRun({
+      name: "size-change",
+      ci: true,
+      path: bin,
+      envExtra: { OCTX870_FAKE_NODE: fakeNode },
+      body: `appendFileSync(process.env.OCTX870_FAKE_NODE!, "x");`,
+    });
+    expect(probe.exitCode).not.toBe(0);
+    expect(probe.output).toContain(`${fakeNode}'s size changed`);
+    expect(probe.output).not.toContain(fakeBun);
+  });
+
+  // Ruling 4: the production call site, where Bun.which returning null must fail closed by name
+  // rather than silently dropping the binary from the watch list.
+  test("red: a missing node at the first load fails the child run and names it", () => {
+    const dir = tmp("octx870-probe-missing-node-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const template = join(dir, "fake-binary-template");
+    writeFileSync(template, Buffer.alloc(5000, 7), { flag: "wx" });
+    const fakeBun = join(bin, "bun");
+    copyFileSync(template, fakeBun);
+    chmodSync(fakeBun, 0o755);
+    const probe = probeRun({ name: "missing-node", ci: true, path: bin, body: "void home;" });
+    expect(probe.exitCode).not.toBe(0);
+    expect(probe.output).toContain("node is not on PATH at the first load");
+  });
+
+  // Ruling 9 (2026-12-11), as built. Bun 1.3.14's test runner fires no exit/beforeExit handler and
+  // never calls JS process.exit (measured), so a run cannot delete its own baseline; instead the
+  // filename carries a run key (pid + start second) and the next run's first load sweeps files
+  // belonging to dead pids. This asserts both halves: the first run leaves its file, the second
+  // run's load removes it and leaves only its own.
+  test("green: a later run sweeps a dead run's baseline file", () => {
+    const dir = tmp("octx870-probe-baseline-sweep-");
+    const tmpDir = join(dir, "tmpdir");
+    mkdirSync(tmpDir);
+    const first = probeRun({ name: "baseline-first", ci: true, tmp: tmpDir, body: "void home;" });
+    expect(first.exitCode).toBe(0);
+    const afterFirst = readdirSync(tmpDir).filter((name) => name.startsWith("opum-host-baseline-"));
+    expect(afterFirst).toHaveLength(1);
+    const second = probeRun({ name: "baseline-second", ci: true, tmp: tmpDir, body: "void home;" });
+    expect(second.exitCode).toBe(0);
+    const afterSecond = readdirSync(tmpDir).filter((name) => name.startsWith("opum-host-baseline-"));
+    // The dead run's file is gone; the second run wrote its own below.
+    expect(afterSecond).toHaveLength(1);
+    expect(afterSecond[0]).not.toBe(afterFirst[0]);
   });
 
   test("green: a clean child run passes with CI set and without, and prints no warning", () => {

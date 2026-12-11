@@ -6,29 +6,39 @@
 //     it has no exception, and no test may spawn a link to bypass it (a child process has its own
 //     module registry); the host-runtime guard below is the backstop for a write that got through.
 //  2. Refuse to start when the host node or bun is under 4 KiB (a stub left by an earlier
-//     incident), and gate both after EVERY test on the FOUR-FIELD stat tuple (size, mtime, ctime,
+//     incident), when either is missing from PATH, when an existing baseline entry names a binary
+//     that is no longer present, when the baseline file cannot be read, or when the process-start
+//     instant has stepped by more than 5 s (a stale or foreign baseline is never silently
+//     replaced). Gate both after EVERY test on the FOUR-FIELD stat tuple (size, mtime, ctime,
 //     inode) of BOTH the path Bun.which returned and the file it resolves to. ANY change fails,
-//     naming the field: ctime cannot be set back from user space, so a write through a link always
-//     trips it. The sha256 baseline is only the byte backstop, and is computed ONCE PER RUN: the
-//     first preload load writes <tmpdir>/opum-host-baseline-<pid>.json atomically and later loads
-//     reuse it while the tuples match (under --isolate the preload reloads for each of ~170 test
-//     files; hashing node+bun is ~177 MiB, so per-file hashing would read ~30 GiB a run).
-//  3. Watch ~/.npmrc and the ~/.npm tree. Per test this is STAT-GATED: mtimes and existence of
-//     ~/.npm, ~/.npm/_cacache and ~/.npm/_cacache/tmp, plus the ~/.npmrc stat, so a recursive
-//     listing digest is never walked after every test. ONE recursive check runs in a global
-//     afterAll. Under CI it is a SPAWN-FREE `fs.readdirSync` walk (Bun's Linux epoll race is fed by
-//     child processes and this hook fires once per file); locally it is `/usr/bin/find ~/.npm
-//     -newer <file-start marker> -print`, because a developer's cache can hold >100k entries where
-//     a JS walk per file would cost far more than the find. (Bun's `--isolate` re-evaluates this
-//     preload for each test file, so that afterAll runs once per FILE, not once per process; the
-//     marker and the snapshot are per file for the same reason.)
+//     naming the field: ctime cannot be set back from user space, so a write in place -- even one
+//     that restores size and mtime -- always trips it. The sha256 baseline is only the byte
+//     backstop, and is computed ONCE PER RUN: the first preload load writes
+//     <tmpdir>/opum-host-baseline-<pid>-<startSecond>.json atomically and later loads reuse it
+//     while the tuples match (under --isolate the preload reloads for each of ~170 test files;
+//     hashing node+bun is ~177 MiB, so per-file hashing would read ~30 GiB a run). The run key
+//     means a recycled pid cannot read a prior run's file; dead runs' leftovers are swept at the
+//     next load, and an exit handler removes the file where the runtime runs one (Bun 1.3.14's
+//     test runner does not -- measured 2026-12-11).
+//  3. Watch ~/.npmrc and the ~/.npm tree. Per test this is STAT-GATED: the four-field tuple and
+//     existence of ~/.npm, ~/.npm/_cacache and ~/.npm/_cacache/tmp, plus the ~/.npmrc stat, so a
+//     recursive listing digest is never walked after every test. ONE recursive check runs in a
+//     global afterAll. Under CI it is a SPAWN-FREE `fs.readdirSync` walk (Bun's Linux epoll race is
+//     fed by child processes and this hook fires once per file); locally it is `/usr/bin/find
+//     ~/.npm -cnewer <file-start marker> -print`, because a developer's cache can hold >100k
+//     entries where a JS walk per file would cost far more than the find. Both arms compare ctime,
+//     not mtime, so a same-size rewrite with the mtime restored is still named. (Bun's `--isolate`
+//     re-evaluates this preload for each test file, so that afterAll runs once per FILE, not once
+//     per process; the marker and the snapshot are per file for the same reason.)
 //     The real paths are only ever READ here; the red/green tests use fake fixtures through the
 //     exported helpers.
-//     FATE (leader ruling, 2026-12-10). A change to ~/.npmrc fails the run EVERYWHERE, because no
-//     tool outside the tests writes it. A change under ~/.npm fails the run only when `CI` is set;
-//     on a local run it is printed as a named WARNING (path + mtime) and does not fail, because
-//     tools outside the tests legitimately write there mid-suite (measured 2026-12-10: the fleet's
-//     `npm view` drift check and the TypeScript language service). See classifyNpmChanges.
+//     FATE (leader ruling, 2026-12-10, revised 2026-12-11). A change to ~/.npmrc fails the run EVERYWHERE, because no
+//     tool outside the tests writes it. A change under ~/.npm fails the run only when CI is
+//     detected; on a local run it is printed as a named WARNING (path + mtime) and does not fail,
+//     because tools outside the tests legitimately write there mid-suite (measured 2026-12-10: the
+//     fleet's `npm view` drift check and the TypeScript language service). A check that COULD NOT
+//     RUN ("could not check ...") is fatal everywhere, never a local warning: an unanswered check
+//     is not a clean one. See classifyNpmChanges and the afterAll below.
 //
 // Loaded by bunfig.toml's [test] preload list, before any test module, so the wrapped functions
 // are in place by the time a test file destructures them from node:fs.
@@ -58,7 +68,6 @@ const {
   renameSync,
   rmSync,
   statSync,
-  utimesSync,
   writeFileSync,
 } = fs;
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
@@ -114,30 +123,35 @@ function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** Size and byte identity of a host binary. Exported for the red/green tests. */
-export function hostRuntimeProblem(path: string, expectedSha: string): string | null {
-  const real = realpathSync(path);
-  const size = statSync(real).size;
-  if (size < 4096) return `${real} is under 4 KiB: a stub, not a real binary; restore it before running`;
-  const sha = sha256File(real);
-  if (sha !== expectedSha) return `${real} changed during the test run (sha256 ${sha}, expected ${expectedSha})`;
-  return null;
-}
-
 interface FileSnapshot {
   path: string;
   present: boolean;
+  /** The four-field tuple, the same one the host-binary gate uses: ctime cannot be restored from
+   * user space, so a same-size rewrite with the mtime put back still changed this snapshot. */
   mtimeMs: number | null;
   size: number | null;
+  ctimeMs: number | null;
+  ino: number | null;
 }
 
-function fileSnapshot(path: string): FileSnapshot {
-  if (!existsSync(path)) return { path, present: false, mtimeMs: null, size: null };
+/** Exported with fileProblem so the same-size, mtime-restored ~/.npmrc red can exercise the exact
+ * comparison the preload runs per test, without touching the real file. */
+export function fileSnapshot(path: string): FileSnapshot {
+  if (!existsSync(path)) return { path, present: false, mtimeMs: null, size: null, ctimeMs: null, ino: null };
   const info = statSync(path);
-  return { path, present: true, mtimeMs: info.mtimeMs, size: info.size };
+  return { path, present: true, mtimeMs: info.mtimeMs, size: info.size, ctimeMs: info.ctimeMs, ino: info.ino };
 }
 
-function fileProblem(before: FileSnapshot, after: FileSnapshot): string | null {
+/** The FIRST field that differs, or null. Exported so the ~/.npmrc red can assert the ctime arm. */
+export function fileSnapshotField(before: FileSnapshot, after: FileSnapshot): string | null {
+  if (before.size !== after.size) return "size";
+  if (before.mtimeMs !== after.mtimeMs) return "mtimeMs";
+  if (before.ctimeMs !== after.ctimeMs) return "ctimeMs";
+  if (before.ino !== after.ino) return "ino";
+  return null;
+}
+
+export function fileProblem(before: FileSnapshot, after: FileSnapshot): string | null {
   // A path absent at load and still absent is UNCHANGED: a runner with no ~/.npm must not fail the
   // per-test check merely for lacking the tree.
   if (!before.present && !after.present) return null;
@@ -145,8 +159,9 @@ function fileProblem(before: FileSnapshot, after: FileSnapshot): string | null {
     return `${after.path} appeared during the test run (mtime ${formatMtime(after.mtimeMs)})`;
   if (before.present && !after.present)
     return `${before.path} disappeared during the test run (no mtime: the path is gone)`;
-  if (before.present && after.present && (before.mtimeMs !== after.mtimeMs || before.size !== after.size))
-    return `${before.path} changed during the test run (mtime ${formatMtime(after.mtimeMs)})`;
+  const field = fileSnapshotField(before, after);
+  if (field !== null)
+    return `${before.path} changed during the test run (${field} moved; mtime ${formatMtime(after.mtimeMs)})`;
   return null;
 }
 
@@ -165,14 +180,20 @@ function mtimeOf(path: string): string {
   }
 }
 
-/** `CI` set to a CONVENTIONAL true value. GitHub Actions sets CI=true; a local shell that exports
- * CI=false or CI= (a common default) means "not CI", and reading it as CI would make the local
- * warning arm unreachable on those hosts. Exported for the tests. */
+/** CI is detected from EITHER signal (leader ruling, 2026-12-11):
+ *
+ *  - `CI` set to a CONVENTIONAL true value. GitHub Actions sets CI=true; a local shell that
+ *    exports CI=false or CI= (a common default) means "not CI", and reading it as CI would make
+ *    the local warning arm unreachable on those hosts.
+ *  - `GITHUB_ACTIONS === "true"`, which Actions always sets. This is a positive control for a
+ *    workflow that overrides or clears CI at some level; ci-workflow.test.ts separately pins that
+ *    no workflow sets a `CI` env key at any level, so the two signals cannot disagree by accident.
+ *
+ * Exported for the tests. */
 export function ciMode(env: Record<string, string | undefined> = process.env): boolean {
   const raw = env.CI;
-  if (raw === undefined) return false;
-  const value = raw.trim().toLowerCase();
-  return value !== "" && value !== "0" && value !== "false";
+  const conventional = raw !== undefined && raw.trim() !== "" && !["0", "false"].includes(raw.trim().toLowerCase());
+  return conventional || env.GITHUB_ACTIONS === "true";
 }
 
 export interface NpmWatchVerdict {
@@ -344,10 +365,98 @@ export function hostBinaryStatChanged(before: HostBinaryStat, after: HostBinaryS
 }
 
 // ── the once-per-run baseline ───────────────────────────────────────────────────────────────────
-/** `process.pid` is the SAME for every test file under --isolate (a fresh global object does not
- * change the process), so the first preload load writes this file and the rest read it. */
-export function hostBaselinePath(pid: number): string {
-  return join(tmpdir(), `opum-host-baseline-${pid}.json`);
+/** A run key names ONE process's baseline. The pid alone is not enough: a later run with a
+ * recycled pid would otherwise read a dead run's file. `--isolate` gives every test file a fresh
+ * `process.env` (measured 2026-12-11), so an environment variable cannot carry a run token from
+ * one file to the next; the NAME must be derivable by every file from process state, and
+ * `pid + process-start-second` is. The start instant is floored to whole seconds;
+ * `Date.now() - uptime()` jitters by a few ms between files, so a file whose evaluation straddles
+ * a second boundary may write its own baseline once (a re-hash, never a wrong gate). A name
+ * collision needs a recycled pid AND the same start second, which the drift check in
+ * readHostBaseline still refuses. */
+export function hostBaselinePath(pid: number, startSecond: number): string {
+  return join(tmpdir(), `opum-host-baseline-${pid}-${startSecond}.json`);
+}
+
+/** This process's start instant, in whole seconds (stable across isolated test files). */
+export function processStartSecond(nowMs: number, uptimeMs: number): number {
+  return Math.floor((nowMs - Math.round(uptimeMs)) / 1000);
+}
+
+const BASELINE_NAME = /^opum-host-baseline-(\d+)-(\d+)\.json$/;
+
+/** Elapsed seconds from `ps`'s etime (`[[dd-]hh:]mm:ss`), or null when it cannot be read. Used to
+ * answer one question the pid alone cannot: is the process now holding this pid the SAME one the
+ * baseline file was written for? Spawned only for a candidate leftover, so a clean runner (no
+ * leftovers in its tmpdir) spawns nothing at all. */
+function pidElapsedSeconds(pid: number): number | null {
+  const result = Bun.spawnSync({ cmd: ["/bin/ps", "-o", "etime=", "-p", String(pid)] });
+  if (result.exitCode !== 0) return null;
+  const text = result.stdout.toString().trim();
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(text);
+  if (match === null) return null;
+  const days = Number(match[1] ?? 0);
+  const hours = Number(match[2] ?? 0);
+  const minutes = Number(match[3]);
+  const seconds = Number(match[4]);
+  return ((days * 24 + hours) * 60 + minutes) * 60 + seconds;
+}
+
+/** True when the run that wrote this file is gone. A live pid is NOT enough: a recycled pid can be
+ * alive with a different start instant, so compare the pid's own start second (now - elapsed)
+ * against the start second in the name. A 5 s tolerance absorbs ps's one-second granularity and
+ * uptime jitter; the drift check in readHostBaseline is the backstop if a name ever did collide. */
+function runIsDead(pid: number, nameStartSecond: number, nowMs: number): boolean {
+  let alive = true;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    alive = (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+  if (!alive) return true;
+  const elapsed = pidElapsedSeconds(pid);
+  if (elapsed !== null) return Math.abs(Math.floor(nowMs / 1000) - elapsed - nameStartSecond) > 5;
+  // A live pid whose start cannot be read is kept unless the file is old (the 24 h backstop).
+  return nowMs - nameStartSecond * 1000 > 24 * 60 * 60 * 1000;
+}
+
+/** Best-effort hygiene for a mechanism Bun cannot close at exit (measured 2026-12-11: `bun test`
+ * runs neither `exit` nor `beforeExit` handlers and never calls JS `process.exit`, so ruling 9's
+ * literal "remove at process exit" is unavailable). Each run's first preload evaluation removes
+ * leftover baseline files whose run is dead.
+ *
+ * Only a REGULAR FILE directly in `dir` whose name exactly matches the run-keyed pattern is
+ * removed; lstat is used and never followed, so a symlink (or directory, FIFO, device) wearing the
+ * pattern is left untouched, and a name that does not parse is left alone. `keep` is this run's
+ * own file. */
+export function sweepDeadBaselines(keep: string, dir: string = tmpdir()): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const name of names) {
+    const match = BASELINE_NAME.exec(name);
+    if (match === null) continue;
+    const path = join(dir, name);
+    if (path === keep) continue;
+    let info: import("node:fs").Stats;
+    try {
+      info = lstatSync(path);
+    } catch {
+      continue;
+    }
+    if (!info.isFile()) continue;
+    if (runIsDead(Number(match[1]), Number(match[2]), now)) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // best effort: a leftover that cannot be removed only costs a sweep next run
+      }
+    }
+  }
 }
 
 interface BaselineFile {
@@ -361,18 +470,36 @@ export interface HostBaselineResult {
   hashedNow: boolean;
 }
 
-/** A recycled pid must not inherit an older run's baseline: compare the process start instant the
- * file recorded with this process's own, with slack for uptime() granularity. */
+/** A recycled pid must not inherit an older run's baseline, and a clock step must not silently
+ * re-baseline over one: an unreadable file, a foreign shape, or a process-start instant more than
+ * 5 s from this process's own is FATAL and names the file (leader ruling, 2026-12-11). Only an
+ * ABSENT file is the first load. */
 function readHostBaseline(path: string, pidStartMs: number): BaselineFile | null {
   if (!existsSync(path)) return null;
+  let parsed: BaselineFile;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
-    if (typeof parsed.pidStartMs !== "number" || !Array.isArray(parsed.binaries)) return null;
-    if (Math.abs(parsed.pidStartMs - pidStartMs) > 5000) return null;
-    return parsed;
-  } catch {
-    return null;
+    parsed = JSON.parse(readFileSync(path, "utf8")) as BaselineFile;
+  } catch (error) {
+    throw new Error(
+      `${path} exists but could not be read as a baseline (${(error as Error).message}); refusing to re-baseline over it`,
+    );
   }
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    typeof parsed.pidStartMs !== "number" ||
+    !Array.isArray(parsed.binaries)
+  )
+    throw new Error(
+      `${path} is not a host baseline (no numeric pidStartMs and a binaries array); refusing to re-baseline over it`,
+    );
+  const drift = Math.abs(parsed.pidStartMs - pidStartMs);
+  if (drift > 5000)
+    throw new Error(
+      `${path} records process start ${parsed.pidStartMs}, this process started ${pidStartMs} (${drift} ms apart); ` +
+        "a clock step over 5 s is fatal rather than a silent re-baseline",
+    );
+  return parsed;
 }
 
 /** Atomic: a temp file in the same directory, then rename. Two files may race to write it; the
@@ -392,10 +519,14 @@ function writeHostBaseline(path: string, value: BaselineFile): void {
 }
 
 /** Stat the binaries at load, hash ONLY when this process has no reusable baseline, and fail when
- * a tuple has already changed since an earlier file of this same run. */
+ * an input is missing or a tuple has already changed since an earlier file of this same run. */
 export function loadHostBaseline(whichPaths: string[], baselinePath: string): HostBaselineResult {
   const pidStartMs = Date.now() - Math.round(process.uptime() * 1000);
   const current = whichPaths.map((whichPath) => {
+    // Fail closed and name the input: Bun.which returning null is the caller's own error, but a
+    // path handed here that does not exist must not become a silently shorter watch list.
+    if (!existsSync(whichPath))
+      throw new Error(`${whichPath} is missing at the first load; the host-runtime gate cannot run without it`);
     const realPath = realpathSync(whichPath);
     const link = linkFields(whichPath);
     const file = statFields(realPath);
@@ -408,7 +539,13 @@ export function loadHostBaseline(whichPaths: string[], baselinePath: string): Ho
   if (existing !== null) {
     for (const entry of existing.binaries) {
       const now = current.find((candidate) => candidate.whichPath === entry.whichPath);
-      if (now === undefined) continue;
+      // An `existing` entry with no current match is fatal: a watch list that quietly shortened
+      // between files of one run would stop comparing the very binary the baseline recorded.
+      if (now === undefined)
+        throw new Error(
+          `${baselinePath}'s baseline names ${entry.whichPath}, which is not present in this load; ` +
+            "refusing to drop a recorded host binary from the gate",
+        );
       const linkField = statFieldChanged(entry.link, now.link);
       if (linkField !== null) throw new Error(statFieldProblem(now.whichPath, entry.link, now.link, linkField));
       const fileField = statFieldChanged(entry.file, now.file);
@@ -427,12 +564,42 @@ export function loadHostBaseline(whichPaths: string[], baselinePath: string): Ho
   return { binaries, hashedNow };
 }
 
+const HOST_BASELINE_START_SECOND = processStartSecond(Date.now(), process.uptime() * 1000);
+const HOST_BASELINE_PATH = hostBaselinePath(process.pid, HOST_BASELINE_START_SECOND);
 const hostBinaries: HostRuntimeSnapshot[] = CHECK_HOST_RUNTIME
   ? loadHostBaseline(
-      ["node", "bun"].map((name) => Bun.which(name)).filter((path): path is string => path !== null),
-      hostBaselinePath(process.pid),
+      ["node", "bun"].map((name) => {
+        const found = Bun.which(name);
+        // Fail closed and name the missing tool: filtering nulls here would silently watch nothing.
+        if (found === null)
+          throw new Error(`${name} is not on PATH at the first load; the host-runtime gate cannot run without it`);
+        return found;
+      }),
+      HOST_BASELINE_PATH,
     ).binaries
   : [];
+
+// Ruling 9 (2026-12-11), as built: the run-keyed baseline must not survive to a same-pid later run,
+// and Bun's test runner offers no exit hook to remove it (measured; see sweepDeadBaselines). The
+// first preload evaluation of the PROCESS sweeps dead runs' leftovers; the `process` symbol dedupes
+// that across the ~170 per-file evaluations. The exit handler is kept for any non-test entry point
+// that does run it.
+const BASELINE_SWEPT = Symbol.for("octx870.host-baseline-swept");
+if (CHECK_HOST_RUNTIME && !(process as any)[BASELINE_SWEPT]) {
+  (process as any)[BASELINE_SWEPT] = true;
+  sweepDeadBaselines(HOST_BASELINE_PATH);
+}
+const BASELINE_CLEANUP = Symbol.for("octx870.host-baseline-cleanup");
+if (CHECK_HOST_RUNTIME && !(process as any)[BASELINE_CLEANUP]) {
+  (process as any)[BASELINE_CLEANUP] = true;
+  process.on("exit", () => {
+    try {
+      rmSync(HOST_BASELINE_PATH, { force: true });
+    } catch {
+      // best effort: an exit hook must not turn a clean run red
+    }
+  });
+}
 
 // ── job 3: the home npm state, read-only ──────────────────────────────────────────────────────
 const home = homedir();
@@ -469,27 +636,30 @@ export function npmWalker(ci: boolean): NpmWalker {
 
 function npmTreeNewerProblemsFind(root: string, marker: string): string[] {
   if (!existsSync(root)) return [];
-  const result = Bun.spawnSync({ cmd: ["/usr/bin/find", root, "-newer", marker, "-print"] });
+  // -cnewer, not -newer: ctime is the change time and cannot be restored from user space, so a
+  // same-size rewrite with the mtime put back is still named (leader ruling, 2026-12-11).
+  const result = Bun.spawnSync({ cmd: ["/usr/bin/find", root, "-cnewer", marker, "-print"] });
   if (result.exitCode !== 0)
-    return [`could not check ${root} for entries newer than ${marker}: ${result.stderr.toString().trim()}`];
+    return [`could not check ${root} for entries changed after ${marker}: ${result.stderr.toString().trim()}`];
   return result.stdout
     .toString()
     .split("\n")
     .filter((path) => path !== "")
-    .map((path) => `${path} is newer than the suite-start marker ${marker} (mtime ${mtimeOf(path)})`);
+    .map((path) => `${path} changed after the suite-start marker ${marker} (mtime ${mtimeOf(path)})`);
 }
 
 /** The spawn-free arm. lstat semantics like `find` (a symlink is not followed and not descended),
- * and the root is tested too, as `find` tests its starting point. An unreadable directory is a
- * problem, never silence. */
+ * and the root is tested too, as `find` tests its starting point. Compares ctime against the
+ * marker's mtime, the same instant `-cnewer` uses. An unreadable directory is a problem, never
+ * silence. */
 function npmTreeNewerProblemsReadDir(root: string, marker: string): string[] {
   if (!existsSync(root)) return [];
-  const markerMs = statSync(marker).mtimeMs;
+  const markerMs = statSync(marker).ctimeMs;
   const problems: string[] = [];
   try {
     const rootInfo = lstatSync(root);
-    if (rootInfo.mtimeMs > markerMs)
-      problems.push(`${root} is newer than the suite-start marker ${marker} (mtime ${formatMtime(rootInfo.mtimeMs)})`);
+    if (rootInfo.ctimeMs > markerMs)
+      problems.push(`${root} changed after the suite-start marker ${marker} (mtime ${formatMtime(rootInfo.mtimeMs)})`);
   } catch {
     return [`could not check ${root}: it vanished before it could be read`];
   }
@@ -509,10 +679,10 @@ function npmTreeNewerProblemsReadDir(root: string, marker: string): string[] {
       try {
         info = lstatSync(path);
       } catch {
-        continue; // vanished between readdir and lstat: the parent's mtime already moved
+        continue; // vanished between readdir and lstat: the parent's ctime already moved
       }
-      if (info.mtimeMs > markerMs)
-        problems.push(`${path} is newer than the suite-start marker ${marker} (mtime ${formatMtime(info.mtimeMs)})`);
+      if (info.ctimeMs > markerMs)
+        problems.push(`${path} changed after the suite-start marker ${marker} (mtime ${formatMtime(info.mtimeMs)})`);
       if (entry.isDirectory() && !entry.isSymbolicLink()) pending.push(path);
     }
   }
@@ -520,15 +690,26 @@ function npmTreeNewerProblemsReadDir(root: string, marker: string): string[] {
 }
 
 // The suite-start marker lives in its own temp dir, removed by the same afterAll that reads it.
-// Setting its mtime explicitly makes "newer than the suite started" mean the marker's own instant.
+// Its CREATION instant is the comparison point: both arms compare ctime, so the marker's ctime is
+// exactly "the moment this file's preload loaded", and a file changed after it is named.
 const markerDir = mkdtempSync(join(tmpdir(), "octx870-suite-marker-"));
 const markerFile = join(markerDir, "start");
 writeFileSync(markerFile, "", { flag: "wx" });
-utimesSync(markerFile, new Date(), new Date());
 
 /** Incremented by the global afterEach below. A test asserts it advanced for a PREVIOUS test, so
- * a preload whose hook silently failed to register goes red instead of passing unnoticed. */
-export const preloadState = { afterEachRuns: 0 };
+ * a preload whose hook silently failed to register goes red instead of passing unnoticed.
+ *
+ * The INSTANCES list makes same-instance-ness measurable. A test that imports this module can
+ * assert the list holds exactly one entry and that the entry is this exported object. If the test
+ * file's import were a SECOND module instance, its own afterEach would advance its own copy and
+ * the counter probe above would pass while proving only itself; the list would then hold two
+ * entries and the probe goes red. */
+const INSTANCE_STATE = { afterEachRuns: 0 };
+export const preloadState = INSTANCE_STATE;
+const INSTANCE_KEY = Symbol.for("octx.preload-instances");
+if ((globalThis as any)[INSTANCE_KEY] === undefined) (globalThis as any)[INSTANCE_KEY] = [];
+const INSTANCES = (globalThis as any)[INSTANCE_KEY] as unknown[];
+INSTANCES.push(INSTANCE_STATE);
 
 afterEach(() => {
   preloadState.afterEachRuns += 1;
@@ -591,15 +772,22 @@ afterAll(() => {
     return;
   }
   const npmChanges: string[] = [];
+  // Ruling 8 (2026-12-11): a check that COULD NOT RUN is fatal everywhere, never a local warning.
+  // An unanswered check is not a clean one, so these are never routed through classifyNpmChanges.
+  const unreadable: string[] = [];
   if (!npmRootPresentAtLoad) {
     if (existsSync(npmRoot)) npmChanges.push(`${npmRoot} appeared during the test run (mtime ${mtimeOf(npmRoot)})`);
   } else if (!existsSync(npmRoot)) {
     npmChanges.push(`${npmRoot} disappeared during the test run (no mtime: the path is gone)`);
   } else {
-    npmChanges.push(...npmTreeNewerProblems(npmRoot, markerFile, npmWalker(CI_MODE)));
+    for (const problem of npmTreeNewerProblems(npmRoot, markerFile, npmWalker(CI_MODE))) {
+      if (problem.startsWith("could not check ")) unreadable.push(problem);
+      else npmChanges.push(problem);
+    }
   }
   const verdict = classifyNpmChanges(npmChanges, CI_MODE);
   if (verdict.warnings.length > 0) console.warn(formatNpmWarnings(verdict.warnings)!);
   rmSync(markerDir, { recursive: true, force: true });
-  if (verdict.fatal.length > 0) throw new Error(verdict.fatal.join("\n"));
+  const fatal = [...unreadable, ...verdict.fatal];
+  if (fatal.length > 0) throw new Error(fatal.join("\n"));
 }, 60_000);

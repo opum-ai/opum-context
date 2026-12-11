@@ -1130,3 +1130,26 @@ describe("the main fast-forward guard has its own unfiltered workflow (LCLI-605)
     expect(filtered).toEqual(["ci.yml"]);
   });
 });
+
+describe("the test preload's CI detection has one unambiguous source (OCTX-870)", () => {
+  // test/preload-symlink-guard.ts reads CI from either a conventional `CI` value or
+  // GITHUB_ACTIONS === "true". A workflow that sets a CI env key at any level could make the two
+  // disagree (or make a local-style false win on a runner), so none may: the runner's own
+  // GITHUB_ACTIONS is the CI signal, and `CI` stays the runner's default.
+  test("no workflow sets a CI env key at any level", () => {
+    const files = readdirSync(WORKFLOWS_DIR).filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+    // Positive control: an empty sweep would pass vacuously.
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const doc = yaml.load(readFileSync(join(WORKFLOWS_DIR, file), "utf8"), { schema: yaml.JSON_SCHEMA }) as any;
+      expect(doc, file).toBeTruthy();
+      expect(doc.env?.CI, `${file}: workflow env sets CI`).toBeUndefined();
+      for (const [jobId, job] of Object.entries<any>(doc.jobs ?? {})) {
+        expect(job?.env?.CI, `${file}: job ${jobId} env sets CI`).toBeUndefined();
+        for (const [index, step] of (job?.steps ?? []).entries()) {
+          expect(step?.env?.CI, `${file}: job ${jobId} step ${index} env sets CI`).toBeUndefined();
+        }
+      }
+    }
+  });
+});
