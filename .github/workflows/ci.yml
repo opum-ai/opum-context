@@ -338,21 +338,22 @@ jobs:
             if [[ "${lore_bun_status}" -eq 0 ]]; then
               exit 0
             fi
-            # OCTX-879: a preload-fatal refusal from test/preload-symlink-guard.ts is a
-            # HOST-STATE change -- a retry cannot fix it, and a retry that goes green hides both
-            # the change and the evidence for it. The epoll retry below must never mask one, so
-            # this runs FIRST and FAILS CLOSED: the classifier's exit 2 (unreadable log) also
-            # refuses. Only this arm is gated. Windows and macOS retry only when EVERY failing
-            # test hung at the per-test budget (or, on macOS, on the silent-wedge exit 124), and
-            # a preload refusal is neither; win32 additionally prints "octx870 preload: ...
-            # skipped on win32" at every load, which a blanket application would read as fatal.
+            # OCTX-879: a preload fatal from test/preload-symlink-guard.ts is a HOST-STATE change
+            # -- a retry cannot fix it, and a retry that goes green hides both the change and the
+            # evidence for it. The epoll retry below must never mask one, so this runs FIRST and
+            # FAILS CLOSED: a scan error (classifier exit 2) also refuses. The script matches ONE
+            # anchored sentinel, never message text: an earlier message list was defeated by bun's
+            # own "(pass) <describe> > <test name>" lines, which quote the guard's messages.
+            # Only this arm is gated: windows and macOS retry only when EVERY failing test hung at
+            # the per-test budget (or, on macOS, on the silent-wedge exit 124), and a preload
+            # refusal is neither.
             lore_preload_status=0
             lore_preload_fatal=$(bash scripts/ci-preload-fatal.sh "${lore_bun_log}") || lore_preload_status=$?
             if [[ "${lore_preload_status}" -eq 1 ]]; then
-              echo "::error::attempt 1's log carries the preload-fatal signature '${lore_preload_fatal}'. A retry cannot fix a host-state change and would hide it, so this job is red. Not retrying."
+              echo "::error::attempt 1's log carries the preload-fatal sentinel ('${lore_preload_fatal}'). A retry cannot fix a host-state change and would hide it, so this job is red. Not retrying."
               exit 1
             elif [[ "${lore_preload_status}" -ne 0 ]]; then
-              echo "::error::could not classify attempt 1's log for a preload-fatal signature (exit ${lore_preload_status}); failing closed rather than retrying."
+              echo "::error::could not scan attempt 1's log for the preload-fatal sentinel (exit ${lore_preload_status}); failing closed rather than retrying."
               exit 1
             fi
             # LCLI-659: the race's THIRD presentation. It hangs a few tests, each dies at its own
