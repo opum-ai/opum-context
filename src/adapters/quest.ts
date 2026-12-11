@@ -140,7 +140,19 @@ export function isQuestActorContextFailure(error: unknown): boolean {
   );
 }
 const ACTOR_CONTEXT_HINT = `set ${QUEST_ACTOR_ENV_VAR} and ${QUEST_ACTOR_KIND_ENV_VAR} before this command, e.g. ${QUEST_ACTOR_ENV_VAR}=jdoe ${QUEST_ACTOR_KIND_ENV_VAR}=human (add ${QUEST_ACCOUNTABLE_HUMAN_ENV_VAR}=<their id> for kind=delegated-agent), or pass an explicit actor to the Quest adapter's own API`;
-const INSTALL_HINT = `install @opum-ai/quest@${VERSION} and ensure the \`quest\` binary is on PATH`;
+/**
+ * The remedy for an absent tracker (F1, opum-doc's fidelity check of #75 on ODOC-664). ADR 4's
+ * published install is Core and then `opum add tasks`, which is pair-aware; the direct module
+ * install is the fallback and is PINNED to this module's version, because the exact pair lock
+ * (LCLI-650) would otherwise let `latest` hand the user a Tasks the next command refuses.
+ *
+ * Exported so `lore init`'s readiness stop and its not-installed summary line give the same
+ * remedy as the adapter's refusal, rather than a second copy that can drift.
+ */
+export const TRACKER_INSTALL_REMEDY =
+  "install Opum Core and add Tasks: `npm i -g @opum-ai/core`, then `opum add tasks` " +
+  `(or \`npm i -g @opum-ai/tasks@${VERSION}\`)`;
+const INSTALL_HINT = TRACKER_INSTALL_REMEDY;
 const REQUIRED_COMMANDS = [
   ["manifest", "manifest.registry", false],
   ["version", null, false],
@@ -388,11 +400,11 @@ export const TRACKER_UNAVAILABLE_CODE = "tracker.unavailable";
 
 /**
  * The name attempted when neither binary is present, so the refusal is produced once, at the
- * transport. It is the legacy alias on purpose: today's install command provides `quest`, so a
- * reader of the refusal has one package to install. A unit test pins it to the last entry of
- * {@link TRACKER_BINARY_NAMES} so the two cannot drift.
+ * transport. It is the MODULE, not the legacy alias (F1): at 1.0.0 a new user installs Opum Tasks,
+ * and the alias exists only for existing users, so naming `quest` in the refusal would send them
+ * to a package ADR 8 retires.
  */
-const TRACKER_FALLBACK_BINARY = "quest";
+const TRACKER_FALLBACK_BINARY = "opum-tasks";
 
 /**
  * The first of {@link TRACKER_BINARY_NAMES} present on PATH, or `undefined` when none is. A broken

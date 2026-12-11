@@ -94,9 +94,16 @@ describe("OCTX-839: the tracker probe order", () => {
     expect(refusal.type).toBe("not_found");
     expect(refusal.input).toMatchObject({
       code: "tracker.unavailable",
-      binary: "quest",
+      // F1: the absent case names the MODULE, not the alias, because that is what the remedy
+      // installs. (opum-e2e pins code and probed, not this value or the message text.)
+      binary: "opum-tasks",
       probed: ["opum-tasks", "quest"],
     });
+    // The red that pins the absent-case remedy (F1): ADR 4's core-then-add, with the module as the
+    // pinned fallback. Rewording the remedy without updating this test, or the reverse, fails here.
+    expect(refusal.hint).toContain("npm i -g @opum-ai/core");
+    expect(refusal.hint).toContain("opum add tasks");
+    expect(refusal.hint).toContain("npm i -g @opum-ai/tasks@");
     // Only the probe ran: no task command reached the transport, so nothing was written.
     expect(calls).toEqual([["--version"]]);
   });
@@ -113,9 +120,9 @@ describe("OCTX-839: detectTrackerEnvironment reports the same order", () => {
     expect(entry).toMatchObject({ installed: true, binary: "quest", binaries: ["opum-tasks", "quest"] });
   });
 
-  test("neither present: not installed, and the reported name is the one today's install provides", () => {
+  test("neither present: not installed, and the reported name is the module the remedy installs", () => {
     const entry = trackerEntry(detectTrackerEnvironment("/repo", whichFrom([])), "quest");
-    expect(entry).toMatchObject({ installed: false, binary: "quest", binaries: ["opum-tasks", "quest"] });
+    expect(entry).toMatchObject({ installed: false, binary: "opum-tasks", binaries: ["opum-tasks", "quest"] });
   });
 
   test("the other backends keep a single name", () => {
@@ -144,7 +151,9 @@ describe("OCTX-839: the contract doc and the exported constants name the same st
   const doc = readFileSync(join(import.meta.dir, "..", "docs", "reference", "tracker-binary-contract.md"), "utf8");
   const CONTRACT_BINARY_ORDER = ["opum-tasks", "quest"] as const;
   const CONTRACT_REFUSAL_CODE = "tracker.unavailable";
-  const CONTRACT_REFUSAL_FIELDS = ["not_found", "input.code", "input.binary", "input.probed"];
+  // Exactly what opum-e2e pins: input.code, input.probed and the error_type. NOT input.binary's
+  // absent value and not the message or remedy text, which F1 leaves free to change.
+  const CONTRACT_REFUSAL_FIELDS = ["not_found", "input.code", "input.probed"];
 
   test("the exported probe order is the documented order", () => {
     expect([...TRACKER_BINARY_NAMES]).toEqual([...CONTRACT_BINARY_ORDER]);

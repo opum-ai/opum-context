@@ -1730,7 +1730,7 @@ describe("lore init — legacy zero-config tracker boundary", () => {
       }),
     );
     expect(exitCodeFor(err)).toBe(EXIT_CODES.not_found); // exit 3, N1's class
-    expect(err.hint).toContain(`npm install -g @opum-ai/quest@${VERSION}`);
+    expect(err.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     expect(err.hint).toContain("run `quest init`");
     expect(err.message).not.toContain("must be a deliberate choice");
     // No scaffold either: the gate runs before the first write, so the legacy bundle is untouched.
@@ -2926,17 +2926,22 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(trackerQuestion).toContain("jira: not installed (npm install -g @salient-ai/jira-cli)");
   });
 
-  test("the summary's not-installed line names lore's own exact quest version, never `latest` (LCLI-650, ADR-0024)", async () => {
-    // The pair lock (DEC-31) accepts exactly lore's own version, so `npm install -g @opum-ai/quest`
-    // can hand a new user a quest the very next command refuses.
+  test("the summary's not-installed line gives ADR 4's remedy with a PINNED Tasks fallback, never `latest` (F1, LCLI-650, ADR-0024)", async () => {
+    // F1: the remedy is Core then the pair-aware add, with the direct module install as the
+    // fallback. The fallback is pinned to lore's own version (DEC-31), because a bare
+    // `npm i -g @opum-ai/tasks` resolves to `latest` and can hand the user a Tasks the very next
+    // command refuses.
     const { stderr } = await init({
       stdinIsTTY: true,
       stderrIsTTY: true,
       prompter: scriptedPrompter({ tracker: "none", site: "none", obsidian: false }),
       trackerEnvironment: () => detectedEnvironment({ quest: { installed: false } }),
     });
-    expect(stderr).toContain(`not installed (npm install -g @opum-ai/quest@${VERSION})`);
-    expect(stderr).not.toContain("npm install -g @opum-ai/quest)");
+    expect(stderr).toContain("not installed (install Opum Core and add Tasks:");
+    expect(stderr).toContain("npm i -g @opum-ai/core");
+    expect(stderr).toContain("opum add tasks");
+    expect(stderr).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
+    expect(stderr).not.toContain("npm i -g @opum-ai/tasks)");
   });
 
   test("selecting quest with no binary offers O1; yes stops with the pinned remedy and writes nothing (ADR-0024 AC#1)", async () => {
@@ -2974,7 +2979,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     );
     expect(asked).toEqual(["Quest is not installed. Stop `lore init` here so you can install it, then rerun?"]);
     expect(err?.type).toBe("not_found"); // exit 3: the state, not the answer
-    expect(err?.hint).toContain(`npm install -g @opum-ai/quest@${VERSION}`);
+    expect(err?.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     expect(err?.hint).toContain("run `quest init`");
     expect(err?.hint).toContain("rerun `lore init`");
     expect(treeDigest(root)).toEqual(before); // byte-identical, at every depth: nothing was written
@@ -3000,7 +3005,7 @@ describe("lore init — the tracker environment is detected before the choice (L
       () => undefined,
       (caught: unknown) => caught as LoreError,
     );
-    expect(err?.hint).toContain(`npm install -g @opum-ai/quest@${VERSION}`);
+    expect(err?.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     expect(err?.hint).not.toContain("quest init");
   });
 
@@ -3114,7 +3119,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(offers).toHaveLength(1); // the one-shot bound: one offer per backend per run
     // The stop is the SAME one the first offer's "yes" would have produced.
     expect(err?.type).toBe("not_found");
-    expect(err?.hint).toContain(`npm install -g @opum-ai/quest@${VERSION}`);
+    expect(err?.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
   });
 
   test("selecting backlog with no binary stops immediately, with no offer and no prompt (O4, ADR-0024 AC#4)", async () => {
@@ -3192,7 +3197,7 @@ describe("lore init — the tracker environment is detected before the choice (L
         trackerEnvironment: () => detectedEnvironment({ quest: { installed: false, initialized: false } }),
       }),
     );
-    expect(err.hint).toContain(`npm install -g @opum-ai/quest@${VERSION}`);
+    expect(err.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     expect(err.hint).toContain("run `quest init`");
     expect(readdirSync(root)).toEqual([]);
   });
@@ -3296,7 +3301,7 @@ describe("lore init — the tracker environment is detected before the choice (L
         trackerEnvironment: () => detectedEnvironment({ quest: { installed: false, initialized: false } }),
       }),
     );
-    expect(err.hint).toContain(`npm install -g @opum-ai/quest@${VERSION}`);
+    expect(err.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     // The note is written before the gate that stops, so a caller that passes the deprecated flag
     // learns it no longer means anything on the very run it stopped on.
     expect(stderr.text()).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");

@@ -32,15 +32,15 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
-import { VERSION } from "../meta";
-import { resolveTrackerBinary, TRACKER_BINARY_NAMES } from "./quest";
+import { resolveTrackerBinary, TRACKER_BINARY_NAMES, TRACKER_INSTALL_REMEDY } from "./quest";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
   readonly backend: Exclude<TrackerBackend, "none">;
   /**
-   * The executable name to report: the first of {@link binaries} found on PATH, else the legacy
-   * name the install command provides (so a "not installed" message and its remedy agree).
+   * The executable name to report: the first of {@link binaries} found on PATH, else the MODULE
+   * (`opum-tasks`), which is what the remedy installs (F1) — so a "not installed" message names
+   * the thing the user is being told to install, not the alias ADR 8 retires.
    */
   readonly binary: string;
   /** Every executable name this backend is looked for under, in order. */
@@ -70,15 +70,15 @@ export type TrackerEnvironment = readonly TrackerEnvironmentEntry[];
  *
  * The tracker row carries BOTH names, in the order the adapter spawns them (DEC-305 (a3)(iii)):
  * `opum-tasks` is the Opum Tasks module, `quest` the alias that serves the alias window. `binary`
- * stays the alias, because that is the command today's install hint provides; when the module is
- * present, the reported name is the module.
+ * is the name a caller acts on: the first present, and `opum-tasks` when neither is (F1) — the
+ * module, matching the remedy, not the alias.
  */
 const BACKENDS = [
   {
     backend: "quest",
-    binary: "quest",
+    binary: "opum-tasks",
     binaries: TRACKER_BINARY_NAMES,
-    package: "@opum-ai/quest",
+    package: "@opum-ai/tasks",
     marker: ".quest/workspace.toml",
   },
   // A bare `backlog/` directory is NOT a project (LCLI-358.5): `backlog init` writes `config.yml`
@@ -123,15 +123,14 @@ export function trackerEntry(
  * The exact command an operator can run, themselves, to install one backend's CLI. **Text only:
  * nothing in lore runs it** (ADR-0024).
  *
- * Quest's command is pinned to **lore's own exact version** (LCLI-650's pair lock, DEC-31): lore X
- * runs only against quest X, so handing a new user a bare `npm install -g @opum-ai/quest` — which
- * resolves to `latest` — can install a quest that the very next command refuses. The onboarding
- * message and the runtime remedy are then one sentence. Backlog keeps its own package name
- * unpinned, because only lore and quest share a version; Backlog's requirement is the `1.49.0`
- * FLOOR its adapter enforces, not an exact pair.
+ * Quest's remedy is ADR 4's published path — Core, then `opum add tasks` — with the direct module
+ * install as its PINNED fallback (F1; LCLI-650's pair lock, DEC-31): the fallback names lore's own
+ * exact version because a bare `@opum-ai/tasks` resolves to `latest` and can install a Tasks the
+ * very next command refuses. Backlog keeps its own package name unpinned, because only Context and
+ * Tasks share a version; Backlog's requirement is the `1.49.0` FLOOR its adapter enforces.
  */
 export function installCommandFor(entry: TrackerEnvironmentEntry): string {
-  return entry.backend === "quest" ? `npm install -g ${entry.package}@${VERSION}` : `npm install -g ${entry.package}`;
+  return entry.backend === "quest" ? TRACKER_INSTALL_REMEDY : `npm install -g ${entry.package}`;
 }
 
 /*

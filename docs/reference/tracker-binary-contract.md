@@ -57,19 +57,24 @@ to match message text:
 | `error_type` | `not_found` |
 | exit code | `3` |
 | `input.code` | `tracker.unavailable` |
-| `input.binary` | the name that was attempted (`quest` when neither was present — the name today's install command provides) |
+| `input.binary` | the name that was attempted (`opum-tasks` when neither was present — the module a new user installs) |
 | `input.probed` | `["opum-tasks", "quest"]`, in probe order |
 
 **Nothing is written.** The refusal is raised at the transport, before any tracker command other
 than the probe's own `--version` runs, so a tracker-backed write leaves the repository untouched.
+
+**The remedy is ADR 4's published install** (F1): Core first, then the pair-aware add —
+`npm i -g @opum-ai/core`, then `opum add tasks` — with `npm i -g @opum-ai/tasks@<this version>` as
+the direct fallback. The fallback is pinned rather than bare, because `latest` could install a Tasks
+that the pair lock then refuses. This text is a remedy, not a contract: no caller asserts it.
 
 ## What `lore init` reports
 
 `lore init`'s environment detection answers the same question without spawning anything:
 
 - `installed` is true when **either** name is on `PATH`.
-- `binary` names the first present name; when neither is present it names the legacy alias
-  (`quest`), so a "not installed" message and its install command agree.
+- `binary` names the first present name; when neither is present it names the module
+  (`opum-tasks`), which is what the remedy installs.
 - `binaries` carries the ordered names it looked for.
 - The readiness marker is still `.quest/workspace.toml`; DEC-305 (11)'s move to `.opum/tasks/`
   belongs to the per-repository migration, not to this contract.
