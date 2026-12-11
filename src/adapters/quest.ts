@@ -107,7 +107,10 @@ export function isQuestWorkspaceNotInitializedFailure(error: unknown): boolean {
   );
 }
 const QUEST_VERSION_SET_HINT = `Quest ${VERSION} is required`;
-const QUEST_VERSION_GATE_MESSAGE = "`quest --version` did not report a quest version";
+/** The version-gate refusal, naming the binary that actually answered (F1 makes that a choice). */
+function questVersionGateMessage(binary: string): string {
+  return `\`${binary} --version\` did not report a quest version`;
+}
 /**
  * Env vars an operator or a delegated agent session sets to declare who a Quest write is on
  * behalf of (LCLI-434). Read only at the point of an actual write — `probe`/`statusFlow`/`listTasks`
@@ -457,8 +460,8 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
       if (code === "ENOENT") throw trackerUnavailable(binary);
       throw new LoreError(
         code === "EACCES" || code === "EPERM" ? "denied" : "validation",
-        `could not start \`quest\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
-        "ensure the `quest` binary is executable and on PATH",
+        `could not start \`${binary}\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
+        `ensure the \`${binary}\` binary is executable and on PATH`,
         { binary, code },
       );
     }
@@ -487,7 +490,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     const versionResult = await invoke(["--version"], "--version");
     const reported = versionResult.stdout.trim();
     if (versionResult.exitCode !== 0 || !reported)
-      throw new LoreError("validation", QUEST_VERSION_GATE_MESSAGE, QUEST_VERSION_SET_HINT);
+      throw new LoreError("validation", questVersionGateMessage(binary), QUEST_VERSION_SET_HINT);
     const mismatch = pairVersionMismatch(reported);
     if (mismatch !== undefined) throw mismatch;
     const version = reported;
@@ -636,8 +639,8 @@ export function createQuestBacklogMigration(root: string, options: QuestAdapterO
       if (code === "ENOENT") throw trackerUnavailable(binary);
       throw new LoreError(
         code === "EACCES" || code === "EPERM" ? "denied" : "validation",
-        `could not start \`quest\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
-        "ensure the `quest` binary is executable and on PATH",
+        `could not start \`${binary}\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
+        `ensure the \`${binary}\` binary is executable and on PATH`,
         { binary, code },
       );
     }
