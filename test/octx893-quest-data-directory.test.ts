@@ -122,6 +122,42 @@ describe("the workspace gate requires the active directory's marker; refuses non
     expect(error.input?.workspace).toBe(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"));
     expect(calls).toEqual([]);
   });
+
+  test("legacy without a workspace.toml: the hint names MIGRATE, never init (DEC-317 a14, OTSK-661)", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    const calls: string[][] = [];
+    const error = (await createQuestAdapter(root, { spawn: recorder(calls), binary: "opum-tasks" })
+      .probe()
+      .then(
+        () => null,
+        (cause: unknown) => cause as { message: string; hint?: string },
+      )) as { message: string; hint?: string };
+    expect(error.message).toBe("Quest workspace is not initialized");
+    // Tasks 1.0.0 `init` would write .opum/tasks/ and turn this tree into "both", where every
+    // write is refused, so the hint must name the migrate command instead.
+    expect(error.hint).toBe("run `opum-tasks migrate` here to move .quest/ to .opum/tasks/");
+    expect(error.hint).not.toContain("quest init");
+    expect(calls).toEqual([]);
+  });
+
+  test("both without the active marker: the hint reconciles by hand, never init or migrate", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    const calls: string[][] = [];
+    const error = (await createQuestAdapter(root, { spawn: recorder(calls), binary: "opum-tasks" })
+      .probe()
+      .then(
+        () => null,
+        (cause: unknown) => cause as { message: string; hint?: string },
+      )) as { message: string; hint?: string };
+    expect(error.message).toBe("Quest workspace is not initialized");
+    // `migrate` refuses to merge the two, so neither repair command is offered.
+    expect(error.hint).toContain("reconcile the legacy .quest/ and the new .opum/tasks/");
+    expect(error.hint).not.toContain("quest init");
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("the both-present notice latches across adapters for one root", () => {
@@ -212,6 +248,18 @@ describe("lore init's readiness probe follows the active data directory", () => 
     expect(initialized()).toBe(true); // both
     rmSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
     expect(initialized()).toBe(true); // new only
+  });
+
+  test("the entry carries the data-directory kind the readiness remedy branches on (DEC-317 a14)", () => {
+    scratch();
+    const kind = () => trackerEntry(detectTrackerEnvironment(root, which), "quest")?.dataDirectoryKind;
+    expect(kind()).toBe("none");
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    expect(kind()).toBe("legacy");
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    expect(kind()).toBe("both");
+    rmSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    expect(kind()).toBe("new");
   });
 
   test("a legacy marker beside an EMPTY .opum/tasks/ is NOT ready (the active marker is missing)", () => {

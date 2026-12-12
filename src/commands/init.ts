@@ -1641,6 +1641,21 @@ const TRACKER_INIT_COMMANDS: Readonly<Record<Exclude<TrackerBackend, "none">, st
 });
 
 /**
+ * The action that makes one backend's repository state usable. For Quest, a legacy `.quest/` with
+ * no `workspace.toml` is NOT a fresh workspace: Tasks 1.0.0's `init` writes `.opum/tasks/` and
+ * turns the tree into "both", where every write is refused — so the remedy is the migrate command
+ * (DEC-317 (a14), mirroring opum-tasks OTSK-661). A tree that already carries both cannot be
+ * inited or migrated and must be reconciled by hand. Every other backend keeps its init command.
+ */
+function trackerReadyAction(entry: TrackerEnvironmentEntry): string {
+  if (entry.backend === "quest") {
+    if (entry.dataDirectoryKind === "legacy") return `run \`${entry.binary} migrate\``;
+    if (entry.dataDirectoryKind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ by hand";
+  }
+  return `run \`${TRACKER_INIT_COMMANDS[entry.backend]}\``;
+}
+
+/**
  * The readiness offer's question (O1/O2), phrased for the state that prompted it. Two sentences
  * because the operator is choosing between two actions: stop and fix it, or return and pick
  * something else. The default is YES (ADR-0024's proposed defaults): they selected this backend and
@@ -1649,7 +1664,7 @@ const TRACKER_INIT_COMMANDS: Readonly<Record<Exclude<TrackerBackend, "none">, st
 function readinessOfferQuestion(entry: TrackerEnvironmentEntry): string {
   const label = BACKEND_LABELS[entry.backend];
   return entry.installed
-    ? `${label} is installed, but this repository is not set up for it. Stop \`lore init\` here so you can run \`${TRACKER_INIT_COMMANDS[entry.backend]}\`, then rerun?`
+    ? `${label} is installed, but this repository is not set up for it. Stop \`lore init\` here so you can ${trackerReadyAction(entry)}, then rerun?`
     : `${label} is not installed. Stop \`lore init\` here so you can install it, then rerun?`;
 }
 
@@ -1671,7 +1686,7 @@ function readinessOfferQuestion(entry: TrackerEnvironmentEntry): string {
  */
 function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
   const label = BACKEND_LABELS[entry.backend];
-  const initCommand = TRACKER_INIT_COMMANDS[entry.backend];
+  const readyAction = trackerReadyAction(entry);
   const chooseAnother = "choose another backend with `lore init --tracker <quest|backlog|jira|none>`";
   const input = { backend: entry.backend, binary: entry.binary, package: entry.package };
   if (!entry.installed) {
@@ -1688,7 +1703,7 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
     const steps =
       entry.initialized === true
         ? `${how}, then rerun \`lore init\``
-        : `${how}, run \`${initCommand}\`, then rerun \`lore init\``;
+        : `${how}, ${readyAction}, then rerun \`lore init\``;
     return new LoreError(
       "not_found",
       `the \`${entry.binary}\` CLI is required for the ${entry.backend} tracker and is not on PATH`,
@@ -1699,7 +1714,7 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
   return new LoreError(
     "validation",
     `${label} is installed, but this repository is not set up for it: ${entry.marker ?? "its repository marker"} does not exist here`,
-    `run \`${initCommand}\` here, then rerun \`lore init\` — or ${chooseAnother}`,
+    `${readyAction} here, then rerun \`lore init\` — or ${chooseAnother}`,
     { ...input, marker: entry.marker ?? null },
   );
 }

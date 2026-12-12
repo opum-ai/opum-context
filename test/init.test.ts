@@ -108,7 +108,10 @@ function detectedEnvironment(
       package: "@opum-ai/quest",
       installed: true,
       initialized: true,
-      marker: ".quest/workspace.toml",
+      // The current layout an initialized repository has (DEC-317). A legacy tree is named
+      // explicitly by the tests that exercise the migrate remedy.
+      marker: ".opum/tasks/workspace.toml",
+      dataDirectoryKind: "new",
     },
     {
       backend: "backlog",
@@ -3053,9 +3056,90 @@ describe("lore init — the tracker environment is detected before the choice (L
       (caught: unknown) => caught as LoreError,
     );
     expect(err?.type).toBe("validation"); // exit 6: the state, not the answer
-    expect(err?.message).toContain(".quest/workspace.toml");
+    expect(err?.message).toContain(".opum/tasks/workspace.toml");
     expect(err?.hint).toContain("run `quest init` here, then rerun `lore init`");
     expect(treeDigest(root)).toEqual(before);
+  });
+
+  test("O2 over a legacy .quest/ with no workspace.toml names MIGRATE, never init (DEC-317 a14, OTSK-661)", async () => {
+    const before = treeDigest(root);
+    const err = await Promise.resolve(
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        stdinIsTTY: true,
+        stderrIsTTY: true,
+        prompter: scriptedPrompter({ tracker: "quest", site: "none", obsidian: false }),
+        trackerEnvironment: () =>
+          detectedEnvironment({
+            quest: {
+              installed: true,
+              initialized: false,
+              marker: ".quest/workspace.toml",
+              dataDirectoryKind: "legacy",
+            },
+          }),
+      }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught as LoreError,
+    );
+    expect(err?.type).toBe("validation");
+    // Following `quest init` here would write .opum/tasks/ and turn the tree into "both".
+    expect(err?.hint).toContain("run `quest migrate` here, then rerun `lore init`");
+    expect(err?.hint).not.toContain("quest init");
+    expect(err?.message).toContain(".quest/workspace.toml");
+    expect(treeDigest(root)).toEqual(before);
+  });
+
+  test("O1 (not installed) over a legacy .quest/ installs, then names migrate, never init", async () => {
+    const err = expectError("not_found", () =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "quest"],
+        trackerEnvironment: () =>
+          detectedEnvironment({
+            quest: {
+              installed: false,
+              initialized: false,
+              marker: ".quest/workspace.toml",
+              dataDirectoryKind: "legacy",
+            },
+          }),
+      }),
+    );
+    expect(err.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
+    expect(err.hint).toContain("run `quest migrate`");
+    expect(err.hint).not.toContain("quest init");
+  });
+
+  test("a both-present tree is told to reconcile, never to init or migrate", async () => {
+    const err = expectError("validation", () =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "quest"],
+        trackerEnvironment: () =>
+          detectedEnvironment({
+            quest: { installed: true, initialized: false, dataDirectoryKind: "both" },
+          }),
+      }),
+    );
+    expect(err.hint).toContain("reconcile the legacy .quest/ and the new .opum/tasks/");
+    expect(err.hint).not.toContain("quest init");
   });
 
   test("declining O2 returns to the tracker question (O2b, ADR-0024 AC#2)", async () => {
