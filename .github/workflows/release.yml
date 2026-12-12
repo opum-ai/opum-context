@@ -1315,8 +1315,9 @@ jobs:
   # id), re-hashes them against the written receipt, and uploads candidate-tarballs and
   # candidate-receipt (both retained 45 days, the candidate contract's minimum). The receipt names
   # the workflow FILE PATH — never the display name — and the candidate's identity is its
-  # integrity set, never its version. `launcher_rc` is only a label in the run summary; no package
-  # in a candidate run carries an rc version.
+  # integrity set, never its version. `launcher_rc` is the receipt's `rc` (N identifies a candidate
+  # through its run and receipt, never a package version); no package in a candidate run carries an
+  # rc version.
   candidate-receipt:
     name: candidate receipt (pack only)
     needs: [gate, setup, package]
@@ -1382,6 +1383,7 @@ jobs:
             --run-attempt "$RUN_ATTEMPT" \
             --ref "$REF" \
             --sha "$SHA" \
+            --rc "$LAUNCHER_RC" \
             --version "$VERSION" \
             --attestation-id "$ATTESTATION_ID" \
             --platforms "$PLATFORMS" \
@@ -1402,6 +1404,7 @@ jobs:
           REF: ${{ github.ref }}
           SHA: ${{ needs.gate.outputs.proven_sha }}
           VERSION: ${{ needs.gate.outputs.version }}
+          LAUNCHER_RC: ${{ needs.gate.outputs.launcher_rc }}
           ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}
           PLATFORMS: ${{ needs.setup.outputs.namesSpace }}
         run: |
@@ -1412,6 +1415,7 @@ jobs:
             --run-attempt "$RUN_ATTEMPT" \
             --ref "$REF" \
             --sha "$SHA" \
+            --rc "$LAUNCHER_RC" \
             --version "$VERSION" \
             --attestation-id "$ATTESTATION_ID" \
             --platforms "$PLATFORMS" \
@@ -1424,7 +1428,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-tarballs
-          path: candidate-out/
+          # DEC-317 (a13) Q1: the artifact is the packed bytes only, never a stray file.
+          path: candidate-out/*.tgz
           if-no-files-found: error
           overwrite: true
           retention-days: 45

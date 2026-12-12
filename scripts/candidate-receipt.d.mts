@@ -13,6 +13,7 @@ export interface CandidateReceipt {
   run_attempt: number;
   ref: string;
   sha: string;
+  rc: number;
   tarballs: CandidateTarball[];
 }
 export interface CandidateTarballIdentity {
@@ -31,6 +32,7 @@ export function buildCandidateReceipt(input: {
   runAttempt?: unknown;
   ref?: unknown;
   sha?: unknown;
+  rc?: unknown;
   version?: unknown;
   attestationId?: unknown;
   platforms?: unknown;
@@ -43,6 +45,7 @@ export function verifyCandidateReceipt(input: {
   runAttempt?: unknown;
   ref?: unknown;
   sha?: unknown;
+  rc?: unknown;
   version?: unknown;
   attestationId?: unknown;
   platforms?: unknown;

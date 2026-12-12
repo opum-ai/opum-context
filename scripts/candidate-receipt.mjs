@@ -158,6 +158,10 @@ export function buildCandidateReceipt(input) {
   if (!BRANCH.test(ref)) fail(`ref ${JSON.stringify(ref)} is not a named branch ref (refs/heads/<name>)`);
   const sha = string(input.sha, "sha");
   if (!SHA.test(sha)) fail(`sha ${JSON.stringify(sha)} is not 40 lowercase hex characters`);
+  // DEC-317 (a13) Q1 execution ruling: N identifies a candidate only through its run id and
+  // receipt, so the receipt carries it as `rc` — a number, never a package version.
+  const rc = string(input.rc, "rc");
+  if (!COUNT.test(rc) || !Number.isSafeInteger(Number(rc))) fail(`rc ${JSON.stringify(rc)} is not a positive integer`);
   const attestationId = string(input.attestationId, "attestation_id");
   if (!ATTESTATION_ID.test(attestationId)) {
     fail(`attestation_id ${JSON.stringify(attestationId)} is not a non-empty attestation id`);
@@ -188,6 +192,15 @@ export function buildCandidateReceipt(input) {
     integrity: sha512Integrity(bytesOf(join(dir, entry.filename))),
     attestation_id: attestationId,
   }));
+  // Every row is the release version X. A candidate carries X, never an rc; a row that somehow
+  // diverged would be a different artifact, not this candidate.
+  for (const tarball of tarballs) {
+    if (tarball.version !== input.version) {
+      fail(
+        `tarball ${JSON.stringify(tarball.filename)} is at ${JSON.stringify(tarball.version)}, not the release version ${JSON.stringify(input.version)}; a candidate carries X, never an rc`,
+      );
+    }
+  }
 
   return {
     repository,
@@ -196,6 +209,7 @@ export function buildCandidateReceipt(input) {
     run_attempt: Number(runAttempt),
     ref,
     sha,
+    rc: Number(rc),
     tarballs,
   };
 }
@@ -235,6 +249,7 @@ export function verifyCandidateReceipt(input) {
     runAttempt: input.runAttempt,
     ref: input.ref,
     sha: input.sha,
+    rc: input.rc,
     version: input.version,
     attestationId: input.attestationId,
     platforms: input.platforms,
@@ -249,8 +264,8 @@ export function verifyCandidateReceipt(input) {
 }
 
 const USAGE =
-  'usage: candidate-receipt.mjs --repository <owner/name> --workflow-ref <GITHUB_WORKFLOW_REF> --run-id <id> --run-attempt <n> --ref <refs/heads/...> --sha <40-hex> --version <X> --attestation-id <id> --platforms "<p1 p2 ...>" --dir <tarball dir> --out <file>\n' +
-  "       candidate-receipt.mjs --verify --repository ... --workflow-ref ... --run-id ... --run-attempt ... --ref ... --sha ... --version ... --attestation-id ... --platforms ... --dir <tarball dir> --receipt <file>";
+  'usage: candidate-receipt.mjs --repository <owner/name> --workflow-ref <GITHUB_WORKFLOW_REF> --run-id <id> --run-attempt <n> --ref <refs/heads/...> --sha <40-hex> --rc <N> --version <X> --attestation-id <id> --platforms "<p1 p2 ...>" --dir <tarball dir> --out <file>\n' +
+  "       candidate-receipt.mjs --verify --repository ... --workflow-ref ... --run-id ... --run-attempt ... --ref ... --sha ... --rc <N> --version ... --attestation-id ... --platforms ... --dir <tarball dir> --receipt <file>";
 
 function main(argv) {
   const flag = (name) => {
@@ -266,6 +281,7 @@ function main(argv) {
         "run-attempt",
         "ref",
         "sha",
+        "rc",
         "version",
         "attestation-id",
         "platforms",
@@ -283,6 +299,7 @@ function main(argv) {
         runAttempt: flag("run-attempt"),
         ref: flag("ref"),
         sha: flag("sha"),
+        rc: flag("rc"),
         version: flag("version"),
         attestationId: flag("attestation-id"),
         platforms: flag("platforms"),
@@ -306,6 +323,7 @@ function main(argv) {
       runAttempt: flag("run-attempt"),
       ref: flag("ref"),
       sha: flag("sha"),
+      rc: flag("rc"),
       version: flag("version"),
       attestationId: flag("attestation-id"),
       platforms: flag("platforms"),

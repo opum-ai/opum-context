@@ -61,6 +61,7 @@ function goodInput(over: Record<string, unknown> = {}) {
     runAttempt: "1",
     ref: REF,
     sha: SHA,
+    rc: "1",
     version: VERSION,
     attestationId: ATTESTATION,
     platforms: PLATFORMS.join(" "),
@@ -96,18 +97,39 @@ test("workflow is the FILE PATH, derived from the real-shaped ref; the display n
   expect(() =>
     deriveWorkflowPath(`opum-ai/opum-context/.github/workflows/nested/release.yml@${REF}`, REPOSITORY),
   ).toThrow(/does not name/);
+  // The repository prefix is ANCHORED: a foreign owner or an extra segment between it and
+  // .github/ is a different workflow and refuses (DEC-317 a13 item 2; cross-repo alignment).
+  expect(() =>
+    deriveWorkflowPath(`opum-ai/opum-context/extra/.github/workflows/release.yml@${REF}`, REPOSITORY),
+  ).toThrow(/does not name/);
+  expect(() =>
+    deriveWorkflowPath(`opum-ai/opum-context-evil/.github/workflows/release.yml@${REF}`, REPOSITORY),
+  ).toThrow(/does not start with/);
 });
 
 test("the receipt has exactly the contract's keys, with run_id and run_attempt as JSON numbers", () => {
   const input = goodInput();
   const receipt = buildCandidateReceipt(input);
-  expect(Object.keys(receipt)).toEqual(["repository", "workflow", "run_id", "run_attempt", "ref", "sha", "tarballs"]);
+  expect(Object.keys(receipt)).toEqual([
+    "repository",
+    "workflow",
+    "run_id",
+    "run_attempt",
+    "ref",
+    "sha",
+    "rc",
+    "tarballs",
+  ]);
   expect(receipt.repository).toBe(REPOSITORY);
   expect(receipt.workflow).toBe(".github/workflows/release.yml");
   expect(receipt.run_id).toBe(4242);
   expect(receipt.run_attempt).toBe(1);
   expect(receipt.ref).toBe(REF);
   expect(receipt.sha).toBe(SHA);
+  // DEC-317 (a13) Q1 execution ruling: the receipt carries N as `rc`, a number, never a package
+  // version.
+  expect(receipt.rc).toBe(1);
+  expect(typeof receipt.rc).toBe("number");
   expect(receipt.tarballs).toHaveLength(8);
   for (const tarball of receipt.tarballs) {
     expect(Object.keys(tarball)).toEqual(["name", "version", "filename", "integrity", "attestation_id"]);
@@ -147,6 +169,10 @@ test("every malformed receipt input refuses, beside the clean case", () => {
     ["a short sha", { sha: "a".repeat(39) }, /40 lowercase hex/],
     ["the placeholder version", { version: "0.0.0" }, /placeholder/],
     ["a prerelease X", { version: "1.0.0-rc.1" }, /stable X\.Y\.Z/],
+    ["rc zero", { rc: "0" }, /rc/],
+    ["rc leading zero", { rc: "01" }, /rc/],
+    ["rc text", { rc: "x" }, /rc/],
+    ["a missing rc", { rc: undefined }, /rc/],
     ["an empty attestation id", { attestationId: "" }, /attestation_id/],
     ["a malformed attestation id", { attestationId: "bad id" }, /attestation id/],
     ["no platforms", { platforms: "" }, /platforms is empty/],
@@ -196,6 +222,8 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
     REF,
     "--sha",
     SHA,
+    "--rc",
+    "1",
     "--version",
     VERSION,
     "--attestation-id",
@@ -221,6 +249,7 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
     runAttempt: "1",
     ref: REF,
     sha: SHA,
+    rc: "1",
     version: VERSION,
     attestationId: ATTESTATION,
     platforms: PLATFORMS.join(" "),
@@ -239,6 +268,8 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
     REF,
     "--sha",
     SHA,
+    "--rc",
+    "1",
     "--version",
     VERSION,
     "--attestation-id",
@@ -284,6 +315,8 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
       REF,
       "--sha",
       SHA,
+      "--rc",
+      "1",
       "--version",
       VERSION,
       "--attestation-id",
@@ -383,6 +416,8 @@ test("the candidate job attests with exactly two write scopes, and names no envi
   expect(attest[0].with).toEqual({ "subject-path": "candidate-out/*.tgz" });
   const uploads = steps.filter((step) => /actions\/upload-artifact@/.test(String(step.uses ?? "")));
   expect(uploads.map((step) => step.with.name)).toEqual(["candidate-tarballs", "candidate-receipt"]);
+  // (d): the tarballs artifact is the packed bytes only; both artifacts are kept >= 45 days.
+  expect(uploads[0].with.path).toBe("candidate-out/*.tgz");
   for (const upload of uploads) {
     expect(upload.with["retention-days"]).toBe(45);
     // LCLI-487: every upload in release.yml sets overwrite, so a partial re-run cannot collide

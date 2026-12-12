@@ -90,6 +90,7 @@ const RECEIPT_RUN =
   '  --run-attempt "$RUN_ATTEMPT" \\\n' +
   '  --ref "$REF" \\\n' +
   '  --sha "$SHA" \\\n' +
+  '  --rc "$LAUNCHER_RC" \\\n' +
   '  --version "$VERSION" \\\n' +
   '  --attestation-id "$ATTESTATION_ID" \\\n' +
   '  --platforms "$PLATFORMS" \\\n' +
@@ -104,6 +105,7 @@ const REPROVE_RUN =
   '  --run-attempt "$RUN_ATTEMPT" \\\n' +
   '  --ref "$REF" \\\n' +
   '  --sha "$SHA" \\\n' +
+  '  --rc "$LAUNCHER_RC" \\\n' +
   '  --version "$VERSION" \\\n' +
   '  --attestation-id "$ATTESTATION_ID" \\\n' +
   '  --platforms "$PLATFORMS" \\\n' +
@@ -129,6 +131,7 @@ const REPROVE_ENV = {
   RUN_ATTEMPT: RECEIPT_ENV.RUN_ATTEMPT,
   REF: RECEIPT_ENV.REF,
   SHA: RECEIPT_ENV.SHA,
+  LAUNCHER_RC: RECEIPT_ENV.LAUNCHER_RC,
   VERSION: RECEIPT_ENV.VERSION,
   PLATFORMS: RECEIPT_ENV.PLATFORMS,
   ATTESTATION_ID: RECEIPT_ENV.ATTESTATION_ID,
@@ -189,7 +192,7 @@ export const CANDIDATE_BODY: Want[] = [
     uses: UPLOAD,
     with: {
       name: "candidate-tarballs",
-      path: "candidate-out/",
+      path: "candidate-out/*.tgz",
       "if-no-files-found": "error",
       overwrite: true,
       "retention-days": 45,
