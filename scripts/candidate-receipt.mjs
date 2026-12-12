@@ -9,15 +9,18 @@
 // that changed between the receipt and its upload refuses the run.
 //
 // The receipt's keys are fixed by the candidate contract: repository, workflow,
-// run_id, run_attempt, ref (github.ref), sha (40 lowercase hex) and tarballs[],
-// each tarball carrying name, version, filename and integrity. Integrity is
-// `sha512-<base64>`, the exact form of npm's dist.integrity. `workflow` is the
-// workflow FILE PATH, derived from GITHUB_WORKFLOW_REF — never the display name.
+// run_id, run_attempt, ref (github.ref), sha (40 lowercase hex), rc (the candidate
+// label N) and tarballs[], each tarball carrying name, version, filename, integrity
+// and attestation_id. Integrity is `sha512-<base64>`, the exact form of npm's
+// dist.integrity. `workflow` is the workflow FILE PATH, derived from
+// GITHUB_WORKFLOW_REF — never the display name.
 //
 // The version is not the candidate's identity. X comes from the committed
 // package.json; N is the dispatch input (opum-context's `launcher_rc`) and is
-// never committed. The six platform packages are packed at X, the staged module
-// launcher and alias at X-rc.N, and the carried module launcher and alias at X.
+// never committed. EVERY package in a candidate is packed at X — the six
+// platforms, the launcher and the alias — so no candidate package carries an rc
+// version (DEC-317 a13 Q1). N identifies a candidate through its run and receipt,
+// never a package version.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,11 +60,40 @@ const tarString = (block, start, length) => {
 };
 
 /**
- * The parsed `package/package.json` of a gzipped npm tarball. A minimal ustar reader is enough:
- * npm pack writes `package/package.json` as a short ustar member, and the receipt's job is to
- * prove the NAME AND VERSION come from the bytes, not from the filename (OCTX-883 review B1). An
- * archive with no manifest, two manifests, a malformed manifest or a truncated/compressed body is
- * a refusal.
+ * Strict octal: trailing NUL/space padding only, and every remaining byte must be 0-7. A sign,
+ * a digit after a NUL, or any junk is a refusal. node-tar's own parser is lenient; a receipt
+ * must be stricter than the reader whose reading it is proving.
+ */
+function tarOctal(block, start, length, label) {
+  const slice = block.subarray(start, start + length);
+  let end = slice.length;
+  while (end > 0 && (slice[end - 1] === 0 || slice[end - 1] === 0x20)) end -= 1;
+  const text = slice.subarray(0, end).toString("utf8");
+  if (!/^[0-7]+$/.test(text)) {
+    fail(`the tarball header's ${label} ${JSON.stringify(text)} is not an octal number`);
+  }
+  const value = Number.parseInt(text, 8);
+  if (!Number.isSafeInteger(value)) fail(`the tarball header's ${label} is not a safe integer`);
+  return value;
+}
+
+/** The ustar checksum: the sum of every header byte, with the 8 checksum bytes counted as spaces. */
+function tarChecksum(block) {
+  let sum = 0;
+  for (let index = 0; index < TAR_BLOCK; index += 1) sum += index >= 148 && index < 156 ? 0x20 : block[index];
+  return sum;
+}
+
+/**
+ * The parsed `package/package.json` of a gzipped npm tarball (OCTX-883 B1, OCTX-907).
+ *
+ * A receipt binds the name and version read from the tarball's OWN package.json, so this reader
+ * refuses every archive where its reading and npm's (node-tar + pacote, which extracts with
+ * strip: 1 and takes the LAST package.json) could differ: more than one package.json entry, any
+ * first path component other than `package`, any `.`/`..`/empty segment, a ustar prefix, a
+ * non-regular typeflag, a bad header checksum, or data after the first end-of-archive block. It
+ * also requires two zero blocks and a strict octal size. Ambiguous shapes are refused, never
+ * imitated (the opum-doc common rule recorded on OCTX-907).
  */
 export function readPackedManifest(bytes) {
   let tar;
@@ -73,15 +105,40 @@ export function readPackedManifest(bytes) {
   let offset = 0;
   let manifest;
   let found = 0;
+  let zeroBlocks = 0;
   while (offset + TAR_BLOCK <= tar.length) {
     const header = tar.subarray(offset, offset + TAR_BLOCK);
-    if (header.every((byte) => byte === 0)) break;
-    const name = tarString(header, 0, 100);
-    const sizeText = tarString(header, 124, 12).trim();
-    const size = sizeText === "" ? 0 : Number.parseInt(sizeText, 8);
-    if (!Number.isSafeInteger(size) || size < 0) {
-      fail(`the tarball member ${JSON.stringify(name)} has an unreadable size`);
+    if (header.every((byte) => byte === 0)) {
+      zeroBlocks += 1;
+      offset += TAR_BLOCK;
+      continue;
     }
+    // node-tar ends only at the SECOND zero block; data after the first is a different archive.
+    if (zeroBlocks > 0) fail("the tarball carries data after the first end-of-archive block");
+    const stored = tarOctal(header, 148, 8, "checksum");
+    const computed = tarChecksum(header);
+    if (stored !== computed) {
+      fail(`the tarball header's checksum ${stored} is not its computed ${computed}; refusing an unverified header`);
+    }
+    const typeflag = header[156] ?? 0;
+    if (typeflag !== 0 && typeflag !== 0x30) {
+      fail(
+        `the tarball member ${JSON.stringify(tarString(header, 0, 100))} has typeflag ${JSON.stringify(String.fromCharCode(typeflag))}; only regular files are accepted`,
+      );
+    }
+    const prefix = tarString(header, 345, 155);
+    const name = tarString(header, 0, 100);
+    if (prefix !== "") fail(`the tarball member ${JSON.stringify(name)} carries a ustar prefix; refusing`);
+    const segments = name.split("/");
+    if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+      fail(`the tarball member ${JSON.stringify(name)} has an empty, . or .. path segment`);
+    }
+    if (segments.length < 2 || segments[0] !== "package") {
+      fail(
+        `the tarball member ${JSON.stringify(name)} is not under package/; refusing a first path component other than package`,
+      );
+    }
+    const size = tarOctal(header, 124, 12, "size");
     const start = offset + TAR_BLOCK;
     const end = start + size;
     if (end > tar.length) fail(`the tarball is truncated at ${JSON.stringify(name)}`);
@@ -96,6 +153,11 @@ export function readPackedManifest(bytes) {
     }
     offset = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
   }
+  if (offset !== tar.length) {
+    const rest = tar.subarray(offset);
+    if (!rest.every((byte) => byte === 0)) fail("the tarball has a partial or non-zero trailing block");
+  }
+  if (zeroBlocks < 2) fail("the tarball does not end with two zero blocks");
   if (found !== 1) fail(`the tarball does not carry exactly one package/package.json (found ${found})`);
   if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
     fail("the tarball's package/package.json is not an object");

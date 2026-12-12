@@ -168,6 +168,16 @@ export const EQUIVALENCE_RUN =
   'version="$(node -p "require(\'./package.json\').version")"\n' +
   'node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" \\\n' +
   '  --version "$version" --rc-version "$LAUNCHER_RC_VERSION"\n';
+/**
+ * OCTX-907 N1: the shared README/install-sanity steps' run text is pinned byte for byte, and
+ * their env is exactly the `MODE` the release-only branch reads. Dropping `env: MODE` used to
+ * leave the run's `if [ "$MODE" = "release" ]` false (unset), silently skipping the rc README
+ * and install-sanity checks in RELEASE mode. The fixtures are extracted from release.yml.
+ */
+const sharedStepRun = (file: string) => readFileSync(join(import.meta.dir, "fixtures", file), "utf8");
+export const README_ASSERT_RUN = sharedStepRun("release-package-readme-run.txt");
+export const INSTALL_SANITY_RUN = sharedStepRun("release-package-install-sanity-run.txt");
+export const SHARED_STEP_ENV = { MODE: "${{ needs.gate.outputs.mode }}" };
 
 type Step = Record<string, unknown>;
 type Want = {
@@ -419,7 +429,8 @@ export function workflowProblems(source: string): string[] {
     }
     // N1: the X halves of the README and install-sanity checks run in BOTH modes, with the rc
     // half inside a release-only branch; a step-level if would take the X half away from a
-    // candidate too.
+    // candidate too. OCTX-907: pin the run text AND the MODE env byte for byte, so dropping
+    // `env: MODE` (which makes the release-only branch false) goes red.
     for (const name of PACKAGE_SHARED_STEPS) {
       const step = pkgSteps.find((entry) => entry.name === name);
       if (step === undefined) problems.push(`the package job has no step named ${JSON.stringify(name)}`);
@@ -429,16 +440,25 @@ export function workflowProblems(source: string): string[] {
             `package shared step ${JSON.stringify(name)} carries a step-level if: it must run in both modes`,
           );
         }
-        if (!String(step.run ?? "").includes('if [ "$MODE" = "release" ]')) {
-          problems.push(`package shared step ${JSON.stringify(name)} does not gate its rc half on the release mode`);
+        if (canon(step.env) !== canon(SHARED_STEP_ENV)) {
+          problems.push(`package shared step ${JSON.stringify(name)} does not carry exactly the MODE env`);
+        }
+        const want = name === PACKAGE_SHARED_STEPS[0] ? README_ASSERT_RUN : INSTALL_SANITY_RUN;
+        if (String(step.run ?? "") !== want) {
+          problems.push(`package shared step ${JSON.stringify(name)} run text is not byte for byte its pinned text`);
         }
       }
     }
-    // N4: the equivalence run text is pinned exactly.
+    // N4: the equivalence run text is pinned exactly, and continue-on-error cannot neuter it.
     const equivalence = pkgSteps.find((entry) => entry.name === PACKAGE_EQUIVALENCE_STEP);
     if (equivalence === undefined) problems.push("the package job has no launcher equivalence step");
-    else if (String(equivalence.run ?? "") !== EQUIVALENCE_RUN) {
-      problems.push("the launcher equivalence step's run text is not byte for byte its pinned text");
+    else {
+      if (equivalence["continue-on-error"] !== undefined) {
+        problems.push("the launcher equivalence step carries continue-on-error");
+      }
+      if (String(equivalence.run ?? "") !== EQUIVALENCE_RUN) {
+        problems.push("the launcher equivalence step's run text is not byte for byte its pinned text");
+      }
     }
   }
 

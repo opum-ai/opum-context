@@ -1,0 +1,44 @@
+expected="$(node -p "require('./package.json').version")"
+sanity() {
+  local tarball="$1" launcher_version="$2"
+  rm -rf /tmp/lore-install-sanity && mkdir -p /tmp/lore-install-sanity
+  (
+    cd /tmp/lore-install-sanity || exit 1
+    npm init -y >/dev/null
+    npm install --ignore-scripts "$GITHUB_WORKSPACE/$tarball" "$GITHUB_WORKSPACE/$LINUX_X64_TARBALL"
+    # The ${...} below are JS template literals for `node -e`, not shell interpolation.
+    # shellcheck disable=SC2016
+    LAUNCHER_VERSION="$launcher_version" BINARY_VERSION="$expected" node -e '
+      const manifest = require("./node_modules/@opum-ai/context/package.json");
+      if (manifest.dependencies && Object.keys(manifest.dependencies).length > 0) {
+        throw new Error("published launcher unexpectedly contains runtime dependencies");
+      }
+      try {
+        require.resolve("@ladybugdb/core/package.json");
+        throw new Error("published launcher unexpectedly installed @ladybugdb/core");
+      } catch (error) {
+        if (error.code !== "MODULE_NOT_FOUND") throw error;
+      }
+      if (manifest.version !== process.env.LAUNCHER_VERSION) {
+        throw new Error(`installed launcher is ${manifest.version}, expected ${process.env.LAUNCHER_VERSION}`);
+      }
+      for (const [name, pin] of Object.entries(manifest.optionalDependencies ?? {})) {
+        if (pin !== process.env.BINARY_VERSION) throw new Error(`launcher pins ${name} at ${pin}, expected ${process.env.BINARY_VERSION}`);
+      }
+    '
+    version="$(node node_modules/.bin/opum-context --version)"
+    echo "launcher ${launcher_version}: opum-context --version (via bin/opum-context.cjs -> the linux-x64 optionalDependency) => '${version}' (expected binary '${expected}')"
+    if [ -z "$version" ]; then
+      echo "::error::the ${launcher_version} launcher did not resolve/run the installed platform binary"
+      exit 1
+    fi
+    if [ "${version}" != "${expected}" ]; then
+      echo "::error::version mismatch through the ${launcher_version} launcher: binary='${version}' package.json='${expected}'"
+      exit 1
+    fi
+  )
+}
+sanity "$ROOT_TARBALL" "$expected"
+if [ "$MODE" = "release" ]; then
+  sanity "$RC_TARBALL" "$LAUNCHER_RC_VERSION"
+fi

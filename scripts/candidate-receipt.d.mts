@@ -22,6 +22,7 @@ export interface CandidateTarballIdentity {
   filename: string;
 }
 export function sha512Integrity(bytes: Uint8Array | string): string;
+export function readPackedManifest(bytes: Uint8Array | string): Record<string, unknown>;
 export function candidateFilename(name: string, version: string): string;
 export function deriveWorkflowPath(workflowRef: string, repository: string): string;
 export function expectedCandidateTarballs(input: { version: unknown; platforms: unknown }): CandidateTarballIdentity[];

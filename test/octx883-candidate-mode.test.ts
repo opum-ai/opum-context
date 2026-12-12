@@ -41,10 +41,9 @@ afterAll(() => {
 });
 
 /** A REAL gzipped ustar tarball carrying one `package/package.json` member (review B1). */
-function packed(name: string, version: string): Buffer {
-  const body = Buffer.from(JSON.stringify({ name, version }));
+function tarMember(name: string, body: Buffer): Buffer {
   const header = Buffer.alloc(512);
-  header.write("package/package.json", 0, 100, "utf8");
+  header.write(name, 0, 100, "utf8");
   header.write("0000644\0", 100, "utf8");
   header.write("0000000\0", 108, "utf8");
   header.write("0000000\0", 116, "utf8");
@@ -56,7 +55,22 @@ function packed(name: string, version: string): Buffer {
   for (const byte of header) checksum += byte;
   header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, "utf8");
   const padding = Buffer.alloc((512 - (body.length % 512)) % 512);
-  return gzipSync(Buffer.concat([header, body, padding, Buffer.alloc(1024)]));
+  return Buffer.concat([header, body, padding]);
+}
+
+/**
+ * A real gzipped ustar tarball with the manifest; `extra` adds one more regular file under
+ * `package/`, which keeps the manifest identical while the tarball's bytes differ (OCTX-907
+ * item 4: the valid-bytes case must reach the receipt-vs-bytes refusal, not a parse refusal).
+ */
+function packed(name: string, version: string, extra?: { name: string; body: string }): Buffer {
+  return gzipSync(
+    Buffer.concat([
+      tarMember("package/package.json", Buffer.from(JSON.stringify({ name, version }))),
+      ...(extra ? [tarMember(extra.name, Buffer.from(extra.body))] : []),
+      Buffer.alloc(1024),
+    ]),
+  );
 }
 
 /** A fixture set named as `npm pack` names it, each tarball carrying its own real manifest. */
@@ -347,6 +361,16 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
   // A changed byte is no longer a readable tarball, so the re-derivation refuses there first.
   expect(() => verifyCandidateReceipt({ ...inputs, dir, receiptPath: out })).toThrow(
     /not a gzipped archive|not the receipt these inputs and bytes produce/,
+  );
+  // OCTX-907 item 4: a VALID tarball with the same name and version but different bytes must
+  // reach the receipt-vs-bytes comparison, not stop at a parse error.
+  const differentDir = fixture();
+  writeFileSync(
+    join(differentDir, "opum-ai-context-1.0.0.tgz"),
+    packed("@opum-ai/context", VERSION, { name: "package/README.md", body: "different bytes" }),
+  );
+  expect(() => verifyCandidateReceipt({ ...inputs, dir: differentDir, receiptPath: out })).toThrow(
+    /not the receipt these inputs and bytes produce/,
   );
   // A stale receipt whose SET is not this candidate's refuses too, even when every byte it lists
   // agrees with the directory it was written for.
@@ -710,7 +734,22 @@ test("each candidate rule goes red when its line is mutated", () => {
           '          node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"\n',
         ),
       ),
-      /package shared step .* does not gate its rc half/,
+      /run text is not byte for byte its pinned text/,
+    ],
+    [
+      "the README step loses its MODE env",
+      inPackage((block) => block.replace("        env:\n          MODE: ${{ needs.gate.outputs.mode }}\n", "")),
+      /does not carry exactly the MODE env/,
+    ],
+    [
+      "the equivalence step gains continue-on-error",
+      inPackage((block) =>
+        block.replace(
+          '      - name: "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)"\n',
+          '      - name: "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)"\n        continue-on-error: true\n',
+        ),
+      ),
+      /launcher equivalence step carries continue-on-error/,
     ],
     [
       "the equivalence softened with || true",
