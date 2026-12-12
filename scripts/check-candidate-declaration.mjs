@@ -12,13 +12,19 @@
 // job in release.yml, so its job-level conclusion is the record that cannot be renamed out from
 // under this check while the job still runs.
 //
-// A RESUME re-runs a subset of jobs. Under the API's default filter=latest the stage-candidate
-// job then reads `skipped` even though an earlier attempt succeeded, which would refuse a declared
-// id and strand the operator. The payload is therefore read with filter=all (the step paginates)
-// and resolved across attempts: the MOST RECENT attempt whose stage-candidate conclusion is not
-// `skipped` is the one that ran. Declared iff that is `success`; not declared iff EVERY attempt
-// is `skipped`; anything else (failure, cancelled, timed_out, in progress, a missing job, a
-// duplicate in one attempt, a truncated read) refuses.
+// A RESUME re-runs a subset of jobs. The API's filter=latest returns only the latest attempt's
+// jobs (measured: a three-attempt CI run lists 14 jobs under latest and 42 under filter=all);
+// whether a resumed run's stage-candidate job reads `skipped` there rather than its earlier
+// record was not separately measured. The payload is therefore read with filter=all (the step
+// paginates) and resolved across attempts: the MOST RECENT attempt whose stage-candidate
+// conclusion is not `skipped` is the one that ran. Declared iff that is `success`; not declared
+// iff EVERY attempt is `skipped`; anything else (failure, cancelled, timed_out, in progress, a
+// missing job, a duplicate in one attempt, a truncated read) refuses.
+//
+// The run's own `run_attempt` and `status` are read too, closing the not-yet-created-attempt gap:
+// while the run is not completed, the highest stage-candidate attempt listed must equal the run's
+// current attempt, because a re-run may not have created its stage-candidate job yet; a completed
+// run has every attempt.
 //
 // Exit codes: 0 agreed (prints "declared" or "not-declared"), 1 refuse, 2 usage.
 import { readFileSync } from "node:fs";
@@ -98,10 +104,34 @@ export function declarationProblems(jobs, input) {
       };
     byAttempt.set(attempt, job);
   }
-  // A resume re-runs a subset of jobs; under filter=latest the stage-candidate job then reads
-  // `skipped` even though an earlier attempt succeeded. Resolve across attempts: the MOST RECENT
-  // attempt whose stage-candidate conclusion is not `skipped` is the one that ran.
+  // A resume re-runs a subset of jobs. The API's filter=latest returns only the latest attempt's
+  // jobs (measured: a three-attempt CI run lists 14 jobs under latest and 42 under filter=all);
+  // whether a resumed run's stage-candidate job reads `skipped` there rather than its earlier
+  // record was not separately measured. Resolve across attempts anyway: the MOST RECENT attempt
+  // whose stage-candidate conclusion is not `skipped` is the one that ran.
   const attempts = [...byAttempt.keys()].sort((left, right) => right - left);
+  const highest = attempts[0];
+  // The not-yet-created-attempt gap: while a re-run is not finished, the new attempt may not have
+  // created its stage-candidate job yet, so the highest listed attempt is stale. Accept a running
+  // run only when its current attempt is already listed; a completed run has all attempts.
+  const run = input?.run;
+  if (run === null || typeof run !== "object" || Array.isArray(run))
+    return { problems: ["the run record is unreadable; the declaration cannot be cross-checked"], declared };
+  const currentAttempt = run.run_attempt;
+  if (!Number.isSafeInteger(currentAttempt) || currentAttempt < 1)
+    return {
+      problems: [
+        `the run record's run_attempt ${JSON.stringify(currentAttempt)} is not a positive integer; the declaration cannot be cross-checked`,
+      ],
+      declared,
+    };
+  if (run.status !== "completed" && highest !== currentAttempt)
+    return {
+      problems: [
+        `the run is ${JSON.stringify(run.status)} at attempt ${currentAttempt}, but the highest stage-candidate attempt listed is ${highest}; the current attempt has not created its stage-candidate job yet, so the declaration cannot be cross-checked`,
+      ],
+      declared,
+    };
   const ran = attempts.filter((attempt) => str(byAttempt.get(attempt).conclusion) !== "skipped");
   if (ran.length === 0) {
     // Every attempt skipped: an ordinary release, unless the operator declared a candidate.
@@ -116,11 +146,13 @@ export function declarationProblems(jobs, input) {
   }
   const attempt = ran[0];
   const conclusion = str(byAttempt.get(attempt).conclusion);
+  const shown =
+    conclusion === "" ? "is still in progress (no conclusion yet)" : `concluded ${JSON.stringify(conclusion)}`;
   if (declared) {
     if (conclusion !== "success")
       return {
         problems: [
-          `candidate_run_id ${candidateRunId} was declared but the most recent non-skipped stage-candidate attempt (attempt ${attempt}) concluded ${JSON.stringify(conclusion)}, not success`,
+          `candidate_run_id ${candidateRunId} was declared but the most recent non-skipped stage-candidate attempt (attempt ${attempt}) ${shown}, not success`,
         ],
         declared,
       };
@@ -128,7 +160,7 @@ export function declarationProblems(jobs, input) {
   }
   return {
     problems: [
-      `the staging run staged a stored candidate (attempt ${attempt} concluded ${JSON.stringify(conclusion)}) but no candidate_run_id was declared; refusing to tag the staging run's commit`,
+      `the staging run staged a stored candidate (attempt ${attempt} ${shown}) but no candidate_run_id was declared; refusing to tag the staging run's commit`,
     ],
     declared,
   };
@@ -139,10 +171,12 @@ function main(argv) {
     const at = argv.indexOf(`--${name}`);
     return at === -1 ? undefined : argv[at + 1];
   };
-  const known = new Set(["--jobs-json", "--candidate-run-id"]);
+  const known = new Set(["--jobs-json", "--run-json", "--candidate-run-id"]);
   const stray = argv.filter((arg, index) => !known.has(arg) && !known.has(argv[index - 1] ?? ""));
-  if (stray.length || !flag("jobs-json") || flag("candidate-run-id") === undefined) {
-    console.error("usage: check-candidate-declaration.mjs --jobs-json <file> --candidate-run-id <digits or empty>");
+  if (stray.length || !flag("jobs-json") || !flag("run-json") || flag("candidate-run-id") === undefined) {
+    console.error(
+      "usage: check-candidate-declaration.mjs --jobs-json <file> --run-json <file> --candidate-run-id <digits or empty>",
+    );
     return 2;
   }
   let jobs;
@@ -152,7 +186,17 @@ function main(argv) {
     console.error(`::error::${workflowCommandData(`the jobs payload is unreadable: ${messageOf(error)}`)}`);
     return 1;
   }
-  const { problems, declared } = declarationProblems(jobs, { candidateRunId: flag("candidate-run-id") });
+  let run;
+  try {
+    run = JSON.parse(readFileSync(flag("run-json"), "utf8"));
+  } catch (error) {
+    console.error(`::error::${workflowCommandData(`the run record is unreadable: ${messageOf(error)}`)}`);
+    return 1;
+  }
+  const { problems, declared } = declarationProblems(jobs, {
+    candidateRunId: flag("candidate-run-id"),
+    run,
+  });
   if (problems.length) {
     for (const problem of problems) console.error(`::error::${workflowCommandData(problem)}`);
     return 1;

@@ -265,25 +265,51 @@ test("the declaration is resolved across attempts (the resume trap), both direct
     jobs: attempts.map((attempt) => ({ name: CANDIDATE_STAGE_JOB_NAME, ...attempt })),
   });
   const one = (conclusion: string | null, run_attempt = 1): Attempt => ({ conclusion, run_attempt });
+  const completed = (run_attempt: number) => ({ run_attempt, status: "completed" });
   // Clean cases.
-  expect(declarationProblems(jobs([one("skipped")]), { candidateRunId: "" })).toEqual({
+  expect(declarationProblems(jobs([one("skipped")]), { candidateRunId: "", run: completed(1) })).toEqual({
     problems: [],
     declared: false,
   });
-  expect(declarationProblems(jobs([one("success")]), { candidateRunId: "4242" })).toEqual({
+  expect(declarationProblems(jobs([one("success")]), { candidateRunId: "4242", run: completed(1) })).toEqual({
     problems: [],
     declared: true,
   });
-  // The resume trap: success in attempt 1, skipped in attempt 2 (the default filter=latest view).
-  expect(declarationProblems(jobs([one("success", 1), one("skipped", 2)]), { candidateRunId: "4242" })).toEqual({
-    problems: [],
-    declared: true,
-  });
+  // The resume trap: success in attempt 1, skipped in attempt 2.
+  expect(
+    declarationProblems(jobs([one("success", 1), one("skipped", 2)]), { candidateRunId: "4242", run: completed(2) }),
+  ).toEqual({ problems: [], declared: true });
   // A failed first attempt does not override a successful re-run.
-  expect(declarationProblems(jobs([one("failure", 1), one("success", 2)]), { candidateRunId: "4242" })).toEqual({
-    problems: [],
-    declared: true,
-  });
+  expect(
+    declarationProblems(jobs([one("failure", 1), one("success", 2)]), { candidateRunId: "4242", run: completed(2) }),
+  ).toEqual({ problems: [], declared: true });
+  // B1: a LATER failure (or an in-progress attempt) beats an earlier success.
+  expect(
+    declarationProblems(jobs([one("success", 1), one("failure", 2)]), {
+      candidateRunId: "4242",
+      run: completed(2),
+    }).problems.join("\n"),
+  ).toMatch(/attempt 2\) concluded "failure"/);
+  expect(
+    declarationProblems(jobs([one("success", 1), one(null, 2)]), {
+      candidateRunId: "4242",
+      run: completed(2),
+    }).problems.join("\n"),
+  ).toMatch(/attempt 2\) is still in progress/);
+  // N2: a running run whose current attempt has not created its stage-candidate job yet refuses;
+  // with the current attempt listed it proceeds.
+  expect(
+    declarationProblems(jobs([one("success", 1)]), {
+      candidateRunId: "4242",
+      run: { run_attempt: 2, status: "in_progress" },
+    }).problems.join("\n"),
+  ).toMatch(/highest stage-candidate attempt listed is 1.*has not created its stage-candidate job/);
+  expect(
+    declarationProblems(jobs([one("success", 2)]), {
+      candidateRunId: "4242",
+      run: { run_attempt: 2, status: "in_progress" },
+    }),
+  ).toEqual({ problems: [], declared: true });
   // The guards (each a mutation of a clean payload).
   const bad: Array<[string, unknown, string, RegExp]> = [
     [
@@ -292,7 +318,7 @@ test("the declaration is resolved across attempts (the resume trap), both direct
       "4242",
       /most recent non-skipped stage-candidate attempt \(attempt 1\) concluded "failure"/,
     ],
-    ["an in-progress most-recent attempt", jobs([one(null, 1)]), "4242", /not success/],
+    ["an in-progress most-recent attempt", jobs([one(null, 1)]), "4242", /is still in progress/],
     [
       "every attempt skipped but a candidate declared",
       jobs([one("skipped", 1), one("skipped", 2)]),
@@ -314,18 +340,22 @@ test("the declaration is resolved across attempts (the resume trap), both direct
       "",
       /truncated read/,
     ],
+    ["an unreadable run record", jobs([one("success")]), "", /run record is unreadable/],
   ];
   for (const [label, payload, id, re] of bad) {
-    expect(declarationProblems(payload, { candidateRunId: id }).problems.join("\n"), label).toMatch(re);
+    const run = label === "an unreadable run record" ? null : completed(1);
+    expect(declarationProblems(payload, { candidateRunId: id, run }).problems.join("\n"), label).toMatch(re);
   }
   for (const badId of ["0", "x", "4242\n"]) {
     expect(
-      declarationProblems(jobs([one("success")]), { candidateRunId: badId }).problems.length,
+      declarationProblems(jobs([one("success")]), { candidateRunId: badId, run: completed(1) }).problems.length,
       badId,
     ).toBeGreaterThan(0);
   }
   for (const unreadable of [null, [], "x", { jobs: "x" }]) {
-    expect(declarationProblems(unreadable, { candidateRunId: "" }).problems.length).toBeGreaterThan(0);
+    expect(declarationProblems(unreadable, { candidateRunId: "", run: completed(1) }).problems.length).toBeGreaterThan(
+      0,
+    );
   }
 });
 
@@ -684,9 +714,74 @@ test("the declaration check's job name is the PARSED release.yml's stage-candida
   expect(doc.jobs["stage-candidate"].name).toBe(CANDIDATE_STAGE_JOB_NAME);
 });
 
-test("the declaration step, run WHOLE, fails closed on a success job with no declared id", () => {
+const DECLARATION_JQ =
+  "/usr/bin/jq '{total_count: (.[0].total_count // 0), jobs: ([.[] | .jobs[]])}' staging-jobs-pages.json > staging-jobs.json";
+
+/**
+ * Run the REAL declaration step text in a temp cwd with a stub `gh` (which prints `pages`), the
+ * real check-candidate-declaration.mjs, a staging-run.json and an empty GITHUB_OUTPUT. Returns the
+ * process result and what the step wrote to GITHUB_OUTPUT.
+ */
+function runDeclarationStep({
+  runText,
+  pages,
+  runJson,
+  candidateRunId = "",
+}: {
+  runText: string;
+  pages: unknown;
+  runJson: unknown;
+  candidateRunId?: string;
+}): { status: number | null; stdout: string; stderr: string; output: string } {
+  const dir = mkdtempSync(join(tmpdir(), "octx901-declaration-"));
+  try {
+    mkdirSync(join(dir, "scripts"));
+    for (const file of ["check-candidate-declaration.mjs", "is-main.mjs"]) {
+      writeFileSync(join(dir, "scripts", file), readFileSync(join(import.meta.dir, "..", "scripts", file)));
+    }
+    const payload = join(dir, "payload.json");
+    writeFileSync(payload, JSON.stringify(pages));
+    writeFileSync(join(dir, "staging-run.json"), JSON.stringify(runJson));
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "gh"), `#!/usr/bin/env bash\ncat "${payload}"\n`, { mode: 0o755 });
+    const output = join(dir, "github-output.txt");
+    writeFileSync(output, "");
+    const nodeBin = Bun.which("node");
+    expect(nodeBin).not.toBeNull();
+    const nodeDir = String(nodeBin).replace(/\/[^/]+$/, "");
+    const result = spawnSync("bash", ["-e", "-c", runText], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: `${join(dir, "bin")}:${nodeDir}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+        HOME: dir,
+        GH_TOKEN: "stub",
+        RUN_ID: "1",
+        REPOSITORY: "opum-ai/opum-context",
+        CANDIDATE_RUN_ID: candidateRunId,
+        GITHUB_OUTPUT: output,
+      },
+    });
+    return {
+      status: result.status,
+      stdout: String(result.stdout),
+      stderr: String(result.stderr),
+      output: readFileSync(output, "utf8"),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const declarationStepDoc = () => {
   const doc = Bun.YAML.parse(verifyText()) as any;
   const step = doc.jobs.verify.steps.find((entry: any) => entry.id === "declaration");
+  expect(step).toBeDefined();
+  return step;
+};
+
+test("the declaration step, run WHOLE, refuses a success job with no declared id", () => {
+  const step = declarationStepDoc();
   expect(step.shell).toBe("bash");
   // A line, not a substring: a run text that merely contains the words is not pipefail.
   expect(String(step.run).split("\n")).toContain("set -euo pipefail");
@@ -696,59 +791,96 @@ test("the declaration step, run WHOLE, fails closed on a success job with no dec
     REPOSITORY: "${{ github.repository }}",
     CANDIDATE_RUN_ID: "${{ inputs.candidate_run_id }}",
   });
-  const dir = mkdtempSync(join(tmpdir(), "octx901-declaration-"));
-  try {
-    // The REAL check-candidate-declaration.mjs and its import, in the cwd's scripts/.
-    mkdirSync(join(dir, "scripts"));
-    for (const file of ["check-candidate-declaration.mjs", "is-main.mjs"]) {
-      writeFileSync(join(dir, "scripts", file), readFileSync(join(import.meta.dir, "..", "scripts", file)));
-    }
-    // A success stage-candidate job and EMPTY candidate_run_id: the script must refuse. The step
-    // fetches with `gh api --paginate --slurp`, so the stub prints an ARRAY of pages.
-    const payload = join(dir, "payload.json");
-    writeFileSync(
-      payload,
-      JSON.stringify([
-        {
-          total_count: 1,
-          jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }],
-        },
-      ]),
-    );
-    // The step calls `gh api ... > staging-jobs.json`, so the stub prints the payload.
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin", "gh"), `#!/usr/bin/env bash\ncat "${payload}"\n`, { mode: 0o755 });
-    const output = join(dir, "github-output.txt");
-    writeFileSync(output, "");
-    const nodeBin = Bun.which("node");
-    expect(nodeBin).not.toBeNull();
-    const nodeDir = String(nodeBin).replace(/\/[^/]+$/, "");
-    const result = spawnSync("bash", ["-e", "-c", String(step.run)], {
-      cwd: dir,
-      encoding: "utf8",
-      env: {
-        PATH: `${join(dir, "bin")}:${nodeDir}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
-        HOME: dir,
-        GH_TOKEN: "stub",
-        RUN_ID: "1",
-        REPOSITORY: "opum-ai/opum-context",
-        CANDIDATE_RUN_ID: "",
-        GITHUB_OUTPUT: output,
+  // The exact combine line, not a vacuous "total_count" substring.
+  expect(String(step.run)).toContain(DECLARATION_JQ);
+  const result = runDeclarationStep({
+    runText: String(step.run),
+    pages: [
+      {
+        total_count: 1,
+        jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }],
       },
-    });
-    expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
-    expect(String(result.stderr)).toContain("staged a stored candidate");
-    // The declared= line never ran: the failed pipeline stopped the step.
-    expect(readFileSync(output, "utf8")).toBe("");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    ],
+    runJson: { run_attempt: 1, status: "completed" },
+  });
+  expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+  expect(result.stderr).toContain("staged a stored candidate");
+  expect(result.output).toBe("");
+});
+
+test("the declaration step, run WHOLE, accepts a TWO-PAGE all-skipped payload (the multi-page combine)", () => {
+  const step = declarationStepDoc();
+  const result = runDeclarationStep({
+    runText: String(step.run),
+    pages: [
+      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 2 }] },
+    ],
+    runJson: { run_attempt: 2, status: "completed" },
+  });
+  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  expect(result.output).toBe("declared=not-declared\n");
+});
+
+test("the declaration step, run WHOLE, refuses a TWO-PAGE payload whose total_count exceeds the jobs", () => {
+  const step = declarationStepDoc();
+  const result = runDeclarationStep({
+    runText: String(step.run),
+    pages: [
+      { total_count: 3, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+      { total_count: 3, jobs: [] },
+    ],
+    runJson: { run_attempt: 3, status: "completed" },
+  });
+  expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+  expect(result.stderr).toContain("truncated read");
+  expect(result.output).toBe("");
+});
+
+test("MUTATIONS: the jq total_count-from-jobs hides the short read; the .[0]-only combine drops page 2", () => {
+  const step = declarationStepDoc();
+  const base = String(step.run);
+  // A jq that computes total_count FROM the summed jobs makes the script's guard a no-op.
+  const summed = base.replace(
+    DECLARATION_JQ,
+    "/usr/bin/jq '{total_count: ([.[] | .jobs[]] | length), jobs: ([.[] | .jobs[]])}' staging-jobs-pages.json > staging-jobs.json",
+  );
+  expect(summed).not.toBe(base);
+  const shortPages = [
+    { total_count: 3, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+    { total_count: 3, jobs: [] },
+  ];
+  const hidden = runDeclarationStep({
+    runText: summed,
+    pages: shortPages,
+    runJson: { run_attempt: 3, status: "completed" },
+  });
+  expect(hidden.status, `${hidden.stdout}\n${hidden.stderr}`).toBe(0);
+  expect(hidden.output).toBe("declared=not-declared\n");
+  // A .[0]-only combine drops page 2, so the two-page accept case becomes a short read.
+  const firstPageOnly = base.replace(
+    DECLARATION_JQ,
+    "/usr/bin/jq '{total_count: .[0].total_count, jobs: .[0].jobs}' staging-jobs-pages.json > staging-jobs.json",
+  );
+  expect(firstPageOnly).not.toBe(base);
+  const dropped = runDeclarationStep({
+    runText: firstPageOnly,
+    pages: [
+      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 2 }] },
+    ],
+    runJson: { run_attempt: 2, status: "completed" },
+  });
+  expect(dropped.status, `${dropped.stdout}\n${dropped.stderr}`).not.toBe(0);
+  expect(dropped.stderr).toContain("truncated read");
 });
 
 test("the declaration check's CLI main() runs: success/empty refuses, declared passes, skipped/empty is not-declared", () => {
   const dir = mkdtempSync(join(tmpdir(), "octx901-decl-declaration-"));
   try {
     const cli = join(import.meta.dir, "..", "scripts", "check-candidate-declaration.mjs");
+    const runFile = join(dir, "run.json");
+    writeFileSync(runFile, JSON.stringify({ run_attempt: 1, status: "completed" }));
     const runCli = (conclusion: string, id: string) => {
       const file = join(dir, "jobs.json");
       writeFileSync(
@@ -758,7 +890,9 @@ test("the declaration check's CLI main() runs: success/empty refuses, declared p
           jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion, run_attempt: 1 }],
         }),
       );
-      return spawnSync(process.execPath, [cli, "--jobs-json", file, "--candidate-run-id", id], { encoding: "utf8" });
+      return spawnSync(process.execPath, [cli, "--jobs-json", file, "--run-json", runFile, "--candidate-run-id", id], {
+        encoding: "utf8",
+      });
     };
     const refused = runCli("success", "");
     expect(refused.status).toBe(1);

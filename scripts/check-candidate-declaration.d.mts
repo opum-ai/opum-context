@@ -2,5 +2,5 @@
 export const CANDIDATE_STAGE_JOB_NAME: string;
 export function declarationProblems(
   jobs: unknown,
-  input?: { candidateRunId?: unknown },
+  input?: { candidateRunId?: unknown; run?: unknown },
 ): { problems: string[]; declared: boolean };
