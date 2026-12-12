@@ -22,7 +22,11 @@ import type {
   QuestMigrationPreview,
   QuestMigrationReceipt,
 } from "../src/adapters/quest";
-import { QUEST_VERSION_PAIR_MISMATCH_CODE, QUEST_WORKSPACE_NOT_INITIALIZED_CODE } from "../src/adapters/quest";
+import {
+  QUEST_DATA_DIRECTORY_UNREADABLE_CODE,
+  QUEST_VERSION_PAIR_MISMATCH_CODE,
+  QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
+} from "../src/adapters/quest";
 import { atLeast } from "../src/adapters/semver";
 import { createTrackerAdapter } from "../src/adapters/tracker";
 import {
@@ -2825,6 +2829,33 @@ describe("lore init — an unsupported tracker version is rejected at selection 
     expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).not.toContain('backend = "quest"');
   });
 
+  test("an unreadable Quest data directory from the probe is RETHROWN, never advisory (review (b), OCTX-899)", async () => {
+    const unreadable = new LoreError(
+      "denied",
+      "the Quest data directory under /repo could not be read (EACCES)",
+      "check the permissions of .opum/tasks/ and .quest/, then rerun",
+      { code: QUEST_DATA_DIRECTORY_UNREADABLE_CODE, root: "/repo", errno: "EACCES" },
+    );
+    const err = await Promise.resolve(
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "quest"],
+        adapter: fakeAdapter([], { probe: unreadable }),
+        // The environment is ready so the probe runs; the probe's unreadable refusal must not be
+        // downgraded to the advisory path.
+        trackerEnvironment: () => detectedEnvironment(),
+      }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught as LoreError,
+    );
+    expect(err).toBe(unreadable);
+  });
+
   test("every other probe failure stays advisory, so LORE-319's decision is untouched", async () => {
     const warning = "The `backlog` binary supports --json, but no Backlog.md project is initialized in this directory";
     const { code, result, stderr } = await init({
@@ -3140,6 +3171,50 @@ describe("lore init — the tracker environment is detected before the choice (L
     );
     expect(err.hint).toContain("reconcile the legacy .quest/ and the new .opum/tasks/");
     expect(err.hint).not.toContain("quest init");
+  });
+
+  test("an unreadable quest data directory is NOT ready and names the permission check (N1, OCTX-899)", () => {
+    const err = expectError("validation", () =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "quest"],
+        trackerEnvironment: () =>
+          detectedEnvironment({ quest: { installed: true, initialized: undefined, marker: undefined } }),
+      }),
+    );
+    // Not knowable is not ready; and the remedy is the permission check, never a repair command
+    // for a tree the tool could not classify.
+    expect(err.message).toContain("could not be determined");
+    expect(err.hint).toContain("check the permissions of .opum/tasks/ and .quest/");
+    expect(err.hint).not.toContain("quest init");
+  });
+
+  test("the environment summary does not call an unreadable quest state credential-based (review B2, OCTX-899)", async () => {
+    const stderr = capture();
+    await Promise.resolve(
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr,
+        clock: FIXED_CLOCK,
+        stdinIsTTY: true,
+        stderrIsTTY: true,
+        prompter: scriptedPrompter({ tracker: "quest", site: "none", obsidian: false }),
+        trackerEnvironment: () =>
+          detectedEnvironment({ quest: { installed: true, initialized: undefined, marker: undefined } }),
+      }),
+    ).catch(() => {});
+    // Only jira's undefined readiness is credential-based; a quest entry with no knowable state
+    // is an unreadable repository, and the summary must say so.
+    expect(stderr.text()).toContain("quest: installed — repository state could not be determined");
+    expect(stderr.text()).not.toContain("quest: installed — readiness is credential-based");
   });
 
   test("declining O2 returns to the tracker question (O2b, ADR-0024 AC#2)", async () => {
