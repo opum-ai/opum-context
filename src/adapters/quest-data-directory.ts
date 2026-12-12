@@ -47,6 +47,23 @@ function isDirectory(path: string): boolean {
   }
 }
 
+/**
+ * Whether `path` exists (file or directory), with the same error policy as {@link isDirectory}:
+ * only a definite "not there" (ENOENT/ENOTDIR) reads as absent; a permission or I/O error is
+ * thrown, never swallowed. `existsSync` cannot make that distinction — it answers false for
+ * EACCES, which would make an unreadable marker read as "not initialized" (OCTX-899 review (a)).
+ */
+export function hasFile(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
 /** Classify `root`'s Quest data directory from what is on disk (mirrors opum-tasks). */
 export function resolveQuestDataDirectory(root: string): QuestDataDirectoryKind {
   return classifyQuestDataDirectory({

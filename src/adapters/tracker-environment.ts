@@ -33,7 +33,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
 import { resolveTrackerBinary, TRACKER_BINARY_NAMES, TRACKER_INSTALL_REMEDY } from "./quest";
-import { type QuestDataDirectoryKind, questWorkspaceMarker, resolveQuestDataDirectory } from "./quest-data-directory";
+import {
+  hasFile,
+  type QuestDataDirectoryKind,
+  questWorkspaceMarker,
+  resolveQuestDataDirectory,
+} from "./quest-data-directory";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
@@ -122,7 +127,9 @@ export function detectTrackerEnvironment(
       try {
         dataDirectoryKind = resolveQuestDataDirectory(root);
         marker = questWorkspaceMarker(dataDirectoryKind);
-        initialized = existsSync(join(root, marker));
+        // `hasFile`, not `existsSync`: an EACCES on the marker is not "not initialized" (review
+        // (a), OCTX-899); it is caught below and reported as not knowable.
+        initialized = hasFile(join(root, marker));
       } catch {
         marker = undefined;
         initialized = undefined;

@@ -5,7 +5,7 @@
  * classifier drives the workspace gate, the rollup cache digest and the `lore init` readiness probe.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQuestAdapter, questTreeDigest } from "../src/adapters/quest";
@@ -190,6 +190,67 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
     }
   });
 
+  test("an EACCES on the MARKER inside a readable .opum/tasks is unreadable, not 'not initialized' (review (a))", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    // The classifier stats .opum/tasks itself (search on .opum suffices), but the marker read
+    // needs search on .opum/tasks. existsSync would swallow that EACCES and report the workspace
+    // as not initialized; hasFile throws, and the adapter reports it as unreadable.
+    chmodSync(join(root, QUEST_NEW_DATA_DIRECTORY), 0o000);
+    try {
+      expect(
+        trackerEntry(
+          detectTrackerEnvironment(root, () => null),
+          "quest",
+        )?.initialized,
+      ).toBeUndefined();
+      const error = await createQuestAdapter(root, {
+        spawn: async () => {
+          throw new Error("spawn reached");
+        },
+        binary: "opum-tasks",
+      })
+        .probe()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(error).toBeInstanceOf(LoreError);
+      expect((error as LoreError).type).toBe("denied");
+      expect((error as LoreError).message).toContain("could not be read");
+    } finally {
+      chmodSync(join(root, QUEST_NEW_DATA_DIRECTORY), 0o755);
+    }
+  });
+
+  test("a self-symlinked .quest (ELOOP) is unreadable: detection unknown, adapter validation (review B1)", async () => {
+    scratch();
+    // The link's target is its own name, so every stat loop: ELOOP, not EACCES. This also covers
+    // the non-denied arm of the adapter's mapping.
+    symlinkSync(QUEST_LEGACY_DATA_DIRECTORY, join(root, QUEST_LEGACY_DATA_DIRECTORY));
+    expect(
+      trackerEntry(
+        detectTrackerEnvironment(root, () => null),
+        "quest",
+      )?.initialized,
+    ).toBeUndefined();
+    const error = await createQuestAdapter(root, {
+      spawn: async () => {
+        throw new Error("spawn reached");
+      },
+      binary: "opum-tasks",
+    })
+      .probe()
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+    expect(error).toBeInstanceOf(LoreError);
+    expect((error as LoreError).type).toBe("validation");
+    expect((error as LoreError).message).toContain("could not be read");
+  });
+
   test("the adapter's probe rejects with a LoreError, not a raw Node error", async () => {
     unreadable();
     try {
@@ -234,6 +295,33 @@ describe("the both-present notice latches across adapters for one root", () => {
       expect(notices.length).toBe(1);
     } finally {
       write.mockRestore();
+    }
+  });
+
+  test("a SYMLINKED root spelling emits ONE line (N3, OCTX-899: realpath, not resolve)", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    const linkDir = mkdtempSync(join(tmpdir(), "octx899-link-"));
+    const link = join(linkDir, "root-link");
+    symlinkSync(root, link);
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const spawn = async () => {
+        throw new Error("spawn reached");
+      };
+      // A symlink resolves to the same directory under realpath but NOT under path.resolve, so
+      // this discriminates the two: only realpath collapses it.
+      const first = createQuestAdapter(root, { spawn, binary: "opum-tasks" });
+      const second = createQuestAdapter(link, { spawn, binary: "opum-tasks" });
+      await first.probe().catch(() => {});
+      await second.probe().catch(() => {});
+      const notices = write.mock.calls.filter(([line]) => String(line).includes("both the legacy"));
+      expect(notices.length).toBe(1);
+    } finally {
+      write.mockRestore();
+      rmSync(linkDir, { recursive: true, force: true });
     }
   });
 

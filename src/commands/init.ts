@@ -95,6 +95,7 @@ import {
 import { type JiraOnboarding, realJiraOnboarding } from "../adapters/jira-onboarding";
 import {
   createQuestBacklogMigration,
+  isQuestDataDirectoryUnreadableFailure,
   isQuestVersionPairMismatch,
   isQuestWorkspaceNotInitializedFailure,
   type QuestBacklogMigrationOptions,
@@ -744,6 +745,8 @@ async function verifyBackendReadiness(
     if (
       isQuestVersionPairMismatch(err) ||
       isQuestWorkspaceNotInitializedFailure(err) ||
+      // N1 (OCTX-899): an unreadable data directory is a refusal, never advisory.
+      isQuestDataDirectoryUnreadableFailure(err) ||
       isBacklogVersionFloorFailure(err)
     ) {
       throw err;
@@ -1548,9 +1551,14 @@ const MAX_TRACKER_ATTEMPTS = 2;
 function renderTrackerEnvironment(environment: TrackerEnvironment): string {
   const lines = ["Tracker backends found on this machine:"];
   for (const entry of environment) {
+    // `initialized: undefined` means "not knowable". For jira that is its credential-owned
+    // readiness; for any other backend it is an unreadable repository state (OCTX-899 N1), and
+    // calling that "credential-based" would be false.
     const setup =
       entry.initialized === undefined
-        ? "readiness is credential-based; checked when selected"
+        ? entry.backend === "jira"
+          ? "readiness is credential-based; checked when selected"
+          : "repository state could not be determined"
         : entry.initialized
           ? "initialized in this repository"
           : "not initialized in this repository";

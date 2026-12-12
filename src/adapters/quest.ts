@@ -21,6 +21,7 @@ import type { BacklogComment, BacklogCriterion, BacklogTask, BacklogTaskDetail, 
 import { CASE_FOLD_MAP } from "./case-fold-table";
 import { dataPath } from "./data-directory";
 import {
+  hasFile,
   QUEST_BOTH_PRESENT_READ_NOTICE,
   QUEST_DATA_DIRECTORIES,
   type QuestDataDirectoryKind,
@@ -121,6 +122,8 @@ function pairVersionMismatch(reported: string): LoreError | undefined {
 
 /** The stable discriminator on an uninitialized-workspace rejection (LCLI-376), mirroring {@link QUEST_VERSION_PAIR_MISMATCH_CODE}. */
 export const QUEST_WORKSPACE_NOT_INITIALIZED_CODE = "quest.workspace-not-initialized";
+/** The stable discriminator on an UNREADABLE data directory (OCTX-899 N1). */
+export const QUEST_DATA_DIRECTORY_UNREADABLE_CODE = "quest.data-directory-unreadable";
 
 /** Whether `error` is the uninitialized-workspace rejection {@link QUEST_WORKSPACE_NOT_INITIALIZED_CODE} marks. */
 export function isQuestWorkspaceNotInitializedFailure(error: unknown): boolean {
@@ -129,6 +132,16 @@ export function isQuestWorkspaceNotInitializedFailure(error: unknown): boolean {
     typeof error.input === "object" &&
     error.input !== null &&
     (error.input as { code?: unknown }).code === QUEST_WORKSPACE_NOT_INITIALIZED_CODE
+  );
+}
+
+/** Whether `error` is the unreadable-data-directory refusal {@link QUEST_DATA_DIRECTORY_UNREADABLE_CODE} marks. */
+export function isQuestDataDirectoryUnreadableFailure(error: unknown): boolean {
+  return (
+    error instanceof LoreError &&
+    typeof error.input === "object" &&
+    error.input !== null &&
+    (error.input as { code?: unknown }).code === QUEST_DATA_DIRECTORY_UNREADABLE_CODE
   );
 }
 const QUEST_VERSION_SET_HINT = `Quest ${VERSION} is required`;
@@ -482,7 +495,7 @@ function questDataDirectoryUnreadable(root: string, cause: unknown): LoreError {
     code === "EACCES" || code === "EPERM" ? "denied" : "validation",
     `the Quest data directory under ${root} could not be read${code === undefined ? "" : ` (${code})`}`,
     "check the permissions of .opum/tasks/ and .quest/, then rerun",
-    { root, code: code ?? null },
+    { root, code: QUEST_DATA_DIRECTORY_UNREADABLE_CODE, errno: code ?? null },
   );
 }
 
@@ -504,7 +517,9 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
       // A data directory alone is not a workspace: Quest's marker file must be inside the
       // directory the classification makes active (new preferred, legacy for a legacy-only tree).
       const kind = resolveQuestDataDirectory(workspaceRoot);
-      return kind !== "none" && existsSync(join(workspaceRoot, questWorkspaceMarker(kind)));
+      // `hasFile`, not `existsSync`: an EACCES on the marker is an unreadable state, not an
+      // absent one (review (a), OCTX-899); assertWorkspace maps the throw to a LoreError.
+      return kind !== "none" && hasFile(join(workspaceRoot, questWorkspaceMarker(kind)));
     });
   let capability: Promise<TrackerCapability> | undefined;
 
