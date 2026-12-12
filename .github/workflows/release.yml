@@ -78,6 +78,14 @@ on:
         description: "N in the launcher's staged version X-rc.N (a positive integer, no leading zero). 1 for the first staging of X; a re-stage of the same X takes the next N."
         type: number
         default: 1
+      candidate_run_id:
+        # OCTX-901 (DEC-317 Q11 item 4): release mode only. When set, the release stages the
+        # candidate run's OWN stored tarballs instead of re-packing; the package job downloads
+        # them, verifies every sha512 against candidate-receipt.json, binds the run record and the
+        # signed attestation, and proves S is inside this run's head M and M is on a fresh main.
+        description: "Release mode only: the id of the candidate run whose stored tarballs this release stages instead of re-packing (OCTX-901, DEC-317 Q11 item 4). Leave empty to pack as before."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -145,6 +153,7 @@ jobs:
           SHA: ${{ github.sha }}
           MODE: ${{ inputs.mode }}
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           safe() { local q; q="$(printf '%q' "$1")"; printf '%s' "${q//%/%25}"; }
           # A dispatch is from a NAMED BRANCH ref, never a tag: release.yml has no tag trigger, and
@@ -173,6 +182,17 @@ jobs:
           esac
           if ! [[ $LAUNCHER_RC =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in the release launcher X-rc.N; a candidate label only)"
+            exit 1
+          fi
+          # OCTX-901: a stored candidate is a release-mode input only, and its id is a plain
+          # positive integer. A candidate dispatch packs its own bytes and never stages another
+          # run's; the release path consumes it.
+          if [ -n "$CANDIDATE_RUN_ID" ] && ! [[ $CANDIDATE_RUN_ID =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::candidate_run_id $(safe "$CANDIDATE_RUN_ID") is not a plain positive integer"
+            exit 1
+          fi
+          if [ -n "$CANDIDATE_RUN_ID" ] && [ "$MODE" != "release" ]; then
+            echo "::error::candidate_run_id is release-mode only; a candidate dispatch packs and attests its own bytes"
             exit 1
           fi
           if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then

@@ -30,6 +30,10 @@ on:
         description: "N in the launcher version X-rc.N that run staged (a positive integer, no leading zero)."
         type: number
         required: true
+      candidate_run_id:
+        description: "Only when the Release run was staged from a stored candidate: the candidate run id that run declared. The staging run's own stored-candidate step is cross-checked against it, so a candidate-staged release cannot be tagged at the staging run's commit by omitting the declaration (OCTX-901). Leave empty for an ordinary release."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -211,11 +215,56 @@ jobs:
           sparse-checkout: |
             /package.json
             /scripts/release-provenance.mjs
+            /scripts/check-candidate-declaration.mjs
+            /scripts/is-main.mjs
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           # No `registry-url:`: with it, setup-node writes an `_authToken` line into .npmrc. This
           # job reads public JSON and must not be handed a registry credential of any kind.
+      # OCTX-901: the declaration is cross-checked against the staging run's OWN jobs record
+      # before anything else reads the release. A candidate-staged run's stored-candidate step
+      # concluded success; an ordinary run's concluded skipped. Both directions are refused when
+      # they disagree with the declared candidate_run_id, so a candidate-staged release cannot be
+      # tagged at the staging run's commit M by simply omitting the declaration.
+      - name: Cross-check the candidate declaration against the staging run's own record (OCTX-901)
+        id: declaration
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" > staging-jobs.json; then
+            printf '::error::could not read the jobs of run %s; a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID"
+            exit 2
+          fi
+          # ONE page, and every job on it: a truncated jobs payload could hide the package job.
+          total="$(/usr/bin/jq -r '.total_count // 0' staging-jobs.json)"
+          listed="$(/usr/bin/jq -r '.jobs | length' staging-jobs.json)"
+          if [ "$total" -gt 100 ] || [ "$total" -ne "$listed" ]; then
+            printf '::error::run %s reports %s jobs but one page lists %s; the jobs payload is truncated and a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID" "$total" "$listed"
+            exit 2
+          fi
+          node scripts/check-candidate-declaration.mjs --jobs-json staging-jobs.json --candidate-run-id "$CANDIDATE_RUN_ID" | tee declaration.txt
+          printf 'declared=%s\n' "$(cat declaration.txt)" >> "$GITHUB_OUTPUT"
+      # The receipt is how the tag's commit S is named after approval. A declared candidate whose
+      # receipt artifact has expired or been deleted fails here, closed, rather than letting a
+      # later step guess M.
+      - name: A declared candidate must retain its receipt artifact (OCTX-901)
+        if: steps.declaration.outputs.declared == 'declared'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if ! artifacts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" --jq '.artifacts[].name')"; then
+            printf '::error::could not read the artifacts of run %s; whether the candidate receipt survived cannot be checked. Nothing was verified.\n' "$RUN_ID"
+            exit 2
+          fi
+          if ! printf '%s\n' "$artifacts" | /usr/bin/grep -qx 'release-candidate-receipt'; then
+            printf '::error::run %s staged a stored candidate but has no release-candidate-receipt artifact; the candidate receipt, which names the tag commit, is gone. Nothing was verified.\n' "$RUN_ID"
+            exit 2
+          fi
       # DEC-331 condition (2). The tarballs the staging run packed are what the visibility and
       # content checks compare against, and the operator's approval may come days after the run,
       # so release.yml uploads npm-packages with `retention-days: 30` (pinned by

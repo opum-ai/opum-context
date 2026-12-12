@@ -1,0 +1,491 @@
+import { afterAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { buildCandidateReceipt } from "../scripts/candidate-receipt.mjs";
+import {
+  CANDIDATE_STAGE_STEP_NAME,
+  declarationProblems,
+  PACKAGE_JOB_NAME,
+} from "../scripts/check-candidate-declaration.mjs";
+import {
+  attestationProblems,
+  candidateRunProblems,
+  candidateStagingProblems,
+  reachableProblems,
+  stagedEntries,
+} from "../scripts/verify-candidate.mjs";
+
+/**
+ * OCTX-901 (DEC-317 Q11 item 4, and (a13) Q2 A): the stage-from-candidate verifier. The stored
+ * candidate is bound to its own run record, its signed attestation, S-inside-M and M-on-main;
+ * every refusal is exercised beside a clean case. The attestation predicate is run against a
+ * committed REAL `gh attestation verify --format json` fixture.
+ */
+
+const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
+const REPOSITORY = "opum-ai/opum-context";
+const S = "a".repeat(40);
+const M = "b".repeat(40);
+const VERSION = "1.0.0";
+const REF = "refs/heads/release/1.0.0";
+const WORKFLOW_REF = `${REPOSITORY}/.github/workflows/release.yml@${REF}`;
+const ATTESTATION = "1234567890";
+
+const made: string[] = [];
+const tmp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "octx901-"));
+  made.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A REAL gzipped ustar tarball carrying one `package/package.json` member. */
+function packed(name: string, version: string): Buffer {
+  const body = Buffer.from(JSON.stringify({ name, version }));
+  const header = Buffer.alloc(512);
+  header.write("package/package.json", 0, 100, "utf8");
+  header.write("0000644\0", 100, "utf8");
+  header.write("0000000\0", 108, "utf8");
+  header.write("0000000\0", 116, "utf8");
+  header.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124, "utf8");
+  header.write("00000000000\0", 136, "utf8");
+  header.write("        ", 148, "utf8");
+  header.write("0", 156, "utf8");
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, "utf8");
+  const padding = Buffer.alloc((512 - (body.length % 512)) % 512);
+  return gzipSync(Buffer.concat([header, body, padding, Buffer.alloc(1024)]));
+}
+
+/** The eight candidate tarballs, each carrying its own real manifest at X. */
+function fixture(): string {
+  const dir = tmp();
+  for (const platform of PLATFORMS) {
+    writeFileSync(
+      join(dir, `opum-ai-context-${platform}-${VERSION}.tgz`),
+      packed(`@opum-ai/context-${platform}`, VERSION),
+    );
+  }
+  writeFileSync(join(dir, `opum-ai-context-${VERSION}.tgz`), packed("@opum-ai/context", VERSION));
+  writeFileSync(join(dir, `opum-ai-lore-${VERSION}.tgz`), packed("@opum-ai/lore", VERSION));
+  return dir;
+}
+
+function receipt(over: Record<string, unknown> = {}, dir = fixture()) {
+  return buildCandidateReceipt({
+    repository: REPOSITORY,
+    workflowRef: WORKFLOW_REF,
+    runId: "4242",
+    runAttempt: "1",
+    ref: REF,
+    sha: S,
+    rc: "1",
+    version: VERSION,
+    attestationId: ATTESTATION,
+    platforms: PLATFORMS.join(" "),
+    dir,
+    ...over,
+  });
+}
+
+function input(over: Record<string, unknown> = {}) {
+  const dir = fixture();
+  return {
+    receipt: receipt({}, dir),
+    input: { dir, repository: REPOSITORY, runId: "4242", version: VERSION, platforms: PLATFORMS.join(" ") },
+    ...over,
+  };
+}
+
+test("the staged set is derived from the receipt: six platforms and the launcher, never the alias", () => {
+  const r = receipt();
+  const staged = stagedEntries(r);
+  expect(staged).toHaveLength(7);
+  expect(staged.map((entry) => String(entry.name))).toEqual([
+    ...PLATFORMS.map((platform) => `@opum-ai/context-${platform}`),
+    "@opum-ai/context",
+  ]);
+  expect(staged.some((entry) => String(entry.name) === "@opum-ai/lore")).toBe(false);
+  // The DEC-331 P8c shape carries the launcher to the latest stage: six platforms only.
+  expect(stagedEntries(r, { launcher: "carried" })).toHaveLength(6);
+  expect(stagedEntries(r, { launcher: "carried" }).some((entry) => String(entry.name) === "@opum-ai/context")).toBe(
+    false,
+  );
+});
+
+test("a stored candidate that agrees with its receipt is accepted; every other shape refuses", () => {
+  {
+    const { receipt: r, input: clean } = input();
+    expect(candidateStagingProblems(r, clean)).toEqual([]);
+  }
+  const bad: Array<[string, Record<string, unknown>, RegExp]> = [
+    ["a receipt for another repository", { repository: "opum-ai/opum-tasks" }, /belongs to/],
+    ["a receipt from another workflow", { workflow: ".github/workflows/ci.yml" }, /was not packed by release\.yml/],
+    ["a receipt for another run", { run_id: 999 }, /not the requested/],
+    ["a receipt from a tag", { ref: "refs/tags/v1.0.0" }, /named branch/],
+    ["a receipt with an extra key", { extra: true }, /receipt keys/],
+    ["an rc candidate label of zero", { rc: 0 }, /rc/],
+    ["an attempt of zero", { run_attempt: 0 }, /run_attempt/],
+  ];
+  for (const [label, change, re] of bad) {
+    const { receipt: r, input: clean } = input();
+    expect(candidateStagingProblems({ ...r, ...change }, clean).join("\n"), label).toMatch(re);
+  }
+  {
+    const { receipt: r, input: clean } = input();
+    const missing = JSON.parse(JSON.stringify(r));
+    missing.tarballs = missing.tarballs.slice(0, 7);
+    expect(candidateStagingProblems(missing, clean).join("\n")).toMatch(/expected exactly 8/);
+  }
+  {
+    const { receipt: r, input: clean } = input();
+    const rc = JSON.parse(JSON.stringify(r));
+    rc.tarballs[6].version = "1.0.0-rc.1";
+    expect(candidateStagingProblems(rc, clean).join("\n")).toMatch(/not the candidate version/);
+  }
+  {
+    const { receipt: r, input: clean } = input();
+    const wrongName = JSON.parse(JSON.stringify(r));
+    wrongName.tarballs[0].filename = "opum-ai-context-1.0.0.tgz";
+    expect(candidateStagingProblems(wrongName, clean).join("\n")).toMatch(/filename/);
+  }
+  {
+    const { receipt: r, input: clean } = input();
+    const twoAttestations = JSON.parse(JSON.stringify(r));
+    twoAttestations.tarballs[0].attestation_id = "999";
+    expect(candidateStagingProblems(twoAttestations, clean).join("\n")).toMatch(/attestation ids/);
+  }
+  {
+    const { receipt: r, input: clean } = input();
+    expect(candidateStagingProblems(r, { ...clean, version: "1.0.0-rc.1" }).join("\n")).toMatch(
+      /expected candidate set could not be derived/,
+    );
+  }
+});
+
+test("the directory must hold exactly the receipt's tarballs, and every byte must hash to its integrity", () => {
+  const { receipt: r, input: clean } = input();
+  writeFileSync(join(clean.dir, "SHA512.txt"), "x sha512-y\n");
+  expect(candidateStagingProblems(r, clean).join("\n")).toMatch(/unexpected SHA512\.txt/);
+
+  const { receipt: r2, input: clean2 } = input();
+  rmSync(join(clean2.dir, "opum-ai-lore-1.0.0.tgz"));
+  expect(candidateStagingProblems(r2, clean2).join("\n")).toMatch(/missing opum-ai-lore-1\.0\.0\.tgz/);
+
+  const { receipt: r3, input: clean3 } = input();
+  writeFileSync(join(clean3.dir, "opum-ai-context-1.0.0.tgz"), packed("@opum-ai/context", VERSION).subarray(0, 30));
+  expect(candidateStagingProblems(r3, clean3).join("\n")).toMatch(/hashes to .* not the receipt's integrity/);
+});
+
+test("the candidate's own run record must be this repository's release.yml at S, or every mismatch refuses", () => {
+  const clean = {
+    id: 4242,
+    path: ".github/workflows/release.yml",
+    repository: { full_name: REPOSITORY },
+    head_repository: { full_name: REPOSITORY },
+    event: "workflow_dispatch",
+    status: "completed",
+    conclusion: "success",
+    head_sha: S,
+    head_branch: "release/1.0.0",
+    run_attempt: 1,
+  };
+  const r = receipt();
+  expect(candidateRunProblems(clean, { repository: REPOSITORY, receipt: r })).toEqual([]);
+  const bad: Array<[string, Record<string, unknown>, RegExp]> = [
+    ["another workflow file", { path: ".github/workflows/ci.yml" }, /workflow path/],
+    ["another repository", { repository: { full_name: "opum-ai/opum-tasks" } }, /belongs to/],
+    ["a fork head", { head_repository: { full_name: "evil/opum-context" } }, /head repository/],
+    ["a pull_request event", { event: "pull_request" }, /triggered by/],
+    ["a failed run", { conclusion: "failure" }, /completed\/success/],
+    ["an unfinished run", { status: "in_progress", conclusion: null }, /completed\/success/],
+    ["a different commit", { head_sha: M }, /head_sha/],
+    ["a different branch", { head_branch: "main" }, /head_branch/],
+    ["another attempt", { run_attempt: 2 }, /attempt/],
+    ["another run id", { id: 999 }, /not the receipt's run/],
+    ["no id", { id: 0 }, /id/],
+  ];
+  for (const [label, change, re] of bad) {
+    expect(
+      candidateRunProblems({ ...clean, ...change }, { repository: REPOSITORY, receipt: r }).join("\n"),
+      label,
+    ).toMatch(re);
+  }
+  for (const unreadable of [null, [], "x", 7]) {
+    expect(candidateRunProblems(unreadable, { repository: REPOSITORY, receipt: r }).length).toBeGreaterThan(0);
+  }
+});
+
+test("S must be inside M, and M must be on a fresh main; the two are refused separately", () => {
+  expect(reachableProblems(S, M, () => ({ status: 0 }))).toEqual([]);
+  expect(reachableProblems(S, M, () => ({ status: 1 })).join("\n")).toMatch(
+    /the candidate's SHA .* is not reachable from/,
+  );
+  expect(reachableProblems(M, "origin/main", () => ({ status: 1 }), "M, the staging head,").join("\n")).toMatch(
+    /M, the staging head, .* is not reachable from origin\/main/,
+  );
+  expect(reachableProblems(S, M, () => undefined as never).join("\n")).toMatch(/returned no result/);
+  expect(
+    reachableProblems(S, M, () => {
+      throw new Error("git missing");
+    }).join("\n"),
+  ).toMatch(/could not check/);
+  expect(reachableProblems(S, "", () => ({ status: 0 })).join("\n")).toMatch(/no reachability ref/);
+  expect(reachableProblems("short", M, () => ({ status: 0 })).join("\n")).toMatch(/40 lowercase hex/);
+});
+
+test("the attestation predicate is judged against gh's REAL output shape (a committed fixture)", () => {
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, "fixtures/gh-attestation-verify.json"), "utf8"));
+  const uri: string | undefined = fixture?.[0]?.verificationResult?.signature?.certificate?.runInvocationURI;
+  expect(typeof uri).toBe("string");
+  expect(uri).toMatch(/^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/);
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/([1-9][0-9]*)\/attempts\/([1-9][0-9]*)$/.exec(
+    uri ?? "",
+  );
+  expect(match).not.toBeNull();
+  const [, repo = "", runId = "", attempt = ""] = match ?? [];
+  expect(attestationProblems(fixture, { repository: repo, runId, runAttempt: attempt })).toEqual([]);
+  expect(
+    attestationProblems(fixture, { repository: repo, runId: "99999999999", runAttempt: attempt }).join("\n"),
+  ).toMatch(/does not name the candidate run/);
+  expect(attestationProblems(fixture, { repository: repo, runId, runAttempt: "10" }).join("\n")).toMatch(
+    /does not name the candidate run/,
+  );
+  expect(
+    attestationProblems(fixture, { repository: "opum-ai/opum-context", runId, runAttempt: attempt }).join("\n"),
+  ).toMatch(/does not name the candidate run/);
+  for (const unreadable of [null, [], {}, "x"]) {
+    expect(attestationProblems(unreadable, { repository: repo, runId, runAttempt: attempt }).length).toBeGreaterThan(0);
+  }
+});
+
+test("the declaration is cross-checked against the run's own jobs payload, both directions", () => {
+  const jobs = (conclusion: string) => ({
+    jobs: [{ name: PACKAGE_JOB_NAME, steps: [{ name: CANDIDATE_STAGE_STEP_NAME, conclusion }] }],
+  });
+  expect(declarationProblems(jobs("success"), { candidateRunId: "4242" })).toEqual({ problems: [], declared: true });
+  expect(declarationProblems(jobs("skipped"), { candidateRunId: "" })).toEqual({ problems: [], declared: false });
+  expect(declarationProblems(jobs("skipped"), { candidateRunId: "4242" }).problems.join("\n")).toMatch(
+    /declared but the staging run's stored-candidate step concluded "skipped"/,
+  );
+  expect(declarationProblems(jobs("success"), { candidateRunId: "" }).problems.join("\n")).toMatch(
+    /but no candidate_run_id was declared/,
+  );
+  expect(
+    declarationProblems({ jobs: [{ name: PACKAGE_JOB_NAME, steps: [] }] }, { candidateRunId: "" }).problems.join("\n"),
+  ).toMatch(/cannot be cross-checked/);
+  expect(
+    declarationProblems({ jobs: [{ name: PACKAGE_JOB_NAME, steps: [] }] }, { candidateRunId: "4242" }).problems.join(
+      "\n",
+    ),
+  ).toMatch(/cannot be cross-checked/);
+  for (const bad of ["0", "x", "4242\n"]) {
+    expect(declarationProblems(jobs("success"), { candidateRunId: bad }).problems.length, bad).toBeGreaterThan(0);
+  }
+  for (const unreadable of [null, [], "x", { jobs: "x" }]) {
+    expect(declarationProblems(unreadable, { candidateRunId: "" }).problems.length).toBeGreaterThan(0);
+  }
+});
+
+test("the CLI stages exactly the seven stored bytes from a checkout where S is inside M and M is on main", () => {
+  const dir = tmp();
+  const git = (...args: string[]) =>
+    spawnSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  git("init", "-q", "-b", "main");
+  const commit = (message: string) =>
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", message);
+  commit("candidate S");
+  const s = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  commit("staging M");
+  const m = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  git("update-ref", "refs/remotes/origin/main", m);
+
+  const candidateDir = join(dir, "candidate-dl");
+  mkdirSync(candidateDir);
+  const platforms = PLATFORMS;
+  for (const platform of platforms) {
+    writeFileSync(
+      join(candidateDir, `opum-ai-context-${platform}-${VERSION}.tgz`),
+      packed(`@opum-ai/context-${platform}`, VERSION),
+    );
+  }
+  writeFileSync(join(candidateDir, `opum-ai-context-${VERSION}.tgz`), packed("@opum-ai/context", VERSION));
+  writeFileSync(join(candidateDir, `opum-ai-lore-${VERSION}.tgz`), packed("@opum-ai/lore", VERSION));
+  const r = buildCandidateReceipt({
+    repository: REPOSITORY,
+    workflowRef: WORKFLOW_REF,
+    runId: "4242",
+    runAttempt: "1",
+    ref: REF,
+    sha: s,
+    rc: "1",
+    version: VERSION,
+    attestationId: ATTESTATION,
+    platforms: platforms.join(" "),
+    dir: candidateDir,
+  });
+  const receiptFile = join(dir, "candidate-receipt.json");
+  writeFileSync(receiptFile, JSON.stringify(r));
+  const runFile = join(dir, "run.json");
+  writeFileSync(
+    runFile,
+    JSON.stringify({
+      id: 4242,
+      path: ".github/workflows/release.yml",
+      repository: { full_name: REPOSITORY },
+      head_repository: { full_name: REPOSITORY },
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion: "success",
+      head_sha: s,
+      head_branch: "release/1.0.0",
+      run_attempt: 1,
+    }),
+  );
+  const out = join(dir, "release-out");
+  const args = [
+    "--receipt",
+    receiptFile,
+    "--run-json",
+    runFile,
+    "--dir",
+    candidateDir,
+    "--repository",
+    REPOSITORY,
+    "--run-id",
+    "4242",
+    "--version",
+    VERSION,
+    "--platforms",
+    platforms.join(" "),
+    "--sha",
+    m,
+    "--reachable-from",
+    m,
+    "--head-reachable-from",
+    "origin/main",
+    "--out",
+    out,
+  ];
+  const run = (extra: string[] = []) =>
+    spawnSync(process.execPath, [join(import.meta.dir, "..", "scripts/verify-candidate.mjs"), ...args, ...extra], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  const argsWith = (overrides: Record<string, string>) => {
+    const next = [...args];
+    for (const [flag, value] of Object.entries(overrides)) {
+      const at = next.indexOf(flag);
+      expect(at, flag).toBeGreaterThan(-1);
+      next[at + 1] = value;
+    }
+    return next;
+  };
+  const runWith = (overrides: Record<string, string>) =>
+    spawnSync(process.execPath, [join(import.meta.dir, "..", "scripts/verify-candidate.mjs"), ...argsWith(overrides)], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  const ok = run();
+  expect(ok.status, ok.stderr).toBe(0);
+  expect(String(ok.stdout)).toContain("candidate_run_id=4242");
+  expect(String(ok.stdout)).toContain("staged_count=7");
+  const files = ["opum-ai-context-1.0.0.tgz", ...platforms.map((platform) => `opum-ai-context-${platform}-1.0.0.tgz`)];
+  for (const filename of files) expect(String(ok.stdout)).toContain(`staged ${filename} sha512-`);
+  expect(String(ok.stdout)).not.toContain("opum-ai-lore-1.0.0.tgz");
+  expect(
+    readFileSync(join(out, "opum-ai-context-1.0.0.tgz")).equals(
+      readFileSync(join(candidateDir, "opum-ai-context-1.0.0.tgz")),
+    ),
+  ).toBe(true);
+
+  // M off main refuses, and nothing is staged. `origin/other` points at S, which does not contain M.
+  git("update-ref", "refs/remotes/origin/other", s);
+  const out2 = join(dir, "release-out-2");
+  const offMain = runWith({ "--head-reachable-from": "origin/other", "--out": out2 });
+  expect(offMain.status, offMain.stderr).toBe(1);
+  expect(String(offMain.stderr)).toContain("M, the staging head");
+  expect(existsSync(out2)).toBe(false);
+});
+
+test("a missing candidate directory refuses before anything is staged", () => {
+  const { receipt: r, input: clean } = input();
+  rmSync(clean.dir, { recursive: true, force: true });
+  expect(candidateStagingProblems(r, clean).join("\n")).toMatch(/unreadable|does not hold/);
+});
+
+// --- the release-verify half: the declaration cross-check ----------------------------------------
+
+const verifyText = () => readFileSync(join(import.meta.dir, "..", ".github/workflows/release-verify.yml"), "utf8");
+const verifySteps = (source = verifyText()) => (Bun.YAML.parse(source) as any).jobs.verify.steps as any[];
+const stepIndex = (steps: any[], predicate: (step: any) => boolean) => steps.findIndex(predicate);
+
+test("release-verify takes candidate_run_id and cross-checks it against the staging run's own record", () => {
+  const doc = Bun.YAML.parse(verifyText()) as any;
+  const input = doc.on.workflow_dispatch.inputs.candidate_run_id;
+  expect(input?.type).toBe("string");
+  expect(input?.default).toBe("");
+  expect(String(input?.description)).toMatch(/stored candidate/);
+
+  const steps = verifySteps();
+  const declaration = steps.find((step) => String(step.name ?? "").includes("Cross-check the candidate declaration"));
+  expect(declaration).toBeDefined();
+  expect(declaration.id).toBe("declaration");
+  expect(declaration.env?.RUN_ID).toBe("${{ inputs.run_id }}");
+  expect(declaration.env?.CANDIDATE_RUN_ID).toBe("${{ inputs.candidate_run_id }}");
+  expect(String(declaration.run)).toContain(
+    'check-candidate-declaration.mjs --jobs-json staging-jobs.json --candidate-run-id "$CANDIDATE_RUN_ID"',
+  );
+  expect(String(declaration.run)).toContain("actions/runs/${RUN_ID}/jobs");
+  // A truncated jobs payload must refuse rather than cross-check against a partial list.
+  expect(String(declaration.run)).toContain(".total_count");
+  expect(String(declaration.run)).toContain('[ "$total" -ne "$listed" ]');
+  // The script is read from the staging run's own tree, so the declaration runs after that checkout.
+  const checkout = stepIndex(steps, (step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+  expect(checkout).toBeGreaterThan(-1);
+  expect(stepIndex(steps, (step) => step.id === "declaration")).toBeGreaterThan(checkout);
+  const sparse = String(steps[checkout].with?.["sparse-checkout"] ?? "");
+  expect(sparse).toContain("/scripts/check-candidate-declaration.mjs");
+  expect(sparse).toContain("/scripts/is-main.mjs");
+});
+
+test("a declared candidate whose receipt artifact is gone refuses, and the check cannot be dropped", () => {
+  const steps = verifySteps();
+  const receipt = steps.find((step) => String(step.name ?? "").includes("must retain its receipt artifact"));
+  expect(receipt).toBeDefined();
+  // js-yaml drops the `${{ }}` wrapper from an `if:` expression, so pin the raw file line too.
+  expect(String(receipt.if)).toContain("steps.declaration.outputs.declared");
+  expect(String(receipt.if)).toContain("declared");
+  expect(verifyText()).toContain("if: steps.declaration.outputs.declared == 'declared'");
+  expect(String(receipt.run)).toContain("release-candidate-receipt");
+  expect(String(receipt.run)).toContain("actions/runs/${RUN_ID}/artifacts");
+  // A dropped declaration flag, a dropped input and a dropped artifact name each fail the pins.
+  const mutated = [
+    verifyText().replace("          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n", ""),
+    verifyText().replace(`--candidate-run-id "$CANDIDATE_RUN_ID"`, ""),
+    verifyText().replaceAll("release-candidate-receipt", "npm-packages"),
+    verifyText().replace("        if: steps.declaration.outputs.declared == 'declared'\n", ""),
+  ];
+  for (const source of mutated) {
+    expect(source).not.toBe(verifyText());
+    const intact =
+      source.includes("CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}") &&
+      source.includes(`--candidate-run-id "$CANDIDATE_RUN_ID"`) &&
+      source.includes("if: steps.declaration.outputs.declared == 'declared'") &&
+      source.includes("release-candidate-receipt");
+    expect(intact).toBe(false);
+  }
+});

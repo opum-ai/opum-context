@@ -170,8 +170,15 @@ describe("condition (3): the verify job has its `stage-alias` sibling (DEC-331 a
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
-    // Anchored, and exactly what release-provenance.mjs needs: it imports node built-ins only.
-    expect(sparse.sort()).toEqual(["/package.json", "/scripts/release-provenance.mjs"]);
+    // Anchored, and exactly what release-provenance.mjs and the OCTX-901 declaration check
+    // need: release-provenance imports node built-ins only, and the declaration check imports
+    // only is-main.mjs.
+    expect(sparse.sort()).toEqual([
+      "/package.json",
+      "/scripts/check-candidate-declaration.mjs",
+      "/scripts/is-main.mjs",
+      "/scripts/release-provenance.mjs",
+    ]);
   });
 });
 

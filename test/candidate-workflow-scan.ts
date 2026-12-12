@@ -40,6 +40,17 @@ if ! [[ $LAUNCHER_RC =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in the release launcher X-rc.N; a candidate label only)"
   exit 1
 fi
+# OCTX-901: a stored candidate is a release-mode input only, and its id is a plain
+# positive integer. A candidate dispatch packs its own bytes and never stages another
+# run's; the release path consumes it.
+if [ -n "$CANDIDATE_RUN_ID" ] && ! [[ $CANDIDATE_RUN_ID =~ ^[1-9][0-9]{0,17}$ ]]; then
+  echo "::error::candidate_run_id $(safe "$CANDIDATE_RUN_ID") is not a plain positive integer"
+  exit 1
+fi
+if [ -n "$CANDIDATE_RUN_ID" ] && [ "$MODE" != "release" ]; then
+  echo "::error::candidate_run_id is release-mode only; a candidate dispatch packs and attests its own bytes"
+  exit 1
+fi
 if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::the dispatched sha $(safe "$SHA") is not 40 lowercase hex characters"
   exit 1
