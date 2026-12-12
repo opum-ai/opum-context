@@ -298,7 +298,12 @@ test("the candidate job holds no environment, secret, id-token, registry or stag
   expect(JSON.stringify(job)).not.toMatch(/registry\.npmjs\.org|npm publish|npm stage/i);
   const uploads = (job.steps as any[]).filter((step) => /actions\/upload-artifact@/.test(String(step.uses ?? "")));
   expect(uploads.map((step) => step.with.name)).toEqual(["candidate-tarballs", "candidate-receipt"]);
-  for (const upload of uploads) expect(upload.with["retention-days"]).toBe(45);
+  for (const upload of uploads) {
+    expect(upload.with["retention-days"]).toBe(45);
+    // LCLI-487: every upload in release.yml sets overwrite, so a partial re-run cannot collide
+    // with the copy that survived the earlier attempt.
+    expect(upload.with.overwrite).toBe(true);
+  }
 });
 
 test("each candidate rule goes red when its line is mutated", () => {
@@ -388,7 +393,7 @@ test("each candidate rule goes red when its line is mutated", () => {
       "the receipt upload removed",
       inCandidate((block) =>
         block.replace(
-          "      - name: Upload the candidate receipt\n        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n          name: candidate-receipt\n          path: candidate-receipt/\n          if-no-files-found: error\n          retention-days: 45\n",
+          "      - name: Upload the candidate receipt\n        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n          name: candidate-receipt\n          path: candidate-receipt/\n          if-no-files-found: error\n          overwrite: true\n          retention-days: 45\n",
           "",
         ),
       ),

@@ -131,12 +131,24 @@ export const CANDIDATE_BODY: Want[] = [
   {
     name: "Upload the candidate tarballs",
     uses: UPLOAD,
-    with: { name: "candidate-tarballs", path: "candidate-out/", "if-no-files-found": "error", "retention-days": 45 },
+    with: {
+      name: "candidate-tarballs",
+      path: "candidate-out/",
+      "if-no-files-found": "error",
+      overwrite: true,
+      "retention-days": 45,
+    },
   },
   {
     name: "Upload the candidate receipt",
     uses: UPLOAD,
-    with: { name: "candidate-receipt", path: "candidate-receipt/", "if-no-files-found": "error", "retention-days": 45 },
+    with: {
+      name: "candidate-receipt",
+      path: "candidate-receipt/",
+      "if-no-files-found": "error",
+      overwrite: true,
+      "retention-days": 45,
+    },
   },
 ];
 export const CANDIDATE_KEYS = ["name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"];
