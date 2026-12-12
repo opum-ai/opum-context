@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`lore init`'s readiness detection never throws on an unreadable Quest data directory** (OCTX-899). An EACCES/EPERM/EIO on `.quest/` or `.opum/tasks/` now reports the backend as not knowable instead of escaping as a raw Node error, and the Quest adapter maps the same class to a `denied`/`validation` LoreError. The both-present notice keys on the resolved root, so two spellings of one directory print it once, and its dead per-adapter latch is gone.
+
 - **A legacy `.quest/` with no `workspace.toml` is hinted to `migrate`, never `init`** (OCTX-902, DEC-317 (a14), mirroring opum-tasks OTSK-661). Following the old `quest init` hint under Tasks 1.0.0 would write `.opum/tasks/` and turn the tree into the both-present state, where every write is refused. The Quest adapter's not-initialized refusal and `lore init`'s readiness offer and stop now name the resolved tracker binary's `migrate` command for that state; a workspace with neither directory still names `quest init`, and a tree that already carries both is told to reconcile them by hand.
 
 ## [1.0.0] - 2026-12-11

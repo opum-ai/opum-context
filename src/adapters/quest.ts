@@ -7,11 +7,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readModuleEnv } from "../core/env";
 import { QUEST_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { type ErrorType, errnoCode, LoreError } from "../errors";
@@ -35,6 +36,20 @@ export const DEFAULT_QUEST_TIMEOUT_MS = 30_000;
 
 /** Roots whose both-present notice has already been printed in this process (DEC-317 (a9)). */
 const warnedRoots = new Set<string>();
+
+/**
+ * N3 (OCTX-899): the canonical spelling of a root for {@link warnedRoots}. Two spellings of one
+ * directory (a trailing `/.`, a symlinked path, macOS's `/var` -> `/private/var`) must print the
+ * both-present notice once, so the latch keys on the real path; `resolve` is the fallback for a
+ * path `realpathSync` cannot read.
+ */
+function canonicalRoot(root: string): string {
+  try {
+    return realpathSync(root);
+  } catch {
+    return resolve(root);
+  }
+}
 
 /**
  * The stable discriminator on a pair-version rejection, so a caller can act on THAT failure
@@ -456,6 +471,21 @@ function notInitializedHint(kind: QuestDataDirectoryKind, binary: string): strin
   return "run `quest init`";
 }
 
+/**
+ * N1 (OCTX-899): a stat error other than ENOENT/ENOTDIR from the data-directory probe (EACCES,
+ * EPERM, EIO) is a refusal, never a classification. Surface it as a LoreError so the adapter's
+ * readiness gate and every read report it, rather than letting a raw Node error escape.
+ */
+function questDataDirectoryUnreadable(root: string, cause: unknown): LoreError {
+  const code = errnoCode(cause);
+  return new LoreError(
+    code === "EACCES" || code === "EPERM" ? "denied" : "validation",
+    `the Quest data directory under ${root} could not be read${code === undefined ? "" : ` (${code})`}`,
+    "check the permissions of .opum/tasks/ and .quest/, then rerun",
+    { root, code: code ?? null },
+  );
+}
+
 /** The single refusal for a tracker CLI that cannot be started, whichever name was attempted. */
 function trackerUnavailable(binary: string): LoreError {
   return new LoreError("not_found", "the tracker CLI is not installed or not on PATH", INSTALL_HINT, {
@@ -477,30 +507,41 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
       return kind !== "none" && existsSync(join(workspaceRoot, questWorkspaceMarker(kind)));
     });
   let capability: Promise<TrackerCapability> | undefined;
-  let warnedBoth = false;
 
   function assertWorkspace(): void {
-    const kind = resolveQuestDataDirectory(root);
-    if (!workspaceInitialized(root))
-      throw new LoreError("validation", "Quest workspace is not initialized", notInitializedHint(kind, binary), {
-        code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
-        workspace: join(root, questWorkspaceMarker(kind)),
-      });
+    let kind: QuestDataDirectoryKind;
+    try {
+      kind = resolveQuestDataDirectory(root);
+      if (!workspaceInitialized(root))
+        throw new LoreError("validation", "Quest workspace is not initialized", notInitializedHint(kind, binary), {
+          code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
+          workspace: join(root, questWorkspaceMarker(kind)),
+        });
+    } catch (cause) {
+      // N1 (OCTX-899): the classifier's non-ENOENT stat errors and any injected readiness
+      // failure become a LoreError here; only a LoreError already thrown above passes through.
+      if (cause instanceof LoreError) throw cause;
+      throw questDataDirectoryUnreadable(root, cause);
+    }
     // DEC-317 (a9): surface the both-present state at Context's own seam. Quest prints its own
     // notice, but Context drops its stderr on exit 0, and on a rollup cache hit only the task list
     // is skipped (the probe still spawns --version, manifest and status-flow), so the read would
     // otherwise be silent. A run builds SEVERAL adapters (sync's two reconcile reads; retrieval's
-    // stale-index path), so the default path latches by ROOT at module scope; an injected warn
-    // keeps a per-adapter latch, which is what a test captures.
+    // stale-index path), so the default path latches by ROOT at module scope.
+    //
+    // N2 (OCTX-899): the injected-warn path has no per-adapter latch. `probe()` is memoized, so
+    // assertWorkspace runs at most once per adapter and a per-adapter latch could never suppress
+    // a second notice; the root-keyed latch below is the one that deduplicates across adapters.
+    // N3: that latch keys on the canonical root, so two spellings of one directory print once.
     if (kind === "both") {
       if (options.warn !== undefined) {
-        if (!warnedBoth) {
-          warnedBoth = true;
-          options.warn(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+        options.warn(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
+      } else {
+        const key = canonicalRoot(root);
+        if (!warnedRoots.has(key)) {
+          warnedRoots.add(key);
+          process.stderr.write(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
         }
-      } else if (!warnedRoots.has(root)) {
-        warnedRoots.add(root);
-        process.stderr.write(`${QUEST_BOTH_PRESENT_READ_NOTICE}\n`);
       }
     }
   }

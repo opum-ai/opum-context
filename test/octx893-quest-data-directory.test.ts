@@ -5,7 +5,7 @@
  * classifier drives the workspace gate, the rollup cache digest and the `lore init` readiness probe.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQuestAdapter, questTreeDigest } from "../src/adapters/quest";
@@ -19,6 +19,7 @@ import {
   resolveQuestDataDirectory,
 } from "../src/adapters/quest-data-directory";
 import { detectTrackerEnvironment, trackerEntry } from "../src/adapters/tracker-environment";
+import { LoreError } from "../src/errors";
 
 let root = "";
 afterEach(() => {
@@ -160,6 +161,58 @@ describe("the workspace gate requires the active directory's marker; refuses non
   });
 });
 
+const describePosix = process.platform === "win32" ? describe.skip : describe;
+
+describePosix("N1 (OCTX-899): an unreadable data directory is reported, never thrown raw", () => {
+  function unreadable(): void {
+    scratch();
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    // Search permission on .opum is what statSync($root/.opum/tasks) needs; removing it produces
+    // the EACCES class the classifier deliberately does not read as "absent".
+    chmodSync(join(root, ".opum"), 0o000);
+  }
+  function restore(): void {
+    chmodSync(join(root, ".opum"), 0o755);
+  }
+
+  test("detectTrackerEnvironment never throws and reports the quest entry as not knowable", () => {
+    unreadable();
+    try {
+      const entry = trackerEntry(
+        detectTrackerEnvironment(root, () => null),
+        "quest",
+      );
+      expect(entry?.initialized).toBeUndefined();
+      expect(entry?.marker).toBeUndefined();
+      expect(entry?.dataDirectoryKind).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  test("the adapter's probe rejects with a LoreError, not a raw Node error", async () => {
+    unreadable();
+    try {
+      const error = await createQuestAdapter(root, {
+        spawn: async () => {
+          throw new Error("spawn reached");
+        },
+        binary: "opum-tasks",
+      })
+        .probe()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(error).toBeInstanceOf(LoreError);
+      expect((error as LoreError).type).toBe("denied");
+      expect((error as LoreError).message).toContain("could not be read");
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("the both-present notice latches across adapters for one root", () => {
   test("two adapters for one root emit ONE line on the real stderr", async () => {
     scratch();
@@ -175,6 +228,29 @@ describe("the both-present notice latches across adapters for one root", () => {
       // stale-index path). The module-scoped latch must stop the second from printing again.
       const first = createQuestAdapter(root, { spawn, binary: "opum-tasks" });
       const second = createQuestAdapter(root, { spawn, binary: "opum-tasks" });
+      await first.probe().catch(() => {});
+      await second.probe().catch(() => {});
+      const notices = write.mock.calls.filter(([line]) => String(line).includes("both the legacy"));
+      expect(notices.length).toBe(1);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  test("two SPELLINGS of one root emit ONE line (N3, OCTX-899)", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const spawn = async () => {
+        throw new Error("spawn reached");
+      };
+      // `$root/.` and `$root` are the same directory. The latch keys on the resolved real path,
+      // so the second spelling does not print again.
+      const first = createQuestAdapter(root, { spawn, binary: "opum-tasks" });
+      const second = createQuestAdapter(`${root}/.`, { spawn, binary: "opum-tasks" });
       await first.probe().catch(() => {});
       await second.probe().catch(() => {});
       const notices = write.mock.calls.filter(([line]) => String(line).includes("both the legacy"));
