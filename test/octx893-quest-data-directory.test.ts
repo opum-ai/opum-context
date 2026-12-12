@@ -161,9 +161,12 @@ describe("the workspace gate requires the active directory's marker; refuses non
   });
 });
 
-const describePosix = process.platform === "win32" ? describe.skip : describe;
+// The EACCES fixtures below chmod a directory to 000; root ignores the mode bits, so the block is
+// skipped VISIBLY as root rather than each test returning silently. The ELOOP case is not
+// mode-dependent but shares the block; skipping it as root loses only a duplicate signal.
+const describePosixNonRoot = process.platform === "win32" || process.getuid?.() === 0 ? describe.skip : describe;
 
-describePosix("N1 (OCTX-899): an unreadable data directory is reported, never thrown raw", () => {
+describePosixNonRoot("N1 (OCTX-899): an unreadable data directory is reported, never thrown raw", () => {
   function unreadable(): void {
     scratch();
     mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
@@ -176,7 +179,6 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
   }
 
   test("detectTrackerEnvironment never throws and reports the quest entry as not knowable", () => {
-    if (process.getuid?.() === 0) return; // root ignores the mode bits; the EACCES fixture is not reproducible
     unreadable();
     try {
       const entry = trackerEntry(
@@ -192,7 +194,6 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
   });
 
   test("an EACCES on the MARKER inside a readable .opum/tasks is unreadable, not 'not initialized' (review (a))", async () => {
-    if (process.getuid?.() === 0) return; // root ignores the mode bits; the EACCES fixture is not reproducible
     scratch();
     mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
     writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
@@ -227,7 +228,6 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
   });
 
   test("an EACCES on the LEGACY .quest/workspace.toml marker is unreadable, not 'not initialized' (OCTX-906)", async () => {
-    if (process.getuid?.() === 0) return; // root ignores the mode bits; the EACCES fixture is not reproducible
     scratch();
     mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
     writeFileSync(join(root, QUEST_LEGACY_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");

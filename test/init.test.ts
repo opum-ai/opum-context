@@ -3230,10 +3230,13 @@ describe("lore init — the tracker environment is detected before the choice (L
         stdinIsTTY: true,
         stderrIsTTY: true,
         prompter: scriptedPrompter({ tracker: "none", site: "none", obsidian: false }),
+        // Never the real seam: without this, init probes the host PATH and the line becomes
+        // "jira: not installed" wherever jira-cli is absent (CI).
+        trackerEnvironment: () => detectedEnvironment(),
       }),
     ).catch(() => {});
     // jira's undefined readiness IS credential-owned; the B2 change must not have touched it.
-    expect(stderr.text()).toContain("jira: installed — readiness is credential-based; checked when selected");
+    expect(stderr.text()).toContain("  jira: installed — readiness is credential-based; checked when selected\n");
   });
 
   test("declining O2 returns to the tracker question (O2b, ADR-0024 AC#2)", async () => {
