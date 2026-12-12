@@ -35,8 +35,6 @@ const COUNT = /^[1-9][0-9]{0,17}$/;
 const STABLE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const PLATFORM = /^[a-z0-9]+-[a-z0-9]+$/;
 const SCOPED = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
-/** The exact form of npm's dist.integrity for a sha512 digest. */
-const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
 /** actions/attest-build-provenance's `attestation-id` output: an opaque, non-empty id. */
 const ATTESTATION_ID = /^[0-9A-Za-z-]{1,100}$/;
 
@@ -202,53 +200,57 @@ export function buildCandidateReceipt(input) {
   };
 }
 
+/** Key-order-insensitive equality, so a reordered but otherwise identical receipt still matches. */
+const canonical = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+};
+
 /**
- * Re-hash every tarball in `dir` against `receiptPath` and refuse a mismatch. Used as
- * the step immediately before the artifact upload, so the uploaded bytes are the bytes
- * the receipt names.
+ * Re-derive the receipt from the identity inputs and the bytes in `dir`, and refuse unless it
+ * equals the stored receipt at `receiptPath`. This proves BOTH directions: the bytes are the
+ * receipt's (every sha512 recomputed) and the receipt names THIS candidate (repository, workflow,
+ * run, ref, sha, X, attestation id and the exact expected tarball set). Used as the step
+ * immediately before the artifact upload.
  */
-export function verifyCandidateReceipt({ dir, receiptPath }) {
-  const directory = string(dir, "dir");
-  const path = string(receiptPath, "receipt");
-  let receipt;
+export function verifyCandidateReceipt(input) {
+  const dir = string(input.dir, "dir");
+  const receiptPath = string(input.receiptPath, "receipt");
+  let stored;
   try {
-    receipt = JSON.parse(readFileSync(path, "utf8"));
+    stored = JSON.parse(readFileSync(receiptPath, "utf8"));
   } catch (error) {
-    fail(`could not read the candidate receipt ${JSON.stringify(path)}: ${messageOf(error)}`);
+    fail(`could not read the candidate receipt ${JSON.stringify(receiptPath)}: ${messageOf(error)}`);
   }
-  if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt))
-    fail("the candidate receipt is not an object");
-  if (!Array.isArray(receipt.tarballs) || receipt.tarballs.length === 0)
-    fail("the candidate receipt carries no tarballs");
-  const wanted = [];
-  for (const tarball of receipt.tarballs) {
-    if (tarball === null || typeof tarball !== "object" || Array.isArray(tarball))
-      fail("a receipt tarball is not an object");
-    const filename = string(tarball.filename, "tarball.filename");
-    const integrity = string(tarball.integrity, "tarball.integrity");
-    if (!INTEGRITY.test(integrity)) fail(`tarball ${JSON.stringify(filename)} carries a malformed integrity`);
-    const attestationId = string(tarball.attestation_id, "tarball.attestation_id");
-    if (!ATTESTATION_ID.test(attestationId)) {
-      fail(`tarball ${JSON.stringify(filename)} carries a malformed attestation_id`);
-    }
-    wanted.push(filename);
-    const computed = sha512Integrity(bytesOf(join(directory, filename)));
-    if (computed !== integrity) {
-      fail(
-        `the tarball ${JSON.stringify(filename)} is ${computed}, not the receipt's ${integrity}; the receipt and the uploaded bytes must agree`,
-      );
-    }
+  const recomputed = buildCandidateReceipt({
+    repository: input.repository,
+    workflowRef: input.workflowRef,
+    runId: input.runId,
+    runAttempt: input.runAttempt,
+    ref: input.ref,
+    sha: input.sha,
+    version: input.version,
+    attestationId: input.attestationId,
+    platforms: input.platforms,
+    dir,
+  });
+  if (canonical(stored) !== canonical(recomputed)) {
+    fail(
+      `the stored candidate receipt is not the receipt these inputs and bytes produce: its set, a field, an integrity or the attestation id disagrees (${JSON.stringify(receiptPath)})`,
+    );
   }
-  const actual = entries(directory);
-  if (actual.length !== wanted.length || actual.some((filename) => !wanted.includes(filename))) {
-    fail(`the tarball directory ${JSON.stringify(directory)} does not hold exactly the receipt's tarballs`);
-  }
-  return receipt;
+  return recomputed;
 }
 
 const USAGE =
   'usage: candidate-receipt.mjs --repository <owner/name> --workflow-ref <GITHUB_WORKFLOW_REF> --run-id <id> --run-attempt <n> --ref <refs/heads/...> --sha <40-hex> --version <X> --attestation-id <id> --platforms "<p1 p2 ...>" --dir <tarball dir> --out <file>\n' +
-  "       candidate-receipt.mjs --verify --dir <tarball dir> --receipt <file>";
+  "       candidate-receipt.mjs --verify --repository ... --workflow-ref ... --run-id ... --run-attempt ... --ref ... --sha ... --version ... --attestation-id ... --platforms ... --dir <tarball dir> --receipt <file>";
 
 function main(argv) {
   const flag = (name) => {
@@ -257,13 +259,36 @@ function main(argv) {
   };
   try {
     if (argv.includes("--verify")) {
-      const dir = flag("dir");
-      const receipt = flag("receipt");
-      if (dir === undefined || dir === "" || receipt === undefined || receipt === "") {
+      const required = [
+        "repository",
+        "workflow-ref",
+        "run-id",
+        "run-attempt",
+        "ref",
+        "sha",
+        "version",
+        "attestation-id",
+        "platforms",
+        "dir",
+        "receipt",
+      ];
+      if (required.some((name) => flag(name) === undefined || flag(name) === "")) {
         console.error(USAGE);
         return 2;
       }
-      const verified = verifyCandidateReceipt({ dir, receiptPath: receipt });
+      const verified = verifyCandidateReceipt({
+        repository: flag("repository"),
+        workflowRef: flag("workflow-ref"),
+        runId: flag("run-id"),
+        runAttempt: flag("run-attempt"),
+        ref: flag("ref"),
+        sha: flag("sha"),
+        version: flag("version"),
+        attestationId: flag("attestation-id"),
+        platforms: flag("platforms"),
+        dir: flag("dir"),
+        receiptPath: flag("receipt"),
+      });
       console.log(
         `candidate receipt verified: ${verified.tarballs.length} tarballs, ${verified.sha} at ${verified.ref} (${verified.workflow})`,
       );

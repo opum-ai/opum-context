@@ -741,7 +741,12 @@ const WINDOWS_PROBE_JOB =
  * set rather than left as a harmless entry -- an entry for a job that cannot exist is a stale pin.
  */
 const PUBLISH_JOB_NAME = "publish (npm stage, DEC-331)";
-const SKIPPED_BY_CONSTRUCTION = new Set([PUBLISH_JOB_NAME, "Ladybug optional 1 GiB observation (ubuntu-24.04 x64)"]);
+const SKIPPED_BY_CONSTRUCTION = new Set([
+  PUBLISH_JOB_NAME,
+  "Ladybug optional 1 GiB observation (ubuntu-24.04 x64)",
+  // OCTX-883: present in release.yml but candidate-mode-only, so skipped on every release run.
+  "candidate receipt (pack only)",
+]);
 /** The whole line setup-quest's source fallback emits on a Windows runner (.github/actions/setup-quest/action.yml), RUNNER_OS filled in. */
 const SETUP_QUEST_WINDOWS_REFUSAL =
   "##[error]setup-quest's source fallback does not support Windows runners (this runner is Windows): its shim is an extensionless bash script, which a bare-name lookup cannot resolve there. A Windows caller needs a different mechanism — see ADR-0023 and DEC-55.";
@@ -773,7 +778,8 @@ export function errorAnnotations(log) {
  *      counts as not installable; an unreadable registry, or a time that does not parse, does not;
  *   4. every other job concluded success; the only skip allowed is a job that a publish:false dry
  *      run skips by construction (SKIPPED_BY_CONSTRUCTION: publish, this release's provenance
- *      verification, the 1 GiB observation), and only when the publish job is present and itself
+ *      verification, the 1 GiB observation, the candidate receipt job), and only when the publish
+ *      job is present and itself
  *      skipped (so the run published nothing); any other skipped job refuses by name.
  * The three readers are injected, so no test needs a network.
  * @param {{ run: any, runId: string, version: string,

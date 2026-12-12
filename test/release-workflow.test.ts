@@ -456,9 +456,12 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
     // failure, GitHub treats it as success for `needs:` purposes, and publish runs anyway.
     expect(job?.["continue-on-error"]).toBeUndefined();
     for (const step of job?.steps ?? []) expect(step["continue-on-error"]).toBeUndefined();
-    // No `if:` — the job must be unconditional. Anything conditional here is one edit away
-    // from a gate that is silently never evaluated.
-    expect(job?.if).toBeUndefined();
+    // OCTX-883: the only condition is the exact release-mode guard. A candidate packs and never
+    // publishes, so it is not the pre-publish history check's subject; on a release dispatch
+    // (dry run included) the job is unconditional. An edit that widens this to any other
+    // expression is refused here.
+    expect(job?.if).toBe("${{ needs.gate.outputs.mode == 'release' }}");
+    expect(job?.needs).toEqual(["gate"]);
     // And the command itself must not swallow its own exit code.
     const run = provenanceStep(job)?.run ?? "";
     expect(run).not.toBe("");

@@ -36,4 +36,16 @@ export function buildCandidateReceipt(input: {
   platforms?: unknown;
   dir?: unknown;
 }): CandidateReceipt;
-export function verifyCandidateReceipt(input: { dir?: unknown; receiptPath?: unknown }): CandidateReceipt;
+export function verifyCandidateReceipt(input: {
+  repository?: unknown;
+  workflowRef?: unknown;
+  runId?: unknown;
+  runAttempt?: unknown;
+  ref?: unknown;
+  sha?: unknown;
+  version?: unknown;
+  attestationId?: unknown;
+  platforms?: unknown;
+  dir?: unknown;
+  receiptPath?: unknown;
+}): CandidateReceipt;

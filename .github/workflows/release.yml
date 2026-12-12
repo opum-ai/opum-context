@@ -1388,9 +1388,35 @@ jobs:
             --dir candidate-out \
             --out candidate-receipt/candidate-receipt.json
           cat candidate-receipt/candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"
-      - name: Re-prove the uploaded bytes are the receipt's bytes
+      - name: Re-prove the receipt names these inputs and these bytes
+        # Re-derives the receipt from the same identity inputs and the bytes it is about to
+        # upload, and refuses unless it equals the stored one: the set, a field, an integrity or
+        # the attestation id. A stale or hand-edited receipt cannot pass on bytes that agree with
+        # it but not with this candidate.
         shell: bash
-        run: node scripts/candidate-receipt.mjs --verify --dir candidate-out --receipt candidate-receipt/candidate-receipt.json
+        env:
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF: ${{ github.ref }}
+          SHA: ${{ needs.gate.outputs.proven_sha }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}
+          PLATFORMS: ${{ needs.setup.outputs.namesSpace }}
+        run: |
+          node scripts/candidate-receipt.mjs --verify \
+            --repository "$REPOSITORY" \
+            --workflow-ref "$WORKFLOW_REF" \
+            --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" \
+            --ref "$REF" \
+            --sha "$SHA" \
+            --version "$VERSION" \
+            --attestation-id "$ATTESTATION_ID" \
+            --platforms "$PLATFORMS" \
+            --dir candidate-out \
+            --receipt candidate-receipt/candidate-receipt.json
       # LCLI-487: a fixed artifact name is correct (artifacts are scoped to the run), and
       # `overwrite: true` is what keeps a partial re-run from colliding with the copy that
       # survived it.
@@ -1567,8 +1593,12 @@ jobs:
 
   provenance-pre:
     name: re-verify published provenance still resolves (LCLI-481)
+    # OCTX-883: a candidate packs only; it never publishes, so the pre-publish history check is
+    # release-mode only. A release-mode dry run still runs it on every dispatch.
+    needs: [gate]
+    if: ${{ needs.gate.outputs.mode == 'release' }}
     runs-on: ubuntu-latest
-    # NO `needs:` and NO `if:` — this runs on every dispatch, dry-run included. It reads the
+    # On a release dispatch it runs unconditionally, dry-run included. It reads the
     # public registry and the public GitHub API and touches nothing, so there is no reason to
     # reserve the signal for real publishes, and a dry-run dispatch is exactly when a
     # maintainer wants to find out that a history rewrite broke the last release's provenance.

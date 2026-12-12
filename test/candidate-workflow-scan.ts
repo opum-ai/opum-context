@@ -64,6 +64,13 @@ export const RELEASE_ONLY_IF = "${{ needs.gate.outputs.mode == 'release' && inpu
 export const CANDIDATE_IF = "${{ needs.gate.outputs.mode == 'candidate' }}";
 /** The jobs that can reach a stage, a registry write, an environment or a credential step. */
 export const RELEASE_ONLY_JOBS = ["stage-plan", "publish"];
+/**
+ * Jobs a candidate does not need at all (they read publish history rather than pack bytes), so
+ * the exact mode guard keeps them off the candidate path. Their guard has no publish clause: a
+ * release-mode dry run still runs them.
+ */
+export const RELEASE_MODE_ONLY_IF = "${{ needs.gate.outputs.mode == 'release' }}";
+export const RELEASE_MODE_ONLY_JOBS = ["provenance-pre"];
 
 const CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
 const SETUP_NODE = "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444";
@@ -90,7 +97,18 @@ const RECEIPT_RUN =
   "  --out candidate-receipt/candidate-receipt.json\n" +
   'cat candidate-receipt/candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"\n';
 const REPROVE_RUN =
-  "node scripts/candidate-receipt.mjs --verify --dir candidate-out --receipt candidate-receipt/candidate-receipt.json";
+  "node scripts/candidate-receipt.mjs --verify \\\n" +
+  '  --repository "$REPOSITORY" \\\n' +
+  '  --workflow-ref "$WORKFLOW_REF" \\\n' +
+  '  --run-id "$RUN_ID" \\\n' +
+  '  --run-attempt "$RUN_ATTEMPT" \\\n' +
+  '  --ref "$REF" \\\n' +
+  '  --sha "$SHA" \\\n' +
+  '  --version "$VERSION" \\\n' +
+  '  --attestation-id "$ATTESTATION_ID" \\\n' +
+  '  --platforms "$PLATFORMS" \\\n' +
+  "  --dir candidate-out \\\n" +
+  "  --receipt candidate-receipt/candidate-receipt.json\n";
 const RECEIPT_ENV = {
   REPOSITORY: "${{ github.repository }}",
   WORKFLOW_REF: "${{ github.workflow_ref }}",
@@ -102,6 +120,18 @@ const RECEIPT_ENV = {
   LAUNCHER_RC: "${{ needs.gate.outputs.launcher_rc }}",
   PLATFORMS: "${{ needs.setup.outputs.namesSpace }}",
   ATTESTATION_ID: "${{ steps.attest.outputs.attestation-id }}",
+};
+/** The re-proof needs the identity inputs and the same attestation id; the label is not one. */
+const REPROVE_ENV = {
+  REPOSITORY: RECEIPT_ENV.REPOSITORY,
+  WORKFLOW_REF: RECEIPT_ENV.WORKFLOW_REF,
+  RUN_ID: RECEIPT_ENV.RUN_ID,
+  RUN_ATTEMPT: RECEIPT_ENV.RUN_ATTEMPT,
+  REF: RECEIPT_ENV.REF,
+  SHA: RECEIPT_ENV.SHA,
+  VERSION: RECEIPT_ENV.VERSION,
+  PLATFORMS: RECEIPT_ENV.PLATFORMS,
+  ATTESTATION_ID: RECEIPT_ENV.ATTESTATION_ID,
 };
 /** The pinned provenance action; the ONLY consumer of the candidate job's two write scopes. */
 export const ATTEST = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
@@ -153,7 +183,7 @@ export const CANDIDATE_BODY: Want[] = [
     with: { "subject-path": "candidate-out/*.tgz" },
   },
   { name: "Write the candidate receipt, recomputing every tarball's integrity", run: RECEIPT_RUN, env: RECEIPT_ENV },
-  { name: "Re-prove the uploaded bytes are the receipt's bytes", run: REPROVE_RUN },
+  { name: "Re-prove the receipt names these inputs and these bytes", run: REPROVE_RUN, env: REPROVE_ENV },
   {
     name: "Upload the candidate tarballs",
     uses: UPLOAD,
@@ -312,8 +342,26 @@ export function workflowProblems(source: string): string[] {
     if (![job.needs].flat().includes("gate")) problems.push(`job ${name} does not need the gate`);
   }
 
+  // A job a candidate does not need carries the exact release-mode guard, so its work (and any
+  // credential it reads) is unreachable from a candidate dispatch.
+  for (const name of RELEASE_MODE_ONLY_JOBS) {
+    const job = doc.jobs?.[name] as Record<string, unknown> | undefined;
+    if (job === undefined) {
+      problems.push(`there is no ${name} job`);
+      continue;
+    }
+    if (job.if !== RELEASE_MODE_ONLY_IF) {
+      problems.push(`job ${name} is not gated on exactly the release mode (if: ${JSON.stringify(job.if)})`);
+    }
+    if (![job.needs].flat().includes("gate")) problems.push(`job ${name} does not need the gate`);
+  }
+
   // Nothing outside the publish job may name an environment, an npm token or id-token — except
-  // the candidate job's exact attestation permission set, checked below.
+  // the candidate job's exact attestation permission set, checked below. A `secrets.` read is
+  // allowed only in a job that carries the exact release-mode guard (provenance-pre), so no
+  // secret is reachable from candidate mode. The automatic read-only `github.token` used by the
+  // always-run version-parity and breaking-bump reads (LCLI-620) is not a publishing credential
+  // and is deliberately not refused here.
   for (const [name, job] of Object.entries(doc.jobs ?? {})) {
     if (name === "publish") continue;
     if (job.environment !== undefined) problems.push(`job ${name} names an environment`);
@@ -322,6 +370,9 @@ export function workflowProblems(source: string): string[] {
     }
     if (name !== "candidate-receipt" && /id-token|attestations/i.test(JSON.stringify(job))) {
       problems.push(`job ${name} mentions id-token or attestations`);
+    }
+    if (/\bsecrets\./i.test(JSON.stringify(job)) && job.if !== RELEASE_MODE_ONLY_IF) {
+      problems.push(`job ${name} reads a secret and is not gated on exactly the release mode`);
     }
   }
 

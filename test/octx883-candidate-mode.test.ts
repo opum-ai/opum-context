@@ -214,16 +214,96 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
   const ok = run();
   expect(ok.status).toBe(0);
   expect(JSON.parse(readFileSync(out, "utf8")).tarballs).toHaveLength(8);
-  // The verify mode accepts the receipt's own bytes...
+  const inputs = {
+    repository: REPOSITORY,
+    workflowRef: WORKFLOW_REF,
+    runId: "4242",
+    runAttempt: "1",
+    ref: REF,
+    sha: SHA,
+    version: VERSION,
+    attestationId: ATTESTATION,
+    platforms: PLATFORMS.join(" "),
+  };
+  const verifyArgs = [
+    "--verify",
+    "--repository",
+    REPOSITORY,
+    "--workflow-ref",
+    WORKFLOW_REF,
+    "--run-id",
+    "4242",
+    "--run-attempt",
+    "1",
+    "--ref",
+    REF,
+    "--sha",
+    SHA,
+    "--version",
+    VERSION,
+    "--attestation-id",
+    ATTESTATION,
+    "--platforms",
+    PLATFORMS.join(" "),
+    "--dir",
+    dir,
+    "--receipt",
+    out,
+  ];
+  // The verify mode re-derives the receipt from the inputs and the bytes and accepts its own.
   const verified = spawnSync(
     process.execPath,
-    [join(import.meta.dir, "..", "scripts/candidate-receipt.mjs"), "--verify", "--dir", dir, "--receipt", out],
-    { encoding: "utf8" },
+    [join(import.meta.dir, "..", "scripts/candidate-receipt.mjs"), ...verifyArgs],
+    {
+      encoding: "utf8",
+    },
   );
   expect(verified.status).toBe(0);
   // ...and refuses a file that changed after the receipt was written.
   writeFileSync(join(dir, "opum-ai-context-1.0.0.tgz"), "changed after the receipt");
-  expect(() => verifyCandidateReceipt({ dir, receiptPath: out })).toThrow(/not the receipt's/);
+  expect(() => verifyCandidateReceipt({ ...inputs, dir, receiptPath: out })).toThrow(
+    /not the receipt these inputs and bytes produce/,
+  );
+  // A stale receipt whose SET is not this candidate's refuses too, even when every byte it lists
+  // agrees with the directory it was written for.
+  const staleDir = fixture();
+  const staleOut = join(tmp(), "candidate-receipt.json");
+  const writeStale = spawnSync(
+    process.execPath,
+    [
+      join(import.meta.dir, "..", "scripts/candidate-receipt.mjs"),
+      "--repository",
+      REPOSITORY,
+      "--workflow-ref",
+      WORKFLOW_REF,
+      "--run-id",
+      "4242",
+      "--run-attempt",
+      "1",
+      "--ref",
+      REF,
+      "--sha",
+      SHA,
+      "--version",
+      VERSION,
+      "--attestation-id",
+      ATTESTATION,
+      "--platforms",
+      PLATFORMS.join(" "),
+      "--dir",
+      staleDir,
+      "--out",
+      staleOut,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(writeStale.status).toBe(0);
+  const stale = JSON.parse(readFileSync(staleOut, "utf8"));
+  stale.tarballs = stale.tarballs.slice(0, 7);
+  writeFileSync(staleOut, JSON.stringify(stale));
+  expect(() => verifyCandidateReceipt({ ...inputs, dir: staleDir, receiptPath: staleOut })).toThrow(
+    /not the receipt these inputs and bytes produce/,
+  );
   // No --out is usage (2); a malformed input is a refusal (1) with one escaped ::error:: line.
   const noOut = spawnSync(
     process.execPath,
@@ -344,6 +424,22 @@ test("each candidate rule goes red when its line is mutated", () => {
       releaseText().replace("    needs: [gate, package, stage-plan]", "    needs: [package, stage-plan]"),
       /job publish does not need the gate/,
     ],
+    [
+      "provenance-pre loses its release guard",
+      releaseText().replace(
+        "    needs: [gate]\n    if: ${{ needs.gate.outputs.mode == 'release' }}\n    runs-on: ubuntu-latest\n    # On a release dispatch",
+        "    runs-on: ubuntu-latest\n    # On a release dispatch",
+      ),
+      /job provenance-pre is not gated on exactly the release mode|job provenance-pre does not need the gate/,
+    ],
+    [
+      "a secret on an always-run read gate",
+      releaseText().replace(
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node parity/scripts/version-parity.mjs --require",
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n          EXTRA: ${{ secrets.OTHER }}\n        run: node parity/scripts/version-parity.mjs --require",
+      ),
+      /reads a secret and is not gated on exactly the release mode/,
+    ],
     // the candidate job's shape
     [
       "the candidate gate removed",
@@ -376,6 +472,16 @@ test("each candidate rule goes red when its line is mutated", () => {
         block.replace("      attestations: write\n", "      attestations: write\n      actions: write\n"),
       ),
       /permissions are not exactly/,
+    ],
+    [
+      "a secret on the candidate",
+      inCandidate((block) =>
+        block.replace(
+          "          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}\n",
+          "          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}\n          EXTRA: ${{ secrets.OTHER }}\n",
+        ),
+      ),
+      /names a registry, a token, a secret|reads a secret/,
     ],
     [
       "the attest step removed",
