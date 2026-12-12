@@ -176,6 +176,7 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
   }
 
   test("detectTrackerEnvironment never throws and reports the quest entry as not knowable", () => {
+    if (process.getuid?.() === 0) return; // root ignores the mode bits; the EACCES fixture is not reproducible
     unreadable();
     try {
       const entry = trackerEntry(
@@ -191,6 +192,7 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
   });
 
   test("an EACCES on the MARKER inside a readable .opum/tasks is unreadable, not 'not initialized' (review (a))", async () => {
+    if (process.getuid?.() === 0) return; // root ignores the mode bits; the EACCES fixture is not reproducible
     scratch();
     mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
     writeFileSync(join(root, QUEST_NEW_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
@@ -221,6 +223,40 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
       expect((error as LoreError).message).toContain("could not be read");
     } finally {
       chmodSync(join(root, QUEST_NEW_DATA_DIRECTORY), 0o755);
+    }
+  });
+
+  test("an EACCES on the LEGACY .quest/workspace.toml marker is unreadable, not 'not initialized' (OCTX-906)", async () => {
+    if (process.getuid?.() === 0) return; // root ignores the mode bits; the EACCES fixture is not reproducible
+    scratch();
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_LEGACY_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    // The same marker read as the new layout, on the legacy path: removing search on .quest makes
+    // the marker's EACCES visible to hasFile, and the classifier must report unknown, not absent.
+    chmodSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), 0o000);
+    try {
+      expect(
+        trackerEntry(
+          detectTrackerEnvironment(root, () => null),
+          "quest",
+        )?.initialized,
+      ).toBeUndefined();
+      const error = await createQuestAdapter(root, {
+        spawn: async () => {
+          throw new Error("spawn reached");
+        },
+        binary: "opum-tasks",
+      })
+        .probe()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(error).toBeInstanceOf(LoreError);
+      expect((error as LoreError).type).toBe("denied");
+      expect((error as LoreError).message).toContain("could not be read");
+    } finally {
+      chmodSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), 0o755);
     }
   });
 
