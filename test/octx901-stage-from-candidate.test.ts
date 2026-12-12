@@ -293,18 +293,36 @@ test("the declaration is resolved across attempts (the resume trap), both direct
       /most recent non-skipped stage-candidate attempt \(attempt 1\) concluded "failure"/,
     ],
     ["an in-progress most-recent attempt", jobs([one(null, 1)]), "4242", /not success/],
-    ["every attempt skipped but a candidate declared", jobs([one("skipped", 1), one("skipped", 2)]), "4242", /every attempt's .* is skipped/],
+    [
+      "every attempt skipped but a candidate declared",
+      jobs([one("skipped", 1), one("skipped", 2)]),
+      "4242",
+      /every attempt's .* is skipped/,
+    ],
     ["a success with no declared id", jobs([one("success")]), "", /but no candidate_run_id was declared/],
-    ["a duplicate stage-candidate job in one attempt", jobs([one("success", 1), one("success", 1)]), "", /attempt 1 carries two/],
+    [
+      "a duplicate stage-candidate job in one attempt",
+      jobs([one("success", 1), one("success", 1)]),
+      "",
+      /attempt 1 carries two/,
+    ],
     ["a missing stage-candidate job", { total_count: 0, jobs: [] }, "", /carries no .* job/],
     ["an unreadable run_attempt", jobs([one("success", 0)]), "", /no readable run_attempt/],
-    ["a short read", { total_count: 3, jobs: [{ name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }] }, "", /truncated read/],
+    [
+      "a short read",
+      { total_count: 3, jobs: [{ name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }] },
+      "",
+      /truncated read/,
+    ],
   ];
   for (const [label, payload, id, re] of bad) {
     expect(declarationProblems(payload, { candidateRunId: id }).problems.join("\n"), label).toMatch(re);
   }
   for (const badId of ["0", "x", "4242\n"]) {
-    expect(declarationProblems(jobs([one("success")]), { candidateRunId: badId }).problems.length, badId).toBeGreaterThan(0);
+    expect(
+      declarationProblems(jobs([one("success")]), { candidateRunId: badId }).problems.length,
+      badId,
+    ).toBeGreaterThan(0);
   }
   for (const unreadable of [null, [], "x", { jobs: "x" }]) {
     expect(declarationProblems(unreadable, { candidateRunId: "" }).problems.length).toBeGreaterThan(0);

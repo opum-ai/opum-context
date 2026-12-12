@@ -93,9 +93,7 @@ export function declarationProblems(jobs, input) {
       };
     if (byAttempt.has(attempt))
       return {
-        problems: [
-          `attempt ${attempt} carries two stage-candidate jobs; the declaration cannot be cross-checked`,
-        ],
+        problems: [`attempt ${attempt} carries two stage-candidate jobs; the declaration cannot be cross-checked`],
         declared,
       };
     byAttempt.set(attempt, job);
