@@ -489,3 +489,15 @@ test("a declared candidate whose receipt artifact is gone refuses, and the check
     expect(intact).toBe(false);
   }
 });
+
+test("the stage verifier runs no packer: its only child process is git", () => {
+  const source = readFileSync(join(import.meta.dir, "..", "scripts/verify-candidate.mjs"), "utf8");
+  // It may spawn git for the two ancestry checks and nothing else.
+  const spawned = [...source.matchAll(/spawnSync\(\s*["']([^"']+)["']/g)].map((m) => m[1]);
+  expect(spawned.length).toBeGreaterThan(0);
+  for (const command of spawned) expect(command).toBe("git");
+  // No packer, publisher or stager appears as a command anywhere in the file.
+  expect(source).not.toMatch(/\bnpm\s+(?:pack|publish|stage)\b/);
+  expect(source).not.toMatch(/\bbun\s+(?:build|pack|publish)\b/);
+  expect(source).not.toMatch(/\b(?:yarn|pnpm|npx|bunx)\b/);
+});
