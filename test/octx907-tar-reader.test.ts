@@ -169,7 +169,7 @@ test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
     String(node),
     [
       "-e",
-      "const p=require.resolve('tar/package.json'); const t=require(p); console.log(JSON.stringify({node:process.version, execPath:process.execPath, tar:t.version, tarPath:p}))",
+      "const p=require.resolve('tar/package.json'); const t=require(p); console.log(JSON.stringify({node:process.version, execPath:process.execPath, tar:t.version, tarPath:p, bun:process.versions.bun}))",
     ],
     { cwd: resolve(import.meta.dir, ".."), encoding: "utf8" },
   );
@@ -179,9 +179,12 @@ test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
     execPath: string;
     tar: string;
     tarPath: string;
+    bun?: string;
   };
   console.log(`node ${info.node} (${info.execPath}); node-tar ${info.tar}`);
   expect(info.node).toMatch(/^v\d+\./);
+  // A `node` on PATH that is really Bun reports process.versions.bun; real Node does not.
+  expect(info.bun).toBeUndefined();
   // NOT a host pin: the probe's realpath must be the node the test resolved, and its major must
   // meet node-tar 7.5.22's engines floor (>=18). CI's runner version differs from this host's.
   expect(realpathSync(info.execPath)).toBe(realpathSync(String(node)));
