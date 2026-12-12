@@ -21,7 +21,13 @@ export interface CandidateTarballIdentity {
   version: string;
   filename: string;
 }
+export interface TarEntry {
+  path: string;
+  size: number;
+  data: Uint8Array;
+}
 export function sha512Integrity(bytes: Uint8Array | string): string;
+export function readTarEntries(bytes: Uint8Array | string): TarEntry[];
 export function readPackedManifest(bytes: Uint8Array | string): Record<string, unknown>;
 export function candidateFilename(name: string, version: string): string;
 export function deriveWorkflowPath(workflowRef: string, repository: string): string;

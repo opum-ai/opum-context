@@ -53,59 +53,108 @@ export function candidateFilename(name, version) {
 }
 
 const TAR_BLOCK = 512;
-const tarString = (block, start, length) => {
-  const slice = block.subarray(start, start + length);
-  const nul = slice.indexOf(0);
-  return slice.subarray(0, nul === -1 ? length : nul).toString("utf8");
-};
+const TAR_SPACE = 0x20;
+
+const fieldOf = (block, start, length) => block.subarray(start, start + length);
+
+/** The bytes before the first NUL, or the whole field when it has none. */
+function untilNul(bytes) {
+  const nul = bytes.indexOf(0);
+  return nul === -1 ? bytes : bytes.subarray(0, nul);
+}
+
+const tarString = (block, start, length) => untilNul(fieldOf(block, start, length)).toString("utf8");
 
 /**
- * Strict octal: trailing NUL/space padding only, and every remaining byte must be 0-7. A sign,
- * a digit after a NUL, or any junk is a refusal. node-tar's own parser is lenient; a receipt
- * must be stricter than the reader whose reading it is proving.
+ * A BYTE-CANONICAL numeric field (OCTX-907, the opum-core canonical-header finding): ASCII octal
+ * digits followed by at least one space or NUL WITHIN the field's own width, and nothing but
+ * terminators after that. This is node-tar's own padOctal output. `allowAllNul` is for the fields
+ * a real `npm pack` leaves as all-NUL (mode, uid, gid, mtime, devmaj, devmin, atime, ctime),
+ * which node-tar decodes as undefined and tolerates; SIZE and the CHECKSUM must carry digits, so
+ * a lenient 12-byte checksum read or a trimmed "\xA0" cannot disagree with us.
  */
-function tarOctal(block, start, length, label) {
-  const slice = block.subarray(start, start + length);
-  let end = slice.length;
-  while (end > 0 && (slice[end - 1] === 0 || slice[end - 1] === 0x20)) end -= 1;
-  const text = slice.subarray(0, end).toString("utf8");
-  if (!/^[0-7]+$/.test(text)) {
-    fail(`the tarball header's ${label} ${JSON.stringify(text)} is not an octal number`);
+function canonicalOctal(block, start, length, label, allowAllNul = false) {
+  const bytes = fieldOf(block, start, length);
+  if (allowAllNul && bytes.every((byte) => byte === 0)) return 0;
+  let end = 0;
+  while (end < length && bytes[end] >= 0x30 && bytes[end] <= 0x37) end += 1;
+  if (end === 0) fail(`the tarball header's ${label} has no octal digits`);
+  if (end === length) fail(`the tarball header's ${label} has no terminator within its ${length}-byte field`);
+  const terminator = bytes[end];
+  if (terminator !== 0 && terminator !== TAR_SPACE) {
+    fail(`the tarball header's ${label} is not terminated by a space or NUL`);
   }
-  const value = Number.parseInt(text, 8);
+  for (let index = end; index < length; index += 1) {
+    const byte = bytes[index];
+    if (byte !== 0 && byte !== TAR_SPACE) {
+      fail(`the tarball header's ${label} carries a byte after its terminator that is not a space or NUL`);
+    }
+  }
+  const value = Number.parseInt(bytes.subarray(0, end).toString("latin1"), 8);
   if (!Number.isSafeInteger(value)) fail(`the tarball header's ${label} is not a safe integer`);
   return value;
+}
+
+/** Every byte after the first NUL must be NUL; a full field with no NUL is allowed. */
+function nulTail(bytes, label) {
+  const first = bytes.indexOf(0);
+  if (first === -1) return;
+  for (let index = first + 1; index < bytes.length; index += 1) {
+    if (bytes[index] !== 0) fail(`the tarball header's ${label} carries a non-NUL byte after its first NUL`);
+  }
+}
+
+/**
+ * A printable-ASCII path field: no control or high bytes, and NULs only as trailing padding. This
+ * closes a NUL followed by a newline (node-tar's decString stops at a newline) and every UTF-8 or
+ * case-folding trick a case-insensitive filesystem would resolve to the same file.
+ */
+function asciiTextField(bytes, label) {
+  const first = bytes.indexOf(0);
+  const end = first === -1 ? bytes.length : first;
+  for (let index = 0; index < end; index += 1) {
+    const byte = bytes[index];
+    if (byte < 0x20 || byte > 0x7e) fail(`the tarball header's ${label} is not printable ASCII`);
+  }
+  nulTail(bytes, label);
+  return bytes.subarray(0, end).toString("latin1");
 }
 
 /** The ustar checksum: the sum of every header byte, with the 8 checksum bytes counted as spaces. */
 function tarChecksum(block) {
   let sum = 0;
-  for (let index = 0; index < TAR_BLOCK; index += 1) sum += index >= 148 && index < 156 ? 0x20 : block[index];
+  for (let index = 0; index < TAR_BLOCK; index += 1) sum += index >= 148 && index < 156 ? TAR_SPACE : block[index];
   return sum;
 }
 
 /**
- * The parsed `package/package.json` of a gzipped npm tarball (OCTX-883 B1, OCTX-907).
+ * The validated entries of a gzipped ustar archive (OCTX-883 B1, OCTX-907).
  *
  * A receipt binds the name and version read from the tarball's OWN package.json, so this reader
  * refuses every archive where its reading and npm's (node-tar + pacote, which extracts with
- * strip: 1 and takes the LAST package.json) could differ: more than one package.json entry, any
- * first path component other than `package`, any `.`/`..`/empty segment, a ustar prefix, a
- * non-regular typeflag, a bad header checksum, or data after the first end-of-archive block. It
- * also requires two zero blocks and a strict octal size. Ambiguous shapes are refused, never
- * imitated (the opum-doc common rule recorded on OCTX-907).
+ * strip: 1 and takes the LAST package.json) could differ. Beyond the path shapes (one `package/`
+ * first component, no `.`/`..`/empty segment, no trailing dot or space, one case-insensitive
+ * name), it requires a BYTE-CANONICAL header on every member: canonical octal fields (or an
+ * all-NUL field where npm emits one), an empty linkname, an empty ustar prefix, printable-ASCII
+ * name/prefix/uname/gname with NULs only as tail padding, a checksum whose terminator is inside
+ * the 8-byte field, only regular typeflags, two end-of-archive zero blocks and no data after the
+ * first. Any other shape is refused, never imitated (the opum-doc common rule and the opum-core
+ * canonical-header finding).
+ *
+ * @returns {{ path: string, size: number, data: Buffer }[]}
  */
-export function readPackedManifest(bytes) {
+export function readTarEntries(bytes) {
   let tar;
   try {
     tar = gunzipSync(bytes);
   } catch (error) {
     fail(`the tarball is not a gzipped archive: ${messageOf(error)}`);
   }
-  let offset = 0;
-  let manifest;
-  let found = 0;
+  const entries = [];
+  const folded = new Set();
+  let manifestEntries = 0;
   let zeroBlocks = 0;
+  let offset = 0;
   while (offset + TAR_BLOCK <= tar.length) {
     const header = tar.subarray(offset, offset + TAR_BLOCK);
     if (header.every((byte) => byte === 0)) {
@@ -115,10 +164,29 @@ export function readPackedManifest(bytes) {
     }
     // node-tar ends only at the SECOND zero block; data after the first is a different archive.
     if (zeroBlocks > 0) fail("the tarball carries data after the first end-of-archive block");
-    const stored = tarOctal(header, 148, 8, "checksum");
+    // The checksum is the 8-byte field. node-tar reads 12 bytes, so the terminator must be
+    // INSIDE the 8 (B2a) and the computed value is over the whole header.
+    const stored = canonicalOctal(header, 148, 8, "checksum");
     const computed = tarChecksum(header);
     if (stored !== computed) {
       fail(`the tarball header's checksum ${stored} is not its computed ${computed}; refusing an unverified header`);
+    }
+    // Byte-canonical numeric fields (B1a), with the all-NUL fields a real npm pack emits.
+    canonicalOctal(header, 100, 8, "mode", true);
+    canonicalOctal(header, 108, 8, "uid", true);
+    canonicalOctal(header, 116, 8, "gid", true);
+    const size = canonicalOctal(header, 124, 12, "size");
+    canonicalOctal(header, 136, 12, "mtime", true);
+    canonicalOctal(header, 329, 8, "devmajor", true);
+    canonicalOctal(header, 337, 8, "devminor", true);
+    if (header[475] === 0) {
+      canonicalOctal(header, 476, 12, "atime", true);
+      canonicalOctal(header, 488, 12, "ctime", true);
+    }
+    // A non-empty linkname on a regular-file header is a node-tar "linkpath forbidden" refusa
+    // (B1b), after which node-tar parses the body as headers.
+    if (header.subarray(157, 257).some((byte) => byte !== 0)) {
+      fail(`the tarball member ${JSON.stringify(tarString(header, 0, 100))} carries a linkname; refusing`);
     }
     const typeflag = header[156] ?? 0;
     if (typeflag !== 0 && typeflag !== 0x30) {
@@ -126,31 +194,38 @@ export function readPackedManifest(bytes) {
         `the tarball member ${JSON.stringify(tarString(header, 0, 100))} has typeflag ${JSON.stringify(String.fromCharCode(typeflag))}; only regular files are accepted`,
       );
     }
-    const prefix = tarString(header, 345, 155);
-    const name = tarString(header, 0, 100);
+    const name = asciiTextField(header.subarray(0, 100), "name");
+    const prefix = asciiTextField(header.subarray(345, 500), "prefix");
+    asciiTextField(header.subarray(265, 297), "uname");
+    asciiTextField(header.subarray(297, 329), "gname");
     if (prefix !== "") fail(`the tarball member ${JSON.stringify(name)} carries a ustar prefix; refusing`);
     const segments = name.split("/");
     if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
       fail(`the tarball member ${JSON.stringify(name)} has an empty, . or .. path segment`);
+    }
+    if (segments.some((segment) => segment.endsWith(".") || segment.endsWith(" "))) {
+      fail(`the tarball member ${JSON.stringify(name)} has a segment ending in . or space; a filesystem alias`);
     }
     if (segments.length < 2 || segments[0] !== "package") {
       fail(
         `the tarball member ${JSON.stringify(name)} is not under package/; refusing a first path component other than package`,
       );
     }
-    const size = tarOctal(header, 124, 12, "size");
+    if (name === "package/package.json") {
+      manifestEntries += 1;
+      if (manifestEntries > 1) fail("the tarball carries more than one package/package.json");
+    }
+    const foldedName = name.toLowerCase();
+    if (folded.has(foldedName)) {
+      fail(
+        `the tarball has two names that differ only by case (${JSON.stringify(name)}); a case-insensitive filesystem alias`,
+      );
+    }
+    folded.add(foldedName);
     const start = offset + TAR_BLOCK;
     const end = start + size;
     if (end > tar.length) fail(`the tarball is truncated at ${JSON.stringify(name)}`);
-    if (name === "package/package.json") {
-      found += 1;
-      if (found > 1) fail("the tarball carries more than one package/package.json");
-      try {
-        manifest = JSON.parse(tar.subarray(start, end).toString("utf8"));
-      } catch (error) {
-        fail(`the tarball's package/package.json is not JSON: ${messageOf(error)}`);
-      }
-    }
+    entries.push({ path: name, size, data: tar.subarray(start, end) });
     offset = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
   }
   if (offset !== tar.length) {
@@ -158,7 +233,27 @@ export function readPackedManifest(bytes) {
     if (!rest.every((byte) => byte === 0)) fail("the tarball has a partial or non-zero trailing block");
   }
   if (zeroBlocks < 2) fail("the tarball does not end with two zero blocks");
-  if (found !== 1) fail(`the tarball does not carry exactly one package/package.json (found ${found})`);
+  return entries;
+}
+
+/**
+ * The parsed `package/package.json` of a gzipped npm tarball. Exactly one entry may carry that
+ * path; a second is a refusal. The manifest is that entry's own bytes.
+ */
+export function readPackedManifest(bytes) {
+  const entries = readTarEntries(bytes);
+  const manifests = entries.filter((entry) => entry.path === "package/package.json");
+  if (manifests.length !== 1) {
+    fail(`the tarball does not carry exactly one package/package.json (found ${manifests.length})`);
+  }
+  const manifestEntry = manifests[0];
+  if (manifestEntry === undefined) fail("the tarball does not carry a package/package.json");
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestEntry.data.toString("utf8"));
+  } catch (error) {
+    fail(`the tarball's package/package.json is not JSON: ${messageOf(error)}`);
+  }
   if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
     fail("the tarball's package/package.json is not an object");
   }
