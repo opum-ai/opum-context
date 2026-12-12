@@ -3142,6 +3142,27 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(err.hint).not.toContain("quest init");
   });
 
+  test("an unreadable quest data directory is NOT ready and names the permission check (N1, OCTX-899)", () => {
+    const err = expectError("validation", () =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "quest"],
+        trackerEnvironment: () =>
+          detectedEnvironment({ quest: { installed: true, initialized: undefined, marker: undefined } }),
+      }),
+    );
+    // Not knowable is not ready; and the remedy is the permission check, never a repair command
+    // for a tree the tool could not classify.
+    expect(err.message).toContain("could not be determined");
+    expect(err.hint).toContain("check the permissions of .opum/tasks/ and .quest/");
+    expect(err.hint).not.toContain("quest init");
+  });
+
   test("declining O2 returns to the tracker question (O2b, ADR-0024 AC#2)", async () => {
     let trackerAsks = 0;
     const prompter: InitPrompter = {
