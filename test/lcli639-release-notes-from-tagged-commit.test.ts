@@ -199,8 +199,51 @@ describe("OCTX-903: readArtifact reads the real ten-name ordinary artifact and r
       const result = await readArtifact(dir, V);
       expect(result.ok).toBe(false);
       expect(result.problems.join("\n")).toMatch(
-        /candidate-staged shape .*release-promote \(P8c\) per DEC-317 \(a17\), not by promote-latest/,
+        /candidate-staged shape .*release-promote \(P8c, not yet available, OCTX-838\) per DEC-317 \(a17\), not by promote-latest/,
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an alias at the WRONG rc refuses and names the file (B1a)", async () => {
+    const files = new Map(artifactFiles);
+    const name = `opum-ai-lore-${V}-rc.3.tgz`; // the launcher's rc is rc.2
+    files.set(name, Buffer.from("an alias at a different rc\n"));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join("\n")).toContain(name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an alias at an OLDER X refuses and names the file (B1a)", async () => {
+    const files = new Map(artifactFiles);
+    const name = "opum-ai-lore-5.6.6.tgz";
+    files.set(name, Buffer.from("an alias at an older version\n"));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join("\n")).toContain(name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a nine-name ordinary artifact missing ONLY its rc launcher gets the plain launcher refusal (B1b)", async () => {
+    const files = new Map(artifactFiles);
+    files.delete(RC_FILE);
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      const text = result.problems.join("\n");
+      expect(text).toMatch(/must hold exactly one launcher/);
+      expect(text).not.toContain("candidate-staged shape");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -520,6 +563,10 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
       // EXACTLY ONE contents read per --promote run (review F3): step 13 reuses step 9's capture,
       // and a second read would be invisible to a deterministic stub that serves the same sha.
       expect(contentsReads(w)).toEqual([CONTENTS_ARGV]);
+      // N6: the alias tarballs are admitted but never promoted -- no npm call names @opum-ai/lore.
+      expect(
+        w.calls.filter((call) => call[0] === "npm" && call.some((arg) => String(arg).includes(ALIAS_NAME))),
+      ).toEqual([]);
     } finally {
       c.cleanup();
     }

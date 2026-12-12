@@ -904,7 +904,9 @@ export async function evaluateWindowsProbeExcuse({ run, runId, version, readJobs
  * Reads a downloaded npm-packages artifact. An ORDINARY release artifact holds the eight this
  * script promotes -- the six platforms at X, ONE launcher at X-rc.N (N read from its name, never
  * passed) and the carried launcher at X -- plus the rc alias and the X alias, which are admitted
- * by exact name and not promoted (DEC-317 (a17): the alias stays in the artifact for P8c). Each
+ * by exact name and not promoted (DEC-317 (a17): the alias stays in the artifact for P8c). The
+ * aliases are admitted but NOT required: an eight-name ordinary artifact still passes, deliberately,
+ * for artifacts and fixtures predating the alias. Each
  * promoted tarball is hashed from the bytes on disk, and the two launchers are compared by
  * scripts/launcher-equivalence.mjs -- publish-release.sh's resolve_launcher_rc and its equivalence
  * gate, re-run on the bytes this script is about to publish. A CANDIDATE-STAGED artifact (the six
@@ -933,7 +935,7 @@ export async function readArtifact(dir, version) {
         return {
           ok: false,
           problems: [
-            `the artifact has the candidate-staged shape (six platforms at ${version}, the launcher ${tarballName(LAUNCHER, version)} and the alias ${tarballName(ALIAS_NAME, version)}, with no launcher ${version}-rc.<N>); a candidate-staged release is promoted by release-promote (P8c) per DEC-317 (a17), not by promote-latest, which reads the ordinary release artifact`,
+            `the artifact has the candidate-staged shape (six platforms at ${version}, the launcher ${tarballName(LAUNCHER, version)} and the alias ${tarballName(ALIAS_NAME, version)}, with no launcher ${version}-rc.<N>); a candidate-staged release is promoted by release-promote (P8c, not yet available, OCTX-838) per DEC-317 (a17), not by promote-latest, which reads the ordinary release artifact`,
           ],
         };
     }
@@ -1670,7 +1672,7 @@ export async function main(
       }
       const { launcherVersion, rc, final, staged } = artifact;
       out(
-        `Artifact ${ARTIFACT_NAME} from run ${runId}: eight tarballs; the launcher staged as ${launcherVersion}; ${final.filename} sha256 ${final.sha256}; the two launchers differ only by the version string.`,
+        `Artifact ${ARTIFACT_NAME} from run ${runId}: the eight it promotes (and the two aliases it does not); the launcher staged as ${launcherVersion}; ${final.filename} sha256 ${final.sha256}; the two launchers differ only by the version string.`,
       );
 
       // 3. The pass-1 receipt, against these bytes and that commit.
