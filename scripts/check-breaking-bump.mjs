@@ -8,9 +8,9 @@
 // read at opum-doc main 6b258f0e1a9a1eee37d37c923322c9b99b0cf133. Because lore
 // and quest share one version (constitution Article 3 clause 1), a breaking
 // entry in either CHANGELOG forces the pair to at least minor — so this check
-// reads BOTH changelogs: lore's own on disk, and quest-cli's BY REF through the
-// GitHub API (default ref dev; release.yml passes --quest-ref main to match the
-// version-parity read). An unreadable quest changelog is not a clean one and
+// reads BOTH changelogs: lore's own on disk, and Opum Tasks' BY REF through the
+// GitHub API (default ref dev; release.yml does not override it, so both gates
+// read opum-tasks@dev). An unreadable quest changelog is not a clean one and
 // refuses too (AC3, enforced).
 //
 // Where this file differs from quest-cli's, each difference is named:
@@ -63,6 +63,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { isMain } from "./is-main.mjs";
+import { RELEASE_PEER } from "./release-peer.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -79,9 +80,11 @@ export const LEGACY_BREAKING_MARKER = /^\s*(?:[-*+]\s+)?\*\*BEHAVIOUR CHANGE:/m;
 
 /** The peer whose CHANGELOG the pair's bump also answers to (AC3, enforced). */
 /** @type {{ repository: string, ref: string }} */
+// The live peer is declared once, in scripts/release-peer.mjs (F4, OCTX-898); the RULE below
+// remains quest-cli's. `--quest-ref` stays as a caller override, but release.yml does not use it.
 export const QUEST = Object.freeze({
-  repository: "opum-ai/quest-cli",
-  ref: "dev",
+  repository: RELEASE_PEER.repository,
+  ref: RELEASE_PEER.ref,
 });
 
 function parse(version) {
@@ -196,7 +199,7 @@ export function questChangelogArgs(ref = QUEST.ref) {
 }
 
 /**
- * quest-cli's CHANGELOG.md on its ref. Every failure comes back as
+ * Opum Tasks' CHANGELOG.md on its ref. Every failure comes back as
  * `changelog: null` with the reason, never thrown and never defaulted — an
  * unreadable changelog is not a clean one and refuses.
  */
@@ -221,7 +224,7 @@ export async function readQuestChangelog({ ref = QUEST.ref, execFile: execFileFn
 
 /**
  * Both sides of the pair's release-prep gate: lore's own CHANGELOG.md and
- * quest-cli's by ref, against the same version. `readQuest` is injectable so
+ * Opum Tasks' by ref, against the same version. `readQuest` is injectable so
  * tests never hit the network; `questChangelog` is a fixture override for the
  * same reason.
  * @param {{ directory?: string, next?: string, questRef?: string, questChangelog?: string, readQuest?: () => Promise<{ changelog: string | null, source: string, error?: string }> }} [options]

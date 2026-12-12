@@ -6,7 +6,9 @@
 // THIS IS THE MIRROR OF quest-cli's scripts/qualification/version-parity.mjs
 // (QCLI-386, opum-ai/quest-cli#308, commit 481f4654), read unchanged at
 // quest-cli main eb1d9f46, blob 249c28dc. The two publishers implement ONE rule, so the rule here is theirs
-// with the roles swapped: the peer is quest-cli, the package is @opum-ai/quest.
+// with the roles swapped: the peer is Opum Tasks (opum-ai/opum-tasks), the package is
+// @opum-ai/tasks. The rule is quest-cli's; the repository that CARRIES it moved at the 1.0.0
+// rename (DEC-316/DEC-319), so the peer is the module, not the frozen quest-cli.
 // checkVersionParity() is the rule and must stay identical to theirs. Where
 // this file differs, it differs in how the inputs are READ, never in what is
 // compared, and each difference is named:
@@ -24,13 +26,13 @@
 //      dispatched commit's package.json exactly as quest does.
 //   3. The message names the ref of lore's own side as well as quest's.
 //
-// What is compared: lore's version against quest-cli's package.json version on
-// quest-cli's `main`, read through the GitHub contents API. Not the registry,
+// What is compared: lore's version against Opum Tasks' package.json version on
+// opum-tasks' `dev`, read through the GitHub contents API. Not the registry,
 // because whichever side stages first would see the other still on the old
 // number and neither could ever go first. Not a quest tag, because that forces
-// a tag order across repositories. `main` reading the same number on both
+// a tag order across repositories. `dev` reading the same number on both
 // sides is a state a paired release already has to reach before either side
-// tags. quest-cli runs the mirror of this against opum-context.
+// tags. opum-tasks runs the mirror of this against opum-context.
 //
 // Fail closed: a read that fails (404, network, no gh), answers something that
 // is not a package.json, names another package, or carries no version refuses
@@ -46,15 +48,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { isMain } from "./is-main.mjs";
+import { RELEASE_PEER } from "./release-peer.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
-export const PEER = Object.freeze({
-  repository: "opum-ai/quest-cli",
-  ref: "main",
-  packageName: "@opum-ai/quest",
-});
+// The peer is declared once, in scripts/release-peer.mjs (F4, OCTX-898). This module and the
+// breaking-bump gate both read it, and release.yml does not override the checker's ref.
+export const PEER = RELEASE_PEER;
 
 /** The one argv this reads the peer with. Exported so a test can pin it. */
 export function peerReadArgs(peer = PEER) {

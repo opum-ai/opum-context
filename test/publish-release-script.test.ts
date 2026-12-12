@@ -189,11 +189,11 @@ function makeWorkspace(
   };
   writeReceipt();
 
-  // quest-cli main's package.json (LCLI-613, Article 3 clause 6). The DEFAULT names this same
+  // Opum Tasks' package.json (LCLI-613, Article 3 clause 6). The DEFAULT names this same
   // version, so every test not about parity passes the gate; a parity test rewrites or deletes it.
   // Deleting it is "no such file": the stub answers as gh does, a 404 on stderr and exit 1.
   const questManifestFile = resolve(root, "quest-package.json");
-  const writeQuestManifest = (manifest: unknown = { name: "@opum-ai/quest", version: VERSION }) =>
+  const writeQuestManifest = (manifest: unknown = { name: "@opum-ai/tasks", version: VERSION }) =>
     writeFileSync(questManifestFile, typeof manifest === "string" ? manifest : JSON.stringify(manifest));
   writeQuestManifest();
 
@@ -210,8 +210,8 @@ if [ "\${1:-}" = "api" ]; then
   case "$*" in
     *contents/package.json*)
       # PINNED like the receipt below: quest's manifest is served ONLY for the exact read
-      # scripts/version-parity.mjs must make -- github.com host, the raw media type, quest-cli's
-      # package.json at ref=main. Any other host, header, repository or ref answers 404, so a
+      # scripts/version-parity.mjs must make -- github.com host, the raw media type, Opum Tasks'
+      # package.json at ref=dev. Any other host, header, repository or ref answers 404, so a
       # mutation that reads the wrong object refuses rather than passing.
       shift
       host=""; accept=""; path=""
@@ -223,7 +223,7 @@ if [ "\${1:-}" = "api" ]; then
         esac
       done
       if [ "$host" != "github.com" ] || [ "$accept" != "Accept: application/vnd.github.raw" ] \
-         || [ "$path" != "repos/opum-ai/quest-cli/contents/package.json?ref=main" ] \
+         || [ "$path" != "repos/opum-ai/opum-tasks/contents/package.json?ref=dev" ] \
          || [ ! -f "${questManifestFile}" ]; then
         echo "gh: Not Found (HTTP 404)" >&2; exit 1
       fi
@@ -485,6 +485,7 @@ describeOnPosix("scripts/publish-release.sh", () => {
       for (const sibling of [
         "shipped-readme-version.mjs",
         "version-parity.mjs",
+        "release-peer.mjs",
         "launcher-equivalence.mjs",
         "pair-receipt.mjs",
         "is-main.mjs",
@@ -1891,7 +1892,7 @@ describeOnPosix("scripts/publish-release.sh version parity (LCLI-613, Article 3 
       const r = runScript(ws, ws.root, ws.artifacts);
       expect(r.code).toBe(0);
       const parity = r.out.indexOf(
-        `lore ${VERSION} (the version publish-release.sh is publishing) and quest ${VERSION} (opum-ai/quest-cli@main:package.json) are one version (Article 3.6).`,
+        `lore ${VERSION} (the version publish-release.sh is publishing) and quest ${VERSION} (opum-ai/opum-tasks@dev:package.json) are one version (Article 3.6).`,
       );
       expect(parity).toBeGreaterThanOrEqual(0);
       expect(parity).toBeLessThan(r.out.indexOf("artifact directory is empty"));
@@ -1905,8 +1906,8 @@ describeOnPosix("scripts/publish-release.sh version parity (LCLI-613, Article 3 
 
     test(`${mode}: a version mismatch refuses, naming both versions, both refs and the clause`, () => {
       parityRefuses(
-        (ws) => ws.writeQuestManifest({ name: "@opum-ai/quest", version: "9.9.8" }),
-        `lore is ${VERSION} (the version publish-release.sh is publishing) but quest is 9.9.8 (opum-ai/quest-cli@main:package.json); Article 3.6: lore and quest publish at one version, or not at all`,
+        (ws) => ws.writeQuestManifest({ name: "@opum-ai/tasks", version: "9.9.8" }),
+        `lore is ${VERSION} (the version publish-release.sh is publishing) but quest is 9.9.8 (opum-ai/opum-tasks@dev:package.json); Article 3.6: lore and quest publish at one version, or not at all`,
         flags,
       );
     });
@@ -1914,19 +1915,19 @@ describeOnPosix("scripts/publish-release.sh version parity (LCLI-613, Article 3 
     test(`${mode}: a package.json naming another package refuses`, () => {
       parityRefuses(
         (ws) => ws.writeQuestManifest({ name: "@opum-ai/context", version: VERSION }),
-        'names package "@opum-ai/context", not @opum-ai/quest',
+        'names package "@opum-ai/context", not @opum-ai/tasks',
         flags,
       );
     });
 
     test(`${mode}: a package.json with no version refuses`, () => {
-      parityRefuses((ws) => ws.writeQuestManifest({ name: "@opum-ai/quest" }), "carries no version", flags);
+      parityRefuses((ws) => ws.writeQuestManifest({ name: "@opum-ai/tasks" }), "carries no version", flags);
     });
 
     test(`${mode}: a malformed package.json refuses`, () => {
       parityRefuses(
         (ws) => ws.writeQuestManifest("{ this is not json"),
-        "quest's version could not be read from opum-ai/quest-cli@main:package.json",
+        "quest's version could not be read from opum-ai/opum-tasks@dev:package.json",
         flags,
       );
     });
@@ -1942,7 +1943,7 @@ describeOnPosix("scripts/publish-release.sh version parity (LCLI-613, Article 3 
 
   test("no environment variable bypasses a mismatch", () => {
     parityRefuses(
-      (ws) => ws.writeQuestManifest({ name: "@opum-ai/quest", version: "9.9.8" }),
+      (ws) => ws.writeQuestManifest({ name: "@opum-ai/tasks", version: "9.9.8" }),
       "but quest is 9.9.8",
       ["--dry-run"],
       {

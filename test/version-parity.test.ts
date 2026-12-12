@@ -45,7 +45,10 @@ const QUEST_FIXTURE = join(import.meta.dir, "fixtures", "quest-cli", "version-pa
 // runs it as a CLI. When QCLI-404 lands, re-vendor the fixture from the fixing commit and update
 // QUEST_BLOB with it.
 const QUEST_BLOB = "249c28dc19525d17f799cfd0ec9d0481998d62a6";
-const SOURCE = "opum-ai/quest-cli@main:package.json";
+// The live peer is Opum Tasks (the Quest CLI's source since quest-cli was frozen; DEC-316/319).
+// Measured 2026-12-12: opum-ai/opum-tasks has no `main` branch (404); its default is `dev`, whose
+// package.json is @opum-ai/tasks 1.0.0.
+const SOURCE = "opum-ai/opum-tasks@dev:package.json";
 
 type ExecFile = (file: string, args: string[]) => Promise<{ stdout: string }>;
 
@@ -107,12 +110,12 @@ describe("scripts/version-parity.mjs: the verdict", () => {
 });
 
 describe("scripts/version-parity.mjs: the read, with a stubbed gh", () => {
-  test("the read is pinned: gh, github.com, the raw media type, quest-cli's package.json at main", async () => {
+  test("the read is pinned: gh, github.com, the raw media type, opum-tasks' package.json at dev", async () => {
     const seen: Array<{ file: string; args: string[] }> = [];
     await readPeerVersion({
       execFile: async (file, args) => {
         seen.push({ file, args });
-        return { stdout: JSON.stringify({ name: "@opum-ai/quest", version: "1.0.0" }) };
+        return { stdout: JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0" }) };
       },
     });
     expect(seen).toEqual([
@@ -124,17 +127,17 @@ describe("scripts/version-parity.mjs: the read, with a stubbed gh", () => {
           "github.com",
           "-H",
           "Accept: application/vnd.github.raw",
-          "repos/opum-ai/quest-cli/contents/package.json?ref=main",
+          "repos/opum-ai/opum-tasks/contents/package.json?ref=dev",
         ],
       },
     ]);
     expect(peerReadArgs()).toEqual(seen[0]?.args as string[]);
-    expect(PEER).toEqual({ repository: "opum-ai/quest-cli", ref: "main", packageName: "@opum-ai/quest" });
+    expect(PEER).toEqual({ repository: "opum-ai/opum-tasks", ref: "dev", packageName: "@opum-ai/tasks" });
   });
 
-  test("a well-formed @opum-ai/quest package.json yields its version", async () => {
+  test("a well-formed @opum-ai/tasks package.json yields its version", async () => {
     const r = await readPeerVersion({
-      execFile: answering(JSON.stringify({ name: "@opum-ai/quest", version: "0.11.0" })),
+      execFile: answering(JSON.stringify({ name: "@opum-ai/tasks", version: "0.11.0" })),
     });
     expect(r).toEqual({ version: "0.11.0", source: SOURCE });
   });
@@ -152,17 +155,17 @@ describe("scripts/version-parity.mjs: the read, with a stubbed gh", () => {
     ["no gh on PATH", failing(execError("spawn gh ENOENT", undefined, "ENOENT")), "spawn gh ENOENT"],
     ["malformed JSON", answering("{ not json"), "JSON"],
     ["an empty body", answering(""), "JSON"],
-    ["JSON null", answering("null"), "names package undefined, not @opum-ai/quest"],
-    ["a JSON array", answering("[]"), "names package undefined, not @opum-ai/quest"],
+    ["JSON null", answering("null"), "names package undefined, not @opum-ai/tasks"],
+    ["a JSON array", answering("[]"), "names package undefined, not @opum-ai/tasks"],
     [
       "another package's manifest",
       answering(JSON.stringify({ name: "@opum-ai/context", version: "0.11.0" })),
-      'names package "@opum-ai/context", not @opum-ai/quest',
+      'names package "@opum-ai/context", not @opum-ai/tasks',
     ],
     ["an unscoped quest", answering(JSON.stringify({ name: "quest", version: "0.11.0" })), 'names package "quest"'],
-    ["a missing version", answering(JSON.stringify({ name: "@opum-ai/quest" })), "carries no version"],
-    ["an empty version", answering(JSON.stringify({ name: "@opum-ai/quest", version: "" })), "carries no version"],
-    ["a numeric version", answering(JSON.stringify({ name: "@opum-ai/quest", version: 11 })), "carries no version"],
+    ["a missing version", answering(JSON.stringify({ name: "@opum-ai/tasks" })), "carries no version"],
+    ["an empty version", answering(JSON.stringify({ name: "@opum-ai/tasks", version: "" })), "carries no version"],
+    ["a numeric version", answering(JSON.stringify({ name: "@opum-ai/tasks", version: 11 })), "carries no version"],
   ];
   for (const [label, execFile, reason] of failures) {
     test(`${label} reads as no version, and refuses`, async () => {
@@ -211,11 +214,11 @@ describe("scripts/version-parity.mjs is quest-cli's rule (Article 3: ONE mechani
     // The reader too: quest's readPeerVersion, pointed at the same peer through the same stub,
     // accepts and refuses exactly what lore's does.
     const bodies = [
-      JSON.stringify({ name: "@opum-ai/quest", version: "0.11.0" }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: "0.11.0" }),
       JSON.stringify({ name: "@opum-ai/context", version: "0.11.0" }),
-      JSON.stringify({ name: "@opum-ai/quest" }),
-      JSON.stringify({ name: "@opum-ai/quest", version: "" }),
-      JSON.stringify({ name: "@opum-ai/quest", version: 1 }),
+      JSON.stringify({ name: "@opum-ai/tasks" }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: "" }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: 1 }),
       "null",
       "{ nope",
     ];
@@ -252,7 +255,7 @@ describe("scripts/version-parity.mjs as a command", () => {
 
   describePosix("with a stub gh on PATH", () => {
     test("--version names the lore side; a match exits 0", () => {
-      const gh = withGh(JSON.stringify({ name: "@opum-ai/quest", version: "7.7.7" }));
+      const gh = withGh(JSON.stringify({ name: "@opum-ai/tasks", version: "7.7.7" }));
       try {
         const r = gh.run(["--require", "--version", "7.7.7"]);
         expect(r.code).toBe(0);
@@ -263,7 +266,7 @@ describe("scripts/version-parity.mjs as a command", () => {
     });
 
     test("a mismatch exits 1 with 'Refusing to publish'", () => {
-      const gh = withGh(JSON.stringify({ name: "@opum-ai/quest", version: "7.7.8" }));
+      const gh = withGh(JSON.stringify({ name: "@opum-ai/tasks", version: "7.7.8" }));
       try {
         const r = gh.run(["--require", "--version", "7.7.7"]);
         expect(r.code).toBe(1);
@@ -275,7 +278,7 @@ describe("scripts/version-parity.mjs as a command", () => {
 
     test("with no --version it compares this checkout's package.json, naming the ref it read", () => {
       const own = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version as string;
-      const gh = withGh(JSON.stringify({ name: "@opum-ai/quest", version: own }));
+      const gh = withGh(JSON.stringify({ name: "@opum-ai/tasks", version: own }));
       try {
         const r = gh.run(["--require"], {
           GITHUB_SHA: "a".repeat(40),
@@ -305,7 +308,7 @@ describe("scripts/version-parity.mjs as a command", () => {
     });
 
     test("without --require it refuses to run at all (exit 2), and --version needs a value", () => {
-      const gh = withGh(JSON.stringify({ name: "@opum-ai/quest", version: "7.7.7" }));
+      const gh = withGh(JSON.stringify({ name: "@opum-ai/tasks", version: "7.7.7" }));
       try {
         expect(gh.run([]).code).toBe(2);
         expect(gh.run(["--require", "--version"]).code).toBe(2);
