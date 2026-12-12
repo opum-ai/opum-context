@@ -1,0 +1,180 @@
+set -euo pipefail
+case "$LAUNCHER_RC" in
+  ""|0*|*[!0-9]*)
+    echo "::error::launcher_rc must be a positive integer with no leading zero (X-rc.N, N >= 1); got '${LAUNCHER_RC}'"
+    exit 1 ;;
+esac
+if ! [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ ]]; then
+  echo "::error::the producer job's artifact id '${ARTIFACT_ID}' is not a positive integer; refusing."
+  exit 1
+fi
+version="$(node -p "require('./parity/package.json').version")"
+if [ -z "$version" ] || [ "$version" = "0.0.0" ]; then
+  echo "::error::refusing to publish version '${version}' — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
+  exit 1
+fi
+rc_version="${version}-rc.${LAUNCHER_RC}"
+manifest="$RUNNER_TEMP/stage-manifest.txt"
+: > "$manifest"
+node_bin="$(command -v node)"
+node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+npm_root="$node_root/lib/node_modules/npm"
+npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+if [ ! -x /usr/bin/tar ] || [ ! -x /usr/bin/jq ] || [ ! -d "$npm_root/node_modules/pacote" ] || [ ! -d "$npm_root/node_modules/tar" ]; then
+  echo "::error::the pinned tools or the node root's bundled pacote/tar are missing; refusing."
+  exit 1
+fi
+node_cwd="$(/usr/bin/mktemp -d)"
+trap '/bin/rm -rf "$node_cwd"' EXIT
+# The same pacote read the credential job applies: here it is the pacote bundled with
+# the setup-node 24.24.0 toolchain's npm, while the credential job installs and uses
+# npm 12.2.3's own bundled pacote. A tarball that pacote (strip:1, LAST package.json
+# wins) parses differently from /usr/bin/tar refuses here too.
+append_manifest_line() {
+  local file="$1" want_name="$2" want_version="$3"
+  local path="./dist-npm/$file" line name pkg_version manifest_json tgz_abs
+  local ref_file="$RUNNER_TEMP/gnu-members.txt"
+  local expected_file="$RUNNER_TEMP/expected-members.txt"
+  local actual_file="$RUNNER_TEMP/actual-members.txt"
+  local err_file="$RUNNER_TEMP/pacote-check.err"
+  if [ ! -f "$path" ]; then
+    echo "::error::the downloaded artifact is missing ${file}; refusing."
+    exit 1
+  fi
+  case "$file" in
+    "opum-ai-context-${rc_version}.tgz")
+      printf '%s\n' package/LICENSE package/README.md package/bin/opum-context.cjs package/package.json ;;
+    "opum-ai-context-win32-"*"-${version}.tgz")
+      printf '%s\n' package/bin/opum-context.exe package/package.json ;;
+    "opum-ai-context-"*"-${version}.tgz")
+      printf '%s\n' package/bin/opum-context package/package.json ;;
+    *)
+      echo "::error::${file} is not one of this release's staged tarballs; refusing."
+      exit 1 ;;
+  esac | /usr/bin/sort > "$expected_file"
+  /usr/bin/tar -tzf "$path" > "$ref_file" || { echo "::error::could not list ${path}; refusing."; exit 1; }
+  /usr/bin/sort "$ref_file" > "$actual_file"
+  if ! /usr/bin/diff -u "$expected_file" "$actual_file"; then
+    echo "::error::${file}'s member list is not the exact set this release's packer emits; refusing."
+    exit 1
+  fi
+  tgz_abs="$(pwd -P)/${path#./}"
+  manifest_json="$(cd "$node_cwd" && /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$node_bin" -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const root = process.argv[3];
+    const tgz = process.argv[1];
+    const referenceFile = process.argv[2];
+    if (![root, tgz, referenceFile].every(path.isAbsolute)) {
+      console.error(`refusing a non-absolute path: root=${root} tgz=${tgz} referenceFile=${referenceFile}`);
+      process.exit(1);
+    }
+    let canonicalRoot;
+    try {
+      canonicalRoot = fs.realpathSync(root);
+    } catch (error) {
+      console.error(`refusing a missing or unreadable npm root ${root}: ${error.message}`);
+      process.exit(1);
+    }
+    if (canonicalRoot !== root) {
+      console.error(`refusing a non-canonical npm root: ${root} resolves to ${canonicalRoot}`);
+      process.exit(1);
+    }
+    const pacote = require(`${root}/node_modules/pacote`);
+    const tar = require(`${root}/node_modules/tar`);
+    (async () => {
+      const members = [];
+      const warnings = [];
+      await tar.list({
+        file: tgz,
+        strict: true,
+        onwarn: (code, message) => { warnings.push(`${code}: ${message}`); },
+        onentry: (entry) => { members.push(entry.path); },
+      });
+      if (warnings.length) {
+        console.error(warnings.join("\n"));
+        process.exit(1);
+      }
+      const reference = fs.readFileSync(referenceFile, "utf8").split("\n").filter((line) => line !== "");
+      if (members.length !== reference.length || members.some((member, index) => member !== reference[index])) {
+        console.error("node-tar and /usr/bin/tar list different members");
+        process.exit(1);
+      }
+      let jsonCount = 0;
+      for (const member of members) {
+        if (member === "package/package.json") { jsonCount += 1; continue; }
+        if (member.startsWith("package/")) continue;
+        if (member.startsWith("/") || member.startsWith("./") || member.includes("..")) {
+          console.error(`refusing member ${member}`);
+          process.exit(1);
+        }
+        console.error(`member outside package/: ${member}`);
+        process.exit(1);
+      }
+      if (jsonCount !== 1) {
+        console.error(`found ${jsonCount} package/package.json members`);
+        process.exit(1);
+      }
+      const manifest = await pacote.manifest(`file:${tgz}`, { fullMetadata: true, fullReadJson: true, registry: "https://registry.npmjs.org/", ignoreScripts: true, cache: `${process.cwd()}/c` });
+      process.stdout.write(JSON.stringify(manifest));
+    })().catch((error) => {
+      console.error(error && error.stack ? error.stack : String(error));
+      process.exit(1);
+    });
+  ' "$tgz_abs" "$ref_file" "$npm_root_real" </dev/null 2> "$err_file")" || {
+    /bin/cat "$err_file"
+    echo "::error::${file} is not a tarball pacote reads as exactly one package/package.json under package/; refusing."
+    exit 1
+  }
+  if ! printf '%s' "$manifest_json" | /usr/bin/jq -e '.publishConfig == {"access":"public"} and (has("tag") | not)' >/dev/null 2>&1; then
+    echo "::error::pacote reads ${file} with a publishConfig or tag key this release refuses; refusing."
+    exit 1
+  fi
+  name="$(printf '%s' "$manifest_json" | /usr/bin/jq -r '.name')"
+  pkg_version="$(printf '%s' "$manifest_json" | /usr/bin/jq -r '.version')"
+  if [ -z "$name" ] || [ -z "$pkg_version" ]; then
+    echo "::error::pacote read no name/version from ${file}; refusing."
+    exit 1
+  fi
+  if [ "$name" != "$want_name" ] || [ "$pkg_version" != "$want_version" ]; then
+    echo "::error::${file} names ${name}@${pkg_version}, not ${want_name}@${want_version}; refusing."
+    exit 1
+  fi
+  line="$(/usr/bin/shasum -a 512 "$path")"
+  printf '%s  %s  %s\n' "$line" "$name" "$pkg_version" >> "$manifest"
+}
+for name in $PLATFORM_NAMES_SPACE; do
+  append_manifest_line "opum-ai-context-${name}-${version}.tgz" "@opum-ai/context-${name}" "$version"
+done
+# OCTX-901 (DEC-317 (a17)): a stored-candidate release stages the six platforms only.
+# The launcher X and alias X stay in the artifact for P8c's latest publish.
+if [ -z "$CANDIDATE_RUN_ID" ]; then
+  append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
+fi
+got="$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')"
+if [ "$got" != "$EXPECTED_MANIFEST_SHA256" ]; then
+  echo "::error::the manifest rebuilt from the downloaded artifact hashes to ${got}, not the producer job's ${EXPECTED_MANIFEST_SHA256}. The artifact is not the bytes the producer built; refusing. Nothing was staged."
+  exit 1
+fi
+delim="OCTX870_STAGE_MANIFEST_END"
+if /usr/bin/grep -qxF "$delim" "$manifest"; then
+  echo "::error::the stage manifest contains the output delimiter ${delim}; refusing."
+  exit 1
+fi
+{
+  printf 'manifest<<%s\n' "$delim"
+  /bin/cat "$manifest"
+  printf '\n'
+  printf '%s\n' "$delim"
+} >> "$GITHUB_OUTPUT"
+{
+  printf 'artifact_id=%s\n' "$ARTIFACT_ID"
+  printf 'version=%s\n' "$version"
+  if [ -n "$CANDIDATE_RUN_ID" ]; then
+    printf 'launcher_rc_version=%s\n' "$version"
+  else
+    printf 'launcher_rc_version=%s\n' "$rc_version"
+  fi
+  printf 'launcher_rc=%s\n' "$LAUNCHER_RC"
+} >> "$GITHUB_OUTPUT"
+echo "the stage manifest matches the producer job's sha256; the credential job receives it through needs outputs only"

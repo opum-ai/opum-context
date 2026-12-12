@@ -7,14 +7,14 @@
 // This script is the release side of that contract. It re-reads the receipt, binds every field
 // that identifies the run and the bytes, RECOMPUTES the sha512 of every stored tarball, requires
 // the candidate's commit S to be inside the staging run's commit M and M to be reachable from a
-// FRESH origin/main, and only then copies the seven staged bytes into the release output
+// FRESH origin/main, and only then copies the SIX staged bytes into the release output
 // directory. Nothing downstream can stage bytes this script did not hash, and no packer runs
 // here: the only file operations are read, copy and hash.
 //
-// The staged set is derived from the receipt, never from a glob: the six platform packages and
-// the launcher are staged, and the @opum-ai/lore alias is carried but not staged by this path.
-// A candidate packs EVERY package at the exact release version X (OCTX-883, DEC-317 a13 Q1), so
-// the launcher this script stages is the receipt's launcher at X.
+// The staged set is derived from the receipt, never from a glob: DEC-317 (a17) stages the six
+// platform packages at X under release-candidate. The launcher @opum-ai/context@X and the alias
+// @opum-ai/lore@X stay in the receipt and the artifact, exactly as packed, for P8c's publish at
+// latest; this script neither stages nor re-versions them.
 //
 // The second binding, the signed attestation, is checked by `gh attestation verify` in the
 // workflow step that runs this script: the attestation must be signed by release.yml, for the
@@ -65,19 +65,13 @@ function expectedEntries({ version, platforms }) {
 }
 
 /**
- * The rows this path stages, derived from the receipt: the six platform packages, plus the
- * launcher when `launcher` is "staged". The @opum-ai/lore alias is never staged by this path.
- * `launcher: "carried"` is the DEC-331 P8c shape, where the launcher reaches latest from the
- * carried artifact rather than the release-candidate stage.
+ * The rows this path stages, derived from the receipt: the six platform packages at X. The
+ * launcher @opum-ai/context@X and the alias @opum-ai/lore@X are carried for P8c's latest
+ * publish (DEC-317 (a17)) and are never staged or re-versioned here.
  */
-export function stagedEntries(receipt, input) {
-  const launcher = input?.launcher ?? "staged";
+export function stagedEntries(receipt) {
   const tarballs = Array.isArray(receipt?.tarballs) ? receipt.tarballs : [];
-  return tarballs.filter((entry) => {
-    const name = str(entry?.name);
-    if (name === LAUNCHER) return launcher === "staged";
-    return name.startsWith(`${LAUNCHER}-`);
-  });
+  return tarballs.filter((entry) => str(entry?.name).startsWith(`${LAUNCHER}-`));
 }
 
 /**
@@ -313,8 +307,8 @@ export function attestationProblems(results, input) {
 
 /** Copy the staged rows into `out`, refusing to overwrite anything already there. */
 export function stageCandidate(receipt, input) {
-  const { dir, out, launcher } = input ?? {};
-  const staged = stagedEntries(receipt, { launcher });
+  const { dir, out } = input ?? {};
+  const staged = stagedEntries(receipt);
   try {
     mkdirSync(out, { recursive: true });
   } catch (error) {
@@ -368,14 +362,8 @@ function main(argv) {
     "--reachable-from",
     "--head-reachable-from",
     "--out",
-    "--launcher",
   ]);
   const stray = argv.filter((arg, index) => !known.has(arg) && !known.has(argv[index - 1] ?? ""));
-  const launcher = flag("launcher") ?? "staged";
-  if (launcher !== "staged" && launcher !== "carried") {
-    console.error("::error::--launcher must be staged or carried");
-    return 2;
-  }
   if (
     stray.length ||
     [
@@ -393,7 +381,7 @@ function main(argv) {
     ].some((name) => !flag(name))
   ) {
     console.error(
-      'usage: verify-candidate.mjs --receipt <file> --run-json <file> --dir <candidate tarballs> --repository <owner/name> --run-id <digits> --version <X> --platforms "<p1 p2 ...>" --sha <the staging head M> --reachable-from <M> --head-reachable-from <fresh origin/main> [--launcher staged|carried] --out <dir>',
+      'usage: verify-candidate.mjs --receipt <file> --run-json <file> --dir <candidate tarballs> --repository <owner/name> --run-id <digits> --version <X> --platforms "<p1 p2 ...>" --sha <the staging head M> --reachable-from <M> --head-reachable-from <fresh origin/main> --out <dir>',
     );
     return 2;
   }
@@ -426,11 +414,7 @@ function main(argv) {
     for (const problem of problems) console.error(`::error::${workflowCommandData(problem)}`);
     return 1;
   }
-  const {
-    code,
-    problems: stageProblems,
-    staged,
-  } = stageCandidate(receipt, { dir: flag("dir"), out: flag("out"), launcher });
+  const { code, problems: stageProblems, staged } = stageCandidate(receipt, { dir: flag("dir"), out: flag("out") });
   if (code !== 0) {
     for (const problem of stageProblems) console.error(`::error::${workflowCommandData(problem)}`);
     return 1;

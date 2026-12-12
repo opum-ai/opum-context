@@ -18,6 +18,7 @@ import {
   reachableProblems,
   stagedEntries,
 } from "../scripts/verify-candidate.mjs";
+import { releaseText, workflowProblems } from "./candidate-workflow-scan";
 
 /**
  * OCTX-901 (DEC-317 Q11 item 4, and (a13) Q2 A): the stage-from-candidate verifier. The stored
@@ -104,20 +105,15 @@ function input(over: Record<string, unknown> = {}) {
   };
 }
 
-test("the staged set is derived from the receipt: six platforms and the launcher, never the alias", () => {
+test("the staged set is derived from the receipt: the six platforms only (DEC-317 a17)", () => {
   const r = receipt();
   const staged = stagedEntries(r);
-  expect(staged).toHaveLength(7);
-  expect(staged.map((entry) => String(entry.name))).toEqual([
-    ...PLATFORMS.map((platform) => `@opum-ai/context-${platform}`),
-    "@opum-ai/context",
-  ]);
-  expect(staged.some((entry) => String(entry.name) === "@opum-ai/lore")).toBe(false);
-  // The DEC-331 P8c shape carries the launcher to the latest stage: six platforms only.
-  expect(stagedEntries(r, { launcher: "carried" })).toHaveLength(6);
-  expect(stagedEntries(r, { launcher: "carried" }).some((entry) => String(entry.name) === "@opum-ai/context")).toBe(
-    false,
+  expect(staged).toHaveLength(6);
+  expect(staged.map((entry) => String(entry.name))).toEqual(
+    PLATFORMS.map((platform) => `@opum-ai/context-${platform}`),
   );
+  expect(staged.some((entry) => String(entry.name) === "@opum-ai/context")).toBe(false);
+  expect(staged.some((entry) => String(entry.name) === "@opum-ai/lore")).toBe(false);
 });
 
 test("a stored candidate that agrees with its receipt is accepted; every other shape refuses", () => {
@@ -294,7 +290,7 @@ test("the declaration is cross-checked against the run's own jobs payload, both 
   }
 });
 
-test("the CLI stages exactly the seven stored bytes from a checkout where S is inside M and M is on main", () => {
+test("the CLI stages exactly the six stored platform bytes from a checkout where S is inside M and M is on main", () => {
   const dir = tmp();
   const git = (...args: string[]) =>
     spawnSync("git", args, {
@@ -402,13 +398,14 @@ test("the CLI stages exactly the seven stored bytes from a checkout where S is i
   const ok = run();
   expect(ok.status, ok.stderr).toBe(0);
   expect(String(ok.stdout)).toContain("candidate_run_id=4242");
-  expect(String(ok.stdout)).toContain("staged_count=7");
-  const files = ["opum-ai-context-1.0.0.tgz", ...platforms.map((platform) => `opum-ai-context-${platform}-1.0.0.tgz`)];
+  expect(String(ok.stdout)).toContain("staged_count=6");
+  const files = platforms.map((platform) => `opum-ai-context-${platform}-1.0.0.tgz`);
   for (const filename of files) expect(String(ok.stdout)).toContain(`staged ${filename} sha512-`);
+  expect(String(ok.stdout)).not.toContain("opum-ai-context-1.0.0.tgz");
   expect(String(ok.stdout)).not.toContain("opum-ai-lore-1.0.0.tgz");
   expect(
-    readFileSync(join(out, "opum-ai-context-1.0.0.tgz")).equals(
-      readFileSync(join(candidateDir, "opum-ai-context-1.0.0.tgz")),
+    readFileSync(join(out, "opum-ai-context-linux-x64-1.0.0.tgz")).equals(
+      readFileSync(join(candidateDir, "opum-ai-context-linux-x64-1.0.0.tgz")),
     ),
   ).toBe(true);
 
@@ -500,4 +497,123 @@ test("the stage verifier runs no packer: its only child process is git", () => {
   expect(source).not.toMatch(/\bnpm\s+(?:pack|publish|stage)\b/);
   expect(source).not.toMatch(/\bbun\s+(?:build|pack|publish)\b/);
   expect(source).not.toMatch(/\b(?:yarn|pnpm|npx|bunx)\b/);
+});
+
+// --- the workflow wiring (DEC-317 (a17): six platforms, no packer, no credential) ----------------
+
+test("the clean release workflow passes the stage-from-candidate scanner", () => {
+  expect(workflowProblems(releaseText())).toEqual([]);
+});
+
+test("every stage-from-candidate guard goes red when its line is mutated", () => {
+  const mutations: Array<[string, string, RegExp]> = [
+    [
+      "the stage-candidate gate removed",
+      releaseText().replace("    if: inputs.candidate_run_id != ''\n", ""),
+      /stage-candidate job is not gated/,
+    ],
+    [
+      "an attestations write scope",
+      releaseText().replace("      attestations: read\n", "      attestations: write\n"),
+      /permissions are not exactly/,
+    ],
+    [
+      "an environment on the verify path",
+      releaseText().replace(
+        "    name: stage from a stored candidate (verify; no credential)\n",
+        "    name: stage from a stored candidate (verify; no credential)\n    environment: npm-release\n",
+      ),
+      /names an environment|keys/,
+    ],
+    [
+      "a packer on the stage path",
+      releaseText().replace("          node scripts/verify-candidate.mjs \\", "          npm pack . \\"),
+      /runs a packer|does not run scripts\/verify-candidate/,
+    ],
+    [
+      "the attestation step renamed",
+      releaseText().replace("Verify every stored tarball against the candidate's signed attestation (#80 N2)", "Verify the tarball"),
+      /no step named|does not verify each tarball/,
+    ],
+    [
+      "the plain-latest read dropped",
+      releaseText().replace("dist-tags.latest", "dist-tags.next"),
+      /plain latest/,
+    ],
+    [
+      "the consumed-X refusal renamed",
+      releaseText().replace("DEC-317 (a17) (iv): publishing X", "DEC-317 publishing X"),
+      /already-published X/,
+    ],
+    [
+      "the six-line manifest count widened",
+      releaseText().replace('!= "6"', '!= "7"'),
+      /six-line stage manifest/,
+    ],
+    [
+      "stage-plan stops depending on stage-candidate",
+      releaseText().replace("package, stage-candidate, release-gate-probe", "package, release-gate-probe"),
+      /stage-plan does not need stage-candidate/,
+    ],
+    [
+      "the package job runs on the candidate path",
+      releaseText().replace("    if: inputs.candidate_run_id == ''\n", ""),
+      /package job is not gated off/,
+    ],
+  ];
+  for (const [label, mutated, pattern] of mutations) {
+    expect(mutated, `${label} did not change the file`).not.toBe(releaseText());
+    expect(workflowProblems(mutated).join("\n"), label).toMatch(pattern);
+  }
+});
+
+test("release-provenance --candidate is --post only", () => {
+  const run = spawnSync(process.execPath, [join(import.meta.dir, "..", "scripts/release-provenance.mjs"), "--pre", "--candidate"], {
+    encoding: "utf8",
+  });
+  expect(run.status).not.toBe(0);
+  expect(String(run.stderr)).toContain("--candidate applies only to --post");
+});
+
+test("release-verify is candidate-aware: six platforms, alias skipped, platform integrity, tag_sha=S", () => {
+  const doc = Bun.YAML.parse(verifyText()) as any;
+  expect(doc.jobs["stage-alias"].if).toBe("inputs.candidate_run_id == ''");
+  expect(doc.jobs.verify.outputs.tag_sha).toBe("${{ steps.receipt.outputs.tag_sha }}");
+  const derive = doc.jobs.verify.steps.find((step: any) => step.id === "derive");
+  expect(String(derive.run)).toContain('const candidate = process.env.CANDIDATE_RUN_ID !== ""');
+  expect(String(derive.run)).toContain("the launcher and alias X are carried for P8c");
+  const registry = doc.jobs.verify.steps.find((step: any) => String(step.name ?? "").includes("Verify the registry serves"));
+  expect(String(registry.run)).toContain("dist.integrity");
+  expect(String(registry.run)).toContain("DEC-317 (a17) (i)");
+  const receipt = doc.jobs.verify.steps.find((step: any) => step.id === "receipt");
+  expect(String(receipt.run)).toContain("tag_sha=${r.sha}");
+  expect(String(receipt.run)).toContain("r.run_id !== Number(process.env.CANDIDATE_RUN_ID)");
+  // Mutations: the alias is re-enabled, the integrity read is dropped, the tag falls back to M.
+  const mutations: Array<[string, string, (source: string, now: any) => boolean]> = [
+    [
+      "the alias stage runs on a candidate release",
+      verifyText().replace("    if: inputs.candidate_run_id == ''\n", ""),
+      (_source, now) => now.jobs["stage-alias"]?.if === "inputs.candidate_run_id == ''",
+    ],
+    [
+      "the platform integrity read is dropped",
+      verifyText().replace("dist.integrity", "dist.shasum"),
+      (_source, now) => {
+        const step = now.jobs.verify.steps.find((entry: any) => String(entry.name ?? "").includes("Verify the registry serves"));
+        return String(step?.run ?? "").includes("dist.integrity");
+      },
+    ],
+    [
+      "the tag falls back to the staging head",
+      verifyText().replace("tag_sha=${r.sha}", "tag_sha=${process.env.PROVEN}"),
+      (_source, now) => {
+        const step = now.jobs.verify.steps.find((entry: any) => entry.id === "receipt");
+        return String(step?.run ?? "").includes("tag_sha=${r.sha}");
+      },
+    ],
+  ];
+  for (const [label, source, intact] of mutations) {
+    expect(source, `${label} did not change the file`).not.toBe(verifyText());
+    expect(intact(source, Bun.YAML.parse(source)), label).toBe(false);
+  }
 });

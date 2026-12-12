@@ -1561,14 +1561,22 @@ function releasePackages(options, manifest) {
  * and the launcher at X-rc.N. The version is chosen by NAME, not by position or by whether a
  * --package override was given, so no path through --post can ask for the launcher at X.
  *
- * @param {{launcherRc: string, packages: string[]}} options
+ * DEC-317 (a17): with `candidate`, the release staged the six platform packages only. The
+ * launcher and alias are carried, exactly as packed, for P8c's publish at latest, so this gate
+ * reads the platforms alone; the launcher's own attestation is P8c's to verify after it publishes.
+ *
+ * @param {{launcherRc: string, packages: string[], candidate?: boolean}} options
  * @param {{name: string, optionalDependencies?: Record<string, string>}} manifest
  * @param {string} version X
  * @returns {{name: string, version: string}[]}
  */
 function postReleaseSpecs(options, manifest, version) {
   const rcVersion = `${version}-rc.${options.launcherRc}`;
-  return releasePackages(options, manifest).map((name) => ({
+  const names = releasePackages(options, manifest);
+  if (options.candidate) {
+    return names.filter((name) => name !== manifest.name).map((name) => ({ name, version }));
+  }
+  return names.map((name) => ({
     name,
     version: name === manifest.name ? rcVersion : version,
   }));
@@ -1998,7 +2006,7 @@ function writeStepSummary(mode, rows, state) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, expectRepo: string, expectCommit: string, packages: string[], requireAttestations: boolean, control: {name: string, version: string} | null }} */
+  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, expectRepo: string, expectCommit: string, packages: string[], requireAttestations: boolean, candidate: boolean, control: {name: string, version: string} | null }} */
   const options = {
     mode: "",
     limit: 10,
@@ -2012,6 +2020,7 @@ function parseArgs(argv) {
     expectCommit: "",
     packages: [],
     requireAttestations: false,
+    candidate: false,
     control: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -2097,6 +2106,10 @@ function parseArgs(argv) {
         );
       }
       options.control = { name, version };
+    } else if (arg === "--candidate") {
+      // DEC-317 (a17): the release staged the six platform packages only; the launcher and
+      // alias are carried for P8c and are not part of this post-approval gate.
+      options.candidate = true;
     } else if (arg === "--package") {
       const name = argv[++i] ?? "";
       if (!name) throw new Error("--package needs a value");
@@ -2134,6 +2147,9 @@ function parseArgs(argv) {
   }
   if (options.mode === "pre" && options.launcherRc) {
     throw new Error("--launcher-rc applies only to --post");
+  }
+  if (options.candidate && options.mode !== "post") {
+    throw new Error("--candidate applies only to --post: it names the six-platform set a stored-candidate release stages");
   }
   // Required, not defaulted, for --post (LCLI-635), and for the same reason --launcher-rc is: a
   // default here would pick the lead cause of the not-published warning for the caller, and the
@@ -2220,7 +2236,7 @@ async function main() {
     // argument is caller-controlled text (LCLI-636).
     console.error(`::error::${workflowCommandData(describeError(error))}`);
     console.error(
-      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V] [--require-attestations --control @opum-ai/lore@0.6.0 --expect-repo OWNER/REPO --expect-commit 40HEX]) [--package NAME]... [--acknowledge REF]",
+      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V] [--candidate] [--require-attestations --control @opum-ai/lore@0.6.0 --expect-repo OWNER/REPO --expect-commit 40HEX]) [--package NAME]... [--acknowledge REF]",
     );
     process.exit(2);
   }

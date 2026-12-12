@@ -234,13 +234,18 @@ describe("condition (2): the artifact's retention, and an expiry refusal that na
   });
 
   test("the verify download reuses the same number and refuses expiry by name", () => {
-    const download = stepNamed("gh run download");
-    const run = download.run ?? "";
-    expect(download.env?.RETENTION_DAYS).toBe(retentionOfUpload());
+    // OCTX-901 adds a second `gh run download` (the candidate receipt); this test is about the
+    // npm-packages artifact, so it selects the step by the artifact name.
+    const download = verifySteps().find(
+      (s) => (s.run ?? "").includes("gh run download") && (s.run ?? "").includes("--name npm-packages"),
+    );
+    expect(download).toBeDefined();
+    const run = download?.run ?? "";
+    expect(download?.env?.RETENTION_DAYS).toBe(retentionOfUpload());
     expect(run).toContain("has EXPIRED");
     expect(run).toContain("retention-days");
     // The age comes from the staging run's createdAt, read in the resolution step, not from now().
-    expect(download.env?.CREATED_AT).toBe("${{ steps.staging.outputs.created_at }}");
+    expect(download?.env?.CREATED_AT).toBe("${{ steps.staging.outputs.created_at }}");
     expect(run).toContain("Date.parse(process.env.CREATED_AT)");
     // An unreadable age is not a pass either: it says expiry cannot be ruled out.
     expect(run).toContain("artifact expiry cannot be ruled out");

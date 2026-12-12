@@ -33,6 +33,14 @@ name: Release
 # mode is the default, so every existing dispatch behaves as before. The consumer half — staging
 # a qualified candidate's stored files by candidate run id, verified against this receipt — is
 # OCTX-901, due before 28 December.
+#
+# OCTX-901 (DEC-317 Q11 item 4 and (a17)) adds that consumer half. A release-mode dispatch with
+# `candidate_run_id` set skips the packer and runs `stage-candidate`, a credential-free verify
+# path that binds the candidate run record, the receipt, the signed attestation, S-inside-M and
+# M-on-fresh-main, checks the seven Context names have a plain latest, and stages the SIX
+# platform packages at X under release-candidate. The launcher X and alias X stay in the
+# artifact, exactly as packed, for P8c's publish at latest. The one DEC-331 credential job
+# (`publish`) is unchanged; it stages whichever manifest the producer validated.
 on:
   workflow_dispatch:
     inputs:
@@ -944,6 +952,9 @@ jobs:
     name: package + install-sanity (dry-run, never publishes)
     # `gate` is a direct need so the release-only steps below can read its mode output (OCTX-883).
     needs: [gate, setup, package-qualification, ladybug-qualification-evidence]
+    # OCTX-901: a stored-candidate release packs nothing; `stage-candidate` verifies and stages
+    # the candidate's own bytes instead. The two producers never run in the same run.
+    if: inputs.candidate_run_id == ''
     runs-on: ubuntu-latest
     # The producer half of DEC-331 (a7)'s manifest handshake (OCTX-870). `artifact_id` is the
     # uploaded npm-packages artifact; `manifest_sha256` is the sha256 of the staging set's text
@@ -1339,6 +1350,226 @@ jobs:
           # that release-verify reuses the same number in its expiry refusal.
           retention-days: 30
 
+  # OCTX-901 (DEC-317 Q11 item 4 and (a17), opum-ai/opum-doc#2434 at 7648f9dd): stage a qualified
+  # candidate's OWN stored bytes. This job is the verify path and holds NO environment, secret or
+  # id-token (the read-only `github.token` reaches the Actions API, and the registry reads are
+  # public). It downloads the candidate run's artifacts, binds the run record, the receipt's
+  # integrity set, the signed attestation's runInvocationURI, S-inside-M and M-on-fresh-main,
+  # checks that all seven @opum-ai/context names already have a plain latest, refuses an
+  # already-published X, and stages ONLY the six platform packages at X. The launcher X and alias
+  # X stay in the artifact, exactly as packed, for P8c's latest publish. No packer runs here.
+  stage-candidate:
+    name: stage from a stored candidate (verify; no credential)
+    needs: [gate, setup]
+    if: inputs.candidate_run_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+      version: ${{ needs.gate.outputs.version }}
+    env:
+      PLATFORM_NAMES_SPACE: ${{ needs.setup.outputs.namesSpace }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.proven_sha }}
+          persist-credentials: false
+          # Full history: the candidate's commit S is checked against this run's head M with
+          # `git merge-base --is-ancestor`, which a shallow clone cannot answer.
+          fetch-depth: 0
+      - name: Prove the checked-out commit is the staging head M
+        shell: bash
+        env:
+          PROVEN: ${{ needs.gate.outputs.proven_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$PROVEN"
+          test "$PROVEN" = "$GITHUB_SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - name: Download the candidate run's stored tarballs (45-day retention)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate-tarballs
+          path: candidate-dl
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download the candidate run's receipt (45-day retention)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate-receipt
+          path: candidate-receipt-dl
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify the stored candidate and stage the six platform packages (no re-pack)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          PROVEN: ${{ needs.gate.outputs.proven_sha }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          PLATFORMS: ${{ needs.setup.outputs.namesSpace }}
+        run: |
+          set -euo pipefail
+          # A missing or expired artifact fails the download above, closed; this names the cause.
+          if [ ! -f candidate-receipt-dl/candidate-receipt.json ]; then
+            echo "::error::the candidate receipt is missing. Candidate artifacts are retained 45 days; past that no re-run recovers them, and the next candidate is a new run. Refusing."
+            exit 1
+          fi
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || { echo "::error::could not read main; the staging head M cannot be proven on a fresh main"; exit 1; }
+          gh api "repos/$REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" > candidate-run.json || { echo "::error::could not read the candidate run record; refusing"; exit 1; }
+          node scripts/verify-candidate.mjs \
+            --receipt candidate-receipt-dl/candidate-receipt.json \
+            --run-json candidate-run.json \
+            --dir candidate-dl \
+            --repository "$REPOSITORY" \
+            --run-id "$CANDIDATE_RUN_ID" \
+            --version "$VERSION" \
+            --platforms "$PLATFORMS" \
+            --sha "$PROVEN" \
+            --reachable-from "$PROVEN" \
+            --head-reachable-from origin/main \
+            --out dist-npm | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify every stored tarball against the candidate's signed attestation (#80 N2)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          receipt=candidate-receipt-dl/candidate-receipt.json
+          source_ref="$(/usr/bin/jq -r '.ref' "$receipt")"
+          source_sha="$(/usr/bin/jq -r '.sha' "$receipt")"
+          run_attempt="$(/usr/bin/jq -r '.run_attempt' "$receipt")"
+          expected="https://github.com/$REPOSITORY/actions/runs/$CANDIDATE_RUN_ID/attempts/$run_attempt"
+          count=0
+          for tarball in candidate-dl/*.tgz; do
+            /usr/bin/gh attestation verify "$tarball" --repo "$REPOSITORY" \
+              --signer-workflow "$REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$source_ref" --source-digest "$source_sha" --deny-self-hosted-runners --format json > attestation.json
+            /usr/bin/jq -e --arg u "$expected" 'length >= 1 and any(.[]; .verificationResult.signature.certificate.runInvocationURI == $u)' attestation.json > /dev/null || { echo "::error::the attestation for $tarball does not name the candidate run ${CANDIDATE_RUN_ID} attempt ${run_attempt}; refusing"; exit 1; }
+            count=$((count + 1))
+          done
+          if [ "$count" -ne 8 ]; then
+            echo "::error::verified ${count} candidate tarballs against the attestation, expected the receipt's 8; refusing"
+            exit 1
+          fi
+          echo "all ${count} candidate tarballs verify against the candidate run's signed attestation"
+      - name: Refuse unless every one of the seven Context names has a plain latest (DEC-317 a17 (iii))
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          names=""
+          for platform in $PLATFORM_NAMES_SPACE; do names="$names @opum-ai/context-$platform"; done
+          names="$names @opum-ai/context"
+          for name in $names; do
+            latest=""
+            attempt=0
+            while [ "$attempt" -lt 3 ]; do
+              attempt=$((attempt + 1))
+              if latest="$(npm view "$name" dist-tags.latest --registry=https://registry.npmjs.org/ 2>/dev/null)"; then break; fi
+              latest=""
+              sleep 5
+            done
+            if [ -z "$latest" ]; then
+              echo "::error::${name} has no readable plain latest. DEC-317 (a17) (iii) / DEC-325 (a1): all seven @opum-ai/context names carry a 0.0.0 reservation stub (plain latest) before a candidate is staged; a first publish would otherwise set latest to the candidate. Refusing; nothing was staged."
+              exit 1
+            fi
+            if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::${name}'s latest is $(printf '%q' "$latest"), not a plain version. DEC-317 (a17) (iii) requires a plain latest on all seven names before staging. Refusing; nothing was staged."
+              exit 1
+            fi
+            echo "plain latest: ${name}@${latest}"
+          done
+      - name: "Refuse an already-published X: publishing X consumes it (DEC-317 a17 (iv))"
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          for platform in $PLATFORM_NAMES_SPACE; do
+            name="@opum-ai/context-${platform}"
+            probe_rc=0
+            probe="$(npm view "${name}@${VERSION}" version --registry=https://registry.npmjs.org/ 2>&1)" || probe_rc=$?
+            if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
+              echo "::error::${name}@${VERSION} is already on the registry. DEC-317 (a17) (iv): publishing X under release-candidate consumes X per package; a failed re-qualification takes a new version under a new receipt, never a re-stage of X. Nothing was staged."
+              exit 1
+            fi
+            if [ "$probe_rc" -eq 0 ] && [ -z "${probe//[[:space:]]/}" ]; then
+              echo "not published (npm view: exit 0 with empty output): ${name}@${VERSION}"
+            elif /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
+              echo "not published (npm view: npm's E404): ${name}@${VERSION}"
+            else
+              printf '%s\n' "$probe"
+              echo "::error::could not tell whether ${name}@${VERSION} is already on the registry: npm view exited ${probe_rc} without a recognised absent form; its output is above. Refusing; nothing was staged."
+              exit 1
+            fi
+          done
+      - name: Build the six-line stage manifest from the verified candidate
+        id: manifest
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/stage-manifest.txt"
+          : > "$manifest"
+          version="$VERSION"
+          for name in $PLATFORM_NAMES_SPACE; do
+            file="opum-ai-context-${name}-${version}.tgz"
+            path="./dist-npm/$file"
+            if [ ! -f "$path" ]; then
+              echo "::error::the verified candidate did not stage ${file}; refusing"
+              exit 1
+            fi
+            line="$(/usr/bin/shasum -a 512 "$path")"
+            read -r pkg_name pkg_version <<< "$(tar -xzOf "$path" package/package.json | node -e '
+              let data = "";
+              process.stdin.on("data", (chunk) => { data += chunk; });
+              process.stdin.on("end", () => {
+                const pkg = JSON.parse(data);
+                process.stdout.write(`${pkg.name} ${pkg.version}`);
+              });
+            ')"
+            if [ "$pkg_name" != "@opum-ai/context-${name}" ] || [ "$pkg_version" != "$version" ]; then
+              echo "::error::${file} names ${pkg_name}@${pkg_version}, not @opum-ai/context-${name}@${version}; refusing"
+              exit 1
+            fi
+            printf '%s  %s  %s\n' "$line" "$pkg_name" "$pkg_version" >> "$manifest"
+          done
+          if [ "$(/usr/bin/wc -l < "$manifest" | /usr/bin/tr -d '[:space:]')" != "6" ]; then
+            echo "::error::the candidate stage manifest does not hold exactly six lines; refusing"
+            exit 1
+          fi
+          echo "manifest_sha256=$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "the candidate stage manifest names the six platform packages at ${version}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the candidate's eight tarballs (six staged, launcher and alias carried for P8c)
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-packages
+          path: candidate-dl/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - name: Upload the candidate receipt for OCTX-867's finalize
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-candidate-receipt
+          path: candidate-receipt-dl/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 45
+
   # OCTX-883 (DEC-317 Q11 and (a13), amended by Q1): the pack-only candidate. It runs only when
   # the dispatch says `mode: candidate`, holds NO secret and NO environment, and is the ONLY
   # non-publish job granted `id-token: write` and `attestations: write` — both solely for the
@@ -1718,8 +1949,11 @@ jobs:
     # Skipped on a publish:false rehearsal, like the credential job it feeds; the always-run
     # version-parity and release-window jobs still gate a rehearsal on their own (LCLI-620/634).
     # OCTX-883: the exact release-mode guard keeps a candidate dispatch off this staging path.
-    if: ${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}
-    needs: [gate, setup, version-parity, release-window, breaking-bump, package, release-gate-probe, provenance-pre]
+    # OCTX-901: the producer is EITHER the packer or the stored-candidate verifier. A skipped
+    # need would otherwise skip this job by default, so the guard is `always()` plus an explicit
+    # success check on every dependency; a failed gate, parity job or producer still refuses.
+    if: "always() && needs.gate.result == 'success' && needs.setup.result == 'success' && needs.version-parity.result == 'success' && needs.release-window.result == 'success' && needs.breaking-bump.result == 'success' && needs.release-gate-probe.result == 'success' && needs.provenance-pre.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true"
+    needs: [gate, setup, version-parity, release-window, breaking-bump, package, stage-candidate, release-gate-probe, provenance-pre]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1753,7 +1987,7 @@ jobs:
             /scripts/release-peer.mjs
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          artifact-ids: ${{ needs.package.outputs.artifact_id || needs.stage-candidate.outputs.artifact_id }}
           path: dist-npm
           merge-multiple: true
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -1837,8 +2071,9 @@ jobs:
         # that job can trust them.
         env:
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
-          ARTIFACT_ID: ${{ needs.package.outputs.artifact_id }}
-          EXPECTED_MANIFEST_SHA256: ${{ needs.package.outputs.manifest_sha256 }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          ARTIFACT_ID: ${{ needs.package.outputs.artifact_id || needs.stage-candidate.outputs.artifact_id }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.package.outputs.manifest_sha256 || needs.stage-candidate.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
           case "$LAUNCHER_RC" in
@@ -1847,7 +2082,7 @@ jobs:
               exit 1 ;;
           esac
           if ! [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ ]]; then
-            echo "::error::the package job's artifact id '${ARTIFACT_ID}' is not a positive integer; refusing."
+            echo "::error::the producer job's artifact id '${ARTIFACT_ID}' is not a positive integer; refusing."
             exit 1
           fi
           version="$(node -p "require('./parity/package.json').version")"
@@ -1988,10 +2223,14 @@ jobs:
           for name in $PLATFORM_NAMES_SPACE; do
             append_manifest_line "opum-ai-context-${name}-${version}.tgz" "@opum-ai/context-${name}" "$version"
           done
-          append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
+          # OCTX-901 (DEC-317 (a17)): a stored-candidate release stages the six platforms only.
+          # The launcher X and alias X stay in the artifact for P8c's latest publish.
+          if [ -z "$CANDIDATE_RUN_ID" ]; then
+            append_manifest_line "opum-ai-context-${rc_version}.tgz" "@opum-ai/context" "$rc_version"
+          fi
           got="$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')"
           if [ "$got" != "$EXPECTED_MANIFEST_SHA256" ]; then
-            echo "::error::the manifest rebuilt from the downloaded artifact hashes to ${got}, not the package job's ${EXPECTED_MANIFEST_SHA256}. The artifact is not the bytes package built; refusing. Nothing was staged."
+            echo "::error::the manifest rebuilt from the downloaded artifact hashes to ${got}, not the producer job's ${EXPECTED_MANIFEST_SHA256}. The artifact is not the bytes the producer built; refusing. Nothing was staged."
             exit 1
           fi
           delim="OCTX870_STAGE_MANIFEST_END"
@@ -2008,10 +2247,14 @@ jobs:
           {
             printf 'artifact_id=%s\n' "$ARTIFACT_ID"
             printf 'version=%s\n' "$version"
-            printf 'launcher_rc_version=%s\n' "$rc_version"
+            if [ -n "$CANDIDATE_RUN_ID" ]; then
+              printf 'launcher_rc_version=%s\n' "$version"
+            else
+              printf 'launcher_rc_version=%s\n' "$rc_version"
+            fi
             printf 'launcher_rc=%s\n' "$LAUNCHER_RC"
           } >> "$GITHUB_OUTPUT"
-          echo "the stage manifest matches the package job's sha256; the credential job receives it through needs outputs only"
+          echo "the stage manifest matches the producer job's sha256; the credential job receives it through needs outputs only"
 
   publish:
     name: publish (npm stage, DEC-331)
@@ -2019,14 +2262,14 @@ jobs:
     # workflow is itself workflow_dispatch-only (never fires on a push or tag), so a real publish
     # always requires a maintainer to deliberately opt in on that one run.
     # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.
-    if: ${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}
+    if: "always() && needs.gate.result == 'success' && needs.stage-plan.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true"
     # DEC-331 (a7) option B, OCTX-870. THE CREDENTIAL JOB RUNS NO CHECKOUT AND NO REPOSITORY CODE:
     # only SHA-pinned actions, the version-pinned npm and inline pinned bash. Everything that needs
     # the tree or node -- the version-parity gate, the npm-release preflight (now requiring exactly
     # the branch main) and the manifest rebuilt from the artifact -- runs in the secret-free
-    # `stage-plan` job, which hands this job only validated needs outputs. `package` supplies the
-    # artifact id and the sha256 of the manifest text.
-    needs: [gate, package, stage-plan]
+    # `stage-plan` job, which hands this job only validated needs outputs. The producer job
+    # (`package` or `stage-candidate`) supplies the artifact id and the sha256 of the manifest text.
+    needs: [gate, package, stage-candidate, stage-plan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # LCLI-268, RESHAPED BY DEC-331. The environment is still an OUT-OF-FILE gate: it holds the
@@ -2049,7 +2292,7 @@ jobs:
       # runs). `merge-multiple: true` lays the tarballs directly in dist-npm, never a subdirectory.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          artifact-ids: ${{ needs.package.outputs.artifact_id || needs.stage-candidate.outputs.artifact_id }}
           path: dist-npm
           merge-multiple: true
       # registry-url makes setup-node write $RUNNER_TEMP/.npmrc:
@@ -2362,10 +2605,11 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           MANIFEST: ${{ needs.stage-plan.outputs.manifest }}
-          MANIFEST_SHA256: ${{ needs.package.outputs.manifest_sha256 }}
+          MANIFEST_SHA256: ${{ needs.package.outputs.manifest_sha256 || needs.stage-candidate.outputs.manifest_sha256 }}
           VERSION: ${{ needs.stage-plan.outputs.version }}
           LAUNCHER_RC_VERSION: ${{ needs.stage-plan.outputs.launcher_rc_version }}
           LAUNCHER_RC: ${{ needs.stage-plan.outputs.launcher_rc }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
           # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
@@ -2615,12 +2859,23 @@ jobs:
               echo "::error::refusing to publish version '${VERSION}' — 0.0.0 is the pre-release placeholder. Complete the version-bump item in docs/runbooks/release-publishing.md's First-release checklist first."
               exit 1 ;;
           esac
-          if [ "$LAUNCHER_RC_VERSION" != "${VERSION}-rc.${LAUNCHER_RC}" ]; then
-            echo "::error::the staged launcher version ${LAUNCHER_RC_VERSION} is not ${VERSION}-rc.${LAUNCHER_RC}; refusing. Nothing was staged."
-            exit 1
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            # OCTX-901 (DEC-317 (a17)): a stored-candidate release stages the six platform
+            # packages only; the launcher X and alias X stay in the artifact for P8c.
+            if [ "$LAUNCHER_RC_VERSION" != "$VERSION" ]; then
+              echo "::error::a stored-candidate release stages the six platforms only, but the stage-plan launcher version is ${LAUNCHER_RC_VERSION}, not ${VERSION}; refusing. Nothing was staged."
+              exit 1
+            fi
+            expected_lines=6
+          else
+            if [ "$LAUNCHER_RC_VERSION" != "${VERSION}-rc.${LAUNCHER_RC}" ]; then
+              echo "::error::the staged launcher version ${LAUNCHER_RC_VERSION} is not ${VERSION}-rc.${LAUNCHER_RC}; refusing. Nothing was staged."
+              exit 1
+            fi
+            expected_lines=7
           fi
-          if [ "$(/usr/bin/wc -l < "$manifest_file" | /usr/bin/tr -d '[:space:]')" != "7" ]; then
-            echo "::error::the stage manifest does not hold exactly seven lines (six platforms and the X-rc.N launcher); refusing. Nothing was staged."
+          if [ "$(/usr/bin/wc -l < "$manifest_file" | /usr/bin/tr -d '[:space:]')" != "$expected_lines" ]; then
+            echo "::error::the stage manifest does not hold exactly ${expected_lines} lines; refusing. Nothing was staged."
             exit 1
           fi
           while IFS= read -r line; do
@@ -2663,11 +2918,23 @@ jobs:
           fi
           ( cd dist-npm && /bin/ls -1A | /usr/bin/sort ) > "$RUNNER_TEMP/actual-tarballs.txt"
           {
-            /usr/bin/awk '{print $2}' "$manifest_file" | /usr/bin/sed -e 's#^\./dist-npm/##'
-            printf '%s\n' "opum-ai-context-${VERSION}.tgz" "opum-ai-lore-${LAUNCHER_RC_VERSION}.tgz" "opum-ai-lore-${VERSION}.tgz" "alias-sha512.txt"
+            if [ -n "$CANDIDATE_RUN_ID" ]; then
+              # OCTX-901 (DEC-317 (a17)): the candidate's artifact carries all eight tarballs
+              # exactly as packed -- the six staged platforms (the manifest's own paths), the
+              # launcher X and the alias X for P8c. There is no alias-sha512.txt in a candidate artifact.
+              /usr/bin/awk '{print $2}' "$manifest_file" | /usr/bin/sed -e 's#^\./dist-npm/##'
+              printf '%s\n' "opum-ai-context-${VERSION}.tgz" "opum-ai-lore-${VERSION}.tgz"
+            else
+              /usr/bin/awk '{print $2}' "$manifest_file" | /usr/bin/sed -e 's#^\./dist-npm/##'
+              printf '%s\n' "opum-ai-context-${VERSION}.tgz" "opum-ai-lore-${LAUNCHER_RC_VERSION}.tgz" "opum-ai-lore-${VERSION}.tgz" "alias-sha512.txt"
+            fi
           } | /usr/bin/sort > "$RUNNER_TEMP/expected-tarballs.txt"
           if ! /usr/bin/diff -u "$RUNNER_TEMP/expected-tarballs.txt" "$RUNNER_TEMP/actual-tarballs.txt"; then
-            echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (the seven staged ones, the carried X launcher and the two aliases) plus alias-sha512.txt; refusing. Nothing was staged."
+            if [ -n "$CANDIDATE_RUN_ID" ]; then
+              echo "::error::dist-npm does not hold exactly the candidate's eight tarballs (six platforms, launcher X and alias X) for a stored-candidate release; refusing. Nothing was staged."
+            else
+              echo "::error::dist-npm does not hold exactly the ten tarballs this release carries (the seven staged ones, the carried X launcher and the two aliases) plus alias-sha512.txt; refusing. Nothing was staged."
+            fi
             exit 1
           fi
           # npm is a function so every invocation is `/usr/bin/env -i` with THIS exact MINIMAL pass-through
@@ -2759,6 +3026,13 @@ jobs:
               echo "::error::could not tell whether ${name}@${version} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404); its output is above. Whether it is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."
               exit 1
             fi
+            if [ "$present" = true ] && [ -n "$CANDIDATE_RUN_ID" ]; then
+              # OCTX-901 (DEC-317 (a17) (iv)): X is consumed per package once published. A
+              # same-bytes skip would resume a partially-failed publish; for a stored candidate
+              # that is not a resume, it is a re-stage of a consumed version.
+              echo "::error::${name}@${version} is already on the registry. DEC-317 (a17) (iv): publishing X under release-candidate consumes X per package; a failed re-qualification takes a new version under a new receipt, never a re-stage of X. Nothing was staged."
+              exit 1
+            fi
             if [ "$present" = true ]; then
               local got_raw got_rc=0 got
               got_raw="$(npm view "${name}@${version}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || got_rc=$?
@@ -2810,6 +3084,7 @@ jobs:
         shell: bash
         env:
           LAUNCHER_RC: ${{ needs.stage-plan.outputs.launcher_rc }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
           # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
@@ -2863,4 +3138,4 @@ jobs:
           # re-check the retained tarball's sha512: those guard every step that can reach an npm
           # call. This step only prints the verification command for the operator.
           echo "::notice::STAGED, NOT PUBLISHED. Nothing is live until the operator approves these versions on npmjs.com with 2FA (DEC-331). Do not re-dispatch this workflow to check them: a re-stage is refused, and the checks run here:"
-          echo "::notice::gh workflow run release-verify.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f run_id=${GITHUB_RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
+          echo "::notice::gh workflow run release-verify.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f run_id=${GITHUB_RUN_ID} -f launcher_rc=${LAUNCHER_RC} -f candidate_run_id=${CANDIDATE_RUN_ID}"

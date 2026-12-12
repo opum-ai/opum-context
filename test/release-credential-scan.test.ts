@@ -1525,12 +1525,12 @@ exit 0
   refuses(
     "refuses a manifest that is not the producer's sha256",
     { manifestSha256Override: "0".repeat(64) },
-    "not the package job's",
+    "not the producer job's",
   );
   refuses(
     "refuses a manifest tampered after the producer hashed it, before any npm call",
     { manifestOverride: "deadbeef  ./dist-npm/x.tgz  @opum-ai/context 7.8.9\n", manifestSha256Override: "real" },
-    "not the package job's",
+    "not the producer job's",
   );
   refuses(
     "refuses a corrupt tarball before any npm call (the member check cannot list it)",

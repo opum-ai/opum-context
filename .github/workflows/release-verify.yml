@@ -57,6 +57,10 @@ jobs:
       created_at: ${{ steps.staging.outputs.created_at }}
       # X-rc.N, derived and confirmed here; the sibling refuses an alias pinned to anything else.
       launcher_version: ${{ steps.derive.outputs.launcher_version }}
+      # OCTX-901: the candidate's own commit S when a stored candidate was declared, else the
+      # staging run's head M. The TAG stays in release-promote's finalize (OCTX-867); this
+      # workflow never tags, so M is never tagged HERE.
+      tag_sha: ${{ steps.receipt.outputs.tag_sha }}
     # Bounded: PROVENANCE_WAIT_SECONDS (180) per package that could still be propagating, over six
     # packages, plus the shared visibility window (1800) in front of it.
     timeout-minutes: 60
@@ -265,6 +269,71 @@ jobs:
             printf '::error::run %s staged a stored candidate but has no release-candidate-receipt artifact; the candidate receipt, which names the tag commit, is gone. Nothing was verified.\n' "$RUN_ID"
             exit 2
           fi
+      # OCTX-901: the receipt names the tag's commit S. It is downloaded from the staging run (45
+      # days, the candidate contract's retention) and re-uploaded below so OCTX-867's finalize has
+      # a stable artifact to read. This workflow never tags; M is never tagged here.
+      - name: Download the retained candidate receipt (OCTX-901)
+        if: steps.declaration.outputs.declared == 'declared'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          CREATED_AT: ${{ steps.staging.outputs.created_at }}
+          RETENTION_DAYS: "45"
+        run: |
+          if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-receipt --dir candidate-receipt-dl; then
+            ls -1 candidate-receipt-dl
+          else
+            age_days="$(node -e 'const created = Date.parse(process.env.CREATED_AT); const days = Math.floor((Date.now() - created) / 86400000); process.stdout.write(Number.isFinite(days) && days >= 0 ? String(days) : "unknown");')"
+            if [ "$age_days" = "unknown" ]; then
+              printf '::error::could not download the release-candidate-receipt artifact from run %s, and the run age could not be read, so expiry cannot be ruled out. A candidate receipt is retained %s days; without it the tag commit cannot be named. Nothing was verified.\n' "$RUN_ID" "$RETENTION_DAYS"
+            elif [ "$age_days" -ge "$RETENTION_DAYS" ]; then
+              printf '::error::the release-candidate-receipt artifact of run %s has EXPIRED: the run is %s day(s) old and the candidate contract retains it %s days, so GitHub has deleted it. The tag commit cannot be named. Nothing was verified.\n' "$RUN_ID" "$age_days" "$RETENTION_DAYS"
+            else
+              printf '::error::gh run download failed for the release-candidate-receipt artifact of run %s for a reason other than expiry: the run is %s day(s) old, inside the %s-day retention. Nothing was verified.\n' "$RUN_ID" "$age_days" "$RETENTION_DAYS"
+            fi
+            exit 2
+          fi
+      - name: "Name the tag's commit: the candidate's S, else the staging M (OCTX-901)"
+        id: receipt
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          REPOSITORY: ${{ github.repository }}
+          PROVEN: ${{ steps.staging.outputs.head_sha }}
+        run: |
+          if [ -z "$CANDIDATE_RUN_ID" ]; then
+            printf 'tag_sha=%s\n' "$PROVEN" >> "$GITHUB_OUTPUT"
+            printf 'not a candidate-staged run; the tag commit is the staging run head M (%s)\n' "$PROVEN" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          receipt=candidate-receipt-dl/candidate-receipt.json
+          if [ ! -f "$receipt" ]; then
+            printf '::error::the release-candidate-receipt artifact of the staging run carries no candidate-receipt.json (candidate run %s); the tag commit cannot be named. Nothing was verified.\n' "$CANDIDATE_RUN_ID"
+            exit 2
+          fi
+          out="$(RECEIPT="$receipt" CANDIDATE_RUN_ID="$CANDIDATE_RUN_ID" REPOSITORY="$REPOSITORY" node -e '
+            const fs = require("node:fs");
+            const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
+            let r;
+            try { r = JSON.parse(fs.readFileSync(process.env.RECEIPT, "utf8")); }
+            catch (error) { die(`the candidate receipt is unreadable: ${error.message}`); }
+            if (r.repository !== process.env.REPOSITORY) die(`the candidate receipt belongs to ${JSON.stringify(r.repository)}, not ${JSON.stringify(process.env.REPOSITORY)}`);
+            if (r.workflow !== ".github/workflows/release.yml") die(`the candidate receipt names workflow ${JSON.stringify(r.workflow)}, not release.yml`);
+            if (r.run_id !== Number(process.env.CANDIDATE_RUN_ID)) die(`the candidate receipt is run ${JSON.stringify(r.run_id)}, not the declared ${process.env.CANDIDATE_RUN_ID}`);
+            if (typeof r.sha !== "string" || !/^[0-9a-f]{40}$/.test(r.sha)) die(`the candidate receipt names no readable sha`);
+            if (!Array.isArray(r.tarballs) || r.tarballs.length !== 8) die(`the candidate receipt carries ${Array.isArray(r.tarballs) ? r.tarballs.length : 0} tarballs, expected the candidate contract's 8`);
+            process.stdout.write(`tag_sha=${r.sha}\n`);
+          ')" || exit 2
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          printf 'the tag commit is the candidate'"'"'s own S, read from its retained receipt (%s); npm provenance still documents the staging run at the staging head\n' "${out#tag_sha=}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Re-upload the retained candidate receipt for OCTX-867's finalize (OCTX-901)
+        if: steps.declaration.outputs.declared == 'declared'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-candidate-receipt
+          path: candidate-receipt-dl/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 45
       # DEC-331 condition (2). The tarballs the staging run packed are what the visibility and
       # content checks compare against, and the operator's approval may come days after the run,
       # so release.yml uploads npm-packages with `retention-days: 30` (pinned by
@@ -292,13 +361,14 @@ jobs:
             exit 2
           fi
       # The staged set, derived the way runPost derives its own (LCLI-625): every optionalDependency
-      # of the checked-out package.json at X, then the launcher at X-rc.N. The X launcher and the
-      # two alias tarballs are in the artifact but were never staged, so they are not written here:
-      # polling for them would burn the whole window and report a false lag.
+      # of the checked-out package.json at X, then (ORDINARY releases only) the launcher at X-rc.N.
+      # OCTX-901 (DEC-317 (a17)): a stored-candidate release stages the SIX platforms only; the
+      # launcher X and alias X are carried for P8c's latest publish and are not polled here.
       - name: Derive the staged set from package.json and launcher_rc
         id: derive
         env:
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           case "$LAUNCHER_RC" in
             ""|0*|*[!0-9]*)
@@ -313,18 +383,27 @@ jobs:
             const platforms = Object.keys(pkg.optionalDependencies ?? {});
             if (platforms.length === 0) die("package.json declares no optionalDependencies, so there are no platform packages to verify.");
             const file = (name, version) => `./dist-npm/${name.replace(/^@/u, "").replaceAll("/", "-")}-${version}.tgz`;
-            const staged = [...platforms.map((name) => file(name, pkg.version)), file(pkg.name, `${pkg.version}-rc.${process.env.LAUNCHER_RC}`)];
+            const candidate = process.env.CANDIDATE_RUN_ID !== "";
+            const staged = platforms.map((name) => file(name, pkg.version));
+            if (!candidate) staged.push(file(pkg.name, `${pkg.version}-rc.${process.env.LAUNCHER_RC}`));
             const missing = staged.filter((path) => !fs.existsSync(path));
             if (missing.length > 0) die(`the npm-packages artifact of the staging run does not carry ${missing.length} tarball(s) this release staged: ${missing.join(", ")}. Nothing was verified.`);
             fs.writeFileSync("staged-tarballs.txt", `${staged.join("\n")}\n`);
-            console.log(`${staged.length} package(s) staged by this release: ${pkg.name}@${pkg.version}-rc.${process.env.LAUNCHER_RC} and ${platforms.length} platform package(s) at ${pkg.version}`);
+            console.log(candidate
+              ? `${staged.length} platform package(s) staged at ${pkg.version} from a stored candidate; the launcher and alias X are carried for P8c`
+              : `${staged.length} package(s) staged by this release: ${pkg.name}@${pkg.version}-rc.${process.env.LAUNCHER_RC} and ${platforms.length} platform package(s) at ${pkg.version}`);
           '
           cat staged-tarballs.txt
           # X-rc.N, the version THIS run derived and the registry verification below confirmed.
           # The alias sibling compares the alias tarball's pin against exactly this string, so an
-          # alias can only ever point at the module bytes this job read.
+          # alias can only ever point at the module bytes this job read. A stored-candidate release
+          # skips the alias sibling (P8c stages the alias X at latest), so it needs no rc version.
           version="$(node -p "require('./package.json').version")"
-          printf 'launcher_version=%s-rc.%s\n' "$version" "$LAUNCHER_RC" >> "$GITHUB_OUTPUT"
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            printf 'launcher_version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          else
+            printf 'launcher_version=%s-rc.%s\n' "$version" "$LAUNCHER_RC" >> "$GITHUB_OUTPUT"
+          fi
       # MOVED VERBATIM FROM release.yml (LCLI-460, LCLI-630), except for its `staged-tarballs.txt`
       # source: the staging job no longer reads the registry, so the list is derived above from the
       # approved release itself.
@@ -354,6 +433,7 @@ jobs:
       - name: Verify the registry serves what this release staged (LCLI-460)
         env:
           REGISTRY_WINDOW_SECONDS: ${{ vars.REGISTRY_WINDOW_SECONDS || 1800 }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           # THE WINDOW IS CHECKED FIRST (LCLI-630), before any registry read or wait. Unchecked, the
           # value went straight into $(( )) below, and on the runner's bash 5.2 abc or an empty value
@@ -449,7 +529,33 @@ jobs:
               echo "::error::$spec is on the registry but serves DIFFERENT BYTES than this release staged (staged sha1 $want, registry dist.shasum ${got:-<none>}). This is not propagation and waiting will not fix it."
               rc=1
             fi
+            # OCTX-901 (DEC-317 (a17) (i)): for a stored candidate, the registry's served
+            # dist.integrity must equal the receipt's recorded sha512 before latest moves.
+            if [ -n "$CANDIDATE_RUN_ID" ]; then
+              name="${spec%@*}"
+              version="${spec##*@}"
+              want_integrity="$(/usr/bin/jq -r --arg n "$name" --arg v "$version" '.tarballs[] | select(.name == $n and .version == $v) | .integrity' candidate-receipt-dl/candidate-receipt.json 2>/dev/null)"
+              if [ -z "$want_integrity" ] || [ "$want_integrity" = "null" ]; then
+                echo "::error::the candidate receipt carries no integrity for $spec; DEC-317 (a17) (i) cannot be checked. Nothing was verified."
+                exit 1
+              fi
+              got_integrity="$(npm view "$spec" dist.integrity 2>/dev/null | tr -d "[:space:]")"
+              if [ "$want_integrity" = "$got_integrity" ]; then
+                echo "integrity  $spec matches the candidate receipt ($want_integrity)"
+              else
+                echo "::error::$spec is on the registry but its dist.integrity ${got_integrity:-<none>} is not the candidate receipt's $want_integrity. DEC-317 (a17) (i): a mismatch holds the launch. Nothing was verified."
+                rc=1
+              fi
+            fi
           done
+
+          # OCTX-901 (DEC-317 (a17) (i)): a platform still propagating has had no
+          # dist.integrity check yet, so a candidate release must not proceed to P8c. Re-dispatch
+          # once propagation completes.
+          if [ -n "$CANDIDATE_RUN_ID" ] && [ -n "$pending" ]; then
+            echo "::error::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. DEC-317 (a17) (i) requires each platform's dist.integrity be confirmed against the receipt before latest moves. Re-dispatch this verify run once propagation completes. Nothing was verified."
+            rc=1
+          fi
 
           if [ -n "$pending" ]; then
             echo "::warning::still not visible on the registry read API after ${REGISTRY_WINDOW_SECONDS}s:${pending}. This is NOT proof the publish failed -- npm already confirmed it, and only the registry read API is behind (LCLI-460: 0.4.5 ~15s, 0.4.6 ~35s, 0.5.0 ~25min). Do NOT unpublish. Re-check before treating it as a failure."
@@ -490,7 +596,14 @@ jobs:
           # The positive control, named here rather than defaulted in the script so the release path
           # says which package proves the reader.
           CONTROL: "@opum-ai/lore@0.6.0"
-        run: node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"
+          # OCTX-901 (DEC-317 (a17)): a stored-candidate release staged the six platforms only.
+          # The G3 gate reads those; the launcher and alias are P8c's to verify after it publishes.
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          args=(--post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA")
+          if [ -n "$CANDIDATE_RUN_ID" ]; then args+=(--candidate); fi
+          node scripts/release-provenance.mjs "${args[@]}"
 
   # DEC-331 (a1)(2), OCTX-837 (P8b): THE ALIAS STAGE, AFTER THE MODULE AND ATTESTATION READS.
   #
@@ -511,6 +624,9 @@ jobs:
   stage-alias:
     name: stage the @opum-ai/lore alias at X-rc.N (DEC-317 Q11 a1, OCTX-837)
     needs: verify
+    # OCTX-901 (DEC-317 (a17)): a stored-candidate release stages the six platforms only. The
+    # alias X is carried in the artifact for P8c's publish at latest, so this job does not run.
+    if: inputs.candidate_run_id == ''
     runs-on: ubuntu-latest
     environment: npm-release
     timeout-minutes: 20
