@@ -33,7 +33,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
 import { resolveTrackerBinary, TRACKER_BINARY_NAMES, TRACKER_INSTALL_REMEDY } from "./quest";
-import { questWorkspaceMarker, resolveQuestDataDirectory } from "./quest-data-directory";
+import { type QuestDataDirectoryKind, questWorkspaceMarker, resolveQuestDataDirectory } from "./quest-data-directory";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
@@ -61,6 +61,14 @@ export interface TrackerEnvironmentEntry {
    * describe it, the same way {@link binary} and {@link package} are carried for the remedy text.
    */
   readonly marker: string | undefined;
+  /**
+   * For the quest backend only, the data-directory classification {@link marker} came from
+   * ({@link QuestDataDirectoryKind}). Carried so a readiness remedy can tell a legacy `.quest/`
+   * with no `workspace.toml` from a fresh workspace: under Tasks 1.0.0 `init` on a legacy tree
+   * writes `.opum/tasks/` and turns it into "both", where every write is refused, so the remedy is
+   * `migrate` (DEC-317 (a14), mirroring opum-tasks OTSK-661). `undefined` for every other backend.
+   */
+  readonly dataDirectoryKind?: QuestDataDirectoryKind;
 }
 
 /** One entry per backend `lore init` can offer, in the order the wizard presents them. */
@@ -103,7 +111,8 @@ export function detectTrackerEnvironment(
     // The quest backend moved its data directory (OTSK-600 / DEC-305 (11) / DEC-317), so its
     // readiness marker follows the ACTIVE directory, exactly as the adapter's workspace gate
     // classifies. Every other backend keeps its single fixed marker.
-    const marker = entry.backend === "quest" ? questWorkspaceMarker(resolveQuestDataDirectory(root)) : entry.marker;
+    const questKind = entry.backend === "quest" ? resolveQuestDataDirectory(root) : undefined;
+    const marker = questKind === undefined ? entry.marker : questWorkspaceMarker(questKind);
     return {
       backend: entry.backend,
       binary: resolved ?? entry.binary,
@@ -112,6 +121,7 @@ export function detectTrackerEnvironment(
       installed: resolved !== undefined,
       initialized: marker === undefined ? undefined : existsSync(join(root, marker)),
       marker,
+      ...(questKind === undefined ? {} : { dataDirectoryKind: questKind }),
     };
   });
 }

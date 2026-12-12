@@ -22,6 +22,7 @@ import { dataPath } from "./data-directory";
 import {
   QUEST_BOTH_PRESENT_READ_NOTICE,
   QUEST_DATA_DIRECTORIES,
+  type QuestDataDirectoryKind,
   questWorkspaceMarker,
   resolveQuestDataDirectory,
 } from "./quest-data-directory";
@@ -441,6 +442,20 @@ export function resolveTrackerBinary(
   return undefined;
 }
 
+/**
+ * The remedy named when a Quest data directory is not an initialized workspace. A legacy
+ * `.quest/` with no `workspace.toml` is NOT a fresh workspace: Tasks 1.0.0's `init` writes
+ * `.opum/tasks/`, which turns the tree into "both", where every write is refused — so the hint
+ * names `migrate` instead (DEC-317 (a14), mirroring opum-tasks OTSK-661). Only a tree with
+ * neither directory is fresh enough for `init`, and a tree that already carries both must be
+ * reconciled by hand (`migrate` refuses to merge them).
+ */
+function notInitializedHint(kind: QuestDataDirectoryKind, binary: string): string {
+  if (kind === "legacy") return `run \`${binary} migrate\` here to move .quest/ to .opum/tasks/`;
+  if (kind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ into .opum/tasks/ by hand";
+  return "run `quest init`";
+}
+
 /** The single refusal for a tracker CLI that cannot be started, whichever name was attempted. */
 function trackerUnavailable(binary: string): LoreError {
   return new LoreError("not_found", "the tracker CLI is not installed or not on PATH", INSTALL_HINT, {
@@ -467,7 +482,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
   function assertWorkspace(): void {
     const kind = resolveQuestDataDirectory(root);
     if (!workspaceInitialized(root))
-      throw new LoreError("validation", "Quest workspace is not initialized", "run `quest init`", {
+      throw new LoreError("validation", "Quest workspace is not initialized", notInitializedHint(kind, binary), {
         code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
         workspace: join(root, questWorkspaceMarker(kind)),
       });

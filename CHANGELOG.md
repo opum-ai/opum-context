@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A legacy `.quest/` with no `workspace.toml` is hinted to `migrate`, never `init`** (OCTX-902, DEC-317 (a14), mirroring opum-tasks OTSK-661). Following the old `quest init` hint under Tasks 1.0.0 would write `.opum/tasks/` and turn the tree into the both-present state, where every write is refused. The Quest adapter's not-initialized refusal and `lore init`'s readiness offer and stop now name the resolved tracker binary's `migrate` command for that state; a workspace with neither directory still names `quest init`, and a tree that already carries both is told to reconcile them by hand.
+
 ## [1.0.0] - 2026-12-11
 
 1.0.0 begins the version line that continues from `lore` 0.15.1. The pre-1.0 history follows in full below, under a heading naming the old product, because the version line continues (DEC-317 Q7). The `lore` command remains available through the `@opum-ai/lore` alias package, and the package itself still ships as `@opum-ai/context` with the `opum-context` executable.
