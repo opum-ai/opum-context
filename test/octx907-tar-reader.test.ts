@@ -49,6 +49,13 @@ interface HeaderOptions {
   unterminatedChecksum?: boolean;
   sizeBytes?: Buffer;
   checksumBytes?: Buffer;
+  /** One high-bit byte at the start of a numeric field, applied BEFORE the checksum. */
+  badField?: { start: number; value: number };
+  /** Exact bytes for a string field (to put a non-NUL byte after its first NUL). */
+  rawFields?: { name?: Buffer; prefix?: Buffer; uname?: Buffer; gname?: Buffer };
+  /** The all-NUL allowance a real npm pack needs. */
+  allNulMode?: boolean;
+  allNulMtime?: boolean;
 }
 
 /** One ustar header. The checksum is computed over the header with its own field as spaces. */
@@ -65,22 +72,31 @@ function header(options: HeaderOptions): Buffer {
     unterminatedChecksum = false,
     sizeBytes,
     checksumBytes,
+    badField,
+    rawFields,
+    allNulMode = false,
+    allNulMtime = false,
   } = options;
   const block = Buffer.alloc(512);
-  block.write(name, 0, 100, "latin1");
+  if (rawFields?.name) rawFields.name.copy(block, 0);
+  else block.write(name, 0, 100, "latin1");
   if (badMode) block[100] = 0x81;
-  else block.write("0000644\0", 100, "latin1");
+  else if (!allNulMode) block.write("0000644\0", 100, "latin1");
   block.write("0000000\0", 108, "latin1");
   block.write("0000000\0", 116, "latin1");
   if (sizeBytes) sizeBytes.copy(block, 124);
   else block.write(`${size.toString(8).padStart(11, "0")}\0`, 124, "latin1");
-  block.write("00000000000\0", 136, "latin1");
+  if (!allNulMtime) block.write("00000000000\0", 136, "latin1");
   block.write("        ", 148, "latin1");
   block.write(typeflag, 156, "latin1");
   if (linkname) block.write(linkname, 157, 100, "latin1");
   block.write("ustar\0", 257, "latin1");
   block.write("00", 263, "latin1");
-  block.write(prefix, 345, 155, "latin1");
+  if (rawFields?.uname) rawFields.uname.copy(block, 265);
+  if (rawFields?.gname) rawFields.gname.copy(block, 297);
+  if (rawFields?.prefix) rawFields.prefix.copy(block, 345);
+  else block.write(prefix, 345, 155, "latin1");
+  if (badField) block[badField.start] = badField.value;
   if (checksumBytes) {
     checksumBytes.copy(block, 148);
   } else {
@@ -110,11 +126,14 @@ function archive(members: HeaderOptions[], { end = "double" }: { end?: "double" 
 const realPack = () => readFileSync(join(import.meta.dir, "fixtures/real-npm-pack-opum-ai-lore-1.0.0.tgz"));
 
 /**
- * The node-tar oracle: parse an archive the way npm's reader does, with `strict: false` so a
- * warning is collected and the parser continues exactly as it does in pacote. Returns the
- * (path, size) list and the warnings.
+ * The node-tar oracle. `strict` is true for the ACCEPTED set (a warning rejects, so the reader
+ * must not be more permissive than npm); false for the attack archives, where the expected
+ * warning is the point and the parser must continue to the hidden manifest.
  */
-async function oracle(bytes: Buffer): Promise<{ entries: { path: string; size: number }[]; warnings: string[] }> {
+async function oracle(
+  bytes: Buffer,
+  { strict = true }: { strict?: boolean } = {},
+): Promise<{ entries: { path: string; size: number }[]; warnings: string[] }> {
   const dir = mkdtempSync(join(tmpdir(), "octx907-tar-"));
   const file = join(dir, "archive.tgz");
   writeFileSync(file, bytes);
@@ -123,7 +142,7 @@ async function oracle(bytes: Buffer): Promise<{ entries: { path: string; size: n
   try {
     await tar.t({
       file,
-      strict: false,
+      strict,
       onwarn: (code, message) => warnings.push(`${code}: ${message}`),
       onentry: (entry) => {
         if (typeof entry.path === "string" && entry.path !== "")
@@ -140,7 +159,9 @@ async function oracle(bytes: Buffer): Promise<{ entries: { path: string; size: n
 
 const ours = (bytes: Buffer) => readTarEntries(bytes).map(({ path, size }) => ({ path, size }));
 
-test("the oracle is the node-tar 7.5.22 npm 12.2.3 bundles", () => {
+test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
+  console.log(`node ${process.version}; node-tar ${TAR_VERSION}`);
+  expect(process.version).toMatch(/^v\d+\./);
   expect(TAR_VERSION).toBe("7.5.22");
 });
 
@@ -292,6 +313,69 @@ test("refuses a tarball with no package/package.json at all", () => {
   );
 });
 
+// --- addendum 2: per-field and per-string checks (defence in depth; the bypass proofs are the
+// hidden-header archives below, where node-tar actually reads a different manifest) --------------
+
+test("refuses a high-bit byte at the start of EACH numeric field (defence in depth)", () => {
+  const fields: Array<[string, number]> = [
+    ["mode", 100],
+    ["uid", 108],
+    ["gid", 116],
+    ["size", 124],
+    ["mtime", 136],
+    ["devmajor", 329],
+    ["devminor", 337],
+    ["atime", 476],
+    ["ctime", 488],
+  ];
+  for (const [label, start] of fields) {
+    const bytes = archive([{ name: "package/package.json", body: manifest(), badField: { start, value: 0x81 } }]);
+    expect(() => readPackedManifest(bytes), label).toThrow(new RegExp(`${label} has no octal digits`));
+  }
+  const checksumBytes = Buffer.alloc(8);
+  checksumBytes[0] = 0x81;
+  expect(() =>
+    readPackedManifest(archive([{ name: "package/package.json", body: manifest(), checksumBytes }])),
+  ).toThrow(/checksum has no octal digits/);
+});
+
+test("refuses a non-NUL byte after the first NUL in name, prefix, uname and gname (defence in depth)", () => {
+  const cases: Array<[string, HeaderOptions["rawFields"], RegExp]> = [
+    ["name", { name: Buffer.from("package/README.md\0\n", "latin1") }, /name carries a non-NUL byte/],
+    ["prefix", { prefix: Buffer.from("decoy\0\n", "latin1") }, /prefix carries a non-NUL byte/],
+    ["uname", { uname: Buffer.from("u\0\n", "latin1") }, /uname carries a non-NUL byte/],
+    ["gname", { gname: Buffer.from("g\0\n", "latin1") }, /gname carries a non-NUL byte/],
+  ];
+  for (const [label, rawFields, re] of cases) {
+    const bytes = archive([{ name: "package/package.json", body: manifest(), rawFields }]);
+    expect(() => readPackedManifest(bytes), label).toThrow(re);
+  }
+});
+
+test("the oracle accept set covers an all-NUL mode and mtime, and a 100-byte name with no NUL", async () => {
+  const allNul = archive([{ name: "package/package.json", body: manifest(), allNulMode: true, allNulMtime: true }]);
+  // Exactly 100 bytes, no NUL: node-tar keeps the whole field as the name.
+  const longName = `package/${"a".repeat(92)}`;
+  expect(Buffer.byteLength(longName, "latin1")).toBe(100);
+  const long = archive([
+    { name: longName, body: Buffer.from("x") },
+    { name: "package/package.json", body: manifest() },
+  ]);
+  for (const bytes of [allNul, long]) {
+    const { entries, warnings } = await oracle(bytes);
+    expect(warnings).toEqual([]);
+    expect(entries).toEqual(ours(bytes));
+  }
+});
+
+test("refuses a non-empty prefix even when byte 475 is set (the atime/ctime branch is skipped)", () => {
+  // OCTX-907's common rule requires an EMPTY ustar prefix; the oracle's long-name acceptance in
+  // opum-core does not transfer to this reader. The refusal is the accepted behaviour here.
+  const prefix = Buffer.alloc(155, 0x61);
+  const bytes = archive([{ name: "package/package.json", body: manifest(), rawFields: { prefix } }]);
+  expect(() => readPackedManifest(bytes)).toThrow(/carries a ustar prefix/);
+});
+
 // --- the canonical-header attacks: node-tar skips the header and reads the hidden manifest ------
 
 const hiddenBody = manifest(HIDDEN_VERSION);
@@ -304,21 +388,28 @@ const hiddenArchive = (outer: HeaderOptions) => {
 test("refuses a header node-tar invalidates from mode 0x81, and node-tar reads the hidden manifest", async () => {
   const bytes = hiddenArchive({ name: "package/README.md", body: hiddenSection, badMode: true });
   expect(() => readPackedManifest(bytes)).toThrow(/mode has no octal digits/);
-  const { entries } = await oracle(bytes);
+  const { entries } = await oracle(bytes, { strict: false });
   expect(entries).toContainEqual({ path: "package/package.json", size: hiddenBody.length });
 });
 
 test("refuses a header node-tar invalidates from a linkname, and node-tar reads the hidden manifest", async () => {
   const bytes = hiddenArchive({ name: "package/README.md", body: hiddenSection, linkname: "x" });
   expect(() => readPackedManifest(bytes)).toThrow(/carries a linkname/);
-  const { entries } = await oracle(bytes);
+  const { entries } = await oracle(bytes, { strict: false });
   expect(entries).toContainEqual({ path: "package/package.json", size: hiddenBody.length });
 });
 
 test("refuses an unterminated 8-digit checksum (node-tar's 12-byte read), and node-tar reads the hidden manifest", async () => {
   const bytes = hiddenArchive({ name: "package/README.md", body: hiddenSection, unterminatedChecksum: true });
   expect(() => readPackedManifest(bytes)).toThrow(/checksum has no terminator within its 8-byte field/);
-  const { entries } = await oracle(bytes);
+  const { entries } = await oracle(bytes, { strict: false });
+  expect(entries).toContainEqual({ path: "package/package.json", size: hiddenBody.length });
+});
+
+test("refuses a type-0 name ending in / (node-tar re-types it as a directory) and reads the hidden manifest", async () => {
+  const bytes = hiddenArchive({ name: "package/README.md/", body: hiddenSection });
+  expect(() => readPackedManifest(bytes)).toThrow(/empty, \. or \.\. path segment/);
+  const { entries } = await oracle(bytes, { strict: false });
   expect(entries).toContainEqual({ path: "package/package.json", size: hiddenBody.length });
 });
 
@@ -326,12 +417,15 @@ test("refuses a \\xA0-trimmed size and checksum, and node-tar reads the hidden m
   const sizeBytes = Buffer.from("  0000001750", "latin1");
   const sizeAttack = hiddenArchive({ name: "package/README.md", body: hiddenSection, sizeBytes });
   expect(() => readPackedManifest(sizeAttack)).toThrow(/size has no octal digits/);
-  expect((await oracle(sizeAttack)).entries).toContainEqual({ path: "package/package.json", size: hiddenBody.length });
+  expect((await oracle(sizeAttack, { strict: false })).entries).toContainEqual({
+    path: "package/package.json",
+    size: hiddenBody.length,
+  });
 
   const checksumBytes = Buffer.from("  000000", "latin1");
   const checksumAttack = hiddenArchive({ name: "package/README.md", body: hiddenSection, checksumBytes });
   expect(() => readPackedManifest(checksumAttack)).toThrow(/checksum has no octal digits/);
-  expect((await oracle(checksumAttack)).entries).toContainEqual({
+  expect((await oracle(checksumAttack, { strict: false })).entries).toContainEqual({
     path: "package/package.json",
     size: hiddenBody.length,
   });
