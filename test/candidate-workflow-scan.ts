@@ -148,12 +148,26 @@ export const CANDIDATE_PERMISSIONS = { contents: "read", "id-token": "write", at
 export const PACKAGE_RELEASE_ONLY_STEPS = [
   "npm pack the release-candidate launcher X-rc.N (constitution Article 3 clause 5, LCLI-621)",
   "npm pack the alias at X-rc.N and X, and record their sha512 (DEC-317 Q11 a1, OCTX-836)",
-  "Shipped-README version assertions against the PACKED tarball (LCLI-510)",
   "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)",
-  "Install-sanity — npx-equivalent resolution through the real launcher (LCLI-9 AC#2)",
   "Build the stage manifest: the seven staged tarballs' sha512, name and version (DEC-331 a7, OCTX-870)",
 ];
+/**
+ * N1 (OCTX-883 review): the X halves of these steps run in BOTH modes — a candidate's X launcher
+ * is the shipping bytes — with the rc half inside a `if [ "$MODE" = "release" ]` branch. They must
+ * carry NO step-level `if:`.
+ */
+export const PACKAGE_SHARED_STEPS = [
+  "Shipped-README version assertions against the PACKED tarball (LCLI-510)",
+  "Install-sanity — npx-equivalent resolution through the real launcher (LCLI-9 AC#2)",
+];
 export const PACKAGE_CANDIDATE_STEP = "npm pack the alias at X for the qualifying candidate (DEC-317 a13 Q1, OCTX-883)";
+export const PACKAGE_EQUIVALENCE_STEP =
+  "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)";
+/** N4: the equivalence run text is pinned exactly, so a `|| true` cannot soften it. */
+export const EQUIVALENCE_RUN =
+  'version="$(node -p "require(\'./package.json\').version")"\n' +
+  'node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" \\\n' +
+  '  --version "$version" --rc-version "$LAUNCHER_RC_VERSION"\n';
 
 type Step = Record<string, unknown>;
 type Want = {
@@ -374,7 +388,9 @@ export function workflowProblems(source: string): string[] {
     if (name !== "candidate-receipt" && /id-token|attestations/i.test(JSON.stringify(job))) {
       problems.push(`job ${name} mentions id-token or attestations`);
     }
-    if (/\bsecrets\./i.test(JSON.stringify(job)) && job.if !== RELEASE_MODE_ONLY_IF) {
+    // `\bsecrets\b`, not `secrets\.`: a bracketed access (`secrets["X"]`) is the same read
+    // (review B2). The whole job is serialised, so a key named `toJSON` cannot hide one either.
+    if (/\bsecrets\b/i.test(JSON.stringify(job)) && job.if !== RELEASE_MODE_ONLY_IF) {
       problems.push(`job ${name} reads a secret and is not gated on exactly the release mode`);
     }
   }
@@ -400,6 +416,29 @@ export function workflowProblems(source: string): string[] {
     if (candidateAlias === undefined) problems.push("the package job has no candidate alias step");
     else if (candidateAlias.if !== CANDIDATE_IF) {
       problems.push("the package candidate alias step is not gated on exactly the candidate mode");
+    }
+    // N1: the X halves of the README and install-sanity checks run in BOTH modes, with the rc
+    // half inside a release-only branch; a step-level if would take the X half away from a
+    // candidate too.
+    for (const name of PACKAGE_SHARED_STEPS) {
+      const step = pkgSteps.find((entry) => entry.name === name);
+      if (step === undefined) problems.push(`the package job has no step named ${JSON.stringify(name)}`);
+      else {
+        if (step.if !== undefined) {
+          problems.push(
+            `package shared step ${JSON.stringify(name)} carries a step-level if: it must run in both modes`,
+          );
+        }
+        if (!String(step.run ?? "").includes('if [ "$MODE" = "release" ]')) {
+          problems.push(`package shared step ${JSON.stringify(name)} does not gate its rc half on the release mode`);
+        }
+      }
+    }
+    // N4: the equivalence run text is pinned exactly.
+    const equivalence = pkgSteps.find((entry) => entry.name === PACKAGE_EQUIVALENCE_STEP);
+    if (equivalence === undefined) problems.push("the package job has no launcher equivalence step");
+    else if (String(equivalence.run ?? "") !== EQUIVALENCE_RUN) {
+      problems.push("the launcher equivalence step's run text is not byte for byte its pinned text");
     }
   }
 

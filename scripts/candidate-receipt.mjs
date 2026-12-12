@@ -21,6 +21,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 import { isMain } from "./is-main.mjs";
 
@@ -46,6 +47,60 @@ export function sha512Integrity(bytes) {
 /** The tarball filename `npm pack` gives `<scope>/<name>@<version>`. */
 export function candidateFilename(name, version) {
   return `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
+}
+
+const TAR_BLOCK = 512;
+const tarString = (block, start, length) => {
+  const slice = block.subarray(start, start + length);
+  const nul = slice.indexOf(0);
+  return slice.subarray(0, nul === -1 ? length : nul).toString("utf8");
+};
+
+/**
+ * The parsed `package/package.json` of a gzipped npm tarball. A minimal ustar reader is enough:
+ * npm pack writes `package/package.json` as a short ustar member, and the receipt's job is to
+ * prove the NAME AND VERSION come from the bytes, not from the filename (OCTX-883 review B1). An
+ * archive with no manifest, two manifests, a malformed manifest or a truncated/compressed body is
+ * a refusal.
+ */
+export function readPackedManifest(bytes) {
+  let tar;
+  try {
+    tar = gunzipSync(bytes);
+  } catch (error) {
+    fail(`the tarball is not a gzipped archive: ${messageOf(error)}`);
+  }
+  let offset = 0;
+  let manifest;
+  let found = 0;
+  while (offset + TAR_BLOCK <= tar.length) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK);
+    if (header.every((byte) => byte === 0)) break;
+    const name = tarString(header, 0, 100);
+    const sizeText = tarString(header, 124, 12).trim();
+    const size = sizeText === "" ? 0 : Number.parseInt(sizeText, 8);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      fail(`the tarball member ${JSON.stringify(name)} has an unreadable size`);
+    }
+    const start = offset + TAR_BLOCK;
+    const end = start + size;
+    if (end > tar.length) fail(`the tarball is truncated at ${JSON.stringify(name)}`);
+    if (name === "package/package.json") {
+      found += 1;
+      if (found > 1) fail("the tarball carries more than one package/package.json");
+      try {
+        manifest = JSON.parse(tar.subarray(start, end).toString("utf8"));
+      } catch (error) {
+        fail(`the tarball's package/package.json is not JSON: ${messageOf(error)}`);
+      }
+    }
+    offset = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
+  }
+  if (found !== 1) fail(`the tarball does not carry exactly one package/package.json (found ${found})`);
+  if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
+    fail("the tarball's package/package.json is not an object");
+  }
+  return manifest;
 }
 
 /** @type {(message: string) => never} */
@@ -185,22 +240,24 @@ export function buildCandidateReceipt(input) {
     );
   }
 
-  const tarballs = expected.map((entry) => ({
-    name: entry.name,
-    version: entry.version,
-    filename: entry.filename,
-    integrity: sha512Integrity(bytesOf(join(dir, entry.filename))),
-    attestation_id: attestationId,
-  }));
-  // Every row is the release version X. A candidate carries X, never an rc; a row that somehow
-  // diverged would be a different artifact, not this candidate.
-  for (const tarball of tarballs) {
-    if (tarball.version !== input.version) {
+  const tarballs = expected.map((entry) => {
+    const bytes = bytesOf(join(dir, entry.filename));
+    // The name and version come from the BYTES, not the filename: an rc manifest inside an
+    // X-named file, or a wrong name, is a different artifact and refuses (review B1).
+    const manifest = readPackedManifest(bytes);
+    if (manifest.name !== entry.name || manifest.version !== entry.version) {
       fail(
-        `tarball ${JSON.stringify(tarball.filename)} is at ${JSON.stringify(tarball.version)}, not the release version ${JSON.stringify(input.version)}; a candidate carries X, never an rc`,
+        `the tarball ${JSON.stringify(entry.filename)} carries ${JSON.stringify(manifest.name)}@${JSON.stringify(manifest.version)}, not ${entry.name}@${entry.version}; a candidate carries X and its packed manifest must agree`,
       );
     }
-  }
+    return {
+      name: entry.name,
+      version: entry.version,
+      filename: entry.filename,
+      integrity: sha512Integrity(bytes),
+      attestation_id: attestationId,
+    };
+  });
 
   return {
     repository,

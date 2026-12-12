@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 import {
   buildCandidateReceipt,
@@ -39,17 +40,36 @@ afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A fixture tarball set named as `npm pack` names it; the script hashes bytes, it does not read a tar. */
+/** A REAL gzipped ustar tarball carrying one `package/package.json` member (review B1). */
+function packed(name: string, version: string): Buffer {
+  const body = Buffer.from(JSON.stringify({ name, version }));
+  const header = Buffer.alloc(512);
+  header.write("package/package.json", 0, 100, "utf8");
+  header.write("0000644\0", 100, "utf8");
+  header.write("0000000\0", 108, "utf8");
+  header.write("0000000\0", 116, "utf8");
+  header.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124, "utf8");
+  header.write("00000000000\0", 136, "utf8");
+  header.write("        ", 148, "utf8"); // checksum placeholder
+  header.write("0", 156, "utf8"); // regular file
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, "utf8");
+  const padding = Buffer.alloc((512 - (body.length % 512)) % 512);
+  return gzipSync(Buffer.concat([header, body, padding, Buffer.alloc(1024)]));
+}
+
+/** A fixture set named as `npm pack` names it, each tarball carrying its own real manifest. */
 function fixture({ version = VERSION, platforms = PLATFORMS }: { version?: string; platforms?: string[] } = {}) {
   const dir = tmp();
-  for (const platform of platforms)
-    writeFileSync(join(dir, `opum-ai-context-${platform}-${version}.tgz`), `platform ${platform}`);
-  for (const [filename, bytes] of [
-    [`opum-ai-context-${version}.tgz`, "module launcher"],
-    [`opum-ai-lore-${version}.tgz`, "alias"],
-  ] as const) {
-    writeFileSync(join(dir, filename), bytes);
+  for (const platform of platforms) {
+    writeFileSync(
+      join(dir, `opum-ai-context-${platform}-${version}.tgz`),
+      packed(`@opum-ai/context-${platform}`, version),
+    );
   }
+  writeFileSync(join(dir, `opum-ai-context-${version}.tgz`), packed("@opum-ai/context", version));
+  writeFileSync(join(dir, `opum-ai-lore-${version}.tgz`), packed("@opum-ai/lore", version));
   return dir;
 }
 
@@ -105,6 +125,12 @@ test("workflow is the FILE PATH, derived from the real-shaped ref; the display n
   expect(() =>
     deriveWorkflowPath(`opum-ai/opum-context-evil/.github/workflows/release.yml@${REF}`, REPOSITORY),
   ).toThrow(/does not start with/);
+  // N6: a missing GITHUB_REPOSITORY refuses too, as does a lookalike owner on the other side.
+  expect(() => deriveWorkflowPath(WORKFLOW_REF, "")).toThrow(/does not start with|repository/);
+  expect(() => deriveWorkflowPath(`evil/opum-context/.github/workflows/release.yml@${REF}`, REPOSITORY)).toThrow(
+    /does not start with/,
+  );
+  expect(() => buildCandidateReceipt(goodInput({ repository: "" }))).toThrow(/repository/);
 });
 
 test("the receipt has exactly the contract's keys, with run_id and run_attempt as JSON numbers", () => {
@@ -193,6 +219,32 @@ test("every malformed receipt input refuses, beside the clean case", () => {
   const extra = fixture();
   writeFileSync(join(extra, "alias-sha512.txt"), "sha512-... dist-npm/opum-ai-context-1.0.0.tgz\n");
   expect(() => buildCandidateReceipt(goodInput({ dir: extra }))).toThrow(/unexpected alias-sha512\.txt/);
+});
+
+test("the receipt reads name AND version from each tarball's package.json (review B1)", () => {
+  // An rc manifest inside an X-named file is a different artifact and refuses.
+  const rc = fixture();
+  writeFileSync(join(rc, "opum-ai-context-1.0.0.tgz"), packed("@opum-ai/context", "1.0.0-rc.1"));
+  expect(() => buildCandidateReceipt(goodInput({ dir: rc }))).toThrow(
+    /carries .*1\.0\.0-rc\.1.*not @opum-ai\/context@1\.0\.0/,
+  );
+  // A wrong name refuses.
+  const wrong = fixture();
+  writeFileSync(join(wrong, "opum-ai-lore-1.0.0.tgz"), packed("@opum-ai/context", "1.0.0"));
+  expect(() => buildCandidateReceipt(goodInput({ dir: wrong }))).toThrow(
+    /carries .*@opum-ai\/context.*not @opum-ai\/lore@1\.0\.0/,
+  );
+  // The alias row on its own, with a wrong version, refuses.
+  const alias = fixture();
+  writeFileSync(join(alias, "opum-ai-lore-1.0.0.tgz"), packed("@opum-ai/lore", "0.9.9"));
+  expect(() => buildCandidateReceipt(goodInput({ dir: alias }))).toThrow(/0\.9\.9/);
+  // No manifest, and a non-gzip file, each refuse.
+  const empty = fixture();
+  writeFileSync(join(empty, "opum-ai-context-1.0.0.tgz"), gzipSync(Buffer.alloc(1024)));
+  expect(() => buildCandidateReceipt(goodInput({ dir: empty }))).toThrow(/exactly one package\/package\.json/);
+  const garbage = fixture();
+  writeFileSync(join(garbage, "opum-ai-context-1.0.0.tgz"), "not a tarball");
+  expect(() => buildCandidateReceipt(goodInput({ dir: garbage }))).toThrow(/not a gzipped archive/);
 });
 
 test("the expected set is deterministic, eight entries, every one at X", () => {
@@ -292,8 +344,9 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
   expect(verified.status).toBe(0);
   // ...and refuses a file that changed after the receipt was written.
   writeFileSync(join(dir, "opum-ai-context-1.0.0.tgz"), "changed after the receipt");
+  // A changed byte is no longer a readable tarball, so the re-derivation refuses there first.
   expect(() => verifyCandidateReceipt({ ...inputs, dir, receiptPath: out })).toThrow(
-    /not the receipt these inputs and bytes produce/,
+    /not a gzipped archive|not the receipt these inputs and bytes produce/,
   );
   // A stale receipt whose SET is not this candidate's refuses too, even when every byte it lists
   // agrees with the directory it was written for.
@@ -475,6 +528,22 @@ test("each candidate rule goes red when its line is mutated", () => {
       ),
       /reads a secret and is not gated on exactly the release mode/,
     ],
+    [
+      "a BRACKETED secret on an always-run read gate",
+      releaseText().replace(
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node parity/scripts/version-parity.mjs --require",
+        '        env:\n          GH_TOKEN: ${{ github.token }}\n          EXTRA: ${{ secrets["OTHER"] }}\n        run: node parity/scripts/version-parity.mjs --require',
+      ),
+      /reads a secret and is not gated on exactly the release mode/,
+    ],
+    [
+      "a toJSON-named secret on an always-run read gate",
+      releaseText().replace(
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node parity/scripts/version-parity.mjs --require",
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n          toJSON: ${{ secrets.OTHER }}\n        run: node parity/scripts/version-parity.mjs --require",
+      ),
+      /reads a secret and is not gated on exactly the release mode/,
+    ],
     // the candidate job's shape
     [
       "the candidate gate removed",
@@ -517,6 +586,26 @@ test("each candidate rule goes red when its line is mutated", () => {
         ),
       ),
       /names a registry, a token, a secret|reads a secret/,
+    ],
+    [
+      "a BRACKETED secret on the candidate",
+      inCandidate((block) =>
+        block.replace(
+          "          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}\n",
+          '          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}\n          EXTRA: ${{ secrets["OTHER"] }}\n',
+        ),
+      ),
+      /names a registry, a token, a secret/,
+    ],
+    [
+      "a toJSON-named secret on the candidate",
+      inCandidate((block) =>
+        block.replace(
+          "          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}\n",
+          "          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}\n          toJSON: ${{ secrets.OTHER }}\n",
+        ),
+      ),
+      /names a registry, a token, a secret/,
     ],
     [
       "the attest step removed",
@@ -597,11 +686,41 @@ test("each candidate rule goes red when its line is mutated", () => {
       "a release-only package step loses its guard",
       inPackage((block) =>
         block.replace(
-          "      - name: \"Shipped-README version assertions against the PACKED tarball (LCLI-510)\"\n        # Release-mode only: it asserts BOTH launchers, and a candidate packs only the X launcher.\n        if: ${{ needs.gate.outputs.mode == 'release' }}\n",
-          '      - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"\n        # Release-mode only: it asserts BOTH launchers, and a candidate packs only the X launcher.\n',
+          "      - name: \"Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)\"\n        # Release-mode only: there is no rc launcher in a qualifying candidate.\n        if: ${{ needs.gate.outputs.mode == 'release' }}\n",
+          '      - name: "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)"\n        # Release-mode only: there is no rc launcher in a qualifying candidate.\n',
         ),
       ),
       /package step .* is not gated on exactly the release mode/,
+    ],
+    [
+      "the README shared step re-gated release-only",
+      inPackage((block) =>
+        block.replace(
+          '      - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"\n        # The X half runs in BOTH modes',
+          "      - name: \"Shipped-README version assertions against the PACKED tarball (LCLI-510)\"\n        if: ${{ needs.gate.outputs.mode == 'release' }}\n        # The X half runs in BOTH modes",
+        ),
+      ),
+      /package shared step .* carries a step-level if/,
+    ],
+    [
+      "the README rc half loses its release branch",
+      inPackage((block) =>
+        block.replace(
+          '          if [ "$MODE" = "release" ]; then\n            node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"\n          fi\n',
+          '          node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"\n',
+        ),
+      ),
+      /package shared step .* does not gate its rc half/,
+    ],
+    [
+      "the equivalence softened with || true",
+      inPackage((block) =>
+        block.replace(
+          'node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" \\\n',
+          'node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" || true \\\n',
+        ),
+      ),
+      /byte for byte/,
     ],
     [
       "the rc launcher pack loses its guard",

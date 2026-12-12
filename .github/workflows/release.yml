@@ -28,7 +28,8 @@ name: Release
 # The `gate` job
 # resolves the mode, the branch ref, X (the committed package.json version) and N (the
 # `launcher_rc` input); `stage-plan` and `publish` carry an exact release-mode guard, so a
-# candidate dispatch reaches no stage, registry write, environment or credential step. Release
+# candidate dispatch reaches no stage, registry write, environment or PUBLISHING credential step
+# (the always-run parity and bump reads use only the automatic read-only `github.token`). Release
 # mode is the default, so every existing dispatch behaves as before. The consumer half — staging
 # a qualified candidate's stored files by candidate run id, verified against this receipt — is
 # OCTX-901, due before 28 December.
@@ -1106,8 +1107,8 @@ jobs:
             exit 1
           fi
       - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"
-        # Release-mode only: it asserts BOTH launchers, and a candidate packs only the X launcher.
-        if: ${{ needs.gate.outputs.mode == 'release' }}
+        # The X half runs in BOTH modes: a candidate's X tarball is the shipping bytes (N1). The
+        # rc half is release-only, because a qualifying candidate packs no rc launcher.
         # THE GATE for the contract in opum-doc's docs/reference/shipped-readme-version-assertions.md
         # (main@ba3055d). It refuses the release when the README npm will serve as this package's
         # landing page disagrees with the package.json being published.
@@ -1131,9 +1132,13 @@ jobs:
         #
         # BOTH LAUNCHERS (LCLI-621). The X-rc.N launcher is the one staged and qualified, and its
         # README renders its own version, so it is held to the same assertion as the X launcher.
+        env:
+          MODE: ${{ needs.gate.outputs.mode }}
         run: |
           node scripts/shipped-readme-version.mjs --tarball "$ROOT_TARBALL"
-          node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"
+          if [ "$MODE" = "release" ]; then
+            node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"
+          fi
       - name: "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)"
         # Release-mode only: there is no rc launcher in a qualifying candidate.
         if: ${{ needs.gate.outputs.mode == 'release' }}
@@ -1148,8 +1153,8 @@ jobs:
           node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" \
             --version "$version" --rc-version "$LAUNCHER_RC_VERSION"
       - name: Install-sanity — npx-equivalent resolution through the real launcher (LCLI-9 AC#2)
-        # Release-mode only: it installs and runs both launchers; a candidate has only X.
-        if: ${{ needs.gate.outputs.mode == 'release' }}
+        # The X half runs in BOTH modes (the candidate's X launcher is the shipping bytes, N1);
+        # the rc half is release-only.
         # Same comparison mechanism as ci.yml's compile-smoke job (ci.yml:56-64): read
         # package.json's version, compare strictly, hard-fail naming both values on mismatch.
         # This job has no bun toolchain (no setup-bun step), so `node -p` reads package.json
@@ -1164,6 +1169,8 @@ jobs:
         # let an rc launcher that is secretly the final pass. The rc's platform pins are checked
         # to be exactly X as well, so the install below resolves the X linux-x64 tarball because
         # the rc asks for it, not by accident.
+        env:
+          MODE: ${{ needs.gate.outputs.mode }}
         run: |
           expected="$(node -p "require('./package.json').version")"
           sanity() {
@@ -1206,7 +1213,9 @@ jobs:
             )
           }
           sanity "$ROOT_TARBALL" "$expected"
-          sanity "$RC_TARBALL" "$LAUNCHER_RC_VERSION"
+          if [ "$MODE" = "release" ]; then
+            sanity "$RC_TARBALL" "$LAUNCHER_RC_VERSION"
+          fi
       - name: "Build the stage manifest: the seven staged tarballs' sha512, name and version (DEC-331 a7, OCTX-870)"
         # Release-mode only: a candidate stages nothing, and its eight-tarball set is the receipt's.
         if: ${{ needs.gate.outputs.mode == 'release' }}
