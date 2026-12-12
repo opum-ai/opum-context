@@ -30,7 +30,7 @@
 // opum-tasks' `dev`, read through the GitHub contents API. Not the registry,
 // because whichever side stages first would see the other still on the old
 // number and neither could ever go first. Not a quest tag, because that forces
-// a tag order across repositories. `main` reading the same number on both
+// a tag order across repositories. `dev` reading the same number on both
 // sides is a state a paired release already has to reach before either side
 // tags. opum-tasks runs the mirror of this against opum-context.
 //
@@ -48,18 +48,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { isMain } from "./is-main.mjs";
+import { RELEASE_PEER } from "./release-peer.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
-// Note the `dev` ref: opum-tasks has no `main` branch. opum-tasks also ships the @opum-ai/quest
-// alias package, so `packageName` names the MODULE the repo actually publishes and that carries
-// the pair's version.
-export const PEER = Object.freeze({
-  repository: "opum-ai/opum-tasks",
-  ref: "dev",
-  packageName: "@opum-ai/tasks",
-});
+// The peer is declared once, in scripts/release-peer.mjs (F4, OCTX-898). This module and the
+// breaking-bump gate both read it, and release.yml does not override the checker's ref.
+export const PEER = RELEASE_PEER;
 
 /** The one argv this reads the peer with. Exported so a test can pin it. */
 export function peerReadArgs(peer = PEER) {

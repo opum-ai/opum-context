@@ -355,7 +355,7 @@ fi
 # ── Version parity with quest (constitution Article 3 clause 6, LCLI-613) ─────────────────
 # Before any artifact, digest, receipt, credential or registry step, and in a --dry-run too. Only
 # argument validation and the window/cushion check above precede it, and neither reads anything
-# remote (LCLI-629). A lore release whose version quest-cli main does not also carry is a release that must not
+# remote (LCLI-629). A lore release whose version opum-tasks dev does not also carry is a release that must not
 # happen, whatever else is in order, and a rehearsal that passed over it would read as a green
 # light. The rule is quest-cli's scripts/qualification/version-parity.mjs (QCLI-386), mirrored in
 # scripts/version-parity.mjs; that file names the respects in which the READ differs.
@@ -378,7 +378,7 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   if [ "$parity_rc" -ne 0 ]; then
     die "lore/quest VERSION PARITY refused -- nothing has been downloaded, checked or published (LCLI-613).
 $(printf '%s\n' "$parity_out" | sed 's#^#    #')
-The only way past this is quest-cli main carrying $VERSION in its package.json. No flag or env var
+The only way past this is opum-tasks dev carrying $VERSION in its package.json. No flag or env var
 this script reads bypasses it (constitution Article 3 clause 6)."
   fi
   say "  $parity_out"

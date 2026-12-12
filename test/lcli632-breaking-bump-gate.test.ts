@@ -40,6 +40,8 @@ import {
   questChangelogArgs,
   readQuestChangelog,
 } from "../scripts/check-breaking-bump.mjs";
+import { RELEASE_PEER } from "../scripts/release-peer.mjs";
+import { PEER } from "../scripts/version-parity.mjs";
 
 const SCRIPT = join(import.meta.dir, "..", "scripts", "check-breaking-bump.mjs");
 
@@ -305,6 +307,19 @@ describe("the quest-side read (AC3, enforced)", () => {
     expect(read).toEqual({ changelog: QUEST_CLEAN_UNRELEASED, source: "opum-ai/opum-tasks@candidate:CHANGELOG.md" });
   });
 
+  test("the peer is declared ONCE: both gates and the workflow read RELEASE_PEER (F4, OCTX-898)", () => {
+    expect(PEER).toBe(RELEASE_PEER);
+    expect(QUEST).toEqual({ repository: RELEASE_PEER.repository, ref: RELEASE_PEER.ref });
+    // release.yml does not override the checker's ref: the default IS the peer's ref. A workflow
+    // that passed a literal would be a third declaration, which this refuses.
+    const workflow = readFileSync(join(import.meta.dir, "..", ".github", "workflows", "release.yml"), "utf8");
+    const line = workflow.split("\n").find((entry) => entry.includes("check-breaking-bump.mjs")) ?? "";
+    expect(line).not.toContain("--quest-ref");
+    expect(questChangelogArgs().at(-1)).toBe(
+      `repos/${RELEASE_PEER.repository}/contents/CHANGELOG.md?ref=${RELEASE_PEER.ref}`,
+    );
+  });
+
   test("an unreadable quest changelog is not a clean one", async () => {
     const read = await readQuestChangelog({
       execFile: async () => {
@@ -492,6 +507,11 @@ describePosix("the command, with a stubbed gh (no network)", () => {
       readFileSync(SCRIPT, "utf8").replace('new URL("..", import.meta.url)', 'new URL(".", import.meta.url)'),
     );
     writeFileSync(join(dir, "is-main.mjs"), readFileSync(join(import.meta.dir, "..", "scripts", "is-main.mjs")));
+    // F4/OCTX-898: the checker imports the one peer declaration; the copy must carry it too.
+    writeFileSync(
+      join(dir, "release-peer.mjs"),
+      readFileSync(join(import.meta.dir, "..", "scripts", "release-peer.mjs")),
+    );
     const child = Bun.spawnSync(["node", copy, ...args], {
       stdout: "pipe",
       stderr: "pipe",

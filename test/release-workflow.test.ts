@@ -813,7 +813,12 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
     // is-main.mjs is the sibling the checker imports (LCLI-637): without it node fails to LOAD the
     // module (ERR_MODULE_NOT_FOUND, exit 1) and this gate never runs -- measured in a real
     // --no-cone sparse clone, on every dispatch including publish:false rehearsals.
-    expect(sparse.sort()).toEqual(["/package.json", "/scripts/is-main.mjs", "/scripts/version-parity.mjs"]);
+    expect(sparse.sort()).toEqual([
+      "/package.json",
+      "/scripts/is-main.mjs",
+      "/scripts/release-peer.mjs",
+      "/scripts/version-parity.mjs",
+    ]);
     expect(checkout?.with?.["sparse-checkout-cone-mode"]).toBe(false);
     // The file the gate runs exists at that path in this repository.
     expect(readFileSync(join(import.meta.dir, "..", "scripts", "version-parity.mjs"), "utf8")).toContain(
@@ -851,7 +856,12 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
-    expect(sparse.sort()).toEqual(["/package.json", "/scripts/is-main.mjs", "/scripts/version-parity.mjs"]);
+    expect(sparse.sort()).toEqual([
+      "/package.json",
+      "/scripts/is-main.mjs",
+      "/scripts/release-peer.mjs",
+      "/scripts/version-parity.mjs",
+    ]);
     // A red parity job must block the real publish, not merely sit beside it: stage-plan needs it,
     // and the credential job needs stage-plan.
     expect(doc.jobs["stage-plan"]?.needs).toContain("version-parity");
