@@ -352,8 +352,8 @@ test("the declaration is resolved across attempts (the resume trap), both direct
     return attempts.length > 0 ? Math.max(...attempts) : 1;
   };
   for (const [label, payload, id, re] of bad) {
-    // N-4: a two-attempt case gets a matching run_attempt, so it reaches the resolution rather
-    // than passing through the completed-run branch alone.
+    // N-4: a two-attempt case gets a matching run_attempt, so the run record is consistent with
+    // the payload rather than passing through the completed-run branch alone.
     const run = label === "an unreadable run record" ? null : completed(highestAttempt(payload));
     expect(declarationProblems(payload, { candidateRunId: id, run }).problems.join("\n"), label).toMatch(re);
   }
@@ -375,6 +375,12 @@ test("the declaration is resolved across attempts (the resume trap), both direct
       candidateRunId: "4242",
       run: { run_attempt: 1, status: "" },
     }).problems.join("\n"),
+  ).toMatch(/no readable status/);
+  // N-b: a run record with no status KEY at all refuses the same way.
+  expect(
+    declarationProblems(jobs([one("success")]), { candidateRunId: "4242", run: { run_attempt: 1 } }).problems.join(
+      "\n",
+    ),
   ).toMatch(/no readable status/);
   for (const badId of ["0", "x", "4242\n"]) {
     expect(
@@ -546,8 +552,13 @@ test("release-verify takes candidate_run_id and cross-checks it against the stag
     'check-candidate-declaration.mjs --jobs-json staging-jobs.json --run-json staging-run.json --candidate-run-id "$CANDIDATE_RUN_ID"',
   );
   expect(String(declaration.run)).toContain("actions/runs/${RUN_ID}/jobs");
-  // B-1: the run record is fetched HERE, after the checkout that wipes the workspace.
+  // B-1: the run record is fetched HERE, after the checkout that wipes the workspace, and
+  // BEFORE the jobs fetch.
   expect(String(declaration.run)).toContain('gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > staging-run.json');
+  const runFetchAt = String(declaration.run).indexOf("> staging-run.json");
+  const jobsFetchAt = String(declaration.run).indexOf("/jobs?filter=all");
+  expect(runFetchAt).toBeGreaterThan(-1);
+  expect(jobsFetchAt).toBeGreaterThan(runFetchAt);
   // filter=all, paginated, and combined; the script's total_count guard refuses a short read.
   expect(String(declaration.run)).toContain("--paginate --slurp");
   expect(String(declaration.run)).toContain("filter=all");
@@ -783,10 +794,12 @@ function runDeclarationStep({
       join(dir, "bin", "gh"),
       `#!/usr/bin/env bash
 case "$*" in
-  *"/jobs"*) cat "${pagesFile}" ;;
-  *)
+  "api repos/opum-ai/opum-context/actions/runs/1")
     if [ "\${DECL_FAIL_RUN:-}" = "1" ]; then echo "the run fetch failed" >&2; exit 1; fi
     cat "${runFile}" ;;
+  "api --paginate --slurp repos/opum-ai/opum-context/actions/runs/1/jobs?filter=all&per_page=100")
+    cat "${pagesFile}" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 97 ;;
 esac
 `,
       { mode: 0o755 },
@@ -893,7 +906,7 @@ test("the declaration step, run WHOLE, refuses a FAILED run-record fetch (B-1)",
     runJson: { run_attempt: 1, status: "completed" },
     failRun: true,
   });
-  expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(2);
   expect(result.stdout).toContain("could not read the run record");
   expect(result.output).toBe("");
 });

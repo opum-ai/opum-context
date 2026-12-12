@@ -250,9 +250,10 @@ jobs:
         run: |
           set -euo pipefail
           # Fetch the run record HERE, immediately before the jobs read: the earlier staging
-          # step's staging-run.json is written before this job's checkout, and actions/checkout
-          # deletes the workspace contents (clean: true, and no .git in a fresh workspace), so
-          # that file does not survive to this step.
+          # step's staging-run.json is written before this job's checkout. actions/checkout with
+          # clean: true and NO .git in the fresh workspace empties the directory, so that file
+          # does not survive to this step. Derived from actions/checkout's source, not measured:
+          # no release-verify run exists to show its "Deleting the contents of" line.
           if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > staging-run.json; then
             printf '::error::could not read the run record of run %s; a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID"
             exit 2
