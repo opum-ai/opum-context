@@ -249,6 +249,14 @@ jobs:
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
+          # Fetch the run record HERE, immediately before the jobs read: the earlier staging
+          # step's staging-run.json is written before this job's checkout, and actions/checkout
+          # deletes the workspace contents (clean: true, and no .git in a fresh workspace), so
+          # that file does not survive to this step.
+          if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > staging-run.json; then
+            printf '::error::could not read the run record of run %s; a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID"
+            exit 2
+          fi
           # filter=all, not the default filter=latest: latest returns only the latest attempt's
           # jobs (measured: 14 vs 42 on a three-attempt run). Whether a resumed stage-candidate
           # job reads skipped there rather than its earlier record was not separately measured.

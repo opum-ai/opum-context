@@ -342,10 +342,40 @@ test("the declaration is resolved across attempts (the resume trap), both direct
     ],
     ["an unreadable run record", jobs([one("success")]), "", /run record is unreadable/],
   ];
+  const highestAttempt = (payload: unknown) => {
+    const rows = (payload as { jobs?: Array<{ run_attempt?: unknown }> } | null)?.jobs;
+    const attempts = Array.isArray(rows)
+      ? rows
+          .map((row) => row?.run_attempt)
+          .filter((attempt): attempt is number => Number.isSafeInteger(attempt) && (attempt as number) > 0)
+      : [];
+    return attempts.length > 0 ? Math.max(...attempts) : 1;
+  };
   for (const [label, payload, id, re] of bad) {
-    const run = label === "an unreadable run record" ? null : completed(1);
+    // N-4: a two-attempt case gets a matching run_attempt, so it reaches the resolution rather
+    // than passing through the completed-run branch alone.
+    const run = label === "an unreadable run record" ? null : completed(highestAttempt(payload));
     expect(declarationProblems(payload, { candidateRunId: id, run }).problems.join("\n"), label).toMatch(re);
   }
+  // N-1: the run record's own fields are validated.
+  expect(
+    declarationProblems(jobs([one("success")]), {
+      candidateRunId: "4242",
+      run: { run_attempt: "2", status: "completed" },
+    }).problems.join("\n"),
+  ).toMatch(/run_attempt .* is not a positive integer/);
+  expect(
+    declarationProblems(jobs([one("success")]), {
+      candidateRunId: "4242",
+      run: { run_attempt: 0, status: "completed" },
+    }).problems.join("\n"),
+  ).toMatch(/run_attempt .* is not a positive integer/);
+  expect(
+    declarationProblems(jobs([one("success")]), {
+      candidateRunId: "4242",
+      run: { run_attempt: 1, status: "" },
+    }).problems.join("\n"),
+  ).toMatch(/no readable status/);
   for (const badId of ["0", "x", "4242\n"]) {
     expect(
       declarationProblems(jobs([one("success")]), { candidateRunId: badId, run: completed(1) }).problems.length,
@@ -516,6 +546,8 @@ test("release-verify takes candidate_run_id and cross-checks it against the stag
     'check-candidate-declaration.mjs --jobs-json staging-jobs.json --run-json staging-run.json --candidate-run-id "$CANDIDATE_RUN_ID"',
   );
   expect(String(declaration.run)).toContain("actions/runs/${RUN_ID}/jobs");
+  // B-1: the run record is fetched HERE, after the checkout that wipes the workspace.
+  expect(String(declaration.run)).toContain('gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" > staging-run.json');
   // filter=all, paginated, and combined; the script's total_count guard refuses a short read.
   expect(String(declaration.run)).toContain("--paginate --slurp");
   expect(String(declaration.run)).toContain("filter=all");
@@ -548,8 +580,8 @@ test("a declared candidate whose receipt artifact is gone refuses, and the check
     [
       "the declaration loses its candidate_run_id env",
       verifyText().replace(
-        "          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n        run: |\n          set -euo pipefail\n          # filter=all",
-        "        run: |\n          set -euo pipefail\n          # filter=all",
+        "          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n        run: |\n          set -euo pipefail\n          # Fetch the run record HERE",
+        "        run: |\n          set -euo pipefail\n          # Fetch the run record HERE",
       ),
       (source) => declarationStep(source)?.env?.CANDIDATE_RUN_ID === "${{ inputs.candidate_run_id }}",
     ],
@@ -718,20 +750,23 @@ const DECLARATION_JQ =
   "/usr/bin/jq '{total_count: (.[0].total_count // 0), jobs: ([.[] | .jobs[]])}' staging-jobs-pages.json > staging-jobs.json";
 
 /**
- * Run the REAL declaration step text in a temp cwd with a stub `gh` (which prints `pages`), the
- * real check-candidate-declaration.mjs, a staging-run.json and an empty GITHUB_OUTPUT. Returns the
- * process result and what the step wrote to GITHUB_OUTPUT.
+ * Run the REAL declaration step text in a temp cwd with a stub `gh` that answers BY ARGUMENT
+ * (the run URL prints the run JSON; the jobs URL prints the pages), the real
+ * check-candidate-declaration.mjs and an empty GITHUB_OUTPUT. Nothing is pre-seeded: the step's
+ * own run-record fetch is exercised. Returns the process result and the GITHUB_OUTPUT contents.
  */
 function runDeclarationStep({
   runText,
   pages,
   runJson,
   candidateRunId = "",
+  failRun = false,
 }: {
   runText: string;
   pages: unknown;
   runJson: unknown;
   candidateRunId?: string;
+  failRun?: boolean;
 }): { status: number | null; stdout: string; stderr: string; output: string } {
   const dir = mkdtempSync(join(tmpdir(), "octx901-declaration-"));
   try {
@@ -739,11 +774,23 @@ function runDeclarationStep({
     for (const file of ["check-candidate-declaration.mjs", "is-main.mjs"]) {
       writeFileSync(join(dir, "scripts", file), readFileSync(join(import.meta.dir, "..", "scripts", file)));
     }
-    const payload = join(dir, "payload.json");
-    writeFileSync(payload, JSON.stringify(pages));
-    writeFileSync(join(dir, "staging-run.json"), JSON.stringify(runJson));
+    const pagesFile = join(dir, "pages.json");
+    writeFileSync(pagesFile, JSON.stringify(pages));
+    const runFile = join(dir, "run.json");
+    writeFileSync(runFile, JSON.stringify(runJson));
     mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin", "gh"), `#!/usr/bin/env bash\ncat "${payload}"\n`, { mode: 0o755 });
+    writeFileSync(
+      join(dir, "bin", "gh"),
+      `#!/usr/bin/env bash
+case "$*" in
+  *"/jobs"*) cat "${pagesFile}" ;;
+  *)
+    if [ "\${DECL_FAIL_RUN:-}" = "1" ]; then echo "the run fetch failed" >&2; exit 1; fi
+    cat "${runFile}" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
     const output = join(dir, "github-output.txt");
     writeFileSync(output, "");
     const nodeBin = Bun.which("node");
@@ -760,6 +807,7 @@ function runDeclarationStep({
         REPOSITORY: "opum-ai/opum-context",
         CANDIDATE_RUN_ID: candidateRunId,
         GITHUB_OUTPUT: output,
+        DECL_FAIL_RUN: failRun ? "1" : "",
       },
     });
     return {
@@ -837,6 +885,19 @@ test("the declaration step, run WHOLE, refuses a TWO-PAGE payload whose total_co
   expect(result.output).toBe("");
 });
 
+test("the declaration step, run WHOLE, refuses a FAILED run-record fetch (B-1)", () => {
+  const step = declarationStepDoc();
+  const result = runDeclarationStep({
+    runText: String(step.run),
+    pages: [],
+    runJson: { run_attempt: 1, status: "completed" },
+    failRun: true,
+  });
+  expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+  expect(result.stdout).toContain("could not read the run record");
+  expect(result.output).toBe("");
+});
+
 test("MUTATIONS: the jq total_count-from-jobs hides the short read; the .[0]-only combine drops page 2", () => {
   const step = declarationStepDoc();
   const base = String(step.run);
@@ -903,6 +964,26 @@ test("the declaration check's CLI main() runs: success/empty refuses, declared p
     const ordinary = runCli("skipped", "");
     expect(ordinary.status).toBe(0);
     expect(ordinary.stdout.trim()).toBe("not-declared");
+    // N-2: the run record is a required, readable input.
+    const jobsFile = join(dir, "jobs.json");
+    writeFileSync(
+      jobsFile,
+      JSON.stringify({
+        total_count: 1,
+        jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }],
+      }),
+    );
+    const missingRun = spawnSync(process.execPath, [cli, "--jobs-json", jobsFile, "--candidate-run-id", ""], {
+      encoding: "utf8",
+    });
+    expect(missingRun.status).toBe(2);
+    const unreadableRun = spawnSync(
+      process.execPath,
+      [cli, "--jobs-json", jobsFile, "--run-json", join(dir, "no-such-run.json"), "--candidate-run-id", ""],
+      { encoding: "utf8" },
+    );
+    expect(unreadableRun.status).toBe(1);
+    expect(String(unreadableRun.stderr)).toContain("run record is unreadable");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

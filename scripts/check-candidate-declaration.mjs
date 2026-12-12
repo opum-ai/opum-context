@@ -24,7 +24,8 @@
 // The run's own `run_attempt` and `status` are read too, closing the not-yet-created-attempt gap:
 // while the run is not completed, the highest stage-candidate attempt listed must equal the run's
 // current attempt, because a re-run may not have created its stage-candidate job yet; a completed
-// run has every attempt.
+// run is accepted even when it is read before its jobs list has created every attempt up to its
+// run_attempt.
 //
 // Exit codes: 0 agreed (prints "declared" or "not-declared"), 1 refuse, 2 usage.
 import { readFileSync } from "node:fs";
@@ -113,7 +114,8 @@ export function declarationProblems(jobs, input) {
   const highest = attempts[0];
   // The not-yet-created-attempt gap: while a re-run is not finished, the new attempt may not have
   // created its stage-candidate job yet, so the highest listed attempt is stale. Accept a running
-  // run only when its current attempt is already listed; a completed run has all attempts.
+  // run only when its current attempt is already listed; a completed run is accepted even when it
+  // is read before its jobs list has created every attempt up to its run_attempt.
   const run = input?.run;
   if (run === null || typeof run !== "object" || Array.isArray(run))
     return { problems: ["the run record is unreadable; the declaration cannot be cross-checked"], declared };
@@ -122,6 +124,13 @@ export function declarationProblems(jobs, input) {
     return {
       problems: [
         `the run record's run_attempt ${JSON.stringify(currentAttempt)} is not a positive integer; the declaration cannot be cross-checked`,
+      ],
+      declared,
+    };
+  if (typeof run.status !== "string" || run.status === "")
+    return {
+      problems: [
+        `the run record has no readable status (${JSON.stringify(run.status)}); the declaration cannot be cross-checked`,
       ],
       declared,
     };
