@@ -513,7 +513,7 @@ test("release-verify takes candidate_run_id and cross-checks it against the stag
   expect(declaration.env?.RUN_ID).toBe("${{ inputs.run_id }}");
   expect(declaration.env?.CANDIDATE_RUN_ID).toBe("${{ inputs.candidate_run_id }}");
   expect(String(declaration.run)).toContain(
-    'check-candidate-declaration.mjs --jobs-json staging-jobs.json --candidate-run-id "$CANDIDATE_RUN_ID"',
+    'check-candidate-declaration.mjs --jobs-json staging-jobs.json --run-json staging-run.json --candidate-run-id "$CANDIDATE_RUN_ID"',
   );
   expect(String(declaration.run)).toContain("actions/runs/${RUN_ID}/jobs");
   // filter=all, paginated, and combined; the script's total_count guard refuses a short read.
