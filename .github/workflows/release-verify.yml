@@ -249,17 +249,15 @@ jobs:
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
-          if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" > staging-jobs.json; then
+          # filter=all, not the default filter=latest: a run resumed with "Re-run failed jobs"
+          # shows stage-candidate as skipped under latest even when an earlier attempt succeeded.
+          if ! gh api --paginate --slurp "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?filter=all&per_page=100" > staging-jobs-pages.json; then
             printf '::error::could not read the jobs of run %s; a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID"
             exit 2
           fi
-          # ONE page, and every job on it: a truncated jobs payload could hide the stage-candidate job.
-          total="$(/usr/bin/jq -r '.total_count // 0' staging-jobs.json)"
-          listed="$(/usr/bin/jq -r '.jobs | length' staging-jobs.json)"
-          if [ "$total" -gt 100 ] || [ "$total" -ne "$listed" ]; then
-            printf '::error::run %s reports %s jobs but one page lists %s; the jobs payload is truncated and a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID" "$total" "$listed"
-            exit 2
-          fi
+          # Combine every page into one {total_count, jobs[]}; the script's total_count guard
+          # refuses a read that lost jobs.
+          /usr/bin/jq '{total_count: (.[0].total_count // 0), jobs: ([.[] | .jobs[]])}' staging-jobs-pages.json > staging-jobs.json
           node scripts/check-candidate-declaration.mjs --jobs-json staging-jobs.json --candidate-run-id "$CANDIDATE_RUN_ID" | tee declaration.txt
           printf 'declared=%s\n' "$(cat declaration.txt)" >> "$GITHUB_OUTPUT"
       # The receipt is how the tag's commit S is named after approval. A declared candidate whose

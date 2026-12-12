@@ -258,32 +258,53 @@ test("the attestation predicate is judged against gh's REAL output shape (a comm
   }
 });
 
-test("the declaration is cross-checked against the run's own jobs payload, both directions", () => {
-  const jobs = (conclusion: string) => ({ jobs: [{ name: CANDIDATE_STAGE_JOB_NAME, conclusion }] });
-  expect(declarationProblems(jobs("success"), { candidateRunId: "4242" })).toEqual({ problems: [], declared: true });
-  expect(declarationProblems(jobs("skipped"), { candidateRunId: "" })).toEqual({ problems: [], declared: false });
-  expect(declarationProblems(jobs("skipped"), { candidateRunId: "4242" }).problems.join("\n")).toMatch(
-    /declared but the staging run's stage-candidate job concluded "skipped"/,
-  );
-  expect(declarationProblems(jobs("success"), { candidateRunId: "" }).problems.join("\n")).toMatch(
-    /but no candidate_run_id was declared/,
-  );
-  for (const missing of [
-    { jobs: [] },
-    {
-      jobs: [
-        { name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success" },
-        { name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success" },
-      ],
-    },
-  ]) {
-    expect(declarationProblems(missing, { candidateRunId: "" }).problems.join("\n")).toMatch(/cannot be cross-checked/);
-    expect(declarationProblems(missing, { candidateRunId: "4242" }).problems.join("\n")).toMatch(
-      /cannot be cross-checked/,
-    );
+test("the declaration is resolved across attempts (the resume trap), both directions", () => {
+  type Attempt = { conclusion: string | null; run_attempt: number };
+  const jobs = (attempts: Attempt[], totalCount = attempts.length) => ({
+    total_count: totalCount,
+    jobs: attempts.map((attempt) => ({ name: CANDIDATE_STAGE_JOB_NAME, ...attempt })),
+  });
+  const one = (conclusion: string | null, run_attempt = 1): Attempt => ({ conclusion, run_attempt });
+  // Clean cases.
+  expect(declarationProblems(jobs([one("skipped")]), { candidateRunId: "" })).toEqual({
+    problems: [],
+    declared: false,
+  });
+  expect(declarationProblems(jobs([one("success")]), { candidateRunId: "4242" })).toEqual({
+    problems: [],
+    declared: true,
+  });
+  // The resume trap: success in attempt 1, skipped in attempt 2 (the default filter=latest view).
+  expect(declarationProblems(jobs([one("success", 1), one("skipped", 2)]), { candidateRunId: "4242" })).toEqual({
+    problems: [],
+    declared: true,
+  });
+  // A failed first attempt does not override a successful re-run.
+  expect(declarationProblems(jobs([one("failure", 1), one("success", 2)]), { candidateRunId: "4242" })).toEqual({
+    problems: [],
+    declared: true,
+  });
+  // The guards (each a mutation of a clean payload).
+  const bad: Array<[string, unknown, string, RegExp]> = [
+    [
+      "a failed most-recent non-skipped attempt",
+      jobs([one("failure", 1), one("skipped", 2)]),
+      "4242",
+      /most recent non-skipped stage-candidate attempt \(attempt 1\) concluded "failure"/,
+    ],
+    ["an in-progress most-recent attempt", jobs([one(null, 1)]), "4242", /not success/],
+    ["every attempt skipped but a candidate declared", jobs([one("skipped", 1), one("skipped", 2)]), "4242", /every attempt's .* is skipped/],
+    ["a success with no declared id", jobs([one("success")]), "", /but no candidate_run_id was declared/],
+    ["a duplicate stage-candidate job in one attempt", jobs([one("success", 1), one("success", 1)]), "", /attempt 1 carries two/],
+    ["a missing stage-candidate job", { total_count: 0, jobs: [] }, "", /carries no .* job/],
+    ["an unreadable run_attempt", jobs([one("success", 0)]), "", /no readable run_attempt/],
+    ["a short read", { total_count: 3, jobs: [{ name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }] }, "", /truncated read/],
+  ];
+  for (const [label, payload, id, re] of bad) {
+    expect(declarationProblems(payload, { candidateRunId: id }).problems.join("\n"), label).toMatch(re);
   }
-  for (const bad of ["0", "x", "4242\n"]) {
-    expect(declarationProblems(jobs("success"), { candidateRunId: bad }).problems.length, bad).toBeGreaterThan(0);
+  for (const badId of ["0", "x", "4242\n"]) {
+    expect(declarationProblems(jobs([one("success")]), { candidateRunId: badId }).problems.length, badId).toBeGreaterThan(0);
   }
   for (const unreadable of [null, [], "x", { jobs: "x" }]) {
     expect(declarationProblems(unreadable, { candidateRunId: "" }).problems.length).toBeGreaterThan(0);
@@ -447,9 +468,10 @@ test("release-verify takes candidate_run_id and cross-checks it against the stag
     'check-candidate-declaration.mjs --jobs-json staging-jobs.json --candidate-run-id "$CANDIDATE_RUN_ID"',
   );
   expect(String(declaration.run)).toContain("actions/runs/${RUN_ID}/jobs");
-  // A truncated jobs payload must refuse rather than cross-check against a partial list.
-  expect(String(declaration.run)).toContain(".total_count");
-  expect(String(declaration.run)).toContain('[ "$total" -ne "$listed" ]');
+  // filter=all, paginated, and combined; the script's total_count guard refuses a short read.
+  expect(String(declaration.run)).toContain("--paginate --slurp");
+  expect(String(declaration.run)).toContain("filter=all");
+  expect(String(declaration.run)).toContain("total_count");
   // The script is read from the staging run's own tree, so the declaration runs after that checkout.
   const checkout = stepIndex(steps, (step) => String(step.uses ?? "").startsWith("actions/checkout@"));
   expect(checkout).toBeGreaterThan(-1);
@@ -478,8 +500,8 @@ test("a declared candidate whose receipt artifact is gone refuses, and the check
     [
       "the declaration loses its candidate_run_id env",
       verifyText().replace(
-        "          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n        run: |\n          set -euo pipefail\n          if ! gh api",
-        "        run: |\n          set -euo pipefail\n          if ! gh api",
+        "          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n        run: |\n          set -euo pipefail\n          # filter=all",
+        "        run: |\n          set -euo pipefail\n          # filter=all",
       ),
       (source) => declarationStep(source)?.env?.CANDIDATE_RUN_ID === "${{ inputs.candidate_run_id }}",
     ],
@@ -663,11 +685,17 @@ test("the declaration step, run WHOLE, fails closed on a success job with no dec
     for (const file of ["check-candidate-declaration.mjs", "is-main.mjs"]) {
       writeFileSync(join(dir, "scripts", file), readFileSync(join(import.meta.dir, "..", "scripts", file)));
     }
-    // A success stage-candidate job and EMPTY candidate_run_id: the script must refuse.
+    // A success stage-candidate job and EMPTY candidate_run_id: the script must refuse. The step
+    // fetches with `gh api --paginate --slurp`, so the stub prints an ARRAY of pages.
     const payload = join(dir, "payload.json");
     writeFileSync(
       payload,
-      JSON.stringify({ total_count: 1, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success" }] }),
+      JSON.stringify([
+        {
+          total_count: 1,
+          jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }],
+        },
+      ]),
     );
     // The step calls `gh api ... > staging-jobs.json`, so the stub prints the payload.
     mkdirSync(join(dir, "bin"));
@@ -707,7 +735,10 @@ test("the declaration check's CLI main() runs: success/empty refuses, declared p
       const file = join(dir, "jobs.json");
       writeFileSync(
         file,
-        JSON.stringify({ total_count: 1, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion }] }),
+        JSON.stringify({
+          total_count: 1,
+          jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion, run_attempt: 1 }],
+        }),
       );
       return spawnSync(process.execPath, [cli, "--jobs-json", file, "--candidate-run-id", id], { encoding: "utf8" });
     };

@@ -12,6 +12,14 @@
 // job in release.yml, so its job-level conclusion is the record that cannot be renamed out from
 // under this check while the job still runs.
 //
+// A RESUME re-runs a subset of jobs. Under the API's default filter=latest the stage-candidate
+// job then reads `skipped` even though an earlier attempt succeeded, which would refuse a declared
+// id and strand the operator. The payload is therefore read with filter=all (the step paginates)
+// and resolved across attempts: the MOST RECENT attempt whose stage-candidate conclusion is not
+// `skipped` is the one that ran. Declared iff that is `success`; not declared iff EVERY attempt
+// is `skipped`; anything else (failure, cancelled, timed_out, in progress, a missing job, a
+// duplicate in one attempt, a truncated read) refuses.
+//
 // Exit codes: 0 agreed (prints "declared" or "not-declared"), 1 refuse, 2 usage.
 import { readFileSync } from "node:fs";
 
@@ -53,35 +61,79 @@ export function declarationProblems(jobs, input) {
       problems: [`the declared candidate run id ${JSON.stringify(candidateRunId)} is not a plain positive integer`],
       declared,
     };
-  const stageJobs = list.filter(
-    (job) => job !== null && typeof job === "object" && job.name === CANDIDATE_STAGE_JOB_NAME,
-  );
-  if (stageJobs.length !== 1)
+  // The short-read guard: filter=all multiplies the jobs by the attempt count, so a truncated
+  // pagination would hide the attempt that proves or refuses the declaration.
+  if (!Number.isSafeInteger(jobs.total_count) || jobs.total_count !== list.length) {
     return {
       problems: [
-        `the jobs payload holds ${stageJobs.length} jobs named ${JSON.stringify(CANDIDATE_STAGE_JOB_NAME)}, expected exactly one; the declaration cannot be cross-checked`,
+        `the jobs payload reports ${JSON.stringify(jobs.total_count)} jobs but carries ${list.length}; a truncated read cannot be cross-checked`,
       ],
       declared,
     };
-  const conclusion = str(stageJobs[0].conclusion);
-  if (declared) {
-    if (conclusion !== "success")
+  }
+  const stageJobs = list.filter(
+    (job) => job !== null && typeof job === "object" && job.name === CANDIDATE_STAGE_JOB_NAME,
+  );
+  if (stageJobs.length === 0)
+    return {
+      problems: [
+        `the jobs payload carries no ${JSON.stringify(CANDIDATE_STAGE_JOB_NAME)} job; the declaration cannot be cross-checked`,
+      ],
+      declared,
+    };
+  const byAttempt = new Map();
+  for (const job of stageJobs) {
+    const attempt = job.run_attempt;
+    if (!Number.isSafeInteger(attempt) || attempt < 1)
       return {
         problems: [
-          `candidate_run_id ${candidateRunId} was declared but the staging run's stage-candidate job concluded ${JSON.stringify(conclusion)}, not success`,
+          `a stage-candidate job carries no readable run_attempt (${JSON.stringify(attempt)}); the declaration cannot be cross-checked`,
+        ],
+        declared,
+      };
+    if (byAttempt.has(attempt))
+      return {
+        problems: [
+          `attempt ${attempt} carries two stage-candidate jobs; the declaration cannot be cross-checked`,
+        ],
+        declared,
+      };
+    byAttempt.set(attempt, job);
+  }
+  // A resume re-runs a subset of jobs; under filter=latest the stage-candidate job then reads
+  // `skipped` even though an earlier attempt succeeded. Resolve across attempts: the MOST RECENT
+  // attempt whose stage-candidate conclusion is not `skipped` is the one that ran.
+  const attempts = [...byAttempt.keys()].sort((left, right) => right - left);
+  const ran = attempts.filter((attempt) => str(byAttempt.get(attempt).conclusion) !== "skipped");
+  if (ran.length === 0) {
+    // Every attempt skipped: an ordinary release, unless the operator declared a candidate.
+    if (declared)
+      return {
+        problems: [
+          `candidate_run_id ${candidateRunId} was declared but every attempt's stage-candidate job is skipped; no candidate was staged`,
         ],
         declared,
       };
     return { problems: [], declared };
   }
-  if (conclusion !== "skipped")
-    return {
-      problems: [
-        `the staging run staged a stored candidate (its stage-candidate job concluded ${JSON.stringify(conclusion)}) but no candidate_run_id was declared; refusing to tag the staging run's commit`,
-      ],
-      declared,
-    };
-  return { problems: [], declared };
+  const attempt = ran[0];
+  const conclusion = str(byAttempt.get(attempt).conclusion);
+  if (declared) {
+    if (conclusion !== "success")
+      return {
+        problems: [
+          `candidate_run_id ${candidateRunId} was declared but the most recent non-skipped stage-candidate attempt (attempt ${attempt}) concluded ${JSON.stringify(conclusion)}, not success`,
+        ],
+        declared,
+      };
+    return { problems: [], declared };
+  }
+  return {
+    problems: [
+      `the staging run staged a stored candidate (attempt ${attempt} concluded ${JSON.stringify(conclusion)}) but no candidate_run_id was declared; refusing to tag the staging run's commit`,
+    ],
+    declared,
+  };
 }
 
 function main(argv) {
