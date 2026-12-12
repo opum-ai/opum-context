@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -182,8 +182,11 @@ test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
   };
   console.log(`node ${info.node} (${info.execPath}); node-tar ${info.tar}`);
   expect(info.node).toMatch(/^v\d+\./);
-  expect(info.execPath).not.toContain("bun");
-  expect(info.tar).toBe(TAR_VERSION);
+  // NOT a host pin: the probe's realpath must be the node the test resolved, and its major must
+  // meet node-tar 7.5.22's engines floor (>=18). CI's runner version differs from this host's.
+  expect(realpathSync(info.execPath)).toBe(realpathSync(String(node)));
+  expect(Number(info.node.slice(1).split(".")[0])).toBeGreaterThanOrEqual(18);
+  expect(info.tar).toBe("7.5.22");
   expect(TAR_VERSION).toBe("7.5.22");
   // The tar the probe loaded is the one node_modules serves to the oracle's import.
   expect(info.tarPath).toContain(join("node_modules", "tar", "package.json"));
