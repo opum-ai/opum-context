@@ -155,6 +155,9 @@ function artifact(): Map<string, Buffer> {
   // exact names and does not promote them.
   files.set(tarballName(ALIAS_NAME, RC), Buffer.from(`alias ${RC}\n`));
   files.set(tarballName(ALIAS_NAME, V), Buffer.from(`alias ${V}\n`));
+  // The real builder writes this beside the tarballs (release.yml:1120). readArtifact filters to
+  // .tgz, so the accept test below is built the way the builder builds and still passes.
+  files.set("alias-sha512.txt", Buffer.from("the builder's alias sha512 list\n"));
   return files;
 }
 
