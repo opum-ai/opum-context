@@ -33,7 +33,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerBackend } from "../config";
 import { resolveTrackerBinary, TRACKER_BINARY_NAMES, TRACKER_INSTALL_REMEDY } from "./quest";
-import { type QuestDataDirectoryKind, questWorkspaceMarker, resolveQuestDataDirectory } from "./quest-data-directory";
+import {
+  hasFile,
+  type QuestDataDirectoryKind,
+  questWorkspaceMarker,
+  resolveQuestDataDirectory,
+} from "./quest-data-directory";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
@@ -111,17 +116,37 @@ export function detectTrackerEnvironment(
     // The quest backend moved its data directory (OTSK-600 / DEC-305 (11) / DEC-317), so its
     // readiness marker follows the ACTIVE directory, exactly as the adapter's workspace gate
     // classifies. Every other backend keeps its single fixed marker.
-    const questKind = entry.backend === "quest" ? resolveQuestDataDirectory(root) : undefined;
-    const marker = questKind === undefined ? entry.marker : questWorkspaceMarker(questKind);
+    let marker: string | undefined;
+    let initialized: boolean | undefined;
+    let dataDirectoryKind: QuestDataDirectoryKind | undefined;
+    if (entry.backend === "quest") {
+      // N1 (OCTX-899): detection promises never to throw. A stat error other than "not there"
+      // (EACCES, EIO) is not readiness and is not knowable from the repository, so the entry
+      // reports `initialized: undefined` and names no marker rather than letting a raw Node
+      // error escape into `lore init`'s environment summary.
+      try {
+        dataDirectoryKind = resolveQuestDataDirectory(root);
+        marker = questWorkspaceMarker(dataDirectoryKind);
+        // `hasFile`, not `existsSync`: an EACCES on the marker is not "not initialized" (review
+        // (a), OCTX-899); it is caught below and reported as not knowable.
+        initialized = hasFile(join(root, marker));
+      } catch {
+        marker = undefined;
+        initialized = undefined;
+      }
+    } else {
+      marker = entry.marker;
+      initialized = marker === undefined ? undefined : existsSync(join(root, marker));
+    }
     return {
       backend: entry.backend,
       binary: resolved ?? entry.binary,
       binaries: entry.binaries,
       package: entry.package,
       installed: resolved !== undefined,
-      initialized: marker === undefined ? undefined : existsSync(join(root, marker)),
+      initialized,
       marker,
-      ...(questKind === undefined ? {} : { dataDirectoryKind: questKind }),
+      ...(dataDirectoryKind === undefined ? {} : { dataDirectoryKind }),
     };
   });
 }

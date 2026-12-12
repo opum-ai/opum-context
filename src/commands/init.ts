@@ -95,6 +95,7 @@ import {
 import { type JiraOnboarding, realJiraOnboarding } from "../adapters/jira-onboarding";
 import {
   createQuestBacklogMigration,
+  isQuestDataDirectoryUnreadableFailure,
   isQuestVersionPairMismatch,
   isQuestWorkspaceNotInitializedFailure,
   type QuestBacklogMigrationOptions,
@@ -706,7 +707,12 @@ function trackerEnvironmentFor(options: InitOptions): TrackerEnvironment {
  * here — whatever owns that answer decides.
  */
 function trackerReady(entry: TrackerEnvironmentEntry): boolean {
-  return entry.installed && entry.initialized !== false;
+  if (!entry.installed) return false;
+  // jira's readiness is credential-owned and its `initialized` is always undefined; the jira
+  // path establishes it with its own onboarding probe. Every other backend must prove a marker,
+  // so a "not knowable" read (an unreadable Quest data directory, N1/OCTX-899) is NOT ready: a
+  // gate that proceeds on a state it cannot read is the defect N1 exists to close.
+  return entry.backend === "jira" ? true : entry.initialized === true;
 }
 
 /**
@@ -739,6 +745,8 @@ async function verifyBackendReadiness(
     if (
       isQuestVersionPairMismatch(err) ||
       isQuestWorkspaceNotInitializedFailure(err) ||
+      // N1 (OCTX-899): an unreadable data directory is a refusal, never advisory.
+      isQuestDataDirectoryUnreadableFailure(err) ||
       isBacklogVersionFloorFailure(err)
     ) {
       throw err;
@@ -1543,9 +1551,14 @@ const MAX_TRACKER_ATTEMPTS = 2;
 function renderTrackerEnvironment(environment: TrackerEnvironment): string {
   const lines = ["Tracker backends found on this machine:"];
   for (const entry of environment) {
+    // `initialized: undefined` means "not knowable". For jira that is its credential-owned
+    // readiness; for any other backend it is an unreadable repository state (OCTX-899 N1), and
+    // calling that "credential-based" would be false.
     const setup =
       entry.initialized === undefined
-        ? "readiness is credential-based; checked when selected"
+        ? entry.backend === "jira"
+          ? "readiness is credential-based; checked when selected"
+          : "repository state could not be determined"
         : entry.initialized
           ? "initialized in this repository"
           : "not initialized in this repository";
@@ -1649,6 +1662,9 @@ const TRACKER_INIT_COMMANDS: Readonly<Record<Exclude<TrackerBackend, "none">, st
  */
 function trackerReadyAction(entry: TrackerEnvironmentEntry): string {
   if (entry.backend === "quest") {
+    // N1 (OCTX-899): an unreadable data directory is not a fresh or legacy tree. Naming a
+    // repair command here would steer an operator into a state the tool could not classify.
+    if (entry.marker === undefined) return "check the permissions of .opum/tasks/ and .quest/";
     if (entry.dataDirectoryKind === "legacy") return `run \`${entry.binary} migrate\``;
     if (entry.dataDirectoryKind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ by hand";
   }
@@ -1711,9 +1727,11 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
       input,
     );
   }
+  const state =
+    entry.marker === undefined ? "its repository state could not be determined" : `${entry.marker} does not exist here`;
   return new LoreError(
     "validation",
-    `${label} is installed, but this repository is not set up for it: ${entry.marker ?? "its repository marker"} does not exist here`,
+    `${label} is installed, but this repository is not set up for it: ${state}`,
     `${readyAction} here, then rerun \`lore init\` — or ${chooseAnother}`,
     { ...input, marker: entry.marker ?? null },
   );
