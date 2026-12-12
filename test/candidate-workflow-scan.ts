@@ -429,7 +429,11 @@ export function workflowProblems(source: string): string[] {
     if (/NODE_AUTH_TOKEN|NPM_TOKEN|NPM_STAGE_TOKEN/i.test(JSON.stringify(job))) {
       problems.push(`job ${name} carries an npm token variable`);
     }
-    if (name !== "candidate-receipt" && name !== "stage-candidate" && /id-token|attestations/i.test(JSON.stringify(job))) {
+    if (
+      name !== "candidate-receipt" &&
+      name !== "stage-candidate" &&
+      /id-token|attestations/i.test(JSON.stringify(job))
+    ) {
       problems.push(`job ${name} mentions id-token or attestations`);
     }
     // `\bsecrets\b`, not `secrets\.`: a bracketed access (`secrets["X"]`) is the same read
@@ -533,16 +537,22 @@ export function workflowProblems(source: string): string[] {
     problems.push("there is no stage-candidate job");
   } else {
     if (Object.keys(stageCandidate).sort().join() !== STAGE_CANDIDATE_KEYS.slice().sort().join()) {
-      problems.push(`the stage-candidate job keys [${Object.keys(stageCandidate)}] are not exactly [${STAGE_CANDIDATE_KEYS}]`);
+      problems.push(
+        `the stage-candidate job keys [${Object.keys(stageCandidate)}] are not exactly [${STAGE_CANDIDATE_KEYS}]`,
+      );
     }
     if (stageCandidate.if !== STAGE_CANDIDATE_IF) {
-      problems.push(`the stage-candidate job is not gated on exactly a stored candidate (if: ${JSON.stringify(stageCandidate.if)})`);
+      problems.push(
+        `the stage-candidate job is not gated on exactly a stored candidate (if: ${JSON.stringify(stageCandidate.if)})`,
+      );
     }
     if (canon([stageCandidate.needs].flat().slice().sort()) !== canon(["gate", "setup"])) {
       problems.push("the stage-candidate job does not need exactly the gate and setup");
     }
     if (canon(stageCandidate.permissions) !== canon(STAGE_CANDIDATE_PERMISSIONS)) {
-      problems.push("the stage-candidate job permissions are not exactly contents: read, actions: read and attestations: read");
+      problems.push(
+        "the stage-candidate job permissions are not exactly contents: read, actions: read and attestations: read",
+      );
     }
     if (stageCandidate.environment !== undefined) problems.push("the stage-candidate job names an environment");
     const text = JSON.stringify(stageCandidate);
@@ -566,16 +576,25 @@ export function workflowProblems(source: string): string[] {
     if (verifyStep === undefined) problems.push("the stage-candidate job has no stored-candidate verify step");
     else {
       const run = runOf(verifyStep);
-      if (!run.includes("node scripts/verify-candidate.mjs")) problems.push("the stored-candidate verify step does not run scripts/verify-candidate.mjs");
-      if (!run.includes('tee -a "$GITHUB_STEP_SUMMARY"')) problems.push("the stored-candidate verify step does not write the candidate run id and integrities to the run summary");
+      if (!run.includes("node scripts/verify-candidate.mjs"))
+        problems.push("the stored-candidate verify step does not run scripts/verify-candidate.mjs");
+      if (!run.includes('tee -a "$GITHUB_STEP_SUMMARY"'))
+        problems.push(
+          "the stored-candidate verify step does not write the candidate run id and integrities to the run summary",
+        );
     }
-    const attestationStep = steps.find((step) => String(step.name ?? "").includes("against the candidate's signed attestation"));
+    const attestationStep = steps.find((step) =>
+      String(step.name ?? "").includes("against the candidate's signed attestation"),
+    );
     if (attestationStep === undefined) problems.push("the stage-candidate job has no attestation verify step");
     else {
       const run = runOf(attestationStep);
-      if (!/gh attestation verify "\$tarball"/.test(run)) problems.push("the attestation step does not verify each tarball");
-      if (!run.includes("candidate-dl/*.tgz")) problems.push("the attestation step does not iterate the candidate's stored tarballs");
-      if (!run.includes("runInvocationURI")) problems.push("the attestation step does not bind the certificate's runInvocationURI");
+      if (!/gh attestation verify "\$tarball"/.test(run))
+        problems.push("the attestation step does not verify each tarball");
+      if (!run.includes("candidate-dl/*.tgz"))
+        problems.push("the attestation step does not iterate the candidate's stored tarballs");
+      if (!run.includes("runInvocationURI"))
+        problems.push("the attestation step does not bind the certificate's runInvocationURI");
     }
     const plainLatest = steps.find((step) => String(step.name ?? "").includes("plain latest"));
     if (plainLatest === undefined || !runOf(plainLatest).includes("dist-tags.latest")) {
@@ -607,7 +626,6 @@ export function workflowProblems(source: string): string[] {
   if (pkgJob !== undefined && pkgJob.if !== "inputs.candidate_run_id == ''") {
     problems.push("the package job is not gated off the stored-candidate path");
   }
-
 
   for (const name of ["gate", "candidate-receipt"]) {
     for (const step of ((doc.jobs?.[name]?.steps ?? []) as Step[]).filter((entry) => entry.run !== undefined)) {

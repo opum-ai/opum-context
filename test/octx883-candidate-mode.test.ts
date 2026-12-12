@@ -14,7 +14,7 @@ import {
   sha512Integrity,
   verifyCandidateReceipt,
 } from "../scripts/candidate-receipt.mjs";
-import { CANDIDATE_IF, PUBLISH_IF, STAGE_PLAN_IF, releaseText, workflowProblems } from "./candidate-workflow-scan";
+import { CANDIDATE_IF, PUBLISH_IF, releaseText, STAGE_PLAN_IF, workflowProblems } from "./candidate-workflow-scan";
 
 /**
  * OCTX-883 (DEC-317 Q11 and (a13)): the pack-only candidate. The receipt is proved both ways —

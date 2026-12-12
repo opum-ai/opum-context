@@ -2149,7 +2149,9 @@ function parseArgs(argv) {
     throw new Error("--launcher-rc applies only to --post");
   }
   if (options.candidate && options.mode !== "post") {
-    throw new Error("--candidate applies only to --post: it names the six-platform set a stored-candidate release stages");
+    throw new Error(
+      "--candidate applies only to --post: it names the six-platform set a stored-candidate release stages",
+    );
   }
   // Required, not defaulted, for --post (LCLI-635), and for the same reason --launcher-rc is: a
   // default here would pick the lead cause of the not-published warning for the caller, and the

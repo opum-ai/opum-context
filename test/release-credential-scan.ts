@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { STAGE_PLAN_IF } from "./candidate-workflow-scan";
+
 // The structural scanner over .github/workflows/release.yml's DEC-331 (a7) credential job
 // (OCTX-870). It scans the PARSED document, never a substring of the raw file; the raw text is
 // read only by yamlKeyProblems, for duplicate and merge keys that YAML silently collapses.
@@ -174,8 +176,7 @@ export const CREDENTIAL_RUN_ENV: Array<Record<string, string> | undefined> = [
   {
     NODE_AUTH_TOKEN: TOKEN_EXPR,
     MANIFEST: STAGE_PLAN_OUT("manifest"),
-    MANIFEST_SHA256:
-      "${{ needs.package.outputs.manifest_sha256 || needs.stage-candidate.outputs.manifest_sha256 }}",
+    MANIFEST_SHA256: "${{ needs.package.outputs.manifest_sha256 || needs.stage-candidate.outputs.manifest_sha256 }}",
     VERSION: STAGE_PLAN_OUT("version"),
     LAUNCHER_RC_VERSION: STAGE_PLAN_OUT("launcher_rc_version"),
     LAUNCHER_RC: STAGE_PLAN_OUT("launcher_rc"),
@@ -210,6 +211,7 @@ const STAGE_PLAN_NEEDS = [
   "release-window",
   "breaking-bump",
   "package",
+  "stage-candidate",
   "release-gate-probe",
   "provenance-pre",
 ];
@@ -229,6 +231,8 @@ export const DISPATCH_INPUTS: Record<string, { type: string; default: string | n
   ladybug_scale_observation: { type: "boolean", default: false },
   acknowledge_dangling_provenance: { type: "string", default: "" },
   launcher_rc: { type: "number", default: 1 },
+  // OCTX-901 (DEC-317 (a17)): release-mode only; a stored candidate's id.
+  candidate_run_id: { type: "string", default: "" },
 };
 /** The (1b) npm tree proof, sliced from the byte-pinned install step: the token and stage steps
  * must re-run THIS text themselves rather than trust a marker file. */
@@ -264,9 +268,17 @@ export function credentialJobProblems(source: string): string[] {
         );
       continue;
     }
+    if (name === "stage-candidate") {
+      // OCTX-901: the stored-candidate verify path READS attestations and holds no write scope.
+      if (canon(other.permissions) !== canon({ contents: "read", actions: "read", attestations: "read" }))
+        problems.push(
+          "the stage-candidate job permissions are not exactly contents: read, actions: read and attestations: read",
+        );
+      continue;
+    }
     if (/id-token|attestations/i.test(JSON.stringify(other)))
       problems.push(
-        `job ${name} names id-token or attestations; they belong only to the credential and candidate jobs`,
+        `job ${name} names id-token or attestations; they belong only to the credential, candidate and stage-candidate jobs`,
       );
   }
   if (job.permissions?.["id-token"] !== "write") problems.push("the credential job lacks id-token: write");
@@ -555,7 +567,11 @@ export function credentialJobProblems(source: string): string[] {
       "the credential stage step does not check the manifest text's sha256 BEFORE /usr/bin/shasum -a 512 -c",
     );
   // G. inputs reach the job ONLY through validated needs outputs (the if: is the one exception).
-  if (/inputs\./.test(JSON.stringify({ ...job, if: undefined })))
+  // OCTX-901: `candidate_run_id` is the one input the staging job may read, and only to select
+  // the six-platform candidate manifest; it is a plain positive integer validated at the gate.
+  const jobBody = JSON.stringify({ ...job, if: undefined });
+  const inputReads = [...jobBody.matchAll(/inputs\.([A-Za-z0-9_]+)/g)].map((match) => match[1]);
+  if (inputReads.some((name) => name !== "candidate_run_id"))
     problems.push("the credential job reads an input outside its if: condition");
 
   // H. the preflight lives in stage-plan, never in the credential job, and accepts exactly [main].
@@ -571,8 +587,9 @@ export function credentialJobProblems(source: string): string[] {
     if (JSON.stringify([job.needs].flat()).includes(STAGE_PLAN_JOB) === false)
       problems.push("the credential job does not need stage-plan");
     if ([stagePlan.needs].flat().includes(CREDENTIAL_JOB)) problems.push("stage-plan depends on the credential job");
-    // OCTX-883: the same exact release-mode guard, so a candidate dispatch never plans a stage.
-    if (stagePlan.if !== "${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}")
+    // OCTX-883 and OCTX-901: the exact release-mode guard, so a candidate dispatch never plans
+    // a stage, and a skipped producer does not skip the plan.
+    if (stagePlan.if !== STAGE_PLAN_IF)
       problems.push("stage-plan does not carry exactly its release-mode and publish:true condition");
     if (canon(stagePlan.permissions) !== canon({ contents: "read", actions: "read" }))
       problems.push("stage-plan permissions are not exactly contents: read and actions: read");

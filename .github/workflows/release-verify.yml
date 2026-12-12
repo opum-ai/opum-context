@@ -598,12 +598,9 @@ jobs:
           CONTROL: "@opum-ai/lore@0.6.0"
           # OCTX-901 (DEC-317 (a17)): a stored-candidate release staged the six platforms only.
           # The G3 gate reads those; the launcher and alias are P8c's to verify after it publishes.
-          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
-        run: |
-          set -euo pipefail
-          args=(--post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA")
-          if [ -n "$CANDIDATE_RUN_ID" ]; then args+=(--candidate); fi
-          node scripts/release-provenance.mjs "${args[@]}"
+          # CANDIDATE_FLAG is exactly "--candidate" for a stored-candidate release, else empty.
+          CANDIDATE_FLAG: ${{ inputs.candidate_run_id != '' && '--candidate' || '' }}
+        run: node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA" $CANDIDATE_FLAG
 
   # DEC-331 (a1)(2), OCTX-837 (P8b): THE ALIAS STAGE, AFTER THE MODULE AND ATTESTATION READS.
   #

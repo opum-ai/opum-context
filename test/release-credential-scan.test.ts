@@ -165,7 +165,7 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
     expect(credentialJobProblems(workflowText())).toEqual([]);
     const publish = workflow().jobs.publish;
     // OCTX-883: `gate` carries the mode output the exact release guard reads.
-    expect(publish.needs).toEqual(["gate", "package", "stage-plan"]);
+    expect(publish.needs).toEqual(["gate", "package", "stage-candidate", "stage-plan"]);
     expect(publish.steps).toHaveLength(6);
     expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
   });
@@ -292,21 +292,21 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
         /job stage-plan names id-token/,
       ],
       [
-        "needs exactly gate, package and stage-plan",
+        "needs exactly gate, package, stage-candidate and stage-plan",
         inPublish((job) =>
           job.replace(
-            "    needs: [gate, package, stage-plan]\n",
-            "    needs: [gate, package, stage-plan, version-parity]\n",
+            "    needs: [gate, package, stage-candidate, stage-plan]\n",
+            "    needs: [gate, package, stage-candidate, stage-plan, version-parity]\n",
           ),
         ),
-        /needs \[.*\], not exactly \[gate, package, stage-plan\]/,
+        /needs \[.*\], not exactly \[gate, package, stage-candidate, stage-plan\]/,
       ],
       [
         "inputs only via needs outputs",
         inPublish((job) =>
           job.replace(
-            "          LAUNCHER_RC: ${{ needs.stage-plan.outputs.launcher_rc }}\n        run: |\n          set -euo pipefail\n          # DEC-331 (a7) PRELUDE",
-            "          LAUNCHER_RC: ${{ inputs.launcher_rc }}\n        run: |\n          set -euo pipefail\n          # DEC-331 (a7) PRELUDE",
+            "          LAUNCHER_RC: ${{ needs.stage-plan.outputs.launcher_rc }}\n          CANDIDATE_RUN_ID:",
+            "          LAUNCHER_RC: ${{ inputs.launcher_rc }}\n          CANDIDATE_RUN_ID:",
           ),
         ),
         /reads an input outside its if: condition/,

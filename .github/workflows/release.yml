@@ -2851,7 +2851,7 @@ jobs:
           printf '%s' "$MANIFEST" > "$manifest_file"
           manifest_got="$(/usr/bin/shasum -a 256 "$manifest_file" | /usr/bin/awk '{print $1}')"
           if [ "$manifest_got" != "$MANIFEST_SHA256" ]; then
-            echo "::error::the stage manifest hashes to ${manifest_got}, not the package job's ${MANIFEST_SHA256}; refusing before any registry read. Nothing was staged."
+            echo "::error::the stage manifest hashes to ${manifest_got}, not the producer job's ${MANIFEST_SHA256}; refusing before any registry read. Nothing was staged."
             exit 1
           fi
           case "$VERSION" in

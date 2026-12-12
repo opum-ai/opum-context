@@ -470,20 +470,35 @@ test("a declared candidate whose receipt artifact is gone refuses, and the check
   expect(String(receipt.run)).toContain("release-candidate-receipt");
   expect(String(receipt.run)).toContain("actions/runs/${RUN_ID}/artifacts");
   // A dropped declaration flag, a dropped input and a dropped artifact name each fail the pins.
-  const mutated = [
-    verifyText().replace("          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n", ""),
-    verifyText().replace(`--candidate-run-id "$CANDIDATE_RUN_ID"`, ""),
-    verifyText().replaceAll("release-candidate-receipt", "npm-packages"),
-    verifyText().replace("        if: steps.declaration.outputs.declared == 'declared'\n", ""),
+  const declarationStep = (source: string) =>
+    (Bun.YAML.parse(source) as any).jobs.verify.steps.find((step: any) => step.id === "declaration");
+  const receiptStep = (source: string) =>
+    (Bun.YAML.parse(source) as any).jobs.verify.steps.find((step: any) => step.id === "receipt");
+  const mutations: Array<[string, string, (source: string) => boolean]> = [
+    [
+      "the declaration loses its candidate_run_id env",
+      verifyText().replace("          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n", ""),
+      (source) => declarationStep(source)?.env?.CANDIDATE_RUN_ID === "${{ inputs.candidate_run_id }}",
+    ],
+    [
+      "the declaration stops passing the candidate run id",
+      verifyText().replace(`--candidate-run-id "$CANDIDATE_RUN_ID"`, ""),
+      (source) => String(declarationStep(source)?.run ?? "").includes(`--candidate-run-id "$CANDIDATE_RUN_ID"`),
+    ],
+    [
+      "the receipt step stops requiring the artifact",
+      verifyText().replaceAll("release-candidate-receipt", "npm-packages"),
+      (source) => String(receiptStep(source)?.run ?? "").includes("release-candidate-receipt"),
+    ],
+    [
+      "the receipt step loses its declared condition",
+      verifyText().replace("        if: steps.declaration.outputs.declared == 'declared'\n", ""),
+      (source) => String(receiptStep(source)?.if ?? "").includes("steps.declaration.outputs.declared"),
+    ],
   ];
-  for (const source of mutated) {
-    expect(source).not.toBe(verifyText());
-    const intact =
-      source.includes("CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}") &&
-      source.includes(`--candidate-run-id "$CANDIDATE_RUN_ID"`) &&
-      source.includes("if: steps.declaration.outputs.declared == 'declared'") &&
-      source.includes("release-candidate-receipt");
-    expect(intact).toBe(false);
+  for (const [label, source, intact] of mutations) {
+    expect(source, `${label} did not change the file`).not.toBe(verifyText());
+    expect(intact(source), label).toBe(false);
   }
 });
 
@@ -532,24 +547,19 @@ test("every stage-from-candidate guard goes red when its line is mutated", () =>
     ],
     [
       "the attestation step renamed",
-      releaseText().replace("Verify every stored tarball against the candidate's signed attestation (#80 N2)", "Verify the tarball"),
+      releaseText().replace(
+        "Verify every stored tarball against the candidate's signed attestation (#80 N2)",
+        "Verify the tarball",
+      ),
       /no step named|does not verify each tarball/,
     ],
-    [
-      "the plain-latest read dropped",
-      releaseText().replace("dist-tags.latest", "dist-tags.next"),
-      /plain latest/,
-    ],
+    ["the plain-latest read dropped", releaseText().replace("dist-tags.latest", "dist-tags.next"), /plain latest/],
     [
       "the consumed-X refusal renamed",
       releaseText().replace("DEC-317 (a17) (iv): publishing X", "DEC-317 publishing X"),
       /already-published X/,
     ],
-    [
-      "the six-line manifest count widened",
-      releaseText().replace('!= "6"', '!= "7"'),
-      /six-line stage manifest/,
-    ],
+    ["the six-line manifest count widened", releaseText().replace('!= "6"', '!= "7"'), /six-line stage manifest/],
     [
       "stage-plan stops depending on stage-candidate",
       releaseText().replace("package, stage-candidate, release-gate-probe", "package, release-gate-probe"),
@@ -568,9 +578,13 @@ test("every stage-from-candidate guard goes red when its line is mutated", () =>
 });
 
 test("release-provenance --candidate is --post only", () => {
-  const run = spawnSync(process.execPath, [join(import.meta.dir, "..", "scripts/release-provenance.mjs"), "--pre", "--candidate"], {
-    encoding: "utf8",
-  });
+  const run = spawnSync(
+    process.execPath,
+    [join(import.meta.dir, "..", "scripts/release-provenance.mjs"), "--pre", "--candidate"],
+    {
+      encoding: "utf8",
+    },
+  );
   expect(run.status).not.toBe(0);
   expect(String(run.stderr)).toContain("--candidate applies only to --post");
 });
@@ -582,7 +596,9 @@ test("release-verify is candidate-aware: six platforms, alias skipped, platform 
   const derive = doc.jobs.verify.steps.find((step: any) => step.id === "derive");
   expect(String(derive.run)).toContain('const candidate = process.env.CANDIDATE_RUN_ID !== ""');
   expect(String(derive.run)).toContain("the launcher and alias X are carried for P8c");
-  const registry = doc.jobs.verify.steps.find((step: any) => String(step.name ?? "").includes("Verify the registry serves"));
+  const registry = doc.jobs.verify.steps.find((step: any) =>
+    String(step.name ?? "").includes("Verify the registry serves"),
+  );
   expect(String(registry.run)).toContain("dist.integrity");
   expect(String(registry.run)).toContain("DEC-317 (a17) (i)");
   const receipt = doc.jobs.verify.steps.find((step: any) => step.id === "receipt");
@@ -597,9 +613,11 @@ test("release-verify is candidate-aware: six platforms, alias skipped, platform 
     ],
     [
       "the platform integrity read is dropped",
-      verifyText().replace("dist.integrity", "dist.shasum"),
+      verifyText().replaceAll("dist.integrity", "dist.shasum"),
       (_source, now) => {
-        const step = now.jobs.verify.steps.find((entry: any) => String(entry.name ?? "").includes("Verify the registry serves"));
+        const step = now.jobs.verify.steps.find((entry: any) =>
+          String(entry.name ?? "").includes("Verify the registry serves"),
+        );
         return String(step?.run ?? "").includes("dist.integrity");
       },
     ],

@@ -329,10 +329,18 @@ describe("the G3 attestation step binds to the source this run proved (DEC-331 a
     }
   });
 
-  test("the G3 step's env is EXACTLY the six keys it needs", () => {
+  test("the G3 step's env is EXACTLY the seven keys it needs", () => {
     const keys = Object.keys(g3Step().env ?? {}).sort();
     expect(keys).toEqual(
-      ["CONTROL", "EXPECT_REPO", "LAUNCHER_RC", "PROVENANCE_WAIT_SECONDS", "PROVEN_SHA", "PUBLISH_RESULT"].sort(),
+      [
+        "CANDIDATE_FLAG",
+        "CONTROL",
+        "EXPECT_REPO",
+        "LAUNCHER_RC",
+        "PROVENANCE_WAIT_SECONDS",
+        "PROVEN_SHA",
+        "PUBLISH_RESULT",
+      ].sort(),
     );
   });
 });
@@ -346,7 +354,7 @@ describe("the G3 attestation step binds to the source this run proved (DEC-331 a
 describe("the G3 step's invocation is pinned exactly (N1)", () => {
   const EXPECTED_CONTROL = "@opum-ai/lore@0.6.0";
   const EXPECTED_RUN =
-    'node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"';
+    'node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA" $CANDIDATE_FLAG';
   const RUN_ANCHOR = "        run: node scripts/release-provenance.mjs --post";
   const verifyText = () => readFileSync(VERIFY_PATH, "utf8");
   const loadText = (text: string): Workflow => yaml.load(text, { schema: yaml.JSON_SCHEMA }) as Workflow;
