@@ -277,10 +277,10 @@ describe("the AC2 legacy marker", () => {
 });
 
 describe("the quest-side read (AC3, enforced)", () => {
-  test("the read is pinned: gh, github.com, the raw media type, quest-cli's CHANGELOG.md at the named ref", async () => {
+  test("the read is pinned: gh, github.com, the raw media type, Opum Tasks' CHANGELOG.md at the named ref", async () => {
     const seen: Array<{ file: string; args: string[] }> = [];
     const read = await readQuestChangelog({
-      ref: "main",
+      ref: "candidate",
       execFile: async (file, args) => {
         seen.push({ file, args });
         return { stdout: QUEST_CLEAN_UNRELEASED };
@@ -295,14 +295,14 @@ describe("the quest-side read (AC3, enforced)", () => {
           "github.com",
           "-H",
           "Accept: application/vnd.github.raw",
-          "repos/opum-ai/quest-cli/contents/CHANGELOG.md?ref=main",
+          "repos/opum-ai/opum-tasks/contents/CHANGELOG.md?ref=candidate",
         ],
       },
     ]);
-    expect(questChangelogArgs("main")).toEqual(seen[0]?.args as string[]);
-    expect(questChangelogArgs().at(-1)).toBe("repos/opum-ai/quest-cli/contents/CHANGELOG.md?ref=dev");
-    expect(QUEST).toEqual({ repository: "opum-ai/quest-cli", ref: "dev" });
-    expect(read).toEqual({ changelog: QUEST_CLEAN_UNRELEASED, source: "opum-ai/quest-cli@main:CHANGELOG.md" });
+    expect(questChangelogArgs("candidate")).toEqual(seen[0]?.args as string[]);
+    expect(questChangelogArgs().at(-1)).toBe("repos/opum-ai/opum-tasks/contents/CHANGELOG.md?ref=dev");
+    expect(QUEST).toEqual({ repository: "opum-ai/opum-tasks", ref: "dev" });
+    expect(read).toEqual({ changelog: QUEST_CLEAN_UNRELEASED, source: "opum-ai/opum-tasks@candidate:CHANGELOG.md" });
   });
 
   test("an unreadable quest changelog is not a clean one", async () => {
@@ -321,13 +321,13 @@ describe("the quest-side read (AC3, enforced)", () => {
       const patch = await checkBreakingBump({
         directory: dir,
         next: "1.4.1",
-        questRef: "main",
+        questRef: "dev",
         questChangelog: QUEST_BREAKING_UNRELEASED,
       });
       expect(patch.lore.problems).toEqual([]);
       expect(patch.quest.breaking).toBe(true);
       expect(patch.quest.sectionsRead).toBeGreaterThan(0);
-      expect(patch.quest.readSource).toBe("opum-ai/quest-cli@main:CHANGELOG.md");
+      expect(patch.quest.readSource).toBe("opum-ai/opum-tasks@dev:CHANGELOG.md");
       expect(patch.problems).toHaveLength(1);
       expect(patch.problems[0]).toContain("quest:");
       expect(patch.problems[0]).toContain("1.4.0 -> 1.4.1 is a patch bump");
@@ -337,7 +337,7 @@ describe("the quest-side read (AC3, enforced)", () => {
       const minor = await checkBreakingBump({
         directory: dir,
         next: "1.5.0",
-        questRef: "main",
+        questRef: "dev",
         questChangelog: QUEST_BREAKING_UNRELEASED,
       });
       expect(minor.quest.level).toBe("minor");
@@ -357,14 +357,14 @@ describe("the quest-side read (AC3, enforced)", () => {
         next: "1.4.1",
         readQuest: async () => ({
           changelog: null,
-          source: "opum-ai/quest-cli@dev:CHANGELOG.md",
+          source: "opum-ai/opum-tasks@dev:CHANGELOG.md",
           error: "spawn gh ENOENT",
         }),
       });
       expect(result.lore.problems).toEqual([]);
       expect(result.problems).toEqual([
         expect.stringContaining(
-          "quest: quest's CHANGELOG could not be read from opum-ai/quest-cli@dev:CHANGELOG.md (spawn gh ENOENT)",
+          "quest: quest's CHANGELOG could not be read from opum-ai/opum-tasks@dev:CHANGELOG.md (spawn gh ENOENT)",
         ),
       ]);
     } finally {
@@ -510,11 +510,11 @@ describePosix("the command, with a stubbed gh (no network)", () => {
       expect(patch.stderr).toContain("lore: ## [Unreleased] carries a breaking heading");
       expect(patch.stderr).toContain("1.4.0 -> 1.4.1 is a patch bump");
       expect(patch.stderr).toContain("lore read 2 sections");
-      expect(patch.stderr).toContain("quest read 2 sections from opum-ai/quest-cli@dev:CHANGELOG.md");
+      expect(patch.stderr).toContain("quest read 2 sections from opum-ai/opum-tasks@dev:CHANGELOG.md");
       const minor = await run(dir, ["--next", "1.5.0"], env);
       expect(minor.exitCode).toBe(0);
       expect(minor.stdout).toContain("lore read 2 CHANGELOG sections");
-      expect(minor.stdout).toContain("quest read 2 CHANGELOG sections from opum-ai/quest-cli@dev:CHANGELOG.md");
+      expect(minor.stdout).toContain("quest read 2 CHANGELOG sections from opum-ai/opum-tasks@dev:CHANGELOG.md");
       expect(minor.stdout).toContain("1.4.0 -> 1.5.0 is a minor bump");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -545,7 +545,7 @@ describePosix("the command, with a stubbed gh (no network)", () => {
       const result = await run(dir, ["--next", "1.4.1"], { BIN: bin, FAKE_GH_EXIT: "1" });
       expect(result.exitCode).toBe(1);
       expect(result.stderr).toContain(
-        "quest: quest's CHANGELOG could not be read from opum-ai/quest-cli@dev:CHANGELOG.md",
+        "quest: quest's CHANGELOG could not be read from opum-ai/opum-tasks@dev:CHANGELOG.md",
       );
       expect(result.stderr).toContain("stub gh failing with 1");
       expect(result.stderr).toContain("quest read 0 sections");
@@ -569,16 +569,18 @@ describePosix("the command, with a stubbed gh (no network)", () => {
     }
   });
 
-  test("the --quest-ref=main equals form is honored, and an empty one exits 2", async () => {
+  test("the --quest-ref=candidate equals form is honored, and an empty one exits 2", async () => {
     const { dir, bin } = withStubGh(QUEST_CLEAN_UNRELEASED);
     try {
       await makeTreeInto(dir, "1.4.0", BREAKING_UNRELEASED.replace("### Changed (breaking)", "### Changed"));
       const env = { BIN: bin, FAKE_GH_CHANGELOG: join(dir, "quest-changelog.md") };
       // The readSource names the ref the flag carried: had the equals form
-      // been silently ignored, the default dev would appear instead of main.
-      const main = await run(dir, ["--next", "1.5.0", "--quest-ref=main"], env);
-      expect(main.exitCode).toBe(0);
-      expect(main.stdout).toContain("quest read 2 CHANGELOG sections from opum-ai/quest-cli@main:CHANGELOG.md");
+      // been silently ignored, the default dev would appear instead of candidate.
+      const candidate = await run(dir, ["--next", "1.5.0", "--quest-ref=candidate"], env);
+      expect(candidate.exitCode).toBe(0);
+      expect(candidate.stdout).toContain(
+        "quest read 2 CHANGELOG sections from opum-ai/opum-tasks@candidate:CHANGELOG.md",
+      );
       const empty = await run(dir, ["--next", "1.5.0", "--quest-ref="], env);
       expect(empty.exitCode).toBe(2);
       expect(empty.stderr).toContain("usage: check-breaking-bump.mjs");

@@ -79,8 +79,10 @@ export const LEGACY_BREAKING_MARKER = /^\s*(?:[-*+]\s+)?\*\*BEHAVIOUR CHANGE:/m;
 
 /** The peer whose CHANGELOG the pair's bump also answers to (AC3, enforced). */
 /** @type {{ repository: string, ref: string }} */
+// The live peer is Opum Tasks (the Quest CLI's source since quest-cli was frozen; DEC-316/319).
+// opum-tasks has no `main` branch; its default is `dev`. The RULE below remains quest-cli's.
 export const QUEST = Object.freeze({
-  repository: "opum-ai/quest-cli",
+  repository: "opum-ai/opum-tasks",
   ref: "dev",
 });
 
@@ -196,7 +198,7 @@ export function questChangelogArgs(ref = QUEST.ref) {
 }
 
 /**
- * quest-cli's CHANGELOG.md on its ref. Every failure comes back as
+ * Opum Tasks' CHANGELOG.md on its ref. Every failure comes back as
  * `changelog: null` with the reason, never thrown and never defaulted — an
  * unreadable changelog is not a clean one and refuses.
  */
@@ -221,7 +223,7 @@ export async function readQuestChangelog({ ref = QUEST.ref, execFile: execFileFn
 
 /**
  * Both sides of the pair's release-prep gate: lore's own CHANGELOG.md and
- * quest-cli's by ref, against the same version. `readQuest` is injectable so
+ * Opum Tasks' by ref, against the same version. `readQuest` is injectable so
  * tests never hit the network; `questChangelog` is a fixture override for the
  * same reason.
  * @param {{ directory?: string, next?: string, questRef?: string, questChangelog?: string, readQuest?: () => Promise<{ changelog: string | null, source: string, error?: string }> }} [options]

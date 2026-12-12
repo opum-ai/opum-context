@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The release-path pair gates read Opum Tasks, not the frozen `opum-ai/quest-cli`** (OCTX-898). `version-parity` and the breaking-bump gate now read `opum-ai/opum-tasks@dev` (`@opum-ai/tasks`), the module that carries the pair's version since the 1.0.0 rename, so a 1.0.0 dispatch no longer fails against quest-cli's frozen 0.15.1 or silently misses Tasks' breaking entries. Measured: opum-tasks has no `main` branch; its default is `dev`.
+
 - **A legacy `.quest/` with no `workspace.toml` is hinted to `migrate`, never `init`** (OCTX-902, DEC-317 (a14), mirroring opum-tasks OTSK-661). Following the old `quest init` hint under Tasks 1.0.0 would write `.opum/tasks/` and turn the tree into the both-present state, where every write is refused. The Quest adapter's not-initialized refusal and `lore init`'s readiness offer and stop now name the resolved tracker binary's `migrate` command for that state; a workspace with neither directory still names `quest init`, and a tree that already carries both is told to reconcile them by hand.
 
 ## [1.0.0] - 2026-12-11
