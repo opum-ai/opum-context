@@ -110,8 +110,10 @@ describe("release.yml publish job stays safely gated", () => {
   test("the publish job requires an explicit publish:true dispatch", () => {
     const doc = loadWorkflow();
     expect(doc.jobs.publish).toBeDefined();
+    // OCTX-883 (DEC-317 a13): the same job also carries the exact release-mode guard, so a
+    // candidate dispatch can never reach the credential path. Both clauses are one expression.
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax (release.yml's own `if:` value), not a JS template placeholder.
-    expect(doc.jobs.publish?.if).toBe("${{ inputs.publish == true }}");
+    expect(doc.jobs.publish?.if).toBe("${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}");
   });
 
   test("the publish job depends on packages produced by matching-host qualification", () => {
@@ -128,10 +130,17 @@ describe("release.yml publish job stays safely gated", () => {
     // token by omitting its own `permissions:` block.
     expect(doc.permissions).toEqual({ contents: "read" });
     expect(doc.jobs.publish?.permissions?.["id-token"]).toBe("write");
-    // No OTHER job declares id-token: write.
+    // No OTHER job declares id-token: write -- except the candidate job, which carries exactly
+    // `id-token: write` and `attestations: write` for the pinned actions/attest-build-provenance
+    // step (DEC-317 (a13) Q2 refinement, OCTX-883). Both are explicit, not inherited.
     for (const [name, job] of Object.entries(doc.jobs)) {
       if (name === "publish") continue;
+      if (name === "candidate-receipt") {
+        expect(job.permissions).toEqual({ contents: "read", "id-token": "write", attestations: "write" });
+        continue;
+      }
       expect(job.permissions?.["id-token"]).not.toBe("write");
+      expect(job.permissions?.attestations).toBeUndefined();
     }
   });
 
@@ -447,9 +456,12 @@ describe("release.yml keeps the provenance gate ENFORCING, not merely present (L
     // failure, GitHub treats it as success for `needs:` purposes, and publish runs anyway.
     expect(job?.["continue-on-error"]).toBeUndefined();
     for (const step of job?.steps ?? []) expect(step["continue-on-error"]).toBeUndefined();
-    // No `if:` — the job must be unconditional. Anything conditional here is one edit away
-    // from a gate that is silently never evaluated.
-    expect(job?.if).toBeUndefined();
+    // OCTX-883: the only condition is the exact release-mode guard. A candidate packs and never
+    // publishes, so it is not the pre-publish history check's subject; on a release dispatch
+    // (dry run included) the job is unconditional. An edit that widens this to any other
+    // expression is refused here.
+    expect(job?.if).toBe("${{ needs.gate.outputs.mode == 'release' }}");
+    expect(job?.needs).toEqual(["gate"]);
     // And the command itself must not swallow its own exit code.
     const run = provenanceStep(job)?.run ?? "";
     expect(run).not.toBe("");
