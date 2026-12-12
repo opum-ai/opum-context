@@ -1284,6 +1284,8 @@ exit 0
       VERSION: version,
       LAUNCHER_RC: String(rc),
       LAUNCHER_RC_VERSION: launcherRcVersion,
+      // OCTX-901: the ordinary release path; a stored candidate sets this to its run id.
+      CANDIDATE_RUN_ID: "",
     };
     let stageRun = STAGE_RUN.split(NODE_SHA_PIN)
       .join(options.nodeShaOverride ?? HOST_NODE_SHA)
@@ -2100,6 +2102,8 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
         LAUNCHER_RC: "1",
         ARTIFACT_ID: "123",
         EXPECTED_MANIFEST_SHA256: expected,
+        // OCTX-901: the ordinary seven-line path; a stored candidate sets a run id.
+        CANDIDATE_RUN_ID: "",
       },
     });
     return { result, output };
