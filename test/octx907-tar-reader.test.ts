@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import * as tar from "tar";
 
@@ -160,9 +161,42 @@ async function oracle(
 const ours = (bytes: Buffer) => readTarEntries(bytes).map(({ path, size }) => ({ path, size }));
 
 test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
-  console.log(`node ${process.version}; node-tar ${TAR_VERSION}`);
-  expect(process.version).toMatch(/^v\d+\./);
+  // Under `bun test`, process.version is Bun's EMULATED value, not the Node that runs node-tar.
+  // A probe in the real Node must report ITS OWN process.version, execPath and loaded tar version.
+  const node = Bun.which("node");
+  expect(node).not.toBeNull();
+  const probe = spawnSync(
+    String(node),
+    [
+      "-e",
+      "const p=require.resolve('tar/package.json'); const t=require(p); console.log(JSON.stringify({node:process.version, execPath:process.execPath, tar:t.version, tarPath:p}))",
+    ],
+    { cwd: resolve(import.meta.dir, ".."), encoding: "utf8" },
+  );
+  expect(probe.status, `${probe.stdout}\n${probe.stderr}`).toBe(0);
+  const info = JSON.parse(String(probe.stdout).trim()) as {
+    node: string;
+    execPath: string;
+    tar: string;
+    tarPath: string;
+  };
+  console.log(`node ${info.node} (${info.execPath}); node-tar ${info.tar}`);
+  expect(info.node).toMatch(/^v\d+\./);
+  expect(info.execPath).not.toContain("bun");
+  expect(info.tar).toBe(TAR_VERSION);
   expect(TAR_VERSION).toBe("7.5.22");
+  // The tar the probe loaded is the one node_modules serves to the oracle's import.
+  expect(info.tarPath).toContain(join("node_modules", "tar", "package.json"));
+});
+
+test("STRICT control: a hidden-manifest case in strict mode fails (a warning rejects)", async () => {
+  const bytes = hiddenArchive({ name: "package/README.md", body: hiddenSection, badMode: true });
+  const strict = await oracle(bytes); // strict: true
+  // strict makes the warning a throw; the lenient run reads the hidden manifest without one.
+  expect(strict.warnings.some((warning) => warning.startsWith("THROW"))).toBe(true);
+  const lenient = await oracle(bytes, { strict: false });
+  expect(lenient.warnings.some((warning) => warning.startsWith("THROW"))).toBe(false);
+  expect(lenient.entries).toContainEqual({ path: "package/package.json", size: hiddenBody.length });
 });
 
 test("accepts a REAL npm pack of npm/lore-alias, and node-tar reads it identically", async () => {
@@ -258,6 +292,22 @@ test("refuses a NUL followed by a newline in a name (node-tar stops at the newli
   expect(() => readPackedManifest(archive([{ name: "package/README.md\0\n", body: Buffer.from("x") }]))).toThrow(
     /non-NUL byte after its first NUL/,
   );
+});
+
+test("refuses a PREFIX with a non-NUL byte after its first NUL (addendum 3's string-prefix case)", async () => {
+  // byte 475 is 0 here (the field is zero-filled after the 12 bytes written), so node-tar reads
+  // atime/ctime as all-NUL; the prefix is "package\0\n/sub" and the name "package.json".
+  const prefix = Buffer.from("package\0\n/sub", "latin1");
+  const body = Buffer.from("hidden\n");
+  const bytes = archive([{ name: "package.json", body, rawFields: { prefix } }]);
+  // Our reader refuses the NUL tail (and would refuse the non-empty prefix next).
+  expect(() => readTarEntries(bytes)).toThrow(/prefix carries a non-NUL byte after its first NUL/);
+  // node-tar's decString stops /.*/ at the newline, so it reads "package\n/sub..." (the NULs after
+  // the newline survive); a reader that trims at the FIRST NUL would read "package/package.json".
+  const { entries } = await oracle(bytes, { strict: false });
+  const entry = entries.find((candidate) => candidate.path.endsWith("/package.json"));
+  expect(entry?.path.startsWith("package\n/sub")).toBe(true);
+  expect(entry?.path).not.toBe("package/package.json");
 });
 
 test("refuses a non-regular typeflag (a pax, longname or directory header)", () => {
