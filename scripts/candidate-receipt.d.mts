@@ -4,6 +4,7 @@ export interface CandidateTarball {
   version: string;
   filename: string;
   integrity: string;
+  attestation_id: string;
 }
 export interface CandidateReceipt {
   repository: string;
@@ -22,11 +23,7 @@ export interface CandidateTarballIdentity {
 export function sha512Integrity(bytes: Uint8Array | string): string;
 export function candidateFilename(name: string, version: string): string;
 export function deriveWorkflowPath(workflowRef: string, repository: string): string;
-export function expectedCandidateTarballs(input: {
-  version: unknown;
-  launcherRc: unknown;
-  platforms: unknown;
-}): CandidateTarballIdentity[];
+export function expectedCandidateTarballs(input: { version: unknown; platforms: unknown }): CandidateTarballIdentity[];
 export function buildCandidateReceipt(input: {
   repository?: unknown;
   workflowRef?: unknown;
@@ -35,7 +32,7 @@ export function buildCandidateReceipt(input: {
   ref?: unknown;
   sha?: unknown;
   version?: unknown;
-  launcherRc?: unknown;
+  attestationId?: unknown;
   platforms?: unknown;
   dir?: unknown;
 }): CandidateReceipt;

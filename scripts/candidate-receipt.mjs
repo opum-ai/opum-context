@@ -33,11 +33,12 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const COUNT = /^[1-9][0-9]{0,17}$/;
 const STABLE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
-const RC = /^[1-9][0-9]*$/;
 const PLATFORM = /^[a-z0-9]+-[a-z0-9]+$/;
 const SCOPED = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 /** The exact form of npm's dist.integrity for a sha512 digest. */
 const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
+/** actions/attest-build-provenance's `attestation-id` output: an opaque, non-empty id. */
+const ATTESTATION_ID = /^[0-9A-Za-z-]{1,100}$/;
 
 /** `sha512-<base64>` exactly as npm writes dist.integrity. */
 export function sha512Integrity(bytes) {
@@ -104,13 +105,16 @@ export function deriveWorkflowPath(workflowRef, repository) {
   return path;
 }
 
-/** The exact ten-tarball candidate set, in the contract's order (platforms first). */
-export function expectedCandidateTarballs({ version, launcherRc, platforms }) {
+/**
+ * The exact eight-tarball candidate set, in the contract's order (platforms first). DEC-317
+ * (a13) Q1: the QUALIFYING candidate packs at the exact release version X, so every entry is at
+ * X — the launcher and the alias included. N identifies a candidate only through its run id and
+ * receipt; no package carries an rc version, because rc bytes could never ship as X.
+ */
+export function expectedCandidateTarballs({ version, platforms }) {
   const x = string(version, "version");
   if (!STABLE.test(x)) fail(`version ${JSON.stringify(x)} is not a stable X.Y.Z`);
   if (x === "0.0.0") fail("version 0.0.0 is the pre-release placeholder, not a candidate's X");
-  const n = String(launcherRc);
-  if (!RC.test(n)) fail(`launcher_rc ${JSON.stringify(n)} is not a positive integer with no leading zero`);
   if (!Array.isArray(platforms) || platforms.length === 0) fail("platforms is empty");
   const seen = new Set();
   for (const platform of platforms) {
@@ -120,14 +124,10 @@ export function expectedCandidateTarballs({ version, launcherRc, platforms }) {
     if (seen.has(platform)) fail(`platform ${JSON.stringify(platform)} is listed twice`);
     seen.add(platform);
   }
-  const rcVersion = `${x}-rc.${n}`;
   const list = [];
   for (const platform of platforms) list.push({ name: `@opum-ai/context-${platform}`, version: x });
-  // The module's STAGED launcher is X-rc.N; the X launcher is carried in the same artifact.
-  list.push({ name: "@opum-ai/context", version: rcVersion });
+  // The launcher and the alias are packed at X too: these are the bytes that ship.
   list.push({ name: "@opum-ai/context", version: x });
-  // The alias follows the same pairing: X-rc.N staged later, X carried for promotion.
-  list.push({ name: "@opum-ai/lore", version: rcVersion });
   list.push({ name: "@opum-ai/lore", version: x });
   return list.map((entry) => {
     if (!SCOPED.test(entry.name)) fail(`candidate package name ${JSON.stringify(entry.name)} is not scoped`);
@@ -137,8 +137,10 @@ export function expectedCandidateTarballs({ version, launcherRc, platforms }) {
 
 /**
  * Validate every receipt input, recompute each tarball's integrity from the bytes in
- * `dir`, and return the receipt object. `dir` must hold EXACTLY the candidate's ten
+ * `dir`, and return the receipt object. `dir` must hold EXACTLY the candidate's eight
  * tarballs and nothing else, so the artifact cannot carry an extra or a missing file.
+ * Every tarball carries the same `attestation_id`: one actions/attest-build-provenance
+ * call attests the whole subject set, and its id is what the release run verifies.
  */
 export function buildCandidateReceipt(input) {
   const repository = string(input.repository, "repository");
@@ -158,12 +160,16 @@ export function buildCandidateReceipt(input) {
   if (!BRANCH.test(ref)) fail(`ref ${JSON.stringify(ref)} is not a named branch ref (refs/heads/<name>)`);
   const sha = string(input.sha, "sha");
   if (!SHA.test(sha)) fail(`sha ${JSON.stringify(sha)} is not 40 lowercase hex characters`);
+  const attestationId = string(input.attestationId, "attestation_id");
+  if (!ATTESTATION_ID.test(attestationId)) {
+    fail(`attestation_id ${JSON.stringify(attestationId)} is not a non-empty attestation id`);
+  }
   const dir = string(input.dir, "dir");
   const platforms = String(input.platforms ?? "")
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  const expected = expectedCandidateTarballs({ version: input.version, launcherRc: input.launcherRc, platforms });
+  const expected = expectedCandidateTarballs({ version: input.version, platforms });
 
   const actual = entries(dir);
   const wanted = expected.map((entry) => entry.filename).sort();
@@ -182,6 +188,7 @@ export function buildCandidateReceipt(input) {
     version: entry.version,
     filename: entry.filename,
     integrity: sha512Integrity(bytesOf(join(dir, entry.filename))),
+    attestation_id: attestationId,
   }));
 
   return {
@@ -220,6 +227,10 @@ export function verifyCandidateReceipt({ dir, receiptPath }) {
     const filename = string(tarball.filename, "tarball.filename");
     const integrity = string(tarball.integrity, "tarball.integrity");
     if (!INTEGRITY.test(integrity)) fail(`tarball ${JSON.stringify(filename)} carries a malformed integrity`);
+    const attestationId = string(tarball.attestation_id, "tarball.attestation_id");
+    if (!ATTESTATION_ID.test(attestationId)) {
+      fail(`tarball ${JSON.stringify(filename)} carries a malformed attestation_id`);
+    }
     wanted.push(filename);
     const computed = sha512Integrity(bytesOf(join(directory, filename)));
     if (computed !== integrity) {
@@ -236,7 +247,7 @@ export function verifyCandidateReceipt({ dir, receiptPath }) {
 }
 
 const USAGE =
-  'usage: candidate-receipt.mjs --repository <owner/name> --workflow-ref <GITHUB_WORKFLOW_REF> --run-id <id> --run-attempt <n> --ref <refs/heads/...> --sha <40-hex> --version <X> --launcher-rc <N> --platforms "<p1 p2 ...>" --dir <tarball dir> --out <file>\n' +
+  'usage: candidate-receipt.mjs --repository <owner/name> --workflow-ref <GITHUB_WORKFLOW_REF> --run-id <id> --run-attempt <n> --ref <refs/heads/...> --sha <40-hex> --version <X> --attestation-id <id> --platforms "<p1 p2 ...>" --dir <tarball dir> --out <file>\n' +
   "       candidate-receipt.mjs --verify --dir <tarball dir> --receipt <file>";
 
 function main(argv) {
@@ -271,7 +282,7 @@ function main(argv) {
       ref: flag("ref"),
       sha: flag("sha"),
       version: flag("version"),
-      launcherRc: flag("launcher-rc"),
+      attestationId: flag("attestation-id"),
       platforms: flag("platforms"),
       dir: flag("dir"),
     });

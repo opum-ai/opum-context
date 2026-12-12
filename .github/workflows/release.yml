@@ -22,8 +22,10 @@ name: Release
 # release being cut: the probe goes red BY DESIGN for the release after LCLI-771's (LCLI-751).
 #
 # OCTX-883 (DEC-317 Q11 and (a13)) adds the PACK-ONLY candidate mode. Dispatched with
-# `mode: candidate` from a NAMED BRANCH ref and no tag, it builds the ten tarballs at the
-# dispatched SHA and records candidate-receipt.json from the bytes it uploads. The `gate` job
+# `mode: candidate` from a NAMED BRANCH ref and no tag, it builds the EIGHT tarballs at the exact
+# release version X (the launcher and alias included, so the bytes that are qualified are the
+# bytes that ship), attests them, and records candidate-receipt.json from the bytes it uploads.
+# The `gate` job
 # resolves the mode, the branch ref, X (the committed package.json version) and N (the
 # `launcher_rc` input); `stage-plan` and `publish` carry an exact release-mode guard, so a
 # candidate dispatch reaches no stage, registry write, environment or credential step. Release
@@ -34,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "release runs the existing release path; candidate packs a 1.0.0-rc.N candidate from a named branch and reaches no stage, registry write, environment or credential step (OCTX-883, DEC-317 a13)."
+        description: "release runs the existing release path; candidate packs the exact X candidate from a named branch, attests it, and reaches no stage, registry write, environment or credential step (OCTX-883, DEC-317 a13 Q1)."
         type: choice
         options:
           - release
@@ -169,7 +171,7 @@ jobs:
               exit 1 ;;
           esac
           if ! [[ $LAUNCHER_RC =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in X-rc.N, N >= 1)"
+            echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in the release launcher X-rc.N; a candidate label only)"
             exit 1
           fi
           if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -915,7 +917,8 @@ jobs:
 
   package:
     name: package + install-sanity (dry-run, never publishes)
-    needs: [setup, package-qualification, ladybug-qualification-evidence]
+    # `gate` is a direct need so the release-only steps below can read its mode output (OCTX-883).
+    needs: [gate, setup, package-qualification, ladybug-qualification-evidence]
     runs-on: ubuntu-latest
     # The producer half of DEC-331 (a7)'s manifest handshake (OCTX-870). `artifact_id` is the
     # uploaded npm-packages artifact; `manifest_sha256` is the sha256 of the staging set's text
@@ -973,6 +976,9 @@ jobs:
           echo "ROOT_TARBALL=dist-npm/opum-ai-context-${version}.tgz" >> "$GITHUB_ENV"
           echo "LINUX_X64_TARBALL=dist-npm/opum-ai-context-linux-x64-${version}.tgz" >> "$GITHUB_ENV"
       - name: "npm pack the release-candidate launcher X-rc.N (constitution Article 3 clause 5, LCLI-621)"
+        # OCTX-883 / DEC-317 (a13) Q1: a QUALIFYING candidate packs the launcher at X, so no
+        # package in a candidate run carries an rc version. This step is release-mode only.
+        if: ${{ needs.gate.outputs.mode == 'release' }}
         # The EIGHTH tarball. Constitution Article 3 clause 5 as amended by ODOC-302: the root
         # launcher stages as X-rc.N under release-candidate, and the X launcher packed above
         # reaches `latest` later by a fresh publish, never by a dist-tag move. Both come from
@@ -1022,6 +1028,9 @@ jobs:
           echo "RC_TARBALL=dist-npm/opum-ai-context-${rc_version}.tgz" >> "$GITHUB_ENV"
           echo "LAUNCHER_RC_VERSION=${rc_version}" >> "$GITHUB_ENV"
       - name: "npm pack the alias at X-rc.N and X, and record their sha512 (DEC-317 Q11 a1, OCTX-836)"
+        # OCTX-883 / DEC-317 (a13) Q1: the release path still carries both aliases; a QUALIFYING
+        # candidate carries only the X alias (the candidate-mode step below packs it).
+        if: ${{ needs.gate.outputs.mode == 'release' }}
         # The candidate bundle carries the alias the way it carries the launcher: the STAGED one
         # at X-rc.N, pinned to the module at X-rc.N, and the CARRIED one at X, pinned at X. The X
         # alias is never staged; OCTX-837 (P8b) publishes the rc one after the module resolves, and
@@ -1073,7 +1082,32 @@ jobs:
             printf 'sha512-%s  %s\n' "$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$tgz")" "$(basename "$tgz")"
           done > dist-npm/alias-sha512.txt
           cat dist-npm/alias-sha512.txt
+      - name: "npm pack the alias at X for the qualifying candidate (DEC-317 a13 Q1, OCTX-883)"
+        # The candidate carries the X alias, the bytes that ship. The source manifest is held to
+        # the same validator the release step uses, and the packed file to the same four-entry
+        # list, so the candidate cannot carry an alias the tree would reject.
+        if: ${{ needs.gate.outputs.mode == 'candidate' }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          VERSION="$version" node --input-type=module -e '
+            const { validateAliasManifest } = await import("./scripts/lore-alias-package.mjs");
+            const fs = await import("node:fs");
+            const source = JSON.parse(fs.readFileSync("npm/lore-alias/package.json", "utf8"));
+            const problems = validateAliasManifest(source, process.env.VERSION);
+            if (problems.length) throw new Error(`the source alias is not at ${process.env.VERSION}:\n  ${problems.join("\n  ")}`);
+          '
+          npm pack --ignore-scripts --pack-destination "$PWD/dist-npm" ./npm/lore-alias
+          final_tgz="dist-npm/opum-ai-lore-${version}.tgz"
+          [ -f "$final_tgz" ] || { echo "::error::the candidate alias tarball is not at ${final_tgz}"; ls -la dist-npm; exit 1; }
+          expected="$(printf '%s\n' package/LICENSE package/README.md package/bin/lore.cjs package/package.json | /usr/bin/sort)"
+          actual="$(tar -tzf "$final_tgz" | /usr/bin/sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::${final_tgz} does not ship exactly the alias file list"
+            exit 1
+          fi
       - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"
+        # Release-mode only: it asserts BOTH launchers, and a candidate packs only the X launcher.
+        if: ${{ needs.gate.outputs.mode == 'release' }}
         # THE GATE for the contract in opum-doc's docs/reference/shipped-readme-version-assertions.md
         # (main@ba3055d). It refuses the release when the README npm will serve as this package's
         # landing page disagrees with the package.json being published.
@@ -1101,6 +1135,8 @@ jobs:
           node scripts/shipped-readme-version.mjs --tarball "$ROOT_TARBALL"
           node scripts/shipped-readme-version.mjs --tarball "$RC_TARBALL"
       - name: "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)"
+        # Release-mode only: there is no rc launcher in a qualifying candidate.
+        if: ${{ needs.gate.outputs.mode == 'release' }}
         # THE GATE the amended clause names: "the qualified X-rc.N and the published X must be
         # identical once X-rc.N is substituted for X throughout, checked mechanically in CI".
         # Entry by entry over the unpacked tarballs (same paths, same modes, byte-identical
@@ -1112,6 +1148,8 @@ jobs:
           node scripts/launcher-equivalence.mjs --rc "$RC_TARBALL" --final "$ROOT_TARBALL" \
             --version "$version" --rc-version "$LAUNCHER_RC_VERSION"
       - name: Install-sanity — npx-equivalent resolution through the real launcher (LCLI-9 AC#2)
+        # Release-mode only: it installs and runs both launchers; a candidate has only X.
+        if: ${{ needs.gate.outputs.mode == 'release' }}
         # Same comparison mechanism as ci.yml's compile-smoke job (ci.yml:56-64): read
         # package.json's version, compare strictly, hard-fail naming both values on mismatch.
         # This job has no bun toolchain (no setup-bun step), so `node -p` reads package.json
@@ -1170,6 +1208,8 @@ jobs:
           sanity "$ROOT_TARBALL" "$expected"
           sanity "$RC_TARBALL" "$LAUNCHER_RC_VERSION"
       - name: "Build the stage manifest: the seven staged tarballs' sha512, name and version (DEC-331 a7, OCTX-870)"
+        # Release-mode only: a candidate stages nothing, and its eight-tarball set is the receipt's.
+        if: ${{ needs.gate.outputs.mode == 'release' }}
         id: stage-manifest
         # THE PRODUCER HALF of the credential job's manifest handshake. The credential job never
         # parses a tarball and runs no repository code, so the staging set's text must be built
@@ -1266,13 +1306,17 @@ jobs:
           # that release-verify reuses the same number in its expiry refusal.
           retention-days: 30
 
-  # OCTX-883 (DEC-317 Q11 and (a13)): the pack-only candidate. It runs only when the dispatch says
-  # `mode: candidate`, and it holds NO secret, NO environment and NO id-token. It downloads the
-  # package job's artifact, takes exactly the ten tarballs, writes candidate-receipt.json by
-  # hashing the bytes it uploads, re-hashes them against the written receipt, and uploads
-  # candidate-tarballs and candidate-receipt (both retained 45 days, the candidate contract's
-  # minimum). The receipt names the workflow FILE PATH — never the display name — and the
-  # candidate's identity is its integrity set, never its version.
+  # OCTX-883 (DEC-317 Q11 and (a13), amended by Q1): the pack-only candidate. It runs only when
+  # the dispatch says `mode: candidate`, holds NO secret and NO environment, and is the ONLY
+  # non-publish job granted `id-token: write` and `attestations: write` — both solely for the
+  # pinned actions/attest-build-provenance step that attests the packed bytes. It downloads the
+  # package job's artifact, takes exactly the eight tarballs at X, attests them, writes
+  # candidate-receipt.json by hashing the bytes it uploads (every entry carries the attestation
+  # id), re-hashes them against the written receipt, and uploads candidate-tarballs and
+  # candidate-receipt (both retained 45 days, the candidate contract's minimum). The receipt names
+  # the workflow FILE PATH — never the display name — and the candidate's identity is its
+  # integrity set, never its version. `launcher_rc` is only a label in the run summary; no package
+  # in a candidate run carries an rc version.
   candidate-receipt:
     name: candidate receipt (pack only)
     needs: [gate, setup, package]
@@ -1281,6 +1325,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1301,11 +1347,18 @@ jobs:
           artifact-ids: ${{ needs.package.outputs.artifact_id }}
           path: downloaded
           merge-multiple: true
-      - name: Collect exactly the ten candidate tarballs
+      - name: Collect exactly the eight candidate tarballs
         shell: bash
         run: |
           mkdir candidate-out
           cp downloaded/*.tgz candidate-out/
+      - name: Attest the candidate tarballs (the bytes that ship)
+        # One attestation covers the whole subject set; its id is recorded on every receipt entry.
+        # This is the ONLY reason the job holds id-token: write and attestations: write.
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: candidate-out/*.tgz
       - name: Write the candidate receipt, recomputing every tarball's integrity
         shell: bash
         env:
@@ -1318,8 +1371,10 @@ jobs:
           VERSION: ${{ needs.gate.outputs.version }}
           LAUNCHER_RC: ${{ needs.gate.outputs.launcher_rc }}
           PLATFORMS: ${{ needs.setup.outputs.namesSpace }}
+          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}
         run: |
           mkdir candidate-receipt
+          echo "candidate label: launcher_rc=${LAUNCHER_RC} (a label only; no package carries an rc version)" >> "$GITHUB_STEP_SUMMARY"
           node scripts/candidate-receipt.mjs \
             --repository "$REPOSITORY" \
             --workflow-ref "$WORKFLOW_REF" \
@@ -1328,7 +1383,7 @@ jobs:
             --ref "$REF" \
             --sha "$SHA" \
             --version "$VERSION" \
-            --launcher-rc "$LAUNCHER_RC" \
+            --attestation-id "$ATTESTATION_ID" \
             --platforms "$PLATFORMS" \
             --dir candidate-out \
             --out candidate-receipt/candidate-receipt.json

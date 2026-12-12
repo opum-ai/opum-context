@@ -37,7 +37,7 @@ case "$MODE" in
     exit 1 ;;
 esac
 if ! [[ $LAUNCHER_RC =~ ^[1-9][0-9]*$ ]]; then
-  echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in X-rc.N, N >= 1)"
+  echo "::error::launcher_rc $(safe "$LAUNCHER_RC") is not a positive integer with no leading zero (N in the release launcher X-rc.N; a candidate label only)"
   exit 1
 fi
 if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -53,7 +53,7 @@ echo "launcher_rc=$LAUNCHER_RC" >> "$GITHUB_OUTPUT"
 /** The mode input, pinned whole: a changed default or a widened option set is a reviewed change. */
 export const MODE_INPUT = {
   description:
-    "release runs the existing release path; candidate packs a 1.0.0-rc.N candidate from a named branch and reaches no stage, registry write, environment or credential step (OCTX-883, DEC-317 a13).",
+    "release runs the existing release path; candidate packs the exact X candidate from a named branch, attests it, and reaches no stage, registry write, environment or credential step (OCTX-883, DEC-317 a13 Q1).",
   type: "choice",
   options: ["release", "candidate"],
   default: "release",
@@ -75,6 +75,7 @@ const CANDIDATE_HEAD_RUN = 'test "$(git rev-parse HEAD)" = "$PROVEN"\ntest "$PRO
 const COLLECT_RUN = "mkdir candidate-out\ncp downloaded/*.tgz candidate-out/\n";
 const RECEIPT_RUN =
   "mkdir candidate-receipt\n" +
+  'echo "candidate label: launcher_rc=${LAUNCHER_RC} (a label only; no package carries an rc version)" >> "$GITHUB_STEP_SUMMARY"\n' +
   "node scripts/candidate-receipt.mjs \\\n" +
   '  --repository "$REPOSITORY" \\\n' +
   '  --workflow-ref "$WORKFLOW_REF" \\\n' +
@@ -83,7 +84,7 @@ const RECEIPT_RUN =
   '  --ref "$REF" \\\n' +
   '  --sha "$SHA" \\\n' +
   '  --version "$VERSION" \\\n' +
-  '  --launcher-rc "$LAUNCHER_RC" \\\n' +
+  '  --attestation-id "$ATTESTATION_ID" \\\n' +
   '  --platforms "$PLATFORMS" \\\n' +
   "  --dir candidate-out \\\n" +
   "  --out candidate-receipt/candidate-receipt.json\n" +
@@ -100,7 +101,26 @@ const RECEIPT_ENV = {
   VERSION: "${{ needs.gate.outputs.version }}",
   LAUNCHER_RC: "${{ needs.gate.outputs.launcher_rc }}",
   PLATFORMS: "${{ needs.setup.outputs.namesSpace }}",
+  ATTESTATION_ID: "${{ steps.attest.outputs.attestation-id }}",
 };
+/** The pinned provenance action; the ONLY consumer of the candidate job's two write scopes. */
+export const ATTEST = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
+/** The candidate job's exact permissions: read for the checkout, and the two attestation scopes. */
+export const CANDIDATE_PERMISSIONS = { contents: "read", "id-token": "write", attestations: "write" };
+/**
+ * The package job runs in BOTH modes, so its release-only steps carry the release-mode guard and
+ * its candidate alias step carries the candidate one. Each is pinned by name so a deleted guard
+ * goes red (OCTX-883 / DEC-317 a13 Q1).
+ */
+export const PACKAGE_RELEASE_ONLY_STEPS = [
+  "npm pack the release-candidate launcher X-rc.N (constitution Article 3 clause 5, LCLI-621)",
+  "npm pack the alias at X-rc.N and X, and record their sha512 (DEC-317 Q11 a1, OCTX-836)",
+  "Shipped-README version assertions against the PACKED tarball (LCLI-510)",
+  "Launcher equivalence: X-rc.N and X differ only by the version string (Article 3 clause 5, LCLI-621)",
+  "Install-sanity — npx-equivalent resolution through the real launcher (LCLI-9 AC#2)",
+  "Build the stage manifest: the seven staged tarballs' sha512, name and version (DEC-331 a7, OCTX-870)",
+];
+export const PACKAGE_CANDIDATE_STEP = "npm pack the alias at X for the qualifying candidate (DEC-317 a13 Q1, OCTX-883)";
 
 type Step = Record<string, unknown>;
 type Want = {
@@ -125,7 +145,13 @@ export const CANDIDATE_BODY: Want[] = [
       "merge-multiple": true,
     },
   },
-  { name: "Collect exactly the ten candidate tarballs", run: COLLECT_RUN },
+  { name: "Collect exactly the eight candidate tarballs", run: COLLECT_RUN },
+  {
+    name: "Attest the candidate tarballs (the bytes that ship)",
+    id: "attest",
+    uses: ATTEST,
+    with: { "subject-path": "candidate-out/*.tgz" },
+  },
   { name: "Write the candidate receipt, recomputing every tarball's integrity", run: RECEIPT_RUN, env: RECEIPT_ENV },
   { name: "Re-prove the uploaded bytes are the receipt's bytes", run: REPROVE_RUN },
   {
@@ -179,7 +205,7 @@ function pinSteps(label: string, steps: Step[], want: Want[]): string[] {
     const expected = want[index];
     if (expected === undefined) return;
     const wantKeys = expected.uses
-      ? ["uses", "with", ...(expected.name !== undefined ? ["name"] : [])]
+      ? ["uses", "with", ...(expected.name !== undefined ? ["name"] : []), ...(expected.id ? ["id"] : [])]
       : ["name", "shell", "run", ...(expected.env ? ["env"] : []), ...(expected.id ? ["id"] : [])];
     if (Object.keys(step).sort().join() !== wantKeys.sort().join()) {
       problems.push(`${label} step ${index + 1} keys [${Object.keys(step)}] are not exactly [${wantKeys}]`);
@@ -187,6 +213,9 @@ function pinSteps(label: string, steps: Step[], want: Want[]): string[] {
     if (expected.uses !== undefined) {
       if (expected.name !== undefined && step.name !== expected.name) {
         problems.push(`${label} step ${index + 1} name is not ${JSON.stringify(expected.name)}`);
+      }
+      if (expected.id !== undefined && step.id !== expected.id) {
+        problems.push(`${label} step ${index + 1} id is not ${expected.id}`);
       }
       if (String(step.uses).split(" ")[0] !== expected.uses)
         problems.push(`${label} step ${index + 1} is not ${expected.uses}`);
@@ -283,13 +312,40 @@ export function workflowProblems(source: string): string[] {
     if (![job.needs].flat().includes("gate")) problems.push(`job ${name} does not need the gate`);
   }
 
-  // Nothing outside the publish job may name an environment, an npm token or an id-token.
+  // Nothing outside the publish job may name an environment, an npm token or id-token — except
+  // the candidate job's exact attestation permission set, checked below.
   for (const [name, job] of Object.entries(doc.jobs ?? {})) {
     if (name === "publish") continue;
     if (job.environment !== undefined) problems.push(`job ${name} names an environment`);
-    if (/id-token/i.test(JSON.stringify(job))) problems.push(`job ${name} mentions id-token`);
     if (/NODE_AUTH_TOKEN|NPM_TOKEN|NPM_STAGE_TOKEN/i.test(JSON.stringify(job))) {
       problems.push(`job ${name} carries an npm token variable`);
+    }
+    if (name !== "candidate-receipt" && /id-token|attestations/i.test(JSON.stringify(job))) {
+      problems.push(`job ${name} mentions id-token or attestations`);
+    }
+  }
+
+  // The package job runs in both modes, so its release-only steps carry the release guard and its
+  // candidate alias step the candidate guard. A deleted or widened guard goes red here.
+  const pkg = doc.jobs?.package as Record<string, unknown> | undefined;
+  if (pkg === undefined) {
+    problems.push("there is no package job");
+  } else {
+    if (![pkg.needs].flat().includes("gate")) {
+      problems.push("the package job does not need the gate, so its step guards cannot read the mode");
+    }
+    const pkgSteps = (pkg.steps ?? []) as Step[];
+    for (const name of PACKAGE_RELEASE_ONLY_STEPS) {
+      const step = pkgSteps.find((entry) => entry.name === name);
+      if (step === undefined) problems.push(`the package job has no step named ${JSON.stringify(name)}`);
+      else if (step.if !== "${{ needs.gate.outputs.mode == 'release' }}") {
+        problems.push(`the package step ${JSON.stringify(name)} is not gated on exactly the release mode`);
+      }
+    }
+    const candidateAlias = pkgSteps.find((entry) => entry.name === PACKAGE_CANDIDATE_STEP);
+    if (candidateAlias === undefined) problems.push("the package job has no candidate alias step");
+    else if (candidateAlias.if !== CANDIDATE_IF) {
+      problems.push("the package candidate alias step is not gated on exactly the candidate mode");
     }
   }
 
@@ -309,15 +365,17 @@ export function workflowProblems(source: string): string[] {
     if (canon([candidate.needs].flat().slice().sort()) !== canon(["gate", "package", "setup"])) {
       problems.push("the candidate-receipt job does not need exactly the gate, setup and package");
     }
-    if (canon(candidate.permissions) !== canon({ contents: "read" })) {
-      problems.push("the candidate-receipt job permissions are not exactly contents: read");
+    if (canon(candidate.permissions) !== canon(CANDIDATE_PERMISSIONS)) {
+      problems.push(
+        "the candidate-receipt job permissions are not exactly contents: read, id-token: write and attestations: write",
+      );
     }
     if (candidate["timeout-minutes"] !== 20)
       problems.push("the candidate-receipt job timeout is not exactly 20 minutes");
     const steps = (candidate.steps ?? []) as Step[];
     const text = JSON.stringify(candidate) + "\n" + steps.map(runOf).join("\n");
-    if (/registry\.npmjs\.org|NODE_AUTH_TOKEN|NPM_TOKEN|NPM_STAGE_TOKEN|\bsecrets\b|id-token|environment/i.test(text)) {
-      problems.push("the candidate-receipt job names a registry, a token, a secret, an id-token or an environment");
+    if (/registry\.npmjs\.org|NODE_AUTH_TOKEN|NPM_TOKEN|NPM_STAGE_TOKEN|\bsecrets\b|environment/i.test(text)) {
+      problems.push("the candidate-receipt job names a registry, a token, a secret or an environment");
     }
     if (/\b(?:npm|bun|yarn|pnpm|npx|bunx)\b[^\n]*\b(?:publish|stage)\b/i.test(text)) {
       problems.push("the candidate-receipt job runs a stage or publish command");

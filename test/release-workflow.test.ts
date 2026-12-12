@@ -130,10 +130,17 @@ describe("release.yml publish job stays safely gated", () => {
     // token by omitting its own `permissions:` block.
     expect(doc.permissions).toEqual({ contents: "read" });
     expect(doc.jobs.publish?.permissions?.["id-token"]).toBe("write");
-    // No OTHER job declares id-token: write.
+    // No OTHER job declares id-token: write -- except the candidate job, which carries exactly
+    // `id-token: write` and `attestations: write` for the pinned actions/attest-build-provenance
+    // step (DEC-317 (a13) Q2 refinement, OCTX-883). Both are explicit, not inherited.
     for (const [name, job] of Object.entries(doc.jobs)) {
       if (name === "publish") continue;
+      if (name === "candidate-receipt") {
+        expect(job.permissions).toEqual({ contents: "read", "id-token": "write", attestations: "write" });
+        continue;
+      }
       expect(job.permissions?.["id-token"]).not.toBe("write");
+      expect(job.permissions?.attestations).toBeUndefined();
     }
   });
 

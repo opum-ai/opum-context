@@ -248,8 +248,20 @@ export function credentialJobProblems(source: string): string[] {
     problems.push("workflow-level permissions are not exactly contents: read");
   for (const [name, other] of Object.entries<any>(jobs)) {
     if (name === CREDENTIAL_JOB) continue;
-    if (/id-token/i.test(JSON.stringify(other)))
-      problems.push(`job ${name} names id-token; it belongs only to the credential job`);
+    if (name === "candidate-receipt") {
+      // OCTX-883 / DEC-317 (a13) Q2 refinement: the candidate job takes id-token + attestations
+      // for actions/attest-build-provenance and nothing else. Any other change is refused here
+      // as well as by the candidate scanner.
+      if (canon(other.permissions) !== canon({ contents: "read", "id-token": "write", attestations: "write" }))
+        problems.push(
+          "the candidate job permissions are not exactly contents: read, id-token: write and attestations: write",
+        );
+      continue;
+    }
+    if (/id-token|attestations/i.test(JSON.stringify(other)))
+      problems.push(
+        `job ${name} names id-token or attestations; they belong only to the credential and candidate jobs`,
+      );
   }
   if (job.permissions?.["id-token"] !== "write") problems.push("the credential job lacks id-token: write");
 

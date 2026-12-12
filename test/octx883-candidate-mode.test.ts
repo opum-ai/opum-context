@@ -24,7 +24,7 @@ import { CANDIDATE_IF, RELEASE_ONLY_IF, releaseText, workflowProblems } from "./
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
 const SHA = "a".repeat(40);
 const VERSION = "1.0.0";
-const RC = "1";
+const ATTESTATION = "1234567890";
 const REF = "refs/heads/release/1.0.0-rc.1";
 const WORKFLOW_REF = `opum-ai/opum-context/.github/workflows/release.yml@${REF}`;
 const REPOSITORY = "opum-ai/opum-context";
@@ -40,24 +40,13 @@ afterAll(() => {
 });
 
 /** A fixture tarball set named as `npm pack` names it; the script hashes bytes, it does not read a tar. */
-function fixture({
-  version = VERSION,
-  rc = RC,
-  platforms = PLATFORMS,
-}: {
-  version?: string;
-  rc?: string;
-  platforms?: string[];
-} = {}) {
+function fixture({ version = VERSION, platforms = PLATFORMS }: { version?: string; platforms?: string[] } = {}) {
   const dir = tmp();
   for (const platform of platforms)
     writeFileSync(join(dir, `opum-ai-context-${platform}-${version}.tgz`), `platform ${platform}`);
-  const rcVersion = `${version}-rc.${rc}`;
   for (const [filename, bytes] of [
-    [`opum-ai-context-${rcVersion}.tgz`, "rc module"],
-    [`opum-ai-context-${version}.tgz`, "final module"],
-    [`opum-ai-lore-${rcVersion}.tgz`, "rc alias"],
-    [`opum-ai-lore-${version}.tgz`, "final alias"],
+    [`opum-ai-context-${version}.tgz`, "module launcher"],
+    [`opum-ai-lore-${version}.tgz`, "alias"],
   ] as const) {
     writeFileSync(join(dir, filename), bytes);
   }
@@ -73,7 +62,7 @@ function goodInput(over: Record<string, unknown> = {}) {
     ref: REF,
     sha: SHA,
     version: VERSION,
-    launcherRc: RC,
+    attestationId: ATTESTATION,
     platforms: PLATFORMS.join(" "),
     dir: fixture(),
     ...over,
@@ -119,16 +108,24 @@ test("the receipt has exactly the contract's keys, with run_id and run_attempt a
   expect(receipt.run_attempt).toBe(1);
   expect(receipt.ref).toBe(REF);
   expect(receipt.sha).toBe(SHA);
-  expect(receipt.tarballs).toHaveLength(10);
-  for (const tarball of receipt.tarballs)
-    expect(Object.keys(tarball)).toEqual(["name", "version", "filename", "integrity"]);
-  // Six platforms at X; the staged launcher and alias at X-rc.N; the carried ones at X.
-  const versions = Object.fromEntries(receipt.tarballs.map((tarball) => [tarball.filename, tarball.version]));
-  expect(versions["opum-ai-context-linux-x64-1.0.0.tgz"]).toBe("1.0.0");
-  expect(versions["opum-ai-context-1.0.0-rc.1.tgz"]).toBe("1.0.0-rc.1");
-  expect(versions["opum-ai-context-1.0.0.tgz"]).toBe("1.0.0");
-  expect(versions["opum-ai-lore-1.0.0-rc.1.tgz"]).toBe("1.0.0-rc.1");
-  expect(versions["opum-ai-lore-1.0.0.tgz"]).toBe("1.0.0");
+  expect(receipt.tarballs).toHaveLength(8);
+  for (const tarball of receipt.tarballs) {
+    expect(Object.keys(tarball)).toEqual(["name", "version", "filename", "integrity", "attestation_id"]);
+    expect(tarball.attestation_id).toBe(ATTESTATION);
+  }
+  // DEC-317 (a13) Q1: the qualifying candidate packs EVERY package at X — the launcher and the
+  // alias included — so no entry carries an rc version.
+  for (const tarball of receipt.tarballs) expect(tarball.version).toBe("1.0.0");
+  expect(receipt.tarballs.map((tarball) => tarball.filename).sort()).toEqual([
+    "opum-ai-context-1.0.0.tgz",
+    "opum-ai-context-darwin-arm64-1.0.0.tgz",
+    "opum-ai-context-darwin-x64-1.0.0.tgz",
+    "opum-ai-context-linux-arm64-1.0.0.tgz",
+    "opum-ai-context-linux-x64-1.0.0.tgz",
+    "opum-ai-context-win32-arm64-1.0.0.tgz",
+    "opum-ai-context-win32-x64-1.0.0.tgz",
+    "opum-ai-lore-1.0.0.tgz",
+  ]);
   expect(JSON.parse(JSON.stringify(receipt))).toEqual(receipt);
 });
 
@@ -150,9 +147,8 @@ test("every malformed receipt input refuses, beside the clean case", () => {
     ["a short sha", { sha: "a".repeat(39) }, /40 lowercase hex/],
     ["the placeholder version", { version: "0.0.0" }, /placeholder/],
     ["a prerelease X", { version: "1.0.0-rc.1" }, /stable X\.Y\.Z/],
-    ["launcher_rc zero", { launcherRc: "0" }, /positive integer/],
-    ["launcher_rc leading zero", { launcherRc: "01" }, /positive integer/],
-    ["launcher_rc text", { launcherRc: "x" }, /positive integer/],
+    ["an empty attestation id", { attestationId: "" }, /attestation_id/],
+    ["a malformed attestation id", { attestationId: "bad id" }, /attestation id/],
     ["no platforms", { platforms: "" }, /platforms is empty/],
     ["a duplicate platform", { platforms: "linux-x64 linux-x64" }, /listed twice/],
     ["a malformed platform", { platforms: "linux/x64" }, /<os>-<cpu>/],
@@ -164,7 +160,7 @@ test("every malformed receipt input refuses, beside the clean case", () => {
   expect(() =>
     buildCandidateReceipt(goodInput({ platforms: "darwin-arm64", dir: fixture({ platforms: ["darwin-arm64"] }) })),
   ).not.toThrow();
-  // A missing tarball, and any extra file, each refuse: the artifact is exactly the ten.
+  // A missing tarball, and any extra file, each refuse: the artifact is exactly the eight.
   const missing = fixture();
   rmSync(join(missing, "opum-ai-lore-1.0.0.tgz"));
   expect(() => buildCandidateReceipt(goodInput({ dir: missing }))).toThrow(/does not hold exactly/);
@@ -173,20 +169,15 @@ test("every malformed receipt input refuses, beside the clean case", () => {
   expect(() => buildCandidateReceipt(goodInput({ dir: extra }))).toThrow(/unexpected alias-sha512\.txt/);
 });
 
-test("the expected set is deterministic and derives filenames from name and version", () => {
-  const set = expectedCandidateTarballs({ version: VERSION, launcherRc: RC, platforms: PLATFORMS });
-  expect(set).toHaveLength(10);
+test("the expected set is deterministic, eight entries, every one at X", () => {
+  const set = expectedCandidateTarballs({ version: VERSION, platforms: PLATFORMS });
+  expect(set).toHaveLength(8);
   expect(set.slice(0, 6).map((entry) => entry.name)).toEqual(
     PLATFORMS.map((platform) => `@opum-ai/context-${platform}`),
   );
-  expect(set[6]).toEqual({
-    name: "@opum-ai/context",
-    version: "1.0.0-rc.1",
-    filename: "opum-ai-context-1.0.0-rc.1.tgz",
-  });
-  expect(set[7]).toEqual({ name: "@opum-ai/context", version: "1.0.0", filename: "opum-ai-context-1.0.0.tgz" });
-  expect(set[8]).toEqual({ name: "@opum-ai/lore", version: "1.0.0-rc.1", filename: "opum-ai-lore-1.0.0-rc.1.tgz" });
-  expect(set[9]).toEqual({ name: "@opum-ai/lore", version: "1.0.0", filename: "opum-ai-lore-1.0.0.tgz" });
+  expect(set[6]).toEqual({ name: "@opum-ai/context", version: "1.0.0", filename: "opum-ai-context-1.0.0.tgz" });
+  expect(set[7]).toEqual({ name: "@opum-ai/lore", version: "1.0.0", filename: "opum-ai-lore-1.0.0.tgz" });
+  for (const entry of set) expect(entry.version).toBe("1.0.0");
 });
 
 test("the CLI writes the receipt, and a changed byte refuses the verify pass without writing one", () => {
@@ -207,8 +198,8 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
     SHA,
     "--version",
     VERSION,
-    "--launcher-rc",
-    RC,
+    "--attestation-id",
+    ATTESTATION,
     "--platforms",
     PLATFORMS.join(" "),
     "--dir",
@@ -222,7 +213,7 @@ test("the CLI writes the receipt, and a changed byte refuses the verify pass wit
     });
   const ok = run();
   expect(ok.status).toBe(0);
-  expect(JSON.parse(readFileSync(out, "utf8")).tarballs).toHaveLength(10);
+  expect(JSON.parse(readFileSync(out, "utf8")).tarballs).toHaveLength(8);
   // The verify mode accepts the receipt's own bytes...
   const verified = spawnSync(
     process.execPath,
@@ -268,6 +259,8 @@ const inResolver = (change: (block: string) => string) => inJob(releaseText(), "
 /** Mutate the candidate job, whose slice ends at the next job's comment. */
 const inCandidate = (change: (block: string) => string) =>
   inJob(releaseText(), "candidate-receipt", "  # LCLI-738", change);
+/** Mutate the package job's mode-guarded steps; its slice ends at the candidate job's comment. */
+const inPackage = (change: (block: string) => string) => inJob(releaseText(), "package", "  # OCTX-883", change);
 
 test("the clean release workflow passes the scanner", () => {
   expect(workflowProblems(releaseText())).toEqual([]);
@@ -289,14 +282,26 @@ test("every release-only job is gated on exactly the release mode, and the candi
   expect(doc.jobs["candidate-receipt"].if).toBe(CANDIDATE_IF);
 });
 
-test("the candidate job holds no environment, secret, id-token, registry or stage/publish command", () => {
+test("the candidate job attests with exactly two write scopes, and names no environment, secret or registry", () => {
   const doc = Bun.YAML.parse(releaseText()) as any;
   const job = doc.jobs["candidate-receipt"];
-  expect(job.permissions).toEqual({ contents: "read" });
+  // DEC-317 (a13) Q2 refinement: id-token + attestations, for the pinned attestation step only.
+  expect(job.permissions).toEqual({ contents: "read", "id-token": "write", attestations: "write" });
   expect(job.environment).toBeUndefined();
-  expect(JSON.stringify(job)).not.toMatch(/secrets\.|id-token|NODE_AUTH_TOKEN|NPM_TOKEN/i);
+  expect(JSON.stringify(job)).not.toMatch(/secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN/i);
   expect(JSON.stringify(job)).not.toMatch(/registry\.npmjs\.org|npm publish|npm stage/i);
-  const uploads = (job.steps as any[]).filter((step) => /actions\/upload-artifact@/.test(String(step.uses ?? "")));
+  // No OTHER non-publish job may take either write scope: the candidate's is the only one.
+  for (const [name, other] of Object.entries<any>(doc.jobs)) {
+    if (name === "publish" || name === "candidate-receipt") continue;
+    expect(JSON.stringify(other), name).not.toMatch(/id-token|attestations/i);
+  }
+  const steps = job.steps as any[];
+  const attest = steps.filter((step) => /actions\/attest-build-provenance@/.test(String(step.uses ?? "")));
+  expect(attest).toHaveLength(1);
+  expect(attest[0].id).toBe("attest");
+  expect(attest[0].uses).toMatch(/@[0-9a-f]{40}$/);
+  expect(attest[0].with).toEqual({ "subject-path": "candidate-out/*.tgz" });
+  const uploads = steps.filter((step) => /actions\/upload-artifact@/.test(String(step.uses ?? "")));
   expect(uploads.map((step) => step.with.name)).toEqual(["candidate-tarballs", "candidate-receipt"]);
   for (const upload of uploads) {
     expect(upload.with["retention-days"]).toBe(45);
@@ -361,14 +366,38 @@ test("each candidate rule goes red when its line is mutated", () => {
       /environment|keys/,
     ],
     [
-      "an id-token on the candidate",
+      "the attestations scope removed",
+      inCandidate((block) => block.replace("      attestations: write\n", "")),
+      /permissions are not exactly/,
+    ],
+    [
+      "an extra write scope on the candidate",
+      inCandidate((block) =>
+        block.replace("      attestations: write\n", "      attestations: write\n      actions: write\n"),
+      ),
+      /permissions are not exactly/,
+    ],
+    [
+      "the attest step removed",
       inCandidate((block) =>
         block.replace(
-          "    permissions:\n      contents: read\n",
-          "    permissions:\n      contents: read\n      id-token: write\n",
+          "      - name: Attest the candidate tarballs (the bytes that ship)\n        # One attestation covers the whole subject set; its id is recorded on every receipt entry.\n        # This is the ONLY reason the job holds id-token: write and attestations: write.\n        id: attest\n        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2\n        with:\n          subject-path: candidate-out/*.tgz\n",
+          "",
         ),
       ),
-      /permissions|id-token/,
+      /live steps|expected exactly/,
+    ],
+    [
+      "the attest subject path widened",
+      inCandidate((block) => block.replace("subject-path: candidate-out/*.tgz", "subject-path: candidate-out/")),
+      /with: is not exactly/,
+    ],
+    [
+      "the attest action unpinned",
+      inCandidate((block) =>
+        block.replace("attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", "attest-build-provenance@v4"),
+      ),
+      /with: is not exactly|is not actions\/attest-build-provenance/,
     ],
     [
       "a registry in the candidate",
@@ -420,6 +449,38 @@ test("each candidate rule goes red when its line is mutated", () => {
       "the collect glob copied an extra file",
       inCandidate((block) => block.replace("cp downloaded/*.tgz candidate-out/", "cp downloaded/* candidate-out/")),
       /byte for byte/,
+    ],
+    // The package job runs in both modes; its release-only steps and the candidate alias step
+    // must keep their exact guards (DEC-317 a13 Q1: a candidate never packs an rc package).
+    [
+      "a release-only package step loses its guard",
+      inPackage((block) =>
+        block.replace(
+          "      - name: \"Shipped-README version assertions against the PACKED tarball (LCLI-510)\"\n        # Release-mode only: it asserts BOTH launchers, and a candidate packs only the X launcher.\n        if: ${{ needs.gate.outputs.mode == 'release' }}\n",
+          '      - name: "Shipped-README version assertions against the PACKED tarball (LCLI-510)"\n        # Release-mode only: it asserts BOTH launchers, and a candidate packs only the X launcher.\n',
+        ),
+      ),
+      /package step .* is not gated on exactly the release mode/,
+    ],
+    [
+      "the rc launcher pack loses its guard",
+      inPackage((block) =>
+        block.replace(
+          "        if: ${{ needs.gate.outputs.mode == 'release' }}\n        # The EIGHTH tarball.",
+          "        # The EIGHTH tarball.",
+        ),
+      ),
+      /package step .* is not gated on exactly the release mode/,
+    ],
+    [
+      "the candidate alias step widened to release",
+      inPackage((block) =>
+        block.replace(
+          "        if: ${{ needs.gate.outputs.mode == 'candidate' }}",
+          "        if: ${{ needs.gate.outputs.mode == 'release' }}",
+        ),
+      ),
+      /package candidate alias step is not gated on exactly the candidate mode/,
     ],
   ];
   for (const [label, mutated, pattern] of mutations) {
