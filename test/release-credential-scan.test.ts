@@ -1406,6 +1406,23 @@ exit 0
     expect(ws.publishes).toEqual([]);
   });
 
+  test("OCTX-901: a candidate artifact MISSING the alias X tarball is refused", () => {
+    const ws = stageWorkspace({ candidate: true, omit: `opum-ai-lore-${X}.tgz` });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("does not hold exactly the candidate's eight tarballs");
+    expect(ws.publishes).toEqual([]);
+  });
+
+  test("OCTX-901: a candidate artifact with an EXTRA tarball is refused", () => {
+    const ws = stageWorkspace({
+      candidate: true,
+      extra: { file: `opum-ai-context-extra-${X}.tgz`, name: "@opum-ai/context-extra", version: X },
+    });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("does not hold exactly the candidate's eight tarballs");
+    expect(ws.publishes).toEqual([]);
+  });
+
   test("an UNREADABLE staged list refuses rather than staging blind", () => {
     const ws = stageWorkspace({ stageList: { garbage: "npm notice nothing useful here" } });
     expect(ws.code).not.toBe(0);
@@ -2180,13 +2197,17 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
   test("green: the clean seven tarballs produce the manifest output", () => {
     const { result, output } = planWorkspace(false);
     expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
-    expect(readFileSync(output, "utf8")).toContain("manifest<<OCTX870_STAGE_MANIFEST_END");
+    const text = readFileSync(output, "utf8");
+    expect(text).toContain("manifest<<OCTX870_STAGE_MANIFEST_END");
+    // The delimiter alone is written even for an empty manifest; this line is the derived value.
+    expect(text).toContain(`launcher_rc_version=${X}-rc.1`);
   });
 
   test("OCTX-901: a stored candidate produces the SIX-platform manifest", () => {
     const { result, output } = planWorkspace(false, true);
     expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
     const text = readFileSync(output, "utf8");
+    expect(text).toContain(`launcher_rc_version=${X}`);
     const block =
       text.split("manifest<<OCTX870_STAGE_MANIFEST_END\n")[1]?.split("\nOCTX870_STAGE_MANIFEST_END")[0] ?? "";
     const lines = block.split("\n").filter((line) => line !== "");
@@ -2194,6 +2215,12 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     // No launcher line: the six platforms only.
     expect(lines.every((line) => line.includes("@opum-ai/context-"))).toBe(true);
     expect(block).not.toContain("@opum-ai/context  1.0.0");
+  });
+
+  test("OCTX-901: a stored-candidate plan with a stray member refuses", () => {
+    const { result } = planWorkspace(true, true);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout.toString()).toContain("not the exact set this release's packer emits");
   });
 
   test("red: a stray top-level directory carrying its own package.json refuses before the read", () => {

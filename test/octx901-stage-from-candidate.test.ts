@@ -644,34 +644,82 @@ test("the declaration check's job name is the PARSED release.yml's stage-candida
   expect(doc.jobs["stage-candidate"].name).toBe(CANDIDATE_STAGE_JOB_NAME);
 });
 
-test("the declaration step fails closed when the check refuses (pipefail)", () => {
+test("the declaration step, run WHOLE, fails closed on a success job with no declared id", () => {
   const doc = Bun.YAML.parse(verifyText()) as any;
   const step = doc.jobs.verify.steps.find((entry: any) => entry.id === "declaration");
   expect(step.shell).toBe("bash");
-  const run = String(step.run);
-  expect(run).toContain("set -euo pipefail");
-  const pipeline = run.split("\n").find((line: string) => line.includes("check-candidate-declaration.mjs"));
-  expect(pipeline).toBeDefined();
+  // A line, not a substring: a run text that merely contains the words is not pipefail.
+  expect(String(step.run).split("\n")).toContain("set -euo pipefail");
+  expect(step.env).toEqual({
+    GH_TOKEN: "${{ github.token }}",
+    RUN_ID: "${{ inputs.run_id }}",
+    REPOSITORY: "${{ github.repository }}",
+    CANDIDATE_RUN_ID: "${{ inputs.candidate_run_id }}",
+  });
   const dir = mkdtempSync(join(tmpdir(), "octx901-declaration-"));
   try {
+    // The REAL check-candidate-declaration.mjs and its import, in the cwd's scripts/.
     mkdirSync(join(dir, "scripts"));
-    writeFileSync(join(dir, "staging-jobs.json"), "{}");
-    const stub = join(dir, "scripts/check-candidate-declaration.mjs");
-    const go = (exitCode: number) => {
+    for (const file of ["check-candidate-declaration.mjs", "is-main.mjs"]) {
+      writeFileSync(join(dir, "scripts", file), readFileSync(join(import.meta.dir, "..", "scripts", file)));
+    }
+    // A success stage-candidate job and EMPTY candidate_run_id: the script must refuse.
+    const payload = join(dir, "payload.json");
+    writeFileSync(
+      payload,
+      JSON.stringify({ total_count: 1, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success" }] }),
+    );
+    // The step calls `gh api ... > staging-jobs.json`, so the stub prints the payload.
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "gh"), `#!/usr/bin/env bash\ncat "${payload}"\n`, { mode: 0o755 });
+    const output = join(dir, "github-output.txt");
+    writeFileSync(output, "");
+    const nodeBin = Bun.which("node");
+    expect(nodeBin).not.toBeNull();
+    const nodeDir = String(nodeBin).replace(/\/[^/]+$/, "");
+    const result = spawnSync("bash", ["-e", "-c", String(step.run)], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: `${join(dir, "bin")}:${nodeDir}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+        HOME: dir,
+        GH_TOKEN: "stub",
+        RUN_ID: "1",
+        REPOSITORY: "opum-ai/opum-context",
+        CANDIDATE_RUN_ID: "",
+        GITHUB_OUTPUT: output,
+      },
+    });
+    expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+    expect(String(result.stderr)).toContain("staged a stored candidate");
+    // The declared= line never ran: the failed pipeline stopped the step.
+    expect(readFileSync(output, "utf8")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the declaration check's CLI main() runs: success/empty refuses, declared passes, skipped/empty is not-declared", () => {
+  const dir = mkdtempSync(join(tmpdir(), "octx901-decl-declaration-"));
+  try {
+    const cli = join(import.meta.dir, "..", "scripts", "check-candidate-declaration.mjs");
+    const runCli = (conclusion: string, id: string) => {
+      const file = join(dir, "jobs.json");
       writeFileSync(
-        stub,
-        `#!/usr/bin/env node\nconsole.error("::error::refusing for the test"); process.exit(${exitCode});\n`,
+        file,
+        JSON.stringify({ total_count: 1, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion }] }),
       );
-      return spawnSync("bash", ["-c", `set -euo pipefail\n${pipeline}`], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", HOME: dir, CANDIDATE_RUN_ID: "4242" },
-      });
+      return spawnSync(process.execPath, [cli, "--jobs-json", file, "--candidate-run-id", id], { encoding: "utf8" });
     };
-    const refused = go(1);
-    expect(refused.status, refused.stderr).not.toBe(0);
-    expect(String(refused.stderr)).toContain("refusing for the test");
-    expect(go(0).status).toBe(0);
+    const refused = runCli("success", "");
+    expect(refused.status).toBe(1);
+    expect(String(refused.stderr)).toContain("staged a stored candidate");
+    const declared = runCli("success", "4242");
+    expect(declared.status).toBe(0);
+    expect(declared.stdout.trim()).toBe("declared");
+    const ordinary = runCli("skipped", "");
+    expect(ordinary.status).toBe(0);
+    expect(ordinary.stdout.trim()).toBe("not-declared");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

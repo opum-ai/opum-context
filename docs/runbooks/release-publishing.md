@@ -492,6 +492,12 @@ skips the alias stage (P8c owns the alias X), reads the retained candidate
 receipt and exposes `tag_sha=S`, the candidate's own commit. **The tag itself is
 created by release-promote's finalize (OCTX-867); this path never tags M.**
 
+A staging run whose head predates the commit that added
+`scripts/check-candidate-declaration.mjs` carries no declaration check;
+`release-verify.yml` refuses it rather than verifying a release it cannot
+cross-check. Re-dispatch the Release run from a `main` head that carries the
+script.
+
 ### 3. Approve the staged versions
 
 On npmjs.com, open the stage for this release and **approve** the seven staged

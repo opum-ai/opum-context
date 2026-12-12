@@ -88,9 +88,10 @@ on:
         default: 1
       candidate_run_id:
         # OCTX-901 (DEC-317 Q11 item 4): release mode only. When set, the release stages the
-        # candidate run's OWN stored tarballs instead of re-packing; the package job downloads
-        # them, verifies every sha512 against candidate-receipt.json, binds the run record and the
-        # signed attestation, and proves S is inside this run's head M and M is on a fresh main.
+        # candidate run's OWN stored tarballs instead of re-packing; the stage-candidate job
+        # downloads them, verifies every sha512 against candidate-receipt.json, binds the run
+        # record and the signed attestation, and proves S is inside this run's head M and M is on
+        # a fresh main.
         description: "Release mode only: the id of the candidate run whose stored tarballs this release stages instead of re-packing (OCTX-901, DEC-317 Q11 item 4). Leave empty to pack as before."
         type: string
         default: ""
@@ -3004,16 +3005,18 @@ jobs:
             echo "::error::npm's prefix is '${npm_prefix}', not the empty workspace $(pwd -P); an ancestor package.json, node_modules or userconfig could change the publish. Refusing. Nothing was staged."
             exit 1
           fi
-          # OCTX-901 N3: stage-plan can run hours before this credential job, so re-read the seven
-          # plain `latest` tags (the manifest's platform names plus the launcher) immediately
-          # before the first write, not only in stage-plan.
+          # OCTX-901 N3: the stage-candidate job (or, for an ordinary release, stage-plan) can run
+          # hours before this credential job, so re-read the seven plain `latest` tags (the
+          # manifest's package names plus the launcher) immediately before the first write. It runs
+          # for ordinary releases too, deliberately. stderr is NOT captured: an npm warning must
+          # not enter the value the plain-version check reads.
           latest_names="$(/usr/bin/awk '{print $3}' "$manifest_file")"
           case " $latest_names " in
             *" @opum-ai/context "*) ;;
             *) latest_names="$latest_names @opum-ai/context" ;;
           esac
           for latest_name in $latest_names; do
-            latest="$(npm view "$latest_name" dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || {
+            latest="$(npm view "$latest_name" dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || {
               printf '%s\n' "$latest"
               echo "::error::N3: could not read the plain latest of ${latest_name} immediately before staging; refusing. Nothing was staged."
               exit 1

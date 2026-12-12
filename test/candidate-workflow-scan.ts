@@ -270,7 +270,7 @@ export const CANDIDATE_BODY: Want[] = [
   },
 ];
 export const CANDIDATE_KEYS = ["name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"];
-/** OCTX-907 N5: the stage-candidate job's live steps, each pinned whole (run text and env byte for byte). */
+/** OCTX-901 N5: the stage-candidate job's live steps, each pinned whole (run text and env byte for byte). */
 const stageCandidateRun = (file: string) => readFileSync(join(import.meta.dir, "fixtures", file), "utf8");
 export const STAGE_CANDIDATE_BODY: Want[] = [
   { uses: CHECKOUT, with: { ref: PROVEN, "persist-credentials": false, "fetch-depth": 0 } },
@@ -651,6 +651,16 @@ export function workflowProblems(source: string): string[] {
       problems.push(
         "the stage-candidate job permissions are not exactly contents: read, actions: read and attestations: read",
       );
+    }
+    const outputs = (stageCandidate.outputs ?? {}) as Record<string, unknown>;
+    if (outputs.artifact_id !== "${{ steps.upload.outputs.artifact-id }}") {
+      problems.push("the stage-candidate job does not export artifact_id from its upload step");
+    }
+    if (outputs.manifest_sha256 !== "${{ steps.manifest.outputs.manifest_sha256 }}") {
+      problems.push("the stage-candidate job does not export manifest_sha256 from its manifest step");
+    }
+    if (outputs.version !== "${{ needs.gate.outputs.version }}") {
+      problems.push("the stage-candidate job does not export version from the gate");
     }
     if (stageCandidate.environment !== undefined) problems.push("the stage-candidate job names an environment");
     const text = JSON.stringify(stageCandidate);

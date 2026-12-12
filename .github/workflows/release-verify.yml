@@ -31,7 +31,7 @@ on:
         type: number
         required: true
       candidate_run_id:
-        description: "Only when the Release run was staged from a stored candidate: the candidate run id that run declared. The staging run's own stored-candidate step is cross-checked against it, so a candidate-staged release cannot be tagged at the staging run's commit by omitting the declaration (OCTX-901). Leave empty for an ordinary release."
+        description: "Only when the Release run was staged from a stored candidate: the candidate run id that run declared. The staging run's own stage-candidate job conclusion is cross-checked against it, so a candidate-staged release cannot be tagged at the staging run's commit by omitting the declaration (OCTX-901). Leave empty for an ordinary release."
         type: string
         default: ""
 
