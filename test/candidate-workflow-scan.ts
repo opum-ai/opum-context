@@ -8,6 +8,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
 
+import { CANDIDATE_STAGE_JOB_NAME } from "../scripts/check-candidate-declaration.mjs";
+
 export const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
 
 /** The gate's mode/ref/X/N resolver, byte for byte (OCTX-883). */
@@ -268,6 +270,97 @@ export const CANDIDATE_BODY: Want[] = [
   },
 ];
 export const CANDIDATE_KEYS = ["name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"];
+/** OCTX-907 N5: the stage-candidate job's live steps, each pinned whole (run text and env byte for byte). */
+const stageCandidateRun = (file: string) => readFileSync(join(import.meta.dir, "fixtures", file), "utf8");
+export const STAGE_CANDIDATE_BODY: Want[] = [
+  { uses: CHECKOUT, with: { ref: PROVEN, "persist-credentials": false, "fetch-depth": 0 } },
+  {
+    name: "Prove the checked-out commit is the staging head M",
+    run: stageCandidateRun("release-stage-candidate-prove-run.txt"),
+    env: { PROVEN },
+  },
+  { uses: SETUP_NODE, with: { "node-version": 24 } },
+  {
+    name: "Download the candidate run's stored tarballs (45-day retention)",
+    uses: DOWNLOAD,
+    with: {
+      name: "candidate-tarballs",
+      path: "candidate-dl",
+      "run-id": "${{ inputs.candidate_run_id }}",
+      "github-token": "${{ github.token }}",
+    },
+  },
+  {
+    name: "Download the candidate run's receipt (45-day retention)",
+    uses: DOWNLOAD,
+    with: {
+      name: "candidate-receipt",
+      path: "candidate-receipt-dl",
+      "run-id": "${{ inputs.candidate_run_id }}",
+      "github-token": "${{ github.token }}",
+    },
+  },
+  {
+    name: "Verify the stored candidate and stage the six platform packages (no re-pack)",
+    run: stageCandidateRun("release-stage-candidate-verify-run.txt"),
+    env: {
+      GH_TOKEN: "${{ github.token }}",
+      REPOSITORY: "${{ github.repository }}",
+      CANDIDATE_RUN_ID: "${{ inputs.candidate_run_id }}",
+      PROVEN,
+      VERSION: "${{ needs.gate.outputs.version }}",
+      PLATFORMS: "${{ needs.setup.outputs.namesSpace }}",
+    },
+  },
+  {
+    name: "Verify every stored tarball against the candidate's signed attestation (#80 N2)",
+    run: stageCandidateRun("release-stage-candidate-attestation-run.txt"),
+    env: {
+      GH_TOKEN: "${{ github.token }}",
+      REPOSITORY: "${{ github.repository }}",
+      CANDIDATE_RUN_ID: "${{ inputs.candidate_run_id }}",
+    },
+  },
+  {
+    name: "Refuse unless every one of the seven Context names has a plain latest (DEC-317 a17 (iii))",
+    run: stageCandidateRun("release-stage-candidate-plain-latest-run.txt"),
+    env: { VERSION: "${{ needs.gate.outputs.version }}" },
+  },
+  {
+    name: "Refuse an already-published X: publishing X consumes it (DEC-317 a17 (iv))",
+    run: stageCandidateRun("release-stage-candidate-consumed-x-run.txt"),
+    env: { VERSION: "${{ needs.gate.outputs.version }}" },
+  },
+  {
+    name: "Build the six-line stage manifest from the verified candidate",
+    id: "manifest",
+    run: stageCandidateRun("release-stage-candidate-manifest-run.txt"),
+    env: { VERSION: "${{ needs.gate.outputs.version }}" },
+  },
+  {
+    name: "Upload the candidate's eight tarballs (six staged, launcher and alias carried for P8c)",
+    id: "upload",
+    uses: UPLOAD,
+    with: {
+      name: "npm-packages",
+      path: "candidate-dl/",
+      "if-no-files-found": "error",
+      overwrite: true,
+      "retention-days": 30,
+    },
+  },
+  {
+    name: "Upload the candidate receipt for OCTX-867's finalize",
+    uses: UPLOAD,
+    with: {
+      name: "release-candidate-receipt",
+      path: "candidate-receipt-dl/",
+      "if-no-files-found": "error",
+      overwrite: true,
+      "retention-days": 45,
+    },
+  },
+];
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const runOf = (step: Step | undefined) => String(step?.run ?? "");
@@ -541,6 +634,11 @@ export function workflowProblems(source: string): string[] {
         `the stage-candidate job keys [${Object.keys(stageCandidate)}] are not exactly [${STAGE_CANDIDATE_KEYS}]`,
       );
     }
+    if (stageCandidate.name !== CANDIDATE_STAGE_JOB_NAME) {
+      problems.push(
+        `the stage-candidate job's name ${JSON.stringify(stageCandidate.name)} is not the declaration check's ${JSON.stringify(CANDIDATE_STAGE_JOB_NAME)}`,
+      );
+    }
     if (stageCandidate.if !== STAGE_CANDIDATE_IF) {
       problems.push(
         `the stage-candidate job is not gated on exactly a stored candidate (if: ${JSON.stringify(stageCandidate.if)})`,
@@ -613,6 +711,8 @@ export function workflowProblems(source: string): string[] {
     if (canon(names) !== canon(["npm-packages", "release-candidate-receipt"])) {
       problems.push(`the stage-candidate job uploads [${names}], expected npm-packages and release-candidate-receipt`);
     }
+    // N5: every step pinned whole, so deleting an exit 1, a regex or a refusal line goes red.
+    problems.push(...pinSteps("stage-candidate", steps, STAGE_CANDIDATE_BODY));
   }
   // The candidate verify path feeds the SAME single credential job, and the ordinary packer is
   // off the candidate path.

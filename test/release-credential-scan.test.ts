@@ -918,6 +918,12 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     npmPrefix?: string;
     preexisting?: Record<string, "same" | "other">;
     broken?: string;
+    /** OCTX-901: a stored-candidate stage (six platforms at X, the 8-file artifact, no rc). */
+    candidate?: boolean;
+    /** The fake `npm view <name> dist-tags.latest` answer for the OCTX-901 N3 re-read. */
+    latest?: string;
+    /** A name whose `dist-tags.latest` is absent, so the N3 re-read must refuse. */
+    latestMissing?: string;
     stageList?: { stagedVersion: string } | { garbage: string } | { json: string };
     missingPackage?: string;
     version?: string;
@@ -1126,13 +1132,16 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     const staged: Packed[] = PLATFORMS.map((platform) =>
       pack(platformFile(platform), `@opum-ai/context-${platform}`, X, platformMembers(platformFile(platform))),
     );
-    staged.push(pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", rcVersion, launcherMembers));
+    if (!options.candidate) {
+      staged.push(pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", rcVersion, launcherMembers));
+    }
     pack(`opum-ai-context-${X}.tgz`, "@opum-ai/context", X, launcherMembers);
-    pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", rcVersion, launcherMembers);
+    if (!options.candidate) pack(`opum-ai-lore-${rcVersion}.tgz`, "@opum-ai/lore", rcVersion, launcherMembers);
     pack(`opum-ai-lore-${X}.tgz`, "@opum-ai/lore", X, launcherMembers);
     // Written by the package job next to the tarballs and uploaded with them (release.yml);
-    // the stage step's exact listing therefore includes it.
-    writeFileSync(join(dist, "alias-sha512.txt"), "alias manifest\n", { flag: "wx" });
+    // the stage step's exact listing therefore includes it. A candidate artifact has no alias
+    // signature text: it is the candidate run's eight tarballs, exactly as packed.
+    if (!options.candidate) writeFileSync(join(dist, "alias-sha512.txt"), "alias manifest\n", { flag: "wx" });
     if (options.extra)
       pack(options.extra.file, options.extra.name, options.extra.version, platformMembers(options.extra.file));
     if (options.omit) rmSync(join(dist, options.omit));
@@ -1194,6 +1203,9 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     const missing = options.missingPackage
       ? `          if [ "$2" = "${options.missingPackage}" ]; then echo "npm error code E404" >&2; exit 1; fi`
       : "";
+    const latestMissing = options.latestMissing
+      ? `      if [ "$2" = "${options.latestMissing}" ]; then echo "npm error code E404" >&2; exit 1; fi`
+      : "";
     const npmPrefix = options.npmPrefix ?? realpathSync(workspace);
     writeFileSync(
       join(realBin, "npm"),
@@ -1208,6 +1220,10 @@ if [ "$1" = view ]; then
 ${broken}
   rest="\${2#?}"
   case "$3" in
+    dist-tags.latest)
+${latestMissing}
+      echo "${options.latest ?? "0.0.0"}"
+      exit 0 ;;
     dist.integrity)
       case "$2" in
 ${integrityCases}
@@ -1283,9 +1299,9 @@ exit 0
       MANIFEST_SHA256: manifestSha256,
       VERSION: version,
       LAUNCHER_RC: String(rc),
-      LAUNCHER_RC_VERSION: launcherRcVersion,
+      LAUNCHER_RC_VERSION: options.candidate ? version : launcherRcVersion,
       // OCTX-901: the ordinary release path; a stored candidate sets this to its run id.
-      CANDIDATE_RUN_ID: "",
+      CANDIDATE_RUN_ID: options.candidate ? "4242" : "",
     };
     let stageRun = STAGE_RUN.split(NODE_SHA_PIN)
       .join(options.nodeShaOverride ?? HOST_NODE_SHA)
@@ -1338,6 +1354,56 @@ exit 0
     expect(ws.code, ws.out).toBe(0);
     expect(ws.publishes).toHaveLength(7);
     expect(ws.out).not.toContain("ALREADY STAGED");
+  });
+
+  // OCTX-901: the CANDIDATE branch of the byte-pinned stage step (the old harness only ran the
+  // release branch with CANDIDATE_RUN_ID="").
+  test("OCTX-901: a stored candidate stages exactly the six platforms from its six-line manifest", () => {
+    const ws = stageWorkspace({ candidate: true });
+    expect(ws.code, ws.out).toBe(0);
+    expect(ws.publishes).toEqual(PLATFORMS.map((platform) => publishArgv(`opum-ai-context-${platform}-${X}.tgz`)));
+    // N3: the credential job re-reads plain latest on the manifest's six names and the launcher.
+    const latestReads = ws.calls.filter((call) => call.startsWith("view ") && call.includes("dist-tags.latest"));
+    expect(latestReads).toHaveLength(7);
+  });
+
+  test("OCTX-901: a seven-line candidate manifest is refused", () => {
+    const ws = stageWorkspace({
+      candidate: true,
+      manifestMutate: (manifest) =>
+        `${manifest}${"0".repeat(128)}  ./dist-npm/opum-ai-context-${X}.tgz  @opum-ai/context  ${X}\n`,
+    });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("does not hold exactly 6 lines");
+    expect(ws.publishes).toEqual([]);
+  });
+
+  test("OCTX-901 N1: a candidate manifest naming the launcher is refused", () => {
+    const ws = stageWorkspace({
+      candidate: true,
+      manifestMutate: (manifest) =>
+        manifest.replace(
+          /^.*opum-ai-context-win32-x64-.*$/m,
+          `${"0".repeat(128)}  ./dist-npm/opum-ai-context-${X}.tgz  @opum-ai/context  ${X}`,
+        ),
+    });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("stages the six platform packages only");
+    expect(ws.publishes).toEqual([]);
+  });
+
+  test("OCTX-901 (a17)(iv): an already-published X is refused for a stored candidate", () => {
+    const ws = stageWorkspace({ candidate: true, preexisting: { [`@opum-ai/context-linux-x64@${X}`]: "same" } });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("DEC-317 (a17) (iv)");
+    expect(ws.publishes).toEqual([]);
+  });
+
+  test("OCTX-901 N3: a plain latest missing immediately before the write refuses", () => {
+    const ws = stageWorkspace({ candidate: true, latestMissing: "@opum-ai/context" });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("N3");
+    expect(ws.publishes).toEqual([]);
   });
 
   test("an UNREADABLE staged list refuses rather than staging blind", () => {
@@ -2005,7 +2071,7 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
   const X = "7.8.9";
   const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
 
-  function planWorkspace(stray: boolean) {
+  function planWorkspace(stray: boolean, candidate = false) {
     const root = tmp("octx870-plan-");
     const workspace = join(root, "workspace");
     const dist = join(workspace, "dist-npm");
@@ -2065,7 +2131,9 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
       const file = `opum-ai-context-${platform}-${X}.tgz`;
       return pack(file, `@opum-ai/context-${platform}`, X, platformMembers(file));
     });
-    staged.push(pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", rcVersion, launcherMembers));
+    if (!candidate) {
+      staged.push(pack(`opum-ai-context-${rcVersion}.tgz`, "@opum-ai/context", rcVersion, launcherMembers));
+    }
     if (stray) {
       const memberDir = mkdtempSync(join(root, "member-"));
       mkdirSync(join(memberDir, "evil"));
@@ -2103,7 +2171,7 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
         ARTIFACT_ID: "123",
         EXPECTED_MANIFEST_SHA256: expected,
         // OCTX-901: the ordinary seven-line path; a stored candidate sets a run id.
-        CANDIDATE_RUN_ID: "",
+        CANDIDATE_RUN_ID: candidate ? "4242" : "",
       },
     });
     return { result, output };
@@ -2113,6 +2181,19 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
     const { result, output } = planWorkspace(false);
     expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
     expect(readFileSync(output, "utf8")).toContain("manifest<<OCTX870_STAGE_MANIFEST_END");
+  });
+
+  test("OCTX-901: a stored candidate produces the SIX-platform manifest", () => {
+    const { result, output } = planWorkspace(false, true);
+    expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+    const text = readFileSync(output, "utf8");
+    const block =
+      text.split("manifest<<OCTX870_STAGE_MANIFEST_END\n")[1]?.split("\nOCTX870_STAGE_MANIFEST_END")[0] ?? "";
+    const lines = block.split("\n").filter((line) => line !== "");
+    expect(lines).toHaveLength(6);
+    // No launcher line: the six platforms only.
+    expect(lines.every((line) => line.includes("@opum-ai/context-"))).toBe(true);
+    expect(block).not.toContain("@opum-ai/context  1.0.0");
   });
 
   test("red: a stray top-level directory carrying its own package.json refuses before the read", () => {

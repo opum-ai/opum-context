@@ -1,0 +1,20 @@
+set -euo pipefail
+# A missing or expired artifact fails the download above, closed; this names the cause.
+if [ ! -f candidate-receipt-dl/candidate-receipt.json ]; then
+  echo "::error::the candidate receipt is missing. Candidate artifacts are retained 45 days; past that no re-run recovers them, and the next candidate is a new run. Refusing."
+  exit 1
+fi
+git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || { echo "::error::could not read main; the staging head M cannot be proven on a fresh main"; exit 1; }
+gh api "repos/$REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" > candidate-run.json || { echo "::error::could not read the candidate run record; refusing"; exit 1; }
+node scripts/verify-candidate.mjs \
+  --receipt candidate-receipt-dl/candidate-receipt.json \
+  --run-json candidate-run.json \
+  --dir candidate-dl \
+  --repository "$REPOSITORY" \
+  --run-id "$CANDIDATE_RUN_ID" \
+  --version "$VERSION" \
+  --platforms "$PLATFORMS" \
+  --sha "$PROVEN" \
+  --reachable-from "$PROVEN" \
+  --head-reachable-from origin/main \
+  --out dist-npm | tee -a "$GITHUB_STEP_SUMMARY"

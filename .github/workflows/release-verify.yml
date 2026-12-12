@@ -77,7 +77,15 @@ jobs:
       - name: Refuse any ref but main (DEC-331 a1(4))
         env:
           REF: ${{ github.ref }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
+          # OCTX-901 N6: validate the one candidate input as numeric FIRST, before any ref or
+          # registry work; an unreadable input must fail closed, not flow into a later step.
+          if [ -n "$CANDIDATE_RUN_ID" ] && ! [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            shown_candidate="$(printf '%q' "$CANDIDATE_RUN_ID")"
+            printf '::error::candidate_run_id must be a plain positive integer (the candidate run id); got %s. Nothing was verified.\n' "${shown_candidate//%/%25}"
+            exit 2
+          fi
           shown="$(printf '%q' "$REF")"
           if [ "$REF" != "refs/heads/main" ]; then
             printf '::error::release-verify.yml is dispatched from main only: its later stage-alias job needs the npm-release environment, which is restricted to the branch main, so a verify run from any other ref could not be followed by that stage. It was dispatched from %s. Nothing was verified; re-dispatch with --ref main.\n' "${shown//%/%25}"
@@ -227,23 +235,25 @@ jobs:
           # No `registry-url:`: with it, setup-node writes an `_authToken` line into .npmrc. This
           # job reads public JSON and must not be handed a registry credential of any kind.
       # OCTX-901: the declaration is cross-checked against the staging run's OWN jobs record
-      # before anything else reads the release. A candidate-staged run's stored-candidate step
+      # before anything else reads the release. A candidate-staged run's stage-candidate job
       # concluded success; an ordinary run's concluded skipped. Both directions are refused when
       # they disagree with the declared candidate_run_id, so a candidate-staged release cannot be
       # tagged at the staging run's commit M by simply omitting the declaration.
       - name: Cross-check the candidate declaration against the staging run's own record (OCTX-901)
         id: declaration
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
           REPOSITORY: ${{ github.repository }}
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
+          set -euo pipefail
           if ! gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" > staging-jobs.json; then
             printf '::error::could not read the jobs of run %s; a declaration cannot be cross-checked. Nothing was verified.\n' "$RUN_ID"
             exit 2
           fi
-          # ONE page, and every job on it: a truncated jobs payload could hide the package job.
+          # ONE page, and every job on it: a truncated jobs payload could hide the stage-candidate job.
           total="$(/usr/bin/jq -r '.total_count // 0' staging-jobs.json)"
           listed="$(/usr/bin/jq -r '.jobs | length' staging-jobs.json)"
           if [ "$total" -gt 100 ] || [ "$total" -ne "$listed" ]; then
@@ -534,12 +544,12 @@ jobs:
             if [ -n "$CANDIDATE_RUN_ID" ]; then
               name="${spec%@*}"
               version="${spec##*@}"
-              want_integrity="$(/usr/bin/jq -r --arg n "$name" --arg v "$version" '.tarballs[] | select(.name == $n and .version == $v) | .integrity' candidate-receipt-dl/candidate-receipt.json 2>/dev/null)"
+              want_integrity="$(/usr/bin/jq -r --arg n "$name" --arg v "$version" '.tarballs[] | select(.name == $n and .version == $v) | .integrity' candidate-receipt-dl/candidate-receipt.json)"
               if [ -z "$want_integrity" ] || [ "$want_integrity" = "null" ]; then
                 echo "::error::the candidate receipt carries no integrity for $spec; DEC-317 (a17) (i) cannot be checked. Nothing was verified."
                 exit 1
               fi
-              got_integrity="$(npm view "$spec" dist.integrity 2>/dev/null | tr -d "[:space:]")"
+              got_integrity="$(npm view "$spec" dist.integrity | tr -d "[:space:]")"
               if [ "$want_integrity" = "$got_integrity" ]; then
                 echo "integrity  $spec matches the candidate receipt ($want_integrity)"
               else

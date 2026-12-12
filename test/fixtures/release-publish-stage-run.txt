@@ -140,6 +140,16 @@ check_staged_tarball() {
   local actual_file="$RUNNER_TEMP/actual-members.txt"
   local err_file="$RUNNER_TEMP/pacote-check.err"
   local manifest_json tgz_abs
+  # OCTX-901 N1: a stored candidate stages the six platform packages only. Do not let
+  # LAUNCHER_RC_VERSION=VERSION make the launcher (or the alias) look like a platform
+  # member: refuse the name before any member list is read.
+  if [ -n "$CANDIDATE_RUN_ID" ]; then
+    case "$want_name" in
+      @opum-ai/context|@opum-ai/lore)
+        echo "::error::a stored-candidate release stages the six platform packages only; ${want_name} must not reach the staged-tarball check. Refusing. Nothing was staged."
+        exit 1 ;;
+    esac
+  fi
   # The exact member set this release's packer emits for this tarball: the platform
   # packages ship package/package.json plus package/bin/<binary>, and both launchers ship
   # package/LICENSE, package/README.md, package/bin/opum-context.cjs and package/package.json.
@@ -295,6 +305,15 @@ while IFS= read -r line; do
     @opum-ai/*) ;;
     *) echo "::error::a stage manifest line does not name an @opum-ai package; refusing. Nothing was staged."; exit 1 ;;
   esac
+  # OCTX-901 N1: in candidate mode the six platform packages are the whole staged set.
+  # Refuse the launcher or alias by name, rather than relying on LAUNCHER_RC_VERSION.
+  if [ -n "$CANDIDATE_RUN_ID" ]; then
+    case "$name" in
+      @opum-ai/context|@opum-ai/lore)
+        echo "::error::a stored-candidate release stages the six platform packages only; ${name} must not be a manifest line. Refusing. Nothing was staged."
+        exit 1 ;;
+    esac
+  fi
   check_staged_tarball "$tgz" "$name" "$version"
 done < "$manifest_file"
 /usr/bin/awk '{print $1"  "$2}' "$manifest_file" > "$check_file"
@@ -372,6 +391,25 @@ if [ "$npm_prefix" != "$(pwd -P)" ]; then
   echo "::error::npm's prefix is '${npm_prefix}', not the empty workspace $(pwd -P); an ancestor package.json, node_modules or userconfig could change the publish. Refusing. Nothing was staged."
   exit 1
 fi
+# OCTX-901 N3: stage-plan can run hours before this credential job, so re-read the seven
+# plain `latest` tags (the manifest's platform names plus the launcher) immediately
+# before the first write, not only in stage-plan.
+latest_names="$(/usr/bin/awk '{print $3}' "$manifest_file")"
+case " $latest_names " in
+  *" @opum-ai/context "*) ;;
+  *) latest_names="$latest_names @opum-ai/context" ;;
+esac
+for latest_name in $latest_names; do
+  latest="$(npm view "$latest_name" dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || {
+    printf '%s\n' "$latest"
+    echo "::error::N3: could not read the plain latest of ${latest_name} immediately before staging; refusing. Nothing was staged."
+    exit 1
+  }
+  if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "::error::N3: ${latest_name}'s latest is $(printf '%q' "$latest"), not a plain version; refusing. Nothing was staged."
+    exit 1
+  fi
+done
 publish_or_skip() {
   local tgz="$1" mode="${2:-publish}" name="$3" version="$4" want="$5"
   local pkg_probe pkg_rc=0

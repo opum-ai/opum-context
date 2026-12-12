@@ -1,0 +1,2 @@
+test "$(git rev-parse HEAD)" = "$PROVEN"
+test "$PROVEN" = "$GITHUB_SHA"

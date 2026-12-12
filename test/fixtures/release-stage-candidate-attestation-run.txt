@@ -1,0 +1,19 @@
+set -euo pipefail
+receipt=candidate-receipt-dl/candidate-receipt.json
+source_ref="$(/usr/bin/jq -r '.ref' "$receipt")"
+source_sha="$(/usr/bin/jq -r '.sha' "$receipt")"
+run_attempt="$(/usr/bin/jq -r '.run_attempt' "$receipt")"
+expected="https://github.com/$REPOSITORY/actions/runs/$CANDIDATE_RUN_ID/attempts/$run_attempt"
+count=0
+for tarball in candidate-dl/*.tgz; do
+  /usr/bin/gh attestation verify "$tarball" --repo "$REPOSITORY" \
+    --signer-workflow "$REPOSITORY/.github/workflows/release.yml" \
+    --source-ref "$source_ref" --source-digest "$source_sha" --deny-self-hosted-runners --format json > attestation.json
+  /usr/bin/jq -e --arg u "$expected" 'length >= 1 and any(.[]; .verificationResult.signature.certificate.runInvocationURI == $u)' attestation.json > /dev/null || { echo "::error::the attestation for $tarball does not name the candidate run ${CANDIDATE_RUN_ID} attempt ${run_attempt}; refusing"; exit 1; }
+  count=$((count + 1))
+done
+if [ "$count" -ne 8 ]; then
+  echo "::error::verified ${count} candidate tarballs against the attestation, expected the receipt's 8; refusing"
+  exit 1
+fi
+echo "all ${count} candidate tarballs verify against the candidate run's signed attestation"

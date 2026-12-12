@@ -1,0 +1,32 @@
+set -euo pipefail
+manifest="$RUNNER_TEMP/stage-manifest.txt"
+: > "$manifest"
+version="$VERSION"
+for name in $PLATFORM_NAMES_SPACE; do
+  file="opum-ai-context-${name}-${version}.tgz"
+  path="./dist-npm/$file"
+  if [ ! -f "$path" ]; then
+    echo "::error::the verified candidate did not stage ${file}; refusing"
+    exit 1
+  fi
+  line="$(/usr/bin/shasum -a 512 "$path")"
+  read -r pkg_name pkg_version <<< "$(tar -xzOf "$path" package/package.json | node -e '
+    let data = "";
+    process.stdin.on("data", (chunk) => { data += chunk; });
+    process.stdin.on("end", () => {
+      const pkg = JSON.parse(data);
+      process.stdout.write(`${pkg.name} ${pkg.version}`);
+    });
+  ')"
+  if [ "$pkg_name" != "@opum-ai/context-${name}" ] || [ "$pkg_version" != "$version" ]; then
+    echo "::error::${file} names ${pkg_name}@${pkg_version}, not @opum-ai/context-${name}@${version}; refusing"
+    exit 1
+  fi
+  printf '%s  %s  %s\n' "$line" "$pkg_name" "$pkg_version" >> "$manifest"
+done
+if [ "$(/usr/bin/wc -l < "$manifest" | /usr/bin/tr -d '[:space:]')" != "6" ]; then
+  echo "::error::the candidate stage manifest does not hold exactly six lines; refusing"
+  exit 1
+fi
+echo "manifest_sha256=$(/usr/bin/shasum -a 256 "$manifest" | /usr/bin/awk '{print $1}')" >> "$GITHUB_OUTPUT"
+echo "the candidate stage manifest names the six platform packages at ${version}" >> "$GITHUB_STEP_SUMMARY"

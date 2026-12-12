@@ -6,11 +6,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { buildCandidateReceipt } from "../scripts/candidate-receipt.mjs";
-import {
-  CANDIDATE_STAGE_STEP_NAME,
-  declarationProblems,
-  PACKAGE_JOB_NAME,
-} from "../scripts/check-candidate-declaration.mjs";
+import { CANDIDATE_STAGE_JOB_NAME, declarationProblems } from "../scripts/check-candidate-declaration.mjs";
 import {
   attestationProblems,
   candidateRunProblems,
@@ -263,25 +259,29 @@ test("the attestation predicate is judged against gh's REAL output shape (a comm
 });
 
 test("the declaration is cross-checked against the run's own jobs payload, both directions", () => {
-  const jobs = (conclusion: string) => ({
-    jobs: [{ name: PACKAGE_JOB_NAME, steps: [{ name: CANDIDATE_STAGE_STEP_NAME, conclusion }] }],
-  });
+  const jobs = (conclusion: string) => ({ jobs: [{ name: CANDIDATE_STAGE_JOB_NAME, conclusion }] });
   expect(declarationProblems(jobs("success"), { candidateRunId: "4242" })).toEqual({ problems: [], declared: true });
   expect(declarationProblems(jobs("skipped"), { candidateRunId: "" })).toEqual({ problems: [], declared: false });
   expect(declarationProblems(jobs("skipped"), { candidateRunId: "4242" }).problems.join("\n")).toMatch(
-    /declared but the staging run's stored-candidate step concluded "skipped"/,
+    /declared but the staging run's stage-candidate job concluded "skipped"/,
   );
   expect(declarationProblems(jobs("success"), { candidateRunId: "" }).problems.join("\n")).toMatch(
     /but no candidate_run_id was declared/,
   );
-  expect(
-    declarationProblems({ jobs: [{ name: PACKAGE_JOB_NAME, steps: [] }] }, { candidateRunId: "" }).problems.join("\n"),
-  ).toMatch(/cannot be cross-checked/);
-  expect(
-    declarationProblems({ jobs: [{ name: PACKAGE_JOB_NAME, steps: [] }] }, { candidateRunId: "4242" }).problems.join(
-      "\n",
-    ),
-  ).toMatch(/cannot be cross-checked/);
+  for (const missing of [
+    { jobs: [] },
+    {
+      jobs: [
+        { name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success" },
+        { name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success" },
+      ],
+    },
+  ]) {
+    expect(declarationProblems(missing, { candidateRunId: "" }).problems.join("\n")).toMatch(/cannot be cross-checked/);
+    expect(declarationProblems(missing, { candidateRunId: "4242" }).problems.join("\n")).toMatch(
+      /cannot be cross-checked/,
+    );
+  }
   for (const bad of ["0", "x", "4242\n"]) {
     expect(declarationProblems(jobs("success"), { candidateRunId: bad }).problems.length, bad).toBeGreaterThan(0);
   }
@@ -477,7 +477,10 @@ test("a declared candidate whose receipt artifact is gone refuses, and the check
   const mutations: Array<[string, string, (source: string) => boolean]> = [
     [
       "the declaration loses its candidate_run_id env",
-      verifyText().replace("          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n", ""),
+      verifyText().replace(
+        "          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}\n        run: |\n          set -euo pipefail\n          if ! gh api",
+        "        run: |\n          set -euo pipefail\n          if ! gh api",
+      ),
       (source) => declarationStep(source)?.env?.CANDIDATE_RUN_ID === "${{ inputs.candidate_run_id }}",
     ],
     [
@@ -634,4 +637,63 @@ test("release-verify is candidate-aware: six platforms, alias skipped, platform 
     expect(source, `${label} did not change the file`).not.toBe(verifyText());
     expect(intact(source, Bun.YAML.parse(source)), label).toBe(false);
   }
+});
+
+test("the declaration check's job name is the PARSED release.yml's stage-candidate job", () => {
+  const doc = Bun.YAML.parse(releaseText()) as any;
+  expect(doc.jobs["stage-candidate"].name).toBe(CANDIDATE_STAGE_JOB_NAME);
+});
+
+test("the declaration step fails closed when the check refuses (pipefail)", () => {
+  const doc = Bun.YAML.parse(verifyText()) as any;
+  const step = doc.jobs.verify.steps.find((entry: any) => entry.id === "declaration");
+  expect(step.shell).toBe("bash");
+  const run = String(step.run);
+  expect(run).toContain("set -euo pipefail");
+  const pipeline = run.split("\n").find((line: string) => line.includes("check-candidate-declaration.mjs"));
+  expect(pipeline).toBeDefined();
+  const dir = mkdtempSync(join(tmpdir(), "octx901-declaration-"));
+  try {
+    mkdirSync(join(dir, "scripts"));
+    writeFileSync(join(dir, "staging-jobs.json"), "{}");
+    const stub = join(dir, "scripts/check-candidate-declaration.mjs");
+    const go = (exitCode: number) => {
+      writeFileSync(
+        stub,
+        `#!/usr/bin/env node\nconsole.error("::error::refusing for the test"); process.exit(${exitCode});\n`,
+      );
+      return spawnSync("bash", ["-c", `set -euo pipefail\n${pipeline}`], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", HOME: dir, CANDIDATE_RUN_ID: "4242" },
+      });
+    };
+    const refused = go(1);
+    expect(refused.status, refused.stderr).not.toBe(0);
+    expect(String(refused.stderr)).toContain("refusing for the test");
+    expect(go(0).status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("release-verify validates candidate_run_id as numeric in its FIRST step", () => {
+  const doc = Bun.YAML.parse(verifyText()) as any;
+  const first = doc.jobs.verify.steps[0];
+  expect(first.env?.CANDIDATE_RUN_ID).toBe("${{ inputs.candidate_run_id }}");
+  expect(String(first.run)).toContain("candidate_run_id must be a plain positive integer");
+  expect(String(first.run)).toContain("exit 2");
+});
+
+test("N5: deleting an exit 1 or the plain-version regex in the stage-candidate path goes red", () => {
+  const base = releaseText();
+  const noExit = base.replace(
+    '              echo "::error::${name} has no readable plain latest. DEC-317 (a17) (iii) / DEC-325 (a1): all seven @opum-ai/context names carry a 0.0.0 reservation stub (plain latest) before a candidate is staged; a first publish would otherwise set latest to the candidate. Refusing; nothing was staged."\n              exit 1\n',
+    '              echo "::error::${name} has no readable plain latest. DEC-317 (a17) (iii) / DEC-325 (a1): all seven @opum-ai/context names carry a 0.0.0 reservation stub (plain latest) before a candidate is staged; a first publish would otherwise set latest to the candidate. Refusing; nothing was staged."\n',
+  );
+  expect(noExit).not.toBe(base);
+  expect(workflowProblems(noExit).join("\n")).toMatch(/run text is not byte for byte its pinned text/);
+  const noRegex = base.replace('if ! [[ "$latest" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then', "if false; then");
+  expect(noRegex).not.toBe(base);
+  expect(workflowProblems(noRegex).join("\n")).toMatch(/run text is not byte for byte its pinned text/);
 });

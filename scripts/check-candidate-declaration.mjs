@@ -4,20 +4,25 @@
 // The operator declares a candidate-staged release by passing candidate_run_id to release-verify,
 // and that declaration alone decides whether the tag is the candidate's commit S or the staging
 // run's commit M. A declaration trusted on the input alone would let a candidate-staged release be
-// tagged M by omitting it, so the staging run's OWN jobs payload is the witness: the package job's
-// stored-candidate step concluded success when a candidate was staged and skipped when one was not,
-// and that record does not expire. Both directions are refused when they disagree.
+// tagged M by omitting it, so the staging run's OWN jobs payload is the witness: the stage-candidate
+// job's conclusion is `success` when a candidate was staged and `skipped` when one was not, and
+// that record does not expire. Both directions are refused when they disagree.
+//
+// The job, not a step inside it: the stored-candidate verification is the whole stage-candidate
+// job in release.yml, so its job-level conclusion is the record that cannot be renamed out from
+// under this check while the job still runs.
 //
 // Exit codes: 0 agreed (prints "declared" or "not-declared"), 1 refuse, 2 usage.
 import { readFileSync } from "node:fs";
 
 import { isMain } from "./is-main.mjs";
 
-/** The package job's stored-candidate step (release.yml). Pinned by the scanner against this name. */
-export const CANDIDATE_STAGE_STEP_NAME =
-  "Verify the stored candidate against its receipt and stage those bytes (no re-pack)";
-/** The package job's name in release.yml. */
-export const PACKAGE_JOB_NAME = "package + install-sanity (dry-run, never publishes)";
+/**
+ * The stage-candidate job in release.yml. Pinned by test/candidate-workflow-scan.ts against the
+ * parsed workflow's own job name, so a rename goes red before this check can silently see zero
+ * matches.
+ */
+export const CANDIDATE_STAGE_JOB_NAME = "stage from a stored candidate (verify; no credential)";
 const RUN_ID = /^[1-9][0-9]{0,17}$/;
 
 const str = (value) => (typeof value === "string" ? value : "");
@@ -48,26 +53,22 @@ export function declarationProblems(jobs, input) {
       problems: [`the declared candidate run id ${JSON.stringify(candidateRunId)} is not a plain positive integer`],
       declared,
     };
-  const packageJobs = list.filter((job) => job !== null && typeof job === "object" && job.name === PACKAGE_JOB_NAME);
-  if (packageJobs.length !== 1)
-    return { problems: [`the jobs payload holds ${packageJobs.length} package jobs, expected exactly one`], declared };
-  const steps = Array.isArray(packageJobs[0].steps) ? packageJobs[0].steps : [];
-  const named = steps.filter(
-    (step) => step !== null && typeof step === "object" && step.name === CANDIDATE_STAGE_STEP_NAME,
+  const stageJobs = list.filter(
+    (job) => job !== null && typeof job === "object" && job.name === CANDIDATE_STAGE_JOB_NAME,
   );
-  if (named.length !== 1)
+  if (stageJobs.length !== 1)
     return {
       problems: [
-        `the package job carries ${named.length} steps named ${JSON.stringify(CANDIDATE_STAGE_STEP_NAME)}, expected exactly one; a renamed step cannot be cross-checked`,
+        `the jobs payload holds ${stageJobs.length} jobs named ${JSON.stringify(CANDIDATE_STAGE_JOB_NAME)}, expected exactly one; the declaration cannot be cross-checked`,
       ],
       declared,
     };
-  const conclusion = str(named[0].conclusion);
+  const conclusion = str(stageJobs[0].conclusion);
   if (declared) {
     if (conclusion !== "success")
       return {
         problems: [
-          `candidate_run_id ${candidateRunId} was declared but the staging run's stored-candidate step concluded ${JSON.stringify(conclusion)}, not success`,
+          `candidate_run_id ${candidateRunId} was declared but the staging run's stage-candidate job concluded ${JSON.stringify(conclusion)}, not success`,
         ],
         declared,
       };
@@ -76,7 +77,7 @@ export function declarationProblems(jobs, input) {
   if (conclusion !== "skipped")
     return {
       problems: [
-        `the staging run staged a stored candidate (its stored-candidate step concluded ${JSON.stringify(conclusion)}) but no candidate_run_id was declared; refusing to tag the staging run's commit`,
+        `the staging run staged a stored candidate (its stage-candidate job concluded ${JSON.stringify(conclusion)}) but no candidate_run_id was declared; refusing to tag the staging run's commit`,
       ],
       declared,
     };

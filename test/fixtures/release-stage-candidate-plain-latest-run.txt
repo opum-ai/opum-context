@@ -1,0 +1,23 @@
+set -euo pipefail
+names=""
+for platform in $PLATFORM_NAMES_SPACE; do names="$names @opum-ai/context-$platform"; done
+names="$names @opum-ai/context"
+for name in $names; do
+  latest=""
+  attempt=0
+  while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1))
+    if latest="$(npm view "$name" dist-tags.latest --registry=https://registry.npmjs.org/)"; then break; fi
+    latest=""
+    sleep 5
+  done
+  if [ -z "$latest" ]; then
+    echo "::error::${name} has no readable plain latest. DEC-317 (a17) (iii) / DEC-325 (a1): all seven @opum-ai/context names carry a 0.0.0 reservation stub (plain latest) before a candidate is staged; a first publish would otherwise set latest to the candidate. Refusing; nothing was staged."
+    exit 1
+  fi
+  if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "::error::${name}'s latest is $(printf '%q' "$latest"), not a plain version. DEC-317 (a17) (iii) requires a plain latest on all seven names before staging. Refusing; nothing was staged."
+    exit 1
+  fi
+  echo "plain latest: ${name}@${latest}"
+done
