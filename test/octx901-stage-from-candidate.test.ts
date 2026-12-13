@@ -841,7 +841,7 @@ const declarationStepDoc = () => {
   return step;
 };
 
-test("the declaration step, run WHOLE, refuses a success job with no declared id", () => {
+test("the declaration step is bash with pipefail and the exact jq combine (text only)", () => {
   const step = declarationStepDoc();
   expect(step.shell).toBe("bash");
   // A line, not a substring: a run text that merely contains the words is not pipefail.
@@ -854,100 +854,122 @@ test("the declaration step, run WHOLE, refuses a success job with no declared id
   });
   // The exact combine line, not a vacuous "total_count" substring.
   expect(String(step.run)).toContain(DECLARATION_JQ);
-  const result = runDeclarationStep({
-    runText: String(step.run),
-    pages: [
-      {
-        total_count: 1,
-        jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }],
-      },
-    ],
-    runJson: { run_attempt: 1, status: "completed" },
-  });
-  expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
-  expect(result.stderr).toContain("staged a stored candidate");
-  expect(result.output).toBe("");
 });
 
-test("the declaration step, run WHOLE, accepts a TWO-PAGE all-skipped payload (the multi-page combine)", () => {
-  const step = declarationStepDoc();
-  const result = runDeclarationStep({
-    runText: String(step.run),
-    pages: [
-      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
-      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 2 }] },
-    ],
-    runJson: { run_attempt: 2, status: "completed" },
-  });
-  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  expect(result.output).toBe("declared=not-declared\n");
-});
+// The whole-step tests SPAWN bash to run the real step text. The Windows runner has no
+// `spawnSync("bash")` that executes this (status undefined, error null), so they are skipped
+// visibly there; the step's text and env are pinned by the plain test above, which runs everywhere.
+test.skipIf(process.platform === "win32")(
+  "the declaration step, run WHOLE, refuses a success job with no declared id",
+  () => {
+    const step = declarationStepDoc();
+    const result = runDeclarationStep({
+      runText: String(step.run),
+      pages: [
+        {
+          total_count: 1,
+          jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "success", run_attempt: 1 }],
+        },
+      ],
+      runJson: { run_attempt: 1, status: "completed" },
+    });
+    expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+    expect(result.stderr).toContain("staged a stored candidate");
+    expect(result.output).toBe("");
+  },
+);
 
-test("the declaration step, run WHOLE, refuses a TWO-PAGE payload whose total_count exceeds the jobs", () => {
-  const step = declarationStepDoc();
-  const result = runDeclarationStep({
-    runText: String(step.run),
-    pages: [
+test.skipIf(process.platform === "win32")(
+  "the declaration step, run WHOLE, accepts a TWO-PAGE all-skipped payload (the multi-page combine)",
+  () => {
+    const step = declarationStepDoc();
+    const result = runDeclarationStep({
+      runText: String(step.run),
+      pages: [
+        { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+        { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 2 }] },
+      ],
+      runJson: { run_attempt: 2, status: "completed" },
+    });
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.output).toBe("declared=not-declared\n");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "the declaration step, run WHOLE, refuses a TWO-PAGE payload whose total_count exceeds the jobs",
+  () => {
+    const step = declarationStepDoc();
+    const result = runDeclarationStep({
+      runText: String(step.run),
+      pages: [
+        { total_count: 3, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+        { total_count: 3, jobs: [] },
+      ],
+      runJson: { run_attempt: 3, status: "completed" },
+    });
+    expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+    expect(result.stderr).toContain("truncated read");
+    expect(result.output).toBe("");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "the declaration step, run WHOLE, refuses a FAILED run-record fetch (B-1)",
+  () => {
+    const step = declarationStepDoc();
+    const result = runDeclarationStep({
+      runText: String(step.run),
+      pages: [],
+      runJson: { run_attempt: 1, status: "completed" },
+      failRun: true,
+    });
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(2);
+    expect(result.stdout).toContain("could not read the run record");
+    expect(result.output).toBe("");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "MUTATIONS: the jq total_count-from-jobs hides the short read; the .[0]-only combine drops page 2",
+  () => {
+    const step = declarationStepDoc();
+    const base = String(step.run);
+    // A jq that computes total_count FROM the summed jobs makes the script's guard a no-op.
+    const summed = base.replace(
+      DECLARATION_JQ,
+      "/usr/bin/jq '{total_count: ([.[] | .jobs[]] | length), jobs: ([.[] | .jobs[]])}' staging-jobs-pages.json > staging-jobs.json",
+    );
+    expect(summed).not.toBe(base);
+    const shortPages = [
       { total_count: 3, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
       { total_count: 3, jobs: [] },
-    ],
-    runJson: { run_attempt: 3, status: "completed" },
-  });
-  expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
-  expect(result.stderr).toContain("truncated read");
-  expect(result.output).toBe("");
-});
-
-test("the declaration step, run WHOLE, refuses a FAILED run-record fetch (B-1)", () => {
-  const step = declarationStepDoc();
-  const result = runDeclarationStep({
-    runText: String(step.run),
-    pages: [],
-    runJson: { run_attempt: 1, status: "completed" },
-    failRun: true,
-  });
-  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(2);
-  expect(result.stdout).toContain("could not read the run record");
-  expect(result.output).toBe("");
-});
-
-test("MUTATIONS: the jq total_count-from-jobs hides the short read; the .[0]-only combine drops page 2", () => {
-  const step = declarationStepDoc();
-  const base = String(step.run);
-  // A jq that computes total_count FROM the summed jobs makes the script's guard a no-op.
-  const summed = base.replace(
-    DECLARATION_JQ,
-    "/usr/bin/jq '{total_count: ([.[] | .jobs[]] | length), jobs: ([.[] | .jobs[]])}' staging-jobs-pages.json > staging-jobs.json",
-  );
-  expect(summed).not.toBe(base);
-  const shortPages = [
-    { total_count: 3, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
-    { total_count: 3, jobs: [] },
-  ];
-  const hidden = runDeclarationStep({
-    runText: summed,
-    pages: shortPages,
-    runJson: { run_attempt: 3, status: "completed" },
-  });
-  expect(hidden.status, `${hidden.stdout}\n${hidden.stderr}`).toBe(0);
-  expect(hidden.output).toBe("declared=not-declared\n");
-  // A .[0]-only combine drops page 2, so the two-page accept case becomes a short read.
-  const firstPageOnly = base.replace(
-    DECLARATION_JQ,
-    "/usr/bin/jq '{total_count: .[0].total_count, jobs: .[0].jobs}' staging-jobs-pages.json > staging-jobs.json",
-  );
-  expect(firstPageOnly).not.toBe(base);
-  const dropped = runDeclarationStep({
-    runText: firstPageOnly,
-    pages: [
-      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
-      { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 2 }] },
-    ],
-    runJson: { run_attempt: 2, status: "completed" },
-  });
-  expect(dropped.status, `${dropped.stdout}\n${dropped.stderr}`).not.toBe(0);
-  expect(dropped.stderr).toContain("truncated read");
-});
+    ];
+    const hidden = runDeclarationStep({
+      runText: summed,
+      pages: shortPages,
+      runJson: { run_attempt: 3, status: "completed" },
+    });
+    expect(hidden.status, `${hidden.stdout}\n${hidden.stderr}`).toBe(0);
+    expect(hidden.output).toBe("declared=not-declared\n");
+    // A .[0]-only combine drops page 2, so the two-page accept case becomes a short read.
+    const firstPageOnly = base.replace(
+      DECLARATION_JQ,
+      "/usr/bin/jq '{total_count: .[0].total_count, jobs: .[0].jobs}' staging-jobs-pages.json > staging-jobs.json",
+    );
+    expect(firstPageOnly).not.toBe(base);
+    const dropped = runDeclarationStep({
+      runText: firstPageOnly,
+      pages: [
+        { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 1 }] },
+        { total_count: 2, jobs: [{ id: 0, name: CANDIDATE_STAGE_JOB_NAME, conclusion: "skipped", run_attempt: 2 }] },
+      ],
+      runJson: { run_attempt: 2, status: "completed" },
+    });
+    expect(dropped.status, `${dropped.stdout}\n${dropped.stderr}`).not.toBe(0);
+    expect(dropped.stderr).toContain("truncated read");
+  },
+);
 
 test("the declaration check's CLI main() runs: success/empty refuses, declared passes, skipped/empty is not-declared", () => {
   const dir = mkdtempSync(join(tmpdir(), "octx901-decl-declaration-"));
