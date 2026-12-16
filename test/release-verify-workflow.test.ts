@@ -170,8 +170,15 @@ describe("condition (3): the verify job has its `stage-alias` sibling (DEC-331 a
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
-    // Anchored, and exactly what release-provenance.mjs needs: it imports node built-ins only.
-    expect(sparse.sort()).toEqual(["/package.json", "/scripts/release-provenance.mjs"]);
+    // Anchored, and exactly what release-provenance.mjs and the OCTX-901 declaration check
+    // need: release-provenance imports node built-ins only, and the declaration check imports
+    // only is-main.mjs.
+    expect(sparse.sort()).toEqual([
+      "/package.json",
+      "/scripts/check-candidate-declaration.mjs",
+      "/scripts/is-main.mjs",
+      "/scripts/release-provenance.mjs",
+    ]);
   });
 });
 
@@ -227,13 +234,18 @@ describe("condition (2): the artifact's retention, and an expiry refusal that na
   });
 
   test("the verify download reuses the same number and refuses expiry by name", () => {
-    const download = stepNamed("gh run download");
-    const run = download.run ?? "";
-    expect(download.env?.RETENTION_DAYS).toBe(retentionOfUpload());
+    // OCTX-901 adds a second `gh run download` (the candidate receipt); this test is about the
+    // npm-packages artifact, so it selects the step by the artifact name.
+    const download = verifySteps().find(
+      (s) => (s.run ?? "").includes("gh run download") && (s.run ?? "").includes("--name npm-packages"),
+    );
+    expect(download).toBeDefined();
+    const run = download?.run ?? "";
+    expect(download?.env?.RETENTION_DAYS).toBe(retentionOfUpload());
     expect(run).toContain("has EXPIRED");
     expect(run).toContain("retention-days");
     // The age comes from the staging run's createdAt, read in the resolution step, not from now().
-    expect(download.env?.CREATED_AT).toBe("${{ steps.staging.outputs.created_at }}");
+    expect(download?.env?.CREATED_AT).toBe("${{ steps.staging.outputs.created_at }}");
     expect(run).toContain("Date.parse(process.env.CREATED_AT)");
     // An unreadable age is not a pass either: it says expiry cannot be ruled out.
     expect(run).toContain("artifact expiry cannot be ruled out");
@@ -317,10 +329,18 @@ describe("the G3 attestation step binds to the source this run proved (DEC-331 a
     }
   });
 
-  test("the G3 step's env is EXACTLY the six keys it needs", () => {
+  test("the G3 step's env is EXACTLY the seven keys it needs", () => {
     const keys = Object.keys(g3Step().env ?? {}).sort();
     expect(keys).toEqual(
-      ["CONTROL", "EXPECT_REPO", "LAUNCHER_RC", "PROVENANCE_WAIT_SECONDS", "PROVEN_SHA", "PUBLISH_RESULT"].sort(),
+      [
+        "CANDIDATE_FLAG",
+        "CONTROL",
+        "EXPECT_REPO",
+        "LAUNCHER_RC",
+        "PROVENANCE_WAIT_SECONDS",
+        "PROVEN_SHA",
+        "PUBLISH_RESULT",
+      ].sort(),
     );
   });
 });
@@ -334,7 +354,7 @@ describe("the G3 attestation step binds to the source this run proved (DEC-331 a
 describe("the G3 step's invocation is pinned exactly (N1)", () => {
   const EXPECTED_CONTROL = "@opum-ai/lore@0.6.0";
   const EXPECTED_RUN =
-    'node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"';
+    'node scripts/release-provenance.mjs --post --require-attestations --control "$CONTROL" --launcher-rc "$LAUNCHER_RC" --publish-result "$PUBLISH_RESULT" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA" $CANDIDATE_FLAG';
   const RUN_ANCHOR = "        run: node scripts/release-provenance.mjs --post";
   const verifyText = () => readFileSync(VERIFY_PATH, "utf8");
   const loadText = (text: string): Workflow => yaml.load(text, { schema: yaml.JSON_SCHEMA }) as Workflow;

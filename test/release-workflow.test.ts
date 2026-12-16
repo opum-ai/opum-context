@@ -30,6 +30,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import * as yaml from "js-yaml";
 
+import { PUBLISH_IF } from "./candidate-workflow-scan";
 import { PRELUDE } from "./release-credential-scan";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
@@ -113,7 +114,7 @@ describe("release.yml publish job stays safely gated", () => {
     // OCTX-883 (DEC-317 a13): the same job also carries the exact release-mode guard, so a
     // candidate dispatch can never reach the credential path. Both clauses are one expression.
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression syntax (release.yml's own `if:` value), not a JS template placeholder.
-    expect(doc.jobs.publish?.if).toBe("${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}");
+    expect(doc.jobs.publish?.if).toBe(PUBLISH_IF);
   });
 
   test("the publish job depends on packages produced by matching-host qualification", () => {
@@ -137,6 +138,11 @@ describe("release.yml publish job stays safely gated", () => {
       if (name === "publish") continue;
       if (name === "candidate-receipt") {
         expect(job.permissions).toEqual({ contents: "read", "id-token": "write", attestations: "write" });
+        continue;
+      }
+      if (name === "stage-candidate") {
+        // OCTX-901: the candidate verify path READS attestations and holds no write scope.
+        expect(job.permissions).toEqual({ contents: "read", actions: "read", attestations: "read" });
         continue;
       }
       expect(job.permissions?.["id-token"]).not.toBe("write");
@@ -1452,7 +1458,10 @@ describe("release.yml publish is gated by the release gate probe (LCLI-738)", ()
 
   test("MUTATION CONTROL: removing it from stage-plan.needs turns the assertion above red", () => {
     const text = readFileSync(WORKFLOW_PATH, "utf8");
-    const mutated = text.replace("package, release-gate-probe, provenance-pre", "package, provenance-pre");
+    const mutated = text.replace(
+      "stage-candidate, release-gate-probe, provenance-pre",
+      "stage-candidate, provenance-pre",
+    );
     // The replacement must have MATCHED. If a reformat ever stops it matching, this control
     // would pass by accident and would be defending nothing — so that is its own failure.
     expect(mutated).not.toBe(text);

@@ -1,0 +1,19 @@
+set -euo pipefail
+for platform in $PLATFORM_NAMES_SPACE; do
+  name="@opum-ai/context-${platform}"
+  probe_rc=0
+  probe="$(npm view "${name}@${VERSION}" version --registry=https://registry.npmjs.org/ 2>&1)" || probe_rc=$?
+  if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
+    echo "::error::${name}@${VERSION} is already on the registry. DEC-317 (a17) (iv): publishing X under release-candidate consumes X per package; a failed re-qualification takes a new version under a new receipt, never a re-stage of X. Nothing was staged."
+    exit 1
+  fi
+  if [ "$probe_rc" -eq 0 ] && [ -z "${probe//[[:space:]]/}" ]; then
+    echo "not published (npm view: exit 0 with empty output): ${name}@${VERSION}"
+  elif /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
+    echo "not published (npm view: npm's E404): ${name}@${VERSION}"
+  else
+    printf '%s\n' "$probe"
+    echo "::error::could not tell whether ${name}@${VERSION} is already on the registry: npm view exited ${probe_rc} without a recognised absent form; its output is above. Refusing; nothing was staged."
+    exit 1
+  fi
+done

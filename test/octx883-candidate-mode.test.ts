@@ -14,7 +14,7 @@ import {
   sha512Integrity,
   verifyCandidateReceipt,
 } from "../scripts/candidate-receipt.mjs";
-import { CANDIDATE_IF, RELEASE_ONLY_IF, releaseText, workflowProblems } from "./candidate-workflow-scan";
+import { CANDIDATE_IF, PUBLISH_IF, releaseText, STAGE_PLAN_IF, workflowProblems } from "./candidate-workflow-scan";
 
 /**
  * OCTX-883 (DEC-317 Q11 and (a13)): the pack-only candidate. The receipt is proved both ways —
@@ -442,7 +442,7 @@ test("the mode input is a release|candidate choice defaulting to release", () =>
 test("every release-only job is gated on exactly the release mode, and the candidate on exactly candidate", () => {
   const doc = Bun.YAML.parse(releaseText()) as any;
   for (const name of ["stage-plan", "publish"]) {
-    expect(doc.jobs[name].if, name).toBe(RELEASE_ONLY_IF);
+    expect(doc.jobs[name].if, name).toBe(name === "stage-plan" ? STAGE_PLAN_IF : PUBLISH_IF);
     expect([doc.jobs[name].needs].flat(), name).toContain("gate");
   }
   expect(doc.jobs["candidate-receipt"].if).toBe(CANDIDATE_IF);
@@ -459,6 +459,11 @@ test("the candidate job attests with exactly two write scopes, and names no envi
   // No OTHER non-publish job may take either write scope: the candidate's is the only one.
   for (const [name, other] of Object.entries<any>(doc.jobs)) {
     if (name === "publish" || name === "candidate-receipt") continue;
+    if (name === "stage-candidate") {
+      // OCTX-901: the verify path READS attestations and holds no write scope.
+      expect(other.permissions).toEqual({ contents: "read", actions: "read", attestations: "read" });
+      continue;
+    }
     expect(JSON.stringify(other), name).not.toMatch(/id-token|attestations/i);
   }
   const steps = job.steps as any[];
@@ -493,23 +498,23 @@ test("each candidate rule goes red when its line is mutated", () => {
     // the exact release guard on the staging path
     [
       "the stage-plan guard removed",
-      releaseText().replace(
-        "    if: ${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}\n    needs: [gate, setup,",
-        "    needs: [gate, setup,",
-      ),
+      releaseText().replace(`    if: "${STAGE_PLAN_IF}"\n    needs: [gate, setup,`, "    needs: [gate, setup,"),
       /job stage-plan is not gated on exactly the release mode/,
     ],
     [
       "the publish guard widened to publish-only",
       releaseText().replace(
-        "    # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.\n    if: ${{ needs.gate.outputs.mode == 'release' && inputs.publish == true }}",
+        `    # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.\n    if: "${PUBLISH_IF}"`,
         "    # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.\n    if: ${{ inputs.publish == true }}",
       ),
       /job publish is not gated on exactly the release mode/,
     ],
     [
       "the publish job does not need the gate",
-      releaseText().replace("    needs: [gate, package, stage-plan]", "    needs: [package, stage-plan]"),
+      releaseText().replace(
+        "    needs: [gate, package, stage-candidate, stage-plan]",
+        "    needs: [package, stage-candidate, stage-plan]",
+      ),
       /job publish does not need the gate/,
     ],
     [
@@ -552,7 +557,7 @@ test("each candidate rule goes red when its line is mutated", () => {
     ],
     [
       "the candidate gate widened to release",
-      inCandidate((block) => block.replace(`    if: ${CANDIDATE_IF}`, `    if: ${RELEASE_ONLY_IF}`)),
+      inCandidate((block) => block.replace(`    if: ${CANDIDATE_IF}`, `    if: ${STAGE_PLAN_IF}`)),
       /candidate-receipt job is not gated on exactly the candidate mode/,
     ],
     [

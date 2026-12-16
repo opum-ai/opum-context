@@ -448,6 +448,56 @@ answer it cannot read.
 At the end it prints the exact dispatch for the verify run, including its own
 `run_id`.
 
+### 2a. Stage a stored candidate (DEC-317 (a17), OCTX-901)
+
+A candidate is produced first: dispatch **Release** with `mode: candidate` from
+the **named branch** to qualify. It packs the eight tarballs at the exact
+release version X (six platforms, the `@opum-ai/context` launcher and the
+`@opum-ai/lore` alias), attests the packed bytes, writes
+`candidate-receipt.json` (each tarball's sha512 and the attestation id) and
+uploads `candidate-tarballs` and `candidate-receipt`, retained 45 days.
+
+To stage that candidate, dispatch **Release** from `main` with `publish: true`,
+`candidate_run_id: <the candidate run id>` and `launcher_rc: N`. The run takes
+the **verify path** instead of packing:
+
+- it downloads the candidate's stored tarballs and receipt, binds the run
+  record (this repository's `release.yml`, `workflow_dispatch`, completed and
+  successful, head SHA S, the receipt's ref and attempt), recomputes every
+  sha512 against the receipt, and proves S is inside this run's head M and M is
+  reachable from a fresh `origin/main`;
+- it verifies every stored tarball against the candidate's signed build
+  attestation (`gh attestation verify`, signer this repository's `release.yml`,
+  source ref and SHA from the receipt, and the certificate's
+  `runInvocationURI` naming the candidate run and attempt);
+- it refuses unless every one of the seven `@opum-ai/context` names (the six
+  platforms and the launcher) already has a plain `latest` — the DEC-325 (a1)
+  `0.0.0` reservation stubs — so a first publish cannot set `latest` to the
+  candidate;
+- it refuses an already-published X per platform: **publishing X under
+  release-candidate consumes X**. A failed re-qualification takes a new version
+  under a new receipt, never a re-stage of X.
+
+It stages **the six platform packages at X**, exactly the bytes the candidate
+recorded, under `release-candidate`; nothing is re-packed or re-versioned. The
+launcher X and alias X are left in the artifact, exactly as packed, for
+release-promote to publish at `latest` (P8c). The run summary names the
+candidate run id and every staged integrity.
+
+After the operator approves the six staged versions, `release-verify.yml` (with
+the same `candidate_run_id`) checks the registry serves each platform at the
+receipt's `dist.integrity`, not just the same sha1; a mismatch or an
+unpropagated platform fails the verify run, which holds the launch. It also
+skips the alias stage (P8c owns the alias X), reads the retained candidate
+receipt and exposes `tag_sha=S`, the candidate's own commit. **The tag itself is
+created by release-promote's finalize (OCTX-867); this path never tags M.**
+
+A staging run whose head predates the commit that added
+`scripts/check-candidate-declaration.mjs` carries no declaration check;
+`release-verify.yml` refuses it rather than verifying a release it cannot
+cross-check. Re-dispatch the Release run from a `main` head that carries the
+script.
+
 ### 3. Approve the staged versions
 
 On npmjs.com, open the stage for this release and **approve** the seven staged

@@ -1,0 +1,53 @@
+set -euo pipefail
+# DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+# toolchain under the runner toolcache, refuse every variable that could run code or
+# redirect a credential, and refuse a foreign npm config. It runs before this step
+# reads any token. (The refuse list is built from variable NAMES read from `env`, so
+# the literal dangerous names do not appear in this job's text at all.)
+npm_bin="$(command -v npm)"
+node_bin="$(command -v node)"
+# The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+# <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+npm_root="$node_root/lib/node_modules/npm"
+toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+while IFS= read -r name; do
+  case "$name" in
+    BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+      echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+      exit 1 ;;
+    npm_config_*|NPM_CONFIG_*)
+      case "$name" in
+        NPM_CONFIG_USERCONFIG) ;;
+        *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+      esac ;;
+  esac
+done < <(compgen -e)
+test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+[ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+[ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+[ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+# The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+# entry; and the node that runs it is the pinned toolcache node. Both are checked before
+# this step reads a token or runs any npm command.
+npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+  echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+  exit 1
+fi
+node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+  echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+  exit 1
+fi
+# NOTICE HOLDS NO TOKEN AND RUNS NO NPM, so it does not re-run the (1b) npm tree proof or
+# re-check the retained tarball's sha512: those guard every step that can reach an npm
+# call. This step only prints the verification command for the operator.
+echo "::notice::STAGED, NOT PUBLISHED. Nothing is live until the operator approves these versions on npmjs.com with 2FA (DEC-331). Do not re-dispatch this workflow to check them: a re-stage is refused, and the checks run here:"
+echo "::notice::gh workflow run release-verify.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f run_id=${GITHUB_RUN_ID} -f launcher_rc=${LAUNCHER_RC} -f candidate_run_id=${CANDIDATE_RUN_ID}"
