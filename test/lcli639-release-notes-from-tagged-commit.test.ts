@@ -98,7 +98,10 @@ const integrity = (name: string) => `sha512-${Buffer.from(name).toString("base64
 // ── The artifact's ten tarballs (OCTX-903), as real gzipped ustar archives: the eight readArtifact
 // promotes plus the rc alias and the X alias it admits and does not promote. readArtifact runs the
 // real launcher-equivalence gate over the two launchers, so stand-in bytes would only test the
-// fixture.
+// fixture. The real builder's shape this mirrors is release.yml:1067-1121 (the alias pack that
+// writes alias-sha512.txt beside the two aliases) and :1290-1302 / :2940-2957 (the exact ten-name
+// check; the latter expects alias-sha512.txt too). At the review commit 0f7e6e7 those were :1088
+// and :2644-2652.
 function tarball(entries: Array<{ path: string; content: string; mode?: number }>): Buffer {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
@@ -173,7 +176,24 @@ describe("OCTX-903: readArtifact reads the real ten-name ordinary artifact and r
   test("the real ten-name artifact (six platforms + two launchers + two aliases) is accepted", async () => {
     const dir = writeArtifact(artifactFiles);
     try {
-      expect((await readArtifact(dir, V)).ok).toBe(true);
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(true);
+      // OCTX-908 AC8: readArtifact returns the alias names it actually found (N10).
+      expect(result.aliases).toEqual([tarballName(ALIAS_NAME, RC), tarballName(ALIAS_NAME, V)].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an ordinary artifact with neither alias reports aliases: [] rather than inventing one", async () => {
+    const files = new Map(artifactFiles);
+    files.delete(tarballName(ALIAS_NAME, RC));
+    files.delete(tarballName(ALIAS_NAME, V));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(true);
+      expect(result.aliases).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -476,7 +496,9 @@ async function promote(
   const { main } = await load(dir, "promote-latest.mjs");
   const out: string[] = [];
   const err: string[] = [];
-  const code = await main([...argv, "--record", recordPath, "--release-run", RUN], {
+  // OCTX-908 / DEC-317 (a21): promote-latest requires --without-alias while release-promote is
+  // unbuilt; this suite tests the release-notes gate that runs after the flag gate.
+  const code = await main([...argv, "--record", recordPath, "--release-run", RUN, "--without-alias"], {
     run: w.run,
     env: { NPM_TOKEN: "" },
     out: (line: string) => out.push(line),

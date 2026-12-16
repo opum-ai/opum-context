@@ -28,6 +28,7 @@ import { devNull, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { changelogAtRefArgs } from "../scripts/github-release.mjs";
+import { ALIAS_NAME } from "../scripts/lore-alias-package.mjs";
 import {
   expectedTarballNames,
   PAIR_RECEIPT_KIND,
@@ -76,6 +77,7 @@ import {
   validateRecord,
   verifyFinalLauncher,
   versionReadArgs,
+  withoutAliasSplitSummary,
 } from "../scripts/promote-latest.mjs";
 
 const V = "5.6.7";
@@ -742,8 +744,13 @@ function harness() {
     w: World,
     env: Record<string, string | undefined> = { NPM_TOKEN: "" },
     extra: { readbackTempRoot?: string } = {},
-  ) =>
-    main(argv.includes("--rollback") || argv.includes("--release-run") ? argv : [...argv, "--release-run", RUN], {
+  ) => {
+    // OCTX-908 / DEC-317 (a21): every promote/dry run needs --without-alias while release-promote
+    // (P8c) is unbuilt. The refusal without it has its own tests below.
+    const full =
+      argv.includes("--rollback") || argv.includes("--release-run") ? [...argv] : [...argv, "--release-run", RUN];
+    if (!full.includes("--rollback") && !full.includes("--without-alias")) full.push("--without-alias");
+    return main(full, {
       run: w.run,
       env,
       out: (l) => out.push(l),
@@ -752,6 +759,7 @@ function harness() {
       verifyOptions: FAST,
       ...extra,
     });
+  };
   return {
     dir,
     record,
@@ -908,6 +916,119 @@ describe("scripts/promote-latest.mjs: the clean case (LCLI-621)", () => {
       expect(existsSync(w.state.downloadDir as string)).toBe(false);
     } finally {
       h.cleanup();
+    }
+  });
+});
+
+describe("OCTX-908 / DEC-317 (a21): promote-latest requires --without-alias and records the split", () => {
+  const ALIAS_RC_FILE = tarballName(ALIAS_NAME, RC);
+  const ALIAS_X_FILE = tarballName(ALIAS_NAME, V);
+  const withBothAliases = (files: Map<string, Buffer>) => {
+    files.set(ALIAS_RC_FILE, Buffer.from(`alias ${RC}\n`));
+    files.set(ALIAS_X_FILE, Buffer.from(`alias ${V}\n`));
+    // The real builder writes alias-sha512.txt beside the ten tarballs (release.yml:1120); readArtifact
+    // filters to .tgz, so this file is ignored by the ten-name set.
+    files.set("alias-sha512.txt", Buffer.from("the builder's alias sha512 list\n"));
+  };
+
+  test("without --without-alias it refuses, before any gh/npm read or write, naming P8c/OCTX-838 and the split", async () => {
+    for (const mode of ["--dry-run", "--promote"] as const) {
+      const shell = harness();
+      const w = world();
+      const out: string[] = [];
+      const err: string[] = [];
+      try {
+        const code = await main(["--record", shell.record, mode, "--release-run", RUN], {
+          run: w.run,
+          env: { NPM_TOKEN: "" },
+          out: (line: string) => out.push(line),
+          err: (line: string) => err.push(line),
+          readPackageVersion: async () => V,
+          verifyOptions: FAST,
+        });
+        expect(code).toBe(1);
+        expect(out).toEqual([]);
+        expect(err.join("\n")).toContain(`Refusing to promote ${V}`);
+        expect(err.join("\n")).toContain("release-promote (P8c, OCTX-838) is unbuilt");
+        expect(err.join("\n")).toContain(`@opum-ai/lore@${V}`);
+        expect(err.join("\n")).toContain("Pass --without-alias");
+        expect(err.join("\n")).toContain("Nothing has moved");
+        // The flag gate runs before the first read: positive control that it is not an accidental
+        // downstream failure.
+        expect(w.calls).toEqual([]);
+        expect(existsSync(shell.record)).toBe(false);
+      } finally {
+        shell.cleanup();
+      }
+    }
+  });
+
+  test("with --without-alias: the run summary records the split from the alias names readArtifact found", async () => {
+    const shell = harness();
+    const w = world({ artifact: withBothAliases });
+    const summaryPath = `${shell.dir}/step-summary.md`;
+    try {
+      expect(
+        await shell.go(["--record", shell.record, "--dry-run"], w, { NPM_TOKEN: "", GITHUB_STEP_SUMMARY: summaryPath }),
+      ).toBe(0);
+      const split = withoutAliasSplitSummary({ version: V, aliases: [ALIAS_RC_FILE, ALIAS_X_FILE] });
+      expect(split).toContain(
+        `the alias ${ALIAS_NAME} is not promoted and the six platforms plus the launcher ${LAUNCHER} are promoted without it`,
+      );
+      expect(split).toContain(`alias tarballs found in the artifact: ${ALIAS_RC_FILE}, ${ALIAS_X_FILE}`);
+      expect(shell.out).toContain(split);
+      // The artifact line prints the aliases it actually found (OCTX-908 AC8).
+      const artifactLine = shell.out.find((line) => line.startsWith(`Artifact npm-packages from run ${RUN}:`));
+      expect(artifactLine).toContain(`(${ALIAS_RC_FILE}, ${ALIAS_X_FILE})`);
+      // The run summary is also recorded to GitHub's step summary when the workflow sets it.
+      expect(readFileSync(summaryPath, "utf8")).toContain(split);
+      expect(w.writes).toEqual([]);
+    } finally {
+      shell.cleanup();
+    }
+  });
+
+  test("with --without-alias: the promotion touches no @opum-ai/lore name and moves only six platforms + the launcher", async () => {
+    const shell = harness();
+    const w = world({ artifact: withBothAliases });
+    try {
+      expect(await shell.go(["--record", shell.record, "--promote"], w)).toBe(0);
+      expect(w.calls.some((call) => call.join(" ").includes(ALIAS_NAME))).toBe(false);
+      expect(w.writes).toHaveLength(PLATFORM_PACKAGES.length + 1);
+      expect(shell.out).toContain(withoutAliasSplitSummary({ version: V, aliases: [ALIAS_RC_FILE, ALIAS_X_FILE] }));
+    } finally {
+      shell.cleanup();
+    }
+  });
+
+  test("the split summary is built on alias presence: a pre-alias artifact reports none found, not a hard-coded list", async () => {
+    const shell = harness();
+    const w = world(); // the eight-name pre-alias fixture: no alias tarballs carried
+    try {
+      expect(await shell.go(["--record", shell.record, "--dry-run"], w)).toBe(0);
+      expect(shell.out).toContain(withoutAliasSplitSummary({ version: V, aliases: [] }));
+      expect(shell.text()).toContain("alias tarballs found in the artifact: none found");
+      expect(shell.text()).not.toContain(ALIAS_RC_FILE);
+      expect(shell.text()).not.toContain(ALIAS_X_FILE);
+    } finally {
+      shell.cleanup();
+    }
+  });
+
+  test("the split summary reports exactly the one alias an artifact carries", async () => {
+    const shell = harness();
+    const w = world({
+      artifact: (files) => {
+        files.set(ALIAS_X_FILE, Buffer.from(`alias ${V}\n`));
+      },
+    });
+    try {
+      expect(await shell.go(["--record", shell.record, "--dry-run"], w)).toBe(0);
+      expect(shell.out).toContain(withoutAliasSplitSummary({ version: V, aliases: [ALIAS_X_FILE] }));
+      expect(shell.text()).toContain(`alias tarballs found in the artifact: ${ALIAS_X_FILE}`);
+      expect(shell.text()).not.toContain(ALIAS_RC_FILE);
+    } finally {
+      shell.cleanup();
     }
   });
 });
@@ -2368,6 +2489,7 @@ describe("scripts/promote-latest.mjs as a command", () => {
             V,
             "--release-run",
             RUN,
+            "--without-alias",
           ],
           env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, NPM_TOKEN: "" },
         });
@@ -3303,7 +3425,7 @@ describe("scripts/promote-latest.mjs: STEP 7 waits out registry read lag (LCLI-6
     const h = harness();
     const w = world({ lagReads, lagProbes });
     const env: Record<string, string | undefined> = { NPM_TOKEN: "", REGISTRY_WINDOW_SECONDS: window };
-    const code = await main(["--record", h.record, "--promote", "--release-run", RUN], {
+    const code = await main(["--record", h.record, "--promote", "--release-run", RUN, "--without-alias"], {
       run: w.run,
       env,
       out: (l) => h.out.push(l),
@@ -3365,7 +3487,7 @@ describe("scripts/promote-latest.mjs: STEP 7 waits out registry read lag (LCLI-6
         tags: { "@opum-ai/context-darwin-arm64": { latest: V }, "@opum-ai/context-darwin-x64": { latest: V } },
         ...options,
       });
-      const code = await main(["--record", h.record, "--promote", "--release-run", RUN], {
+      const code = await main(["--record", h.record, "--promote", "--release-run", RUN, "--without-alias"], {
         run: w.run,
         env: { NPM_TOKEN: "", REGISTRY_WINDOW_SECONDS: window },
         out: (l) => h.out.push(l),

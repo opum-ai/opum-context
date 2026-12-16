@@ -285,10 +285,12 @@ print_closing_checklist() {
 
     2. Once that receipt has landed, rehearse the promotion. It re-reads this run's artifact
        and both receipts, refuses unless they verify, and changes nothing:
-           node scripts/promote-latest.mjs --record <file> --version $VERSION --release-run $RUN_ID --dry-run
+           node scripts/promote-latest.mjs --record <file> --version $VERSION --release-run $RUN_ID --without-alias --dry-run
+       --without-alias names the DEC-317 (a21) split while release-promote (P8c) is unbuilt: the alias
+       @opum-ai/lore is not promoted by that path, and the run summary records the split.
 
     3. On opum-agent's go, and AFTER quest's latest has moved:
-           node scripts/promote-latest.mjs --record <file> --version $VERSION --release-run $RUN_ID --promote
+           node scripts/promote-latest.mjs --record <file> --version $VERSION --release-run $RUN_ID --without-alias --promote
        It writes every prior latest to <file> first, moves the platforms by dist-tag, then
        releases the carried $VERSION launcher onto latest, last. --rollback <file> restores
        every latest.

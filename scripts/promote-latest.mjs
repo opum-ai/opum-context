@@ -35,9 +35,13 @@
 //      because its Windows release-gate-probe arms failed at setup-quest's Windows refusal
 //      while quest <version> was not yet on npm (DEC-204 (a4); evaluateWindowsProbeExcuse
 //      names the four conditions, and a refusal names the one that failed)
-//   2. its npm-packages artifact holds the eight tarballs (six platforms at X,
-//      the launcher at X-rc.N, the launcher at X), and the two launchers pass
-//      scripts/launcher-equivalence.mjs
+//   2. its npm-packages artifact holds the ten tarballs (six platforms at X,
+//      the launcher at X-rc.N, the launcher at X, and the two @opum-ai/lore
+//      aliases at X-rc.N and X: the eight it promotes plus the two aliases it
+//      admits and does not promote), and the two launchers pass
+//      scripts/launcher-equivalence.mjs. While release-promote (P8c, OCTX-838)
+//      is unbuilt, the script refuses unless --without-alias names the split
+//      (DEC-317 (a21)); a --without-alias run records the split in its summary.
 //   3. the PASS-1 receipt (receipts/lore/<version>.json) binds that artifact:
 //      run id, commit, every sha256, launcherVersion = the artifact's rc, and
 //      opum-cli-e2e's own launcherSubstitution MATCH whose finalTarball is the
@@ -97,10 +101,13 @@
 // restoring prior tags must always be possible.
 //
 // Usage:
-//   node scripts/promote-latest.mjs --record <path> --release-run <id> --dry-run     # read and report only
-//   node scripts/promote-latest.mjs --record <path> --release-run <id> --promote     # move latest
-//   node scripts/promote-latest.mjs --rollback <path>                                # restore it
+//   node scripts/promote-latest.mjs --record <path> --release-run <id> --without-alias --dry-run   # read and report only
+//   node scripts/promote-latest.mjs --record <path> --release-run <id> --without-alias --promote   # move latest
+//   node scripts/promote-latest.mjs --rollback <path>                                             # restore it
 // Optional: --version <v> (default: this checkout's package.json), --otp <code>.
+// --without-alias is REQUIRED on a promote or dry run while release-promote (P8c, OCTX-838) is
+// unbuilt (DEC-317 (a21)): without it the run refuses, because @opum-ai/lore is not promoted here
+// and the split must be named. It is rejected with --rollback, which promotes nothing.
 // Env: REGISTRY_WINDOW_SECONDS bounds the README read-back's wait (default 1800), as it does
 // scripts/readme-readback.sh's and publish-release.sh's. Since LCLI-689 it also bounds STEP 7's
 // post-write reads (every latest, then the launcher's integrity): a promotion whose writes all
@@ -121,7 +128,7 @@
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,7 +166,7 @@ export const RECORD_KIND = "lore.promotion-record.v1";
 export const KEYCHAIN_SERVICE = "npm-opum-ai-publish";
 /** Article 3 clause 5 moves quest's `latest` first; this is the package whose tag says it has. */
 export const QUEST_PACKAGE = "@opum-ai/quest";
-/** The workflow whose run --release-run must name, and the artifact it uploads the eight tarballs as. */
+/** The workflow whose run --release-run must name, and the artifact it uploads the ten tarballs as. */
 export const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 export const ARTIFACT_NAME = "npm-packages";
 
@@ -912,6 +919,9 @@ export async function evaluateWindowsProbeExcuse({ run, runId, version, readJobs
  * gate, re-run on the bytes this script is about to publish. A CANDIDATE-STAGED artifact (the six
  * platforms at X, the launcher X and the alias X, with no launcher X-rc.N) is refused by name: P8c's
  * release-promote is its promote path (DEC-317 (a17)), not this script.
+ * On success `aliases` is the alias tarball names it ACTUALLY found (sorted; empty when the
+ * artifact carries neither, as pre-alias fixtures do), and the run summary is built from it
+ * (OCTX-908 / DEC-317 (a21)).
  * @param {string} dir @param {string} version
  */
 export async function readArtifact(dir, version) {
@@ -954,6 +964,9 @@ export async function readArtifact(dir, version) {
   // The ordinary release artifact also carries the alias at X-rc.N and at X (DEC-317 (a17)). They
   // are admitted by exact name and are not promoted here; any OTHER extra .tgz still refuses.
   const allowedAliases = [tarballName(ALIAS_NAME, launcherVersion), tarballName(ALIAS_NAME, version)];
+  // The aliases actually found: the run summary and the --without-alias split are built from this
+  // field, never from a hard-coded alias list (OCTX-908 / DEC-317 (a21)).
+  const aliases = allowedAliases.filter((name) => present.includes(name)).sort();
   const allowed = [...wanted, ...allowedAliases].sort();
   for (const name of wanted) if (!present.includes(name)) problems.push(`the artifact is missing ${name}`);
   for (const name of present)
@@ -980,7 +993,33 @@ export async function readArtifact(dir, version) {
   } catch (error) {
     problems.push(`launcher equivalence (artifact) could not be measured: ${reason(error)}`);
   }
-  return { ok: problems.length === 0, problems, launcherVersion, staged, rc, final };
+  return { ok: problems.length === 0, problems, launcherVersion, staged, rc, final, aliases };
+}
+
+/**
+ * DEC-317 (a21): the split a `--without-alias` run records in its run summary. It is built from
+ * the aliases `readArtifact` reports (the same field the artifact line prints), never a hard-coded
+ * alias list: it names the alias tarballs the artifact actually carried, or that there were none.
+ * @param {{ version: string, aliases: string[] }} input
+ */
+export function withoutAliasSplitSummary({ version, aliases }) {
+  const found = aliases.length === 0 ? "none found" : aliases.join(", ");
+  return `Run summary (--without-alias, DEC-317 (a21)): for ${version}, the alias ${ALIAS_NAME} is not promoted and the six platforms plus the launcher ${LAUNCHER} are promoted without it; alias tarballs found in the artifact: ${found}.`;
+}
+
+/**
+ * Appends one line to GitHub's step summary when `env.GITHUB_STEP_SUMMARY` names a file (the
+ * same delivery the release jobs use). A summary that cannot be written never changes a run's
+ * verdict.
+ */
+async function recordStepSummary(line, env) {
+  const path = env.GITHUB_STEP_SUMMARY;
+  if (!path) return;
+  try {
+    await appendFile(path, `${line}\n`);
+  } catch {
+    // The run's verdict never depends on the summary file.
+  }
 }
 
 /**
@@ -1496,10 +1535,19 @@ function parseArgs(argv) {
     if (value === undefined || value.startsWith("--")) throw new Error(`${name} requires a value`);
     return value;
   };
-  const known = new Set(["--record", "--rollback", "--otp", "--version", "--release-run", "--dry-run", "--promote"]);
+  const known = new Set([
+    "--record",
+    "--rollback",
+    "--otp",
+    "--version",
+    "--release-run",
+    "--without-alias",
+    "--dry-run",
+    "--promote",
+  ]);
   for (let i = 0; i < argv.length; i++) {
     if (!known.has(argv[i])) throw new Error(`unknown argument: ${argv[i]}`);
-    if (!["--dry-run", "--promote"].includes(argv[i])) i++;
+    if (!["--dry-run", "--promote", "--without-alias"].includes(argv[i])) i++;
   }
   return {
     rollbackPath: flag("--rollback"),
@@ -1507,6 +1555,7 @@ function parseArgs(argv) {
     otp: flag("--otp"),
     version: flag("--version"),
     releaseRun: flag("--release-run"),
+    withoutAlias: argv.includes("--without-alias"),
     dryRun: argv.includes("--dry-run"),
     promoteRequested: argv.includes("--promote"),
   };
@@ -1529,7 +1578,10 @@ export async function main(
   } = {},
 ) {
   const args = parseArgs(argv);
-  if (args.rollbackPath && (args.dryRun || args.promoteRequested || args.recordPath || args.releaseRun !== undefined))
+  if (
+    args.rollbackPath &&
+    (args.dryRun || args.promoteRequested || args.withoutAlias || args.recordPath || args.releaseRun !== undefined)
+  )
     throw new Error("--rollback <record> stands alone: it restores the prior latest values that record names");
   if (!args.rollbackPath) {
     if (!args.recordPath)
@@ -1602,6 +1654,15 @@ export async function main(
       const version = args.version ?? (await readPackageVersion());
       if (typeof version !== "string" || !SEMVER.test(version))
         throw new Error(`this checkout's package.json version ${JSON.stringify(version)} is not a semver version`);
+      // DEC-317 (a21): release-promote (P8c, OCTX-838) is unbuilt, so promote-latest cannot
+      // promote the alias @opum-ai/lore@X; it refuses unless an explicit --without-alias names the
+      // split, so a context-without-lore release cannot happen silently.
+      if (!args.withoutAlias) {
+        err(
+          `Refusing to promote ${version}: release-promote (P8c, OCTX-838) is unbuilt and this script does not promote the alias ${ALIAS_NAME}@${version}, so the promotion splits the context from its alias. Pass --without-alias explicitly to name the split; a run with that flag records it in its run summary. Nothing has moved.`,
+        );
+        return 1;
+      }
       const runId = /** @type {string} */ (args.releaseRun);
       out(
         `Promoting @opum-ai/context ${version}${args.version ? " (--version)" : " (this checkout's package.json)"} from Release run ${runId}.`,
@@ -1663,17 +1724,32 @@ export async function main(
         return 1;
       }
       const artifact = await readArtifact(artifactDir, version);
-      if (!artifact.ok || !artifact.launcherVersion || !artifact.rc || !artifact.final || !artifact.staged) {
+      if (
+        !artifact.ok ||
+        !artifact.launcherVersion ||
+        !artifact.rc ||
+        !artifact.final ||
+        !artifact.staged ||
+        !artifact.aliases
+      ) {
         err(
           `Refusing to promote ${version}: the ${ARTIFACT_NAME} artifact of run ${runId} is not a lore ${version} release. Nothing has moved.`,
         );
         for (const problem of artifact.problems) err(`  - ${problem}`);
         return 1;
       }
-      const { launcherVersion, rc, final, staged } = artifact;
+      const { launcherVersion, rc, final, staged, aliases } = artifact;
+      const aliasReport = aliases.length === 0 ? "none found" : aliases.join(", ");
       out(
-        `Artifact ${ARTIFACT_NAME} from run ${runId}: the eight it promotes (and the two aliases it does not); the launcher staged as ${launcherVersion}; ${final.filename} sha256 ${final.sha256}; the two launchers differ only by the version string.`,
+        `Artifact ${ARTIFACT_NAME} from run ${runId}: the eight it promotes plus the aliases it does not promote (${aliasReport}); the launcher staged as ${launcherVersion}; ${final.filename} sha256 ${final.sha256}; the two launchers differ only by the version string.`,
       );
+      if (args.withoutAlias) {
+        // DEC-317 (a21): the split is recorded in the run summary from the alias presence
+        // readArtifact reported above, never from a hard-coded alias list.
+        const split = withoutAliasSplitSummary({ version, aliases });
+        out(split);
+        await recordStepSummary(split, env);
+      }
 
       // 3. The pass-1 receipt, against these bytes and that commit.
       const pass1Fetched = await fetchReleaseReceipt(version, { execFile });
