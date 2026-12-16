@@ -161,9 +161,13 @@ describe("the workspace gate requires the active directory's marker; refuses non
   });
 });
 
+// The EACCES fixtures below chmod a directory to 000; root ignores the mode bits, so the block is
+// skipped VISIBLY as root rather than each test returning silently. (The ELOOP test lives in its
+// own describePosix block: it is mode-independent and must run as root too.)
 const describePosix = process.platform === "win32" ? describe.skip : describe;
+const describePosixNonRoot = process.platform === "win32" || process.getuid?.() === 0 ? describe.skip : describe;
 
-describePosix("N1 (OCTX-899): an unreadable data directory is reported, never thrown raw", () => {
+describePosixNonRoot("N1 (OCTX-899): an unreadable data directory is reported, never thrown raw", () => {
   function unreadable(): void {
     scratch();
     mkdirSync(join(root, QUEST_NEW_DATA_DIRECTORY), { recursive: true });
@@ -224,6 +228,63 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
     }
   });
 
+  test("an EACCES on the LEGACY .quest/workspace.toml marker is unreadable, not 'not initialized' (OCTX-906)", async () => {
+    scratch();
+    mkdirSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), { recursive: true });
+    writeFileSync(join(root, QUEST_LEGACY_DATA_DIRECTORY, "workspace.toml"), "schemaVersion = 1\n");
+    // The same marker read as the new layout, on the legacy path: removing search on .quest makes
+    // the marker's EACCES visible to hasFile, and the classifier must report unknown, not absent.
+    chmodSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), 0o000);
+    try {
+      expect(
+        trackerEntry(
+          detectTrackerEnvironment(root, () => null),
+          "quest",
+        )?.initialized,
+      ).toBeUndefined();
+      const error = await createQuestAdapter(root, {
+        spawn: async () => {
+          throw new Error("spawn reached");
+        },
+        binary: "opum-tasks",
+      })
+        .probe()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(error).toBeInstanceOf(LoreError);
+      expect((error as LoreError).type).toBe("denied");
+      expect((error as LoreError).message).toContain("could not be read");
+    } finally {
+      chmodSync(join(root, QUEST_LEGACY_DATA_DIRECTORY), 0o755);
+    }
+  });
+
+  test("the adapter's probe rejects with a LoreError, not a raw Node error", async () => {
+    unreadable();
+    try {
+      const error = await createQuestAdapter(root, {
+        spawn: async () => {
+          throw new Error("spawn reached");
+        },
+        binary: "opum-tasks",
+      })
+        .probe()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(error).toBeInstanceOf(LoreError);
+      expect((error as LoreError).type).toBe("denied");
+      expect((error as LoreError).message).toContain("could not be read");
+    } finally {
+      restore();
+    }
+  });
+});
+
+describePosix("the quest ELOOP marker is unreadable (POSIX)", () => {
   test("a self-symlinked .quest (ELOOP) is unreadable: detection unknown, adapter validation (review B1)", async () => {
     scratch();
     // The link's target is its own name, so every stat loop: ELOOP, not EACCES. This also covers
@@ -249,28 +310,6 @@ describePosix("N1 (OCTX-899): an unreadable data directory is reported, never th
     expect(error).toBeInstanceOf(LoreError);
     expect((error as LoreError).type).toBe("validation");
     expect((error as LoreError).message).toContain("could not be read");
-  });
-
-  test("the adapter's probe rejects with a LoreError, not a raw Node error", async () => {
-    unreadable();
-    try {
-      const error = await createQuestAdapter(root, {
-        spawn: async () => {
-          throw new Error("spawn reached");
-        },
-        binary: "opum-tasks",
-      })
-        .probe()
-        .then(
-          () => null,
-          (cause: unknown) => cause,
-        );
-      expect(error).toBeInstanceOf(LoreError);
-      expect((error as LoreError).type).toBe("denied");
-      expect((error as LoreError).message).toContain("could not be read");
-    } finally {
-      restore();
-    }
   });
 });
 
