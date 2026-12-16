@@ -1785,8 +1785,8 @@ describeOnPosix("the closing checklist", () => {
     expect(out).toContain(`from Release run ${RUN_ID}, with quest ${VERSION}`);
     expect(out).toContain(`receipts/pair/${VERSION}.json`);
     // 2 and 3: the dry run, then the promotion.
-    expect(out).toContain(`--version ${VERSION} --release-run ${RUN_ID} --dry-run`);
-    expect(out).toContain(`--version ${VERSION} --release-run ${RUN_ID} --promote`);
+    expect(out).toContain(`--version ${VERSION} --release-run ${RUN_ID} --without-alias --dry-run`);
+    expect(out).toContain(`--version ${VERSION} --release-run ${RUN_ID} --without-alias --promote`);
     // The rest is promote-latest.mjs's, and the runbook items it cites.
     expect(out).toContain("belongs to scripts/promote-latest.mjs, which prints the rest as its");
     expect(out).toContain("post-latest checklist when --promote finishes (runbook section 3, items 7 and 8)");
@@ -2135,7 +2135,7 @@ esac
     const out = execFileSync("bash", [SCRIPT, VERSION, RUN_ID, "--print-checklist"], { encoding: "utf8" });
     expect(out).toContain(`PUBLISHED ${VERSION} under the release-candidate dist-tag. latest has NOT moved.`);
     expect(out).toContain(
-      `node scripts/promote-latest.mjs --record <file> --version ${VERSION} --release-run ${RUN_ID} --promote`,
+      `node scripts/promote-latest.mjs --record <file> --version ${VERSION} --release-run ${RUN_ID} --without-alias --promote`,
     );
   });
 
@@ -2583,7 +2583,7 @@ esac
       // The END-OF-RUN checklist is the staging one (LCLI-618 AC1), not only --print-checklist's.
       const closing = r.out.slice(r.out.lastIndexOf(`PUBLISHED ${VERSION} under the release-candidate dist-tag`));
       expect(closing).toContain("STAGED IS NOT RELEASED");
-      expect(closing).toContain(`--release-run ${RUN_ID} --promote`);
+      expect(closing).toContain(`--release-run ${RUN_ID} --without-alias --promote`);
       expect(closing).not.toMatch(/readme|gh release|opum-marketplace/i);
     } finally {
       ws.cleanup();

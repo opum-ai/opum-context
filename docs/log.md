@@ -298,6 +298,9 @@
 - 2026-12-07T22:41:49-06:00 8526580ccb3e25c05e6037274af7ca7315e91d24 chore: import lore-cli at daab2eb45febe9dec511c9161ff3cccdd8e89b21 (ODOC-664, DEC-318, DEC-322)
 - 2026-12-07T23:38:33-06:00 b09fb4b126e9703e28998fe1c21f25fc6613568b chore: move-set adaptation — archive retargets and frozen-bytes fixtures (ODOC-664, DEC-322)
 - 2026-12-07T23:38:33-06:00 d339abf138adbd7f5637e0433f6493f7c2232e3e chore: import lore-cli at daab2eb45febe9dec511c9161ff3cccdd8e89b21 (ODOC-664, DEC-318, DEC-322)
+- 2026-12-08T09:07:36-06:00 b99171ff02f82ab515069bb0783e94a419749f10 docs(OCTX-829): name OPUM_CONTEXT_* in docs, scripts and the package qualification (#9)
+- 2026-12-08T09:30:03-06:00 075acca79c0bc3a3ef4d5b0280981b23b7306331 feat(OCTX-827): rename the context and tasks verbs to pack and rollup (#7)
+- 2026-12-08T15:25:13-06:00 e427c979453f476b4311d0cabd0bc547c84b48d2 feat(OCTX-833): resolve the data directory everywhere, move the write guard, migrate fixtures (P5b) (#20)
 
 ## docs/adr
 
@@ -438,6 +441,10 @@
 - 2026-10-24T10:05:08-05:00 503c725169dfad8cce04079242fa43c434a45cb4 fix(LCLI-762): cache clear review follow-ups (denied exit, run-root resolution, tests) (#668)
 - 2026-10-25T08:15:17-05:00 0c712d768c5fb1cae36abaaea4670eddc0e21f72 chore(LCLI-764): drop skill_source=plugin so the lore skill is repo-local while opum-lore is off (DEC-238 a1) (#677)
 - 2026-10-25T08:50:03-05:00 93943e000bb97e6d1352bedef0d73b2a98f64f70 feat(LCLI-765): name the override that disables opum-lore, what up-to-date covers, pending bytes on protected files (DEC-238 a5/a6) (#678)
+- 2026-12-08T10:54:16-06:00 7fc1d2deced8660383b088bf6497a85032f44d3a feat(OCTX-830): the plugin is opum-context, with the Context pane, context-pane id and mcp__opum-context__dashboard (DEC-317 Q6, Q9) (#13)
+- 2026-12-08T16:10:20-06:00 58443d67f134e40bdf1fbf9b45f80b52e3941397 feat(OCTX-843): detect and update opum-context@opum as well as opum-lore@opum (#23)
+- 2026-12-09T08:36:47-06:00 1faaa12568ce3bb5eea7aeb39e42903a484ac2b3 feat(OCTX-834): P6b — `lore migrate`, the DEC-317 Q3 data-directory contract (#35)
+- 2026-12-11T11:30:09-06:00 9ea1505bdb092ccd0444cdd55dd8802df3c49ff8 feat(OCTX-839): find the tracker as opum-tasks then quest, and document the refusal contract (#75)
 
 ## docs/runbooks
 
@@ -495,6 +502,13 @@
 - 2026-10-20T15:59:40-05:00 fae2617b951d791f994ca272c7a9dbc4e99108ca fix(LCLI-689): promote-latest waits out npm read lag in its post-write verification (#633)
 - 2026-10-21T12:26:59-05:00 a1840ade82a717ef166f46a79f9df142c92fbe41 fix(LCLI-748): promote-latest resume-path read-lag gate (DEC-225) and wait announcements (#639)
 - 2026-10-22T16:54:36-05:00 ec4178dbd28135e1d842bb545cba619323e6eb25 docs(LCLI-752): record the release Environment's main + v* branch policy (DEC-234) (#652)
+- 2026-12-08T19:23:39-06:00 b5f79d85a4dbc8f482acfa02ccaf1c494ad7c692 feat(OCTX-831): P3b machinery — release pipeline and qualification on @opum-ai/context (#28)
+- 2026-12-09T17:01:55-06:00 baed73763273f5886afbc8d98159d4715e89c0bd ci(OCTX-850): stage publishes with provenance (DEC-331) (#44)
+- 2026-12-09T18:30:37-06:00 0275afe43c37e5cb2b31b6d3cb6b497c41048427 docs(OCTX-854): rewrite the release runbook for the DEC-331 staged path (#47)
+- 2026-12-09T18:59:56-06:00 443af0273c332a26823ce75cda7b448a0f41f4d2 chore(OCTX-856): name opum-e2e in the two notification lines and runbook item 8 (#50)
+- 2026-12-10T10:28:39-06:00 aa24a1b2e8a0946b9c25a0064926b1fc5d335dc3 feat(OCTX-866): G3 binds the attestation source repository and commit, fail closed (#62)
+- 2026-12-15T21:20:56-06:00 3151d388480dad0ee6e4fa2e5472dfe012dfb394 fix(OCTX-903): promote-latest reads the real ten-name artifact and names the candidate shape (#90)
+- 2026-12-15T21:28:25-06:00 1587139da456628c7698c91e14b8a59e3190964c feat(OCTX-901): stage a stored candidate's six platforms under release-candidate (#87)
 
 ## docs/specs
 
@@ -502,8 +516,10 @@
 - 2026-09-20T23:27:18-05:00 90abf91826a84a2739977f0b3268c0e01fbecfba docs(LCLI-563): specify the committed-schema generator stamp (#219)
 - 2026-10-14T09:23:31-05:00 63140e3e075ed197e2214997755127e7233ebc76 feat(LCLI-722): a declared task_evidence CAPS evidence selection, and budgets name their sections (#592)
 - 2026-10-14T11:04:12-05:00 8145c1f76060b425537ee640f04cfcc88fccc349 feat(LCLI-722): the four role profiles pin the DEC-194 (8) anchor sets (#596)
+- 2026-12-08T10:22:16-06:00 c2445f185811cec9b93176da5482ff20ab21e29f docs(OCTX-841): word the token rule from DEC-317 Q5, name OPUM_CONTEXT_* in config.toml, pin both probe env names (#11)
 
 ## docs/stories
 
 - 2026-08-12T23:24:56-05:00 63df417250ab1039404369b3626c35f9aee481df chore: enforce single active handover cursor
 - 2026-09-15T11:43:19-05:00 e4b384b92db59087eff27ea1eabfc5adc1c63225 fix(LCLI-333): unstrand the "Blocked" record and delete the override standing in for it (#108)
+- 2026-12-08T00:21:10-06:00 e7ba3ee16175e8714c154736848394ecc01f62f8 chore: re-key the imported tracker to OCTX (DEC-319, DEC-322)

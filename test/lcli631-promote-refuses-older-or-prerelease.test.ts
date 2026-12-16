@@ -140,9 +140,12 @@ function world({ version: V, latest, latestFor = {} }: WorldOptions) {
   files.set(RC_FILE, launcher(V, RC));
   files.set(X_FILE, launcher(V, V));
   // N5 (OCTX-903): the release artifact's real TEN names; the aliases are carried for P8c and
-  // admitted by readArtifact but not promoted.
+  // admitted by readArtifact but not promoted. N11 (OCTX-908): the real builder also writes
+  // alias-sha512.txt beside them (release.yml:1120); the fixture carries it too, and readArtifact
+  // filters to .tgz so it stays out of the ten.
   files.set(tarballName(ALIAS_NAME, RC), Buffer.from(`alias ${RC}\n`));
   files.set(tarballName(ALIAS_NAME, V), Buffer.from(`alias ${V}\n`));
+  files.set("alias-sha512.txt", Buffer.from(`sha512-${RC}  ${tarballName(ALIAS_NAME, RC)}\n`));
   const digest = (name: string) => sha256(files.get(name) ?? Buffer.alloc(0));
   const pass1 = {
     schemaVersion: 1,
@@ -283,7 +286,9 @@ async function go(w: World, mode: "--dry-run" | "--promote", setup?: (recordPath
   const out: string[] = [];
   const err: string[] = [];
   try {
-    const code = await main(["--record", record, "--version", w.V, "--release-run", RUN, mode], {
+    // OCTX-908 / DEC-317 (a21): promote-latest requires --without-alias while release-promote is
+    // unbuilt; this suite tests the older-latest gate that runs after the flag gate.
+    const code = await main(["--record", record, "--version", w.V, "--release-run", RUN, "--without-alias", mode], {
       run: w.run,
       env: { NPM_TOKEN: "" },
       out: (l) => out.push(l),

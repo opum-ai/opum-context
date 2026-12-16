@@ -81,7 +81,10 @@ export declare function readArtifact(
   staged?: Record<string, string>;
   rc?: ArtifactFile;
   final?: ArtifactFile;
+  aliases?: string[];
 }>;
+/** DEC-317 (a21): the split a `--without-alias` run records in its run summary (OCTX-908). */
+export declare function withoutAliasSplitSummary(input: { version: string; aliases: string[] }): string;
 export declare function downloadServedTarball(spec: string, into: string, options?: { run?: Run }): Promise<string>;
 export declare function checkServedLauncher(args: {
   version: string;

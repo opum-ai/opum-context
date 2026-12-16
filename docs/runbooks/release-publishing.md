@@ -101,9 +101,15 @@ goes when those scripts are retired after G1.
    artifact was staged:
 
    ```
-   node scripts/promote-latest.mjs --record <file> --version <version> --release-run <run-id> --dry-run
-   node scripts/promote-latest.mjs --record <file> --version <version> --release-run <run-id> --promote
+   node scripts/promote-latest.mjs --record <file> --version <version> --release-run <run-id> --without-alias --dry-run
+   node scripts/promote-latest.mjs --record <file> --version <version> --release-run <run-id> --without-alias --promote
    ```
+
+   **`--without-alias` is required while `release-promote.yml` (P8c, OCTX-838) is
+   unbuilt (DEC-317 (a21)).** `scripts/promote-latest.mjs` does not promote the
+   `@opum-ai/lore` alias, so without the flag it refuses; a run with it records
+   the split in its run summary (the alias is not promoted and the six platforms
+   plus the launcher are promoted without it).
 
    **The six platform packages move by dist-tag. The launcher is published
    (constitution Article 3 clause 5 as amended by ODOC-302).** `@opum-ai/lore`
@@ -153,9 +159,12 @@ goes when those scripts are retired after G1.
       built from `opum-ai/opum-context` at exactly that commit. The one exception
       is the Windows-probe exception above (DEC-204 (a4)).
    2. **The artifact.** It downloads `npm-packages` afresh into a private
-      directory. It must hold exactly eight tarballs: six platforms at `X`,
-      one launcher at `X-rc.N` (`N` is read from its name) and the launcher at
-      `X`. The two launchers must pass `scripts/launcher-equivalence.mjs`.
+      directory. It must hold exactly ten tarballs: six platforms at `X`,
+      one launcher at `X-rc.N` (`N` is read from its name), the launcher at
+      `X`, and the two `@opum-ai/lore` aliases at `X-rc.N` and at `X` (the
+      eight it promotes plus the two aliases it admits and does not promote;
+      `alias-sha512.txt` may sit beside them). The two launchers must pass
+      `scripts/launcher-equivalence.mjs`.
    3. **The pass-1 receipt.** `receipts/lore/<version>.json` is read again,
       with the staging gate's rules, so its `tarballs` hold exactly the seven
       staged packages and never the `X` launcher. It adds three more checks.
@@ -581,7 +590,7 @@ npm credential; and **no automatic rollback**. The gate carries the
 
 It is **not built yet**: OCTX-838 carries the re-scoped plan, and it cannot land
 until opum-cli-e2e ships `aliasSubstitution` in a real receipt (producer first).
-Until it lands, `scripts/promote-latest.mjs` is the only promotion path G1 permits -- it reads the real ten names of the release artifact (the eight it promotes and the two aliases it admits but does not promote); do not invent a manual promotion procedure here.
+Until it lands, `scripts/promote-latest.mjs` is the only promotion path G1 permits, and only with `--without-alias` (DEC-317 (a21)): without that flag it refuses, because it does not promote the alias `@opum-ai/lore`; a run with the flag records the split in its run summary. It reads the real ten names of the release artifact (the eight it promotes and the two aliases it admits but does not promote); do not invent a manual promotion procedure here.
 
 ## Failure and recovery
 
