@@ -161,8 +161,16 @@ describe("LCLI-659 CI flake classifier", () => {
       'bash scripts/ci-flake-classify.sh "$' + '{lore_bun_log}" "$' + '{lore_per_test_ms}" > "$' + '{lore_hung_log}"',
     );
     expect(testScript).toContain("lore_per_test_ms=10000");
-    // The retry count stays at ONE: a test that hangs every time must still fail the job.
-    expect(testScript.match(/timeout --kill-after=10s 10m bun test --isolate/g)?.length).toBe(2);
+    // DEC-341 / OCTX-891: ONE guarded invocation runs in a bounded loop of three attempts (up to
+    // two retries); a test that hangs every time must still fail the job, and the 10m wrapper is
+    // gone (the hang guard's 120s silence + 900s wall replace it).
+    expect(testScript).toContain(
+      'node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds 900 -- bun test --isolate --max-concurrency=1 --timeout="$' +
+        '{lore_per_test_ms}"',
+    );
+    expect(testScript).toContain("lore_max_attempts=3");
+    expect(testScript).toContain("while true; do");
+    expect(testScript).not.toContain("timeout --kill-after=10s 10m bun test");
     // A retry-green must be legible as one, in the log, rather than looking like a clean run.
     expect(testScript).toContain("RETRY-GREEN");
   });
