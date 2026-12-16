@@ -33,6 +33,7 @@ import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
 import { changelogAtRefArgs, changelogSection } from "../scripts/github-release.mjs";
+import { ALIAS_NAME } from "../scripts/lore-alias-package.mjs";
 import {
   expectedTarballNames,
   PAIR_RECEIPT_KIND,
@@ -40,6 +41,7 @@ import {
   RELEASE_PACKAGES,
   tarballName,
 } from "../scripts/pair-receipt.mjs";
+import { readArtifact } from "../scripts/promote-latest.mjs";
 
 const SCRIPTS = resolve(import.meta.dir, "..", "scripts");
 /** The pre-change module, vendored: `git show fee53bc6:scripts/github-release.mjs` (= 0305ca90^). */
@@ -93,8 +95,10 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const sri = (bytes: Uint8Array) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 const integrity = (name: string) => `sha512-${Buffer.from(name).toString("base64")}==`;
 
-// ── The artifact's eight tarballs, as real gzipped ustar archives (readArtifact runs the real
-// launcher-equivalence gate over the two launchers, so stand-in bytes would only test the fixture).
+// ── The artifact's ten tarballs (OCTX-903), as real gzipped ustar archives: the eight readArtifact
+// promotes plus the rc alias and the X alias it admits and does not promote. readArtifact runs the
+// real launcher-equivalence gate over the two launchers, so stand-in bytes would only test the
+// fixture.
 function tarball(entries: Array<{ path: string; content: string; mode?: number }>): Buffer {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
@@ -141,16 +145,113 @@ function launcher(version: string): Buffer {
   ]);
 }
 
-/** The Release run's npm-packages artifact: the six platforms at X, and both launchers. */
+/** The Release run's npm-packages artifact: the six platforms at X, both launchers, and both aliases. */
 function artifact(): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   for (const p of PLATFORMS) files.set(`opum-ai-context-${p}-${V}.tgz`, Buffer.from(`platform ${p} ${V}\n`));
   files.set(RC_FILE, launcher(RC));
   files.set(X_FILE, launcher(V));
+  // DEC-317 (a17): the alias is carried in the artifact for P8c; promote-latest admits these two
+  // exact names and does not promote them.
+  files.set(tarballName(ALIAS_NAME, RC), Buffer.from(`alias ${RC}\n`));
+  files.set(tarballName(ALIAS_NAME, V), Buffer.from(`alias ${V}\n`));
+  // The real builder writes this beside the tarballs (release.yml:1120). readArtifact filters to
+  // .tgz, so the accept test below is built the way the builder builds and still passes.
+  files.set("alias-sha512.txt", Buffer.from("the builder's alias sha512 list\n"));
   return files;
 }
 
 const artifactFiles = artifact();
+
+function writeArtifact(files: Map<string, Buffer>): string {
+  const dir = mkdtempSync(join(tmpdir(), "octx903-artifact-"));
+  for (const [name, bytes] of files) writeFileSync(join(dir, name), bytes);
+  return dir;
+}
+
+describe("OCTX-903: readArtifact reads the real ten-name ordinary artifact and refuses the candidate shape", () => {
+  test("the real ten-name artifact (six platforms + two launchers + two aliases) is accepted", async () => {
+    const dir = writeArtifact(artifactFiles);
+    try {
+      expect((await readArtifact(dir, V)).ok).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an ELEVENTH name refuses", async () => {
+    const files = new Map(artifactFiles);
+    files.set(`opum-ai-context-extra-${V}.tgz`, Buffer.from("not part of the release\n"));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join("\n")).toContain(`opum-ai-context-extra-${V}.tgz`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a candidate-staged eight refuses BY NAME, pointing at release-promote (P8c) and (a17)", async () => {
+    const files = new Map<string, Buffer>();
+    for (const p of PLATFORMS) files.set(`opum-ai-context-${p}-${V}.tgz`, Buffer.from(`platform ${p} ${V}\n`));
+    files.set(X_FILE, launcher(V));
+    files.set(tarballName(ALIAS_NAME, V), Buffer.from(`alias ${V}\n`));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join("\n")).toMatch(
+        /candidate-staged shape .*release-promote \(P8c, not yet available, OCTX-838\) per DEC-317 \(a17\), not by promote-latest/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an alias at the WRONG rc refuses and names the file (B1a)", async () => {
+    const files = new Map(artifactFiles);
+    const name = `opum-ai-lore-${V}-rc.3.tgz`; // the launcher's rc is rc.2
+    files.set(name, Buffer.from("an alias at a different rc\n"));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join("\n")).toContain(name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an alias at an OLDER X refuses and names the file (B1a)", async () => {
+    const files = new Map(artifactFiles);
+    const name = "opum-ai-lore-5.6.6.tgz";
+    files.set(name, Buffer.from("an alias at an older version\n"));
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join("\n")).toContain(name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a nine-name ordinary artifact missing ONLY its rc launcher gets the plain launcher refusal (B1b)", async () => {
+    const files = new Map(artifactFiles);
+    files.delete(RC_FILE);
+    const dir = writeArtifact(files);
+    try {
+      const result = await readArtifact(dir, V);
+      expect(result.ok).toBe(false);
+      const text = result.problems.join("\n");
+      expect(text).toMatch(/must hold exactly one launcher/);
+      expect(text).not.toContain("candidate-staged shape");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 const pass1Receipt = () => ({
   schemaVersion: 1,
@@ -319,6 +420,7 @@ const CHECKOUT_SCRIPTS = [
   "pair-receipt.mjs",
   "is-main.mjs",
   "launcher-equivalence.mjs",
+  "lore-alias-package.mjs",
 ];
 
 /** The two files this test is about, and how the promote path's step-9 read is put back to the
@@ -464,6 +566,10 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
       // EXACTLY ONE contents read per --promote run (review F3): step 13 reuses step 9's capture,
       // and a second read would be invisible to a deterministic stub that serves the same sha.
       expect(contentsReads(w)).toEqual([CONTENTS_ARGV]);
+      // N6: the alias tarballs are admitted but never promoted -- no npm call names @opum-ai/lore.
+      expect(
+        w.calls.filter((call) => call[0] === "npm" && call.some((arg) => String(arg).includes(ALIAS_NAME))),
+      ).toEqual([]);
     } finally {
       c.cleanup();
     }

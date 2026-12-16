@@ -531,8 +531,7 @@ npm credential; and **no automatic rollback**. The gate carries the
 
 It is **not built yet**: OCTX-838 carries the re-scoped plan, and it cannot land
 until opum-cli-e2e ships `aliasSubstitution` in a real receipt (producer first).
-Until it lands, `scripts/promote-latest.mjs` is untouched and the only promotion
-path is the one G1 permits; do not invent a manual promotion procedure here.
+Until it lands, `scripts/promote-latest.mjs` is the only promotion path G1 permits -- it reads the real ten names of the release artifact (the eight it promotes and the two aliases it admits but does not promote); do not invent a manual promotion procedure here.
 
 ## Failure and recovery
 

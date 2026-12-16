@@ -130,6 +130,7 @@ import { promisify } from "node:util";
 import { ensureGitHubRelease, REPAIR_COMMAND, readChangelogAtCommit, releaseNotesFor } from "./github-release.mjs";
 import { isMain } from "./is-main.mjs";
 import { compareLauncherTarballs, readTarEntries } from "./launcher-equivalence.mjs";
+import { ALIAS_NAME } from "./lore-alias-package.mjs";
 import {
   describeOverride,
   evaluateReleaseReceipt,
@@ -900,11 +901,17 @@ export async function evaluateWindowsProbeExcuse({ run, runId, version, readJobs
 }
 
 /**
- * Reads a downloaded npm-packages artifact: exactly eight tarballs -- the six platforms at X, ONE
- * launcher at X-rc.N (N read from its name, never passed) and the carried launcher at X -- each
- * hashed here from the bytes on disk, and the two launchers compared by
- * scripts/launcher-equivalence.mjs. publish-release.sh's resolve_launcher_rc and its equivalence
- * gate, re-run on the bytes this script is about to publish.
+ * Reads a downloaded npm-packages artifact. An ORDINARY release artifact holds the eight this
+ * script promotes -- the six platforms at X, ONE launcher at X-rc.N (N read from its name, never
+ * passed) and the carried launcher at X -- plus the rc alias and the X alias, which are admitted
+ * by exact name and not promoted (DEC-317 (a17): the alias stays in the artifact for P8c). The
+ * aliases are admitted but NOT required: an eight-name ordinary artifact still passes, deliberately,
+ * for artifacts and fixtures predating the alias. Each
+ * promoted tarball is hashed from the bytes on disk, and the two launchers are compared by
+ * scripts/launcher-equivalence.mjs -- publish-release.sh's resolve_launcher_rc and its equivalence
+ * gate, re-run on the bytes this script is about to publish. A CANDIDATE-STAGED artifact (the six
+ * platforms at X, the launcher X and the alias X, with no launcher X-rc.N) is refused by name: P8c's
+ * release-promote is its promote path (DEC-317 (a17)), not this script.
  * @param {string} dir @param {string} version
  */
 export async function readArtifact(dir, version) {
@@ -914,11 +921,28 @@ export async function readArtifact(dir, version) {
   const rcPrefix = `opum-ai-context-${version}-rc.`;
   const rcNames = present.filter((name) => name.startsWith(rcPrefix));
   let launcherVersion = null;
-  if (rcNames.length !== 1)
+  if (rcNames.length !== 1) {
+    // The candidate-staged shape is a DIFFERENT eight: the six platforms at X, the launcher X and
+    // the alias X, with no rc launcher. Name it, so the operator is sent to P8c rather than to a
+    // missing-tarball hunt.
+    if (rcNames.length === 0) {
+      const candidateShape = [
+        ...RELEASE_PACKAGES.filter((name) => name !== LAUNCHER).map((name) => tarballName(name, version)),
+        tarballName(LAUNCHER, version),
+        tarballName(ALIAS_NAME, version),
+      ].sort();
+      if (present.length === candidateShape.length && candidateShape.every((name) => present.includes(name)))
+        return {
+          ok: false,
+          problems: [
+            `the artifact has the candidate-staged shape (six platforms at ${version}, the launcher ${tarballName(LAUNCHER, version)} and the alias ${tarballName(ALIAS_NAME, version)}, with no launcher ${version}-rc.<N>); a candidate-staged release is promoted by release-promote (P8c, not yet available, OCTX-838) per DEC-317 (a17), not by promote-latest, which reads the ordinary release artifact`,
+          ],
+        };
+    }
     problems.push(
       `the artifact must hold exactly one launcher ${rcPrefix}<N>.tgz, and holds ${rcNames.length}; it holds ${present.length} tarball(s) in all: ${JSON.stringify(present)}`,
     );
-  else {
+  } else {
     const candidate = /** @type {string} */ (rcNames[0]).slice("opum-ai-context-".length, -".tgz".length);
     if (isLauncherVersionOf(version, candidate)) launcherVersion = candidate;
     else problems.push(`${rcNames[0]} does not name a launcher ${version}-rc.<N> with N a positive integer`);
@@ -927,9 +951,13 @@ export async function readArtifact(dir, version) {
   const finalName = tarballName(LAUNCHER, version);
   const stagedNames = expectedTarballNames(version, launcherVersion);
   const wanted = [...stagedNames, finalName].sort();
+  // The ordinary release artifact also carries the alias at X-rc.N and at X (DEC-317 (a17)). They
+  // are admitted by exact name and are not promoted here; any OTHER extra .tgz still refuses.
+  const allowedAliases = [tarballName(ALIAS_NAME, launcherVersion), tarballName(ALIAS_NAME, version)];
+  const allowed = [...wanted, ...allowedAliases].sort();
   for (const name of wanted) if (!present.includes(name)) problems.push(`the artifact is missing ${name}`);
   for (const name of present)
-    if (!wanted.includes(name)) problems.push(`the artifact carries ${name}, which is not part of release ${version}`);
+    if (!allowed.includes(name)) problems.push(`the artifact carries ${name}, which is not part of release ${version}`);
   if (problems.length) return { ok: false, problems };
 
   /** @type {(name: string) => Promise<ArtifactFile>} */
@@ -1644,7 +1672,7 @@ export async function main(
       }
       const { launcherVersion, rc, final, staged } = artifact;
       out(
-        `Artifact ${ARTIFACT_NAME} from run ${runId}: eight tarballs; the launcher staged as ${launcherVersion}; ${final.filename} sha256 ${final.sha256}; the two launchers differ only by the version string.`,
+        `Artifact ${ARTIFACT_NAME} from run ${runId}: the eight it promotes (and the two aliases it does not); the launcher staged as ${launcherVersion}; ${final.filename} sha256 ${final.sha256}; the two launchers differ only by the version string.`,
       );
 
       // 3. The pass-1 receipt, against these bytes and that commit.

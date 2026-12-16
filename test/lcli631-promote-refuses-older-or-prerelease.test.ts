@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { changelogAtRefArgs } from "../scripts/github-release.mjs";
+import { ALIAS_NAME } from "../scripts/lore-alias-package.mjs";
 import {
   expectedTarballNames,
   PAIR_RECEIPT_KIND,
@@ -138,6 +139,10 @@ function world({ version: V, latest, latestFor = {} }: WorldOptions) {
   for (const p of PLATFORMS) files.set(tarballName(`@opum-ai/context-${p}`, V), Buffer.from(`platform ${p} ${V}\n`));
   files.set(RC_FILE, launcher(V, RC));
   files.set(X_FILE, launcher(V, V));
+  // N5 (OCTX-903): the release artifact's real TEN names; the aliases are carried for P8c and
+  // admitted by readArtifact but not promoted.
+  files.set(tarballName(ALIAS_NAME, RC), Buffer.from(`alias ${RC}\n`));
+  files.set(tarballName(ALIAS_NAME, V), Buffer.from(`alias ${V}\n`));
   const digest = (name: string) => sha256(files.get(name) ?? Buffer.alloc(0));
   const pass1 = {
     schemaVersion: 1,
