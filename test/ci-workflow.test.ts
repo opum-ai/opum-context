@@ -15,7 +15,7 @@ interface WorkflowJob {
   /** Present only when a job declares a dependency; the docs gate (LCLI-504) asserts it is absent. */
   needs?: string | string[];
   "continue-on-error"?: boolean | string;
-  "timeout-minutes"?: number;
+  "timeout-minutes"?: number | string;
   steps?: Array<{
     name?: string;
     run?: string;
@@ -171,17 +171,27 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     // The ubuntu leg's budget is a single value used by the run AND by the LCLI-659 classifier,
     // so the two cannot drift apart; the guard and the bound are both still asserted.
     expect(testScript).toContain("lore_per_test_ms=10000");
-    // DEC-341 / OCTX-891: the silent hang is caught by the hang guard (~2.5m), the wall backstop
-    // is 15m (exit 125, never retried), and up to two race retries give three attempts.
+    // DEC-341 / OCTX-891: the silent hang is caught by the hang guard (~2.5m), and each attempt's
+    // wall backstop is min(900, the remaining 2000s step budget) so three attempts cannot outrun
+    // the job; exit 125 is never retried, and up to two race retries give three attempts.
+    expect(testScript).toContain("lore_job_budget_s=2000");
+    expect(testScript).toContain("lore_wall_s=$(( lore_job_budget_s - SECONDS ))");
     expect(testScript).toContain(
-      'node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds 900 -- bun test --isolate --max-concurrency=1 --timeout="$' +
+      'node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds "$' +
+        '{lore_wall_s}" -- bun test --isolate --max-concurrency=1 --timeout="$' +
         '{lore_per_test_ms}"',
     );
     expect(testScript).toContain("lore_max_attempts=3");
+    expect(testScript).toContain("reason=budget");
     expect(testScript).toContain('if [[ "${lore_bun_status}" -eq 125 ]]; then');
-    // DEC-341 / OCTX-891: three attempts (two retried attempts within the suite duration plus
-    // the final one capped by the 15m wall) plus about 30s of setup must fit the job.
-    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe(35);
+    // N4 (lore-cli-review-95a): the summary is a markdown bullet list and the log lines carry the
+    // same stable RETRY-RED / RETRY-GREEN markers as the summary.
+    expect(testScript).toContain('echo "- OCTX-891 RETRY attempt=');
+    expect(testScript).toContain('echo "::error::OCTX-891 RETRY-RED attempt=');
+    expect(testScript).toContain("::warning::OCTX-891 RETRY-GREEN attempt=");
+    // DEC-341 / OCTX-891 (N3): only ubuntu-latest's timeout was raised to 35m; every other leg
+    // keeps 25m because only ubuntu-latest runs the multi-attempt loop.
+    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe("${{ matrix.os == 'ubuntu-latest' && 35 || 25 }}");
     expect(testScript).toContain("error: EEXIST: file already exists, epoll_ctl");
     expect(testScript).toContain("lore_bun_status=$" + "{PIPESTATUS[0]}");
     expect(testScript).toContain('exit "$' + '{lore_bun_status}"');

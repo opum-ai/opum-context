@@ -11,9 +11,11 @@ import * as yaml from "js-yaml";
  * (the hang guard), a stub preload gate and a stub classifier; nothing here runs bun or a test.
  *
  * Proven here: up to 2 race retries (3 attempts) on the existing race signals; each retried
- * attempt written to GITHUB_STEP_SUMMARY with a stable marker naming its signal; the 15m wall
- * backstop (125) is never retried; a real failure exits red on attempt 1; the preload-fatal gate
- * runs before every retry (attempt 2 included); and a green after a retry is labelled RETRY-GREEN.
+ * attempt written to GITHUB_STEP_SUMMARY as a "- " bullet with a stable marker naming its signal;
+ * the wall backstop (125) is never retried; a real failure exits red on attempt 1; the
+ * preload-fatal gate runs before every retry (attempt 2 included); a green after a retry is
+ * labelled RETRY-GREEN; and the step's 2000s budget clips each attempt's wall, refusing with
+ * RETRY-RED reason=budget when too little remains (B1 of lore-cli-review-95a).
  */
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "ci.yml");
@@ -47,7 +49,7 @@ interface ArmResult {
   summary: string[];
 }
 
-function runArm(attempts: Attempt[]): ArmResult {
+function runArm(attempts: Attempt[], options: { startSeconds?: number } = {}): ArmResult {
   const dir = mkdtempSync(join(tmpdir(), "octx891-arm-"));
   try {
     const bin = join(dir, "bin");
@@ -106,7 +108,10 @@ exit 1
 
     const summaryPath = join(dir, "summary.md");
     const argvPath = join(dir, "argv.log");
-    const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", ARM], {
+    // bash's SECONDS is assignable, so a budget case can place the step clock where it needs it
+    // without waiting; the arm text itself stays byte-identical.
+    const script = options.startSeconds === undefined ? ARM : `SECONDS=${options.startSeconds}\n${ARM}`;
+    const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", script], {
       cwd: dir,
       encoding: "utf8",
       env: {
@@ -151,9 +156,9 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     expect(r.status).toBe(0);
     expect(r.invocations).toEqual([GUARD_ARGV, GUARD_ARGV, GUARD_ARGV]);
     expect(r.summary).toEqual([
-      "OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3",
-      "OCTX-891 RETRY attempt=2 signal=eexist exit=1 next_attempt=3 max_attempts=3",
-      "OCTX-891 RETRY-GREEN attempt=3 passed after 2 raced attempt(s)",
+      "- OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3",
+      "- OCTX-891 RETRY attempt=2 signal=eexist exit=1 next_attempt=3 max_attempts=3",
+      "- OCTX-891 RETRY-GREEN attempt=3 passed after 2 raced attempt(s)",
     ]);
     expect(r.stdout).toContain("OCTX-891 RETRY attempt=1 signal=exit-124");
     expect(r.stdout).toContain("OCTX-891 RETRY attempt=2 signal=eexist");
@@ -169,10 +174,11 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     expect(r.status).toBe(1);
     expect(r.invocations).toHaveLength(3);
     expect(r.summary).toEqual([
-      "OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3",
-      "OCTX-891 RETRY attempt=2 signal=exit-124 exit=124 next_attempt=3 max_attempts=3",
-      "OCTX-891 RETRY-RED attempt=3 signal=exit-124 exit=124 attempts=3",
+      "- OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3",
+      "- OCTX-891 RETRY attempt=2 signal=exit-124 exit=124 next_attempt=3 max_attempts=3",
+      "- OCTX-891 RETRY-RED attempt=3 signal=exit-124 exit=124 attempts=3",
     ]);
+    expect(r.stdout).toContain("OCTX-891 RETRY-RED attempt=3 signal=exit-124 exit=124 attempts=3");
     expect(r.stdout).toContain("all 3 attempts are spent");
   });
 
@@ -184,8 +190,8 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     expect(r.status).toBe(0);
     expect(r.invocations).toHaveLength(2);
     expect(r.summary).toEqual([
-      "OCTX-891 RETRY attempt=1 signal=all-failing-tests-hung exit=1 next_attempt=2 max_attempts=3",
-      "OCTX-891 RETRY-GREEN attempt=2 passed after 1 raced attempt(s)",
+      "- OCTX-891 RETRY attempt=1 signal=all-failing-tests-hung exit=1 next_attempt=2 max_attempts=3",
+      "- OCTX-891 RETRY-GREEN attempt=2 passed after 1 raced attempt(s)",
     ]);
     expect(r.stdout).toContain("all-failing-tests-hung");
     expect(r.stdout).toContain("ALL hangs at the 10000ms per-test budget");
@@ -207,7 +213,7 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     ]);
     expect(r.status).toBe(1);
     expect(r.invocations).toHaveLength(2);
-    expect(r.summary).toEqual(["OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3"]);
+    expect(r.summary).toEqual(["- OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3"]);
     expect(r.stdout).not.toContain("attempt 3/3");
   });
 
@@ -222,15 +228,56 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     expect(r.stdout).toContain("900s wall backstop");
   });
 
-  test("the preload-fatal gate refuses before attempt 3 too, after attempt 2 carries the sentinel", () => {
+  test("the preload-fatal gate refuses before attempt 3 too, even when attempt 2 also looks like the race (exit 124)", () => {
     const r = runArm([
       { status: 124, output: "HUNG\n" },
-      { status: 1, output: "error: OCTX870_PRELOAD_FATAL: stub host-state change\n" },
+      { status: 124, output: "error: OCTX870_PRELOAD_FATAL: stub host-state change\n" },
       { status: 0, output: "ok\n" },
     ]);
     expect(r.status).toBe(1);
+    // 2 invocations: the gate refuses the retry that the exit-124 race signal would have allowed
+    // (3 without the gate).
     expect(r.invocations).toHaveLength(2);
     expect(r.stdout).toContain("attempt 2's log carries the preload-fatal sentinel");
-    expect(r.summary).toEqual(["OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3"]);
+    expect(r.summary).toEqual(["- OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3"]);
+  });
+
+  test("too little step budget left refuses before the attempt and records RETRY-RED reason=budget", () => {
+    // 2000s budget, clock starts at 1990s: 10s remains, under the 120s silence window.
+    const r = runArm([{ status: 0, output: "ok\n" }], { startSeconds: 1990 });
+    expect(r.status).toBe(1);
+    expect(r.invocations).toEqual([]);
+    expect(r.summary).toHaveLength(1);
+    expect(r.summary[0]).toMatch(
+      /^- OCTX-891 RETRY-RED attempt=1 reason=budget waited=\d+s budget=2000s max_attempts=3$/,
+    );
+    expect(r.stdout).toMatch(
+      /::error::OCTX-891 RETRY-RED attempt=1 reason=budget waited=\d+s budget=2000s max_attempts=3: too little budget remains for attempt 1/,
+    );
+  });
+
+  test("the remaining step budget clips every attempt's --timeout-seconds below 900", () => {
+    // Clock starts at 1700s: ~300s of the 2000s budget remains, so each attempt gets ~300s,
+    // not the full 900s wall. The second attempt is green, so this is also a clipped retry-green.
+    const r = runArm(
+      [
+        { status: 124, output: "HUNG\n" },
+        { status: 0, output: "ok\n" },
+      ],
+      { startSeconds: 1700 },
+    );
+    expect(r.status).toBe(0);
+    expect(r.invocations).toHaveLength(2);
+    for (const invocation of r.invocations) {
+      const wall = /--timeout-seconds (\d+)/.exec(invocation)?.[1];
+      expect(wall).toBeDefined();
+      expect(Number(wall)).toBeGreaterThanOrEqual(280);
+      expect(Number(wall)).toBeLessThanOrEqual(300);
+      expect(invocation).toContain("bun test --isolate --max-concurrency=1 --timeout=10000");
+    }
+    expect(r.summary).toEqual([
+      "- OCTX-891 RETRY attempt=1 signal=exit-124 exit=124 next_attempt=2 max_attempts=3",
+      "- OCTX-891 RETRY-GREEN attempt=2 passed after 1 raced attempt(s)",
+    ]);
   });
 });

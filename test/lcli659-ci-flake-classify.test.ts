@@ -162,10 +162,13 @@ describe("LCLI-659 CI flake classifier", () => {
     );
     expect(testScript).toContain("lore_per_test_ms=10000");
     // DEC-341 / OCTX-891: ONE guarded invocation runs in a bounded loop of three attempts (up to
-    // two retries); a test that hangs every time must still fail the job, and the 10m wrapper is
-    // gone (the hang guard's 120s silence + 900s wall replace it).
+    // two retries) under a 2000s step budget; a test that hangs every time must still fail the
+    // job, the 10m wrapper is gone (the hang guard's 120s silence + wall replace it), and each
+    // attempt's wall is min(900, the remaining budget) (B1 of lore-cli-review-95a).
+    expect(testScript).toContain("lore_job_budget_s=2000");
     expect(testScript).toContain(
-      'node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds 900 -- bun test --isolate --max-concurrency=1 --timeout="$' +
+      'node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds "$' +
+        '{lore_wall_s}" -- bun test --isolate --max-concurrency=1 --timeout="$' +
         '{lore_per_test_ms}"',
     );
     expect(testScript).toContain("lore_max_attempts=3");
