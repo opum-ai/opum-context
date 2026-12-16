@@ -35,6 +35,18 @@
 // must move the probe to a feature new in THAT release. The failure message says exactly that;
 // running without it would let the control quietly stop being a control.
 //
+// FIRST PUBLISH (DEC-317 (a23)). On the first @opum-ai/context publish there is no previous
+// release to be the negative control. `resolve-previous` decides, from TWO signals, whether this
+// run is that case: npm's own structured E404 error code for `npm view @opum-ai/context version
+// --json` (read from the JSON error object, never from prose) AND no release tag in the
+// repository matching opum-context's own tag pattern (`v<X.Y.Z>`, the tag scripts/github-release.mjs
+// cuts as `v${version}` and scripts/pair-receipt.mjs resolves as exactly refs/tags/v<version>;
+// the workflow passes its own `release_tag_pattern`). Only then does the job run the fresh
+// present arm alone, with a visible warning and job-summary line naming the first publish with
+// no previous-release control. Every other npm failure, an E404 while a release tag exists, or a
+// tag read that fails, refuses rather than dropping the control. Release 2 must carry the control
+// again, on a feature new in release 2.
+//
 // NO SHELL, NO PLUGIN DETECTION. Binaries are spawned as argv arrays with no shell string, so a
 // path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy `LORE_AGENT_PLUGINS=off`, for the pre-rebrand binaries this probe also reads) keeps `agents --check` from invoking
 // a runtime's `plugin list` (a 15s wait on a runner that has none). The scratch directory is
@@ -50,7 +62,7 @@
 //      is never a pass
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMain } from "./is-main.mjs";
@@ -72,8 +84,271 @@ export const ABSENT_SIGNATURE = "out-of-date .codex/skills/lore/SKILL.md";
 export const STALE_CONTROL_GUIDANCE =
   "The release probe is SELF-OBSOLESCING: the previous release is expected to REJECT the feature this release added. If it ACCEPTS it, the probe has aged out and no longer distinguishes a fresh build from the previous one. Update scripts/release-gate-probe.mjs and the release-gate-probe job to probe a feature that is NEW in this release, then re-run.";
 
+/**
+ * opum-context's release tag pattern (DEC-317 (a23)): a release tag is exactly `v<X.Y.Z>`, the tag
+ * scripts/github-release.mjs cuts as `v${version}` and scripts/pair-receipt.mjs resolves as
+ * exactly refs/tags/v<version>. Prerelease `-rc.N` tags and every other tag do not match, so they
+ * do not make a repository look like it carries a release. The release-gate-probe job passes its
+ * own `release_tag_pattern` literal (held equal to this by test/octx913-first-publish-probe.test.ts).
+ */
+export const RELEASE_TAG_PATTERN = "^v[0-9]+\\.[0-9]+\\.[0-9]+$";
+
+/** A version npm may hand to an install argument: exact X.Y.Z, and no line break anywhere. */
+const EXACT_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+
+function isExactVersion(value) {
+  return typeof value === "string" && EXACT_VERSION.test(value) && !/[\r\n]/.test(value);
+}
+
+/** Workflow-command escaping: `%` -> `%25`, CR -> `%0D`, LF -> `%0A` (`%` first). */
+function workflowCommandData(text) {
+  return String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+/** A short, single-line, quoted rendering of an untrusted value for an error message. */
+function show(value) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const flat = String(text ?? "").replace(/[\r\n\t]/g, " ");
+  return JSON.stringify(flat.length > 120 ? `${flat.slice(0, 117)}...` : flat);
+}
+
+/**
+ * Classify one `npm view @opum-ai/context version --json` run (DEC-317 (a23)).
+ *
+ * With `--json`, npm puts its structured error object on stdout on failure (`{ "error": {
+ * "code": "E404", ... } }`, exit 1) and a JSON string (`"1.2.3"`) on success (exit 0). The E404
+ * is read from npm's error CODE in that object, never from prose in stderr: a message merely
+ * mentioning 404 or E404 is not evidence the package is absent. Anything else -- another code, an
+ * empty or malformed answer, a non-zero exit without a readable error object -- is `failed`.
+ *
+ * @returns {{ kind: "version", version: string } | { kind: "e404" } | { kind: "failed", message: string }}
+ */
+export function classifyRegistryView({ status, stdout = "", stderr = "" }) {
+  const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
+  const err = typeof stderr === "string" ? stderr : String(stderr ?? "");
+  if (status === 0) {
+    if (out.trim() === "") {
+      return {
+        kind: "failed",
+        message:
+          "npm view @opum-ai/context version --json printed nothing, so the previous release could not be identified",
+      };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(out);
+    } catch {
+      return {
+        kind: "failed",
+        message: `npm view @opum-ai/context version --json printed ${show(out)}, which is not a JSON version string, so the previous release could not be identified`,
+      };
+    }
+    if (!isExactVersion(parsed)) {
+      return {
+        kind: "failed",
+        message: `npm view @opum-ai/context version --json printed ${show(parsed)}, which is not an exact X.Y.Z, so it is not installed`,
+      };
+    }
+    return { kind: "version", version: parsed };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(out);
+  } catch {
+    doc = undefined;
+  }
+  const code =
+    doc !== null &&
+    typeof doc === "object" &&
+    !Array.isArray(doc) &&
+    doc.error !== null &&
+    typeof doc.error === "object" &&
+    !Array.isArray(doc.error)
+      ? doc.error.code
+      : undefined;
+  if (code === "E404") return { kind: "e404" };
+  const firstErrorLine = err.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
+  return {
+    kind: "failed",
+    message: `could not read the previous release: npm view @opum-ai/context version --json exited ${status}${code === undefined ? " without a readable npm error code" : ` with npm error code ${show(code)}`}; the negative control needs the published platform package at npm's latest dist-tag.${firstErrorLine === "" ? "" : ` npm said: ${show(firstErrorLine)}`}`,
+  };
+}
+
+/**
+ * Release tags among `git ls-remote --tags` output whose name matches `pattern` (DEC-317 (a23)).
+ * Lines are `<sha>\trefs/tags/<name>` (and `<sha>\trefs/tags/<name>^{}` for annotated tags when
+ * `--refs` was not passed). Only names matching the full anchored pattern count: a rc tag, a
+ * branch, or any other tag is not a release tag. Sorted and deduplicated.
+ */
+export function releaseTagsIn(refsText, pattern = RELEASE_TAG_PATTERN) {
+  const matcher = new RegExp(pattern);
+  const tags = new Set();
+  for (const raw of String(refsText ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const ref = line.split(/\s+/).at(-1) ?? "";
+    if (!ref.startsWith("refs/tags/")) continue;
+    let name = ref.slice("refs/tags/".length);
+    if (name.endsWith("^{}")) name = name.slice(0, -3);
+    if (matcher.test(name)) tags.add(name);
+  }
+  return [...tags].sort();
+}
+
+/**
+ * DEC-317 (a23)'s two-signal first-publish guard.
+ *
+ * `first-publish` ONLY when npm's structured error code is E404 AND the repository has no release
+ * tag matching `tagPattern`. A version resolves the existing two-arm probe; every other answer --
+ * non-E404, empty/malformed version, E404 with a release tag present, or a tag read that failed --
+ * is `failed`, so the job fails closed rather than silently dropping the previous-release control.
+ *
+ * @returns {{ kind: "previous", version: string } | { kind: "first-publish" } | { kind: "failed", message: string }}
+ */
+export function decidePreviousRelease({
+  npmStatus,
+  npmStdout = "",
+  npmStderr = "",
+  tagsStatus = 0,
+  tagsStdout = "",
+  tagsStderr = "",
+  tagPattern = RELEASE_TAG_PATTERN,
+}) {
+  const view = classifyRegistryView({ status: npmStatus, stdout: npmStdout, stderr: npmStderr });
+  if (view.kind === "version") return { kind: "previous", version: view.version };
+  if (view.kind === "failed") return view;
+  if (tagsStatus !== 0) {
+    const firstErrorLine =
+      String(tagsStderr ?? "")
+        .split(/\r?\n/)
+        .find((line) => line.trim() !== "") ?? "";
+    return {
+      kind: "failed",
+      message:
+        "npm view reports E404, but the release tags could not be read " +
+        `(git ls-remote --tags exited ${tagsStatus}${firstErrorLine === "" ? "" : `: ${show(firstErrorLine)}`}); ` +
+        "without that second signal a first publish cannot be told from a registry fault, so failing closed",
+    };
+  }
+  const tags = releaseTagsIn(tagsStdout, tagPattern);
+  if (tags.length > 0) {
+    return {
+      kind: "failed",
+      message:
+        "npm view reports E404, but the repository has release tag(s) " +
+        `${tags.map(show).join(", ")} matching ${show(tagPattern)}: a previous release exists, ` +
+        "so this E404 is not a first publish; failing closed rather than dropping the previous-release control",
+    };
+  }
+  return { kind: "first-publish" };
+}
+
 const USAGE =
   "usage: node scripts/release-gate-probe.mjs --binary <path> --expect present|absent [--fresh-binary <path>] (--fresh-binary is required for absent)";
+
+/** @type {Array<[string, string]>} */
+const RESOLVE_FLAGS = [
+  ["--npm-rc", "npmRc"],
+  ["--npm-stdout", "npmStdoutPath"],
+  ["--npm-stderr", "npmStderrPath"],
+  ["--tags-rc", "tagsRc"],
+  ["--tags-stdout", "tagsStdoutPath"],
+  ["--tags-stderr", "tagsStderrPath"],
+  ["--tag-pattern", "tagPattern"],
+];
+
+const RESOLVE_USAGE =
+  "usage: node scripts/release-gate-probe.mjs resolve-previous --npm-rc <int> --npm-stdout <file> --npm-stderr <file> --tags-rc <int> --tags-stdout <file> --tags-stderr <file> --tag-pattern <regex>";
+
+function parseResolvePreviousArgs(argv) {
+  /** @type {Map<string, string>} */
+  const options = new Map();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const flag = RESOLVE_FLAGS.find(([name]) => name === arg);
+    if (flag === undefined) throw new Error(`unknown argument: ${arg}`);
+    const value = argv[++i] ?? "";
+    if (value === "") throw new Error(`${arg} needs a value`);
+    options.set(flag[1], value);
+  }
+  /** @param {string} key */
+  const get = (key) => {
+    const value = options.get(key);
+    if (value === undefined) {
+      const flag = RESOLVE_FLAGS.find(([, name]) => name === key)?.[0] ?? key;
+      throw new Error(`${flag} is required`);
+    }
+    return value;
+  };
+  for (const [flag, key] of RESOLVE_FLAGS) {
+    if (!options.has(key)) throw new Error(`${flag} is required`);
+  }
+  const npmRc = get("npmRc");
+  const tagsRc = get("tagsRc");
+  /** @type {Array<[string, string]>} */
+  const integerFlags = [
+    ["--npm-rc", npmRc],
+    ["--tags-rc", tagsRc],
+  ];
+  for (const [flag, value] of integerFlags) {
+    if (!/^[0-9]+$/.test(value)) {
+      throw new Error(`${flag} must be a non-negative integer (got ${JSON.stringify(value)})`);
+    }
+  }
+  const tagPattern = get("tagPattern");
+  try {
+    new RegExp(tagPattern);
+  } catch (error) {
+    throw new Error(`--tag-pattern is not a valid regular expression: ${messageOf(error)}`);
+  }
+  return {
+    npmRc: Number(npmRc),
+    npmStdoutPath: get("npmStdoutPath"),
+    npmStderrPath: get("npmStderrPath"),
+    tagsRc: Number(tagsRc),
+    tagsStdoutPath: get("tagsStdoutPath"),
+    tagsStderrPath: get("tagsStderrPath"),
+    tagPattern,
+  };
+}
+
+function mainResolvePrevious(argv, { out, err, read }) {
+  let opts;
+  try {
+    opts = parseResolvePreviousArgs(argv);
+  } catch (error) {
+    err(`::error::${workflowCommandData(messageOf(error))}`);
+    err(RESOLVE_USAGE);
+    return 2;
+  }
+  let decision;
+  try {
+    decision = decidePreviousRelease({
+      npmStatus: opts.npmRc,
+      npmStdout: read(opts.npmStdoutPath),
+      npmStderr: read(opts.npmStderrPath),
+      tagsStatus: opts.tagsRc,
+      tagsStdout: read(opts.tagsStdoutPath),
+      tagsStderr: read(opts.tagsStderrPath),
+      tagPattern: opts.tagPattern,
+    });
+  } catch (error) {
+    err(
+      `::error::${workflowCommandData(`release gate probe: could not resolve the previous release: ${messageOf(error)}`)}`,
+    );
+    return 2;
+  }
+  if (decision.kind === "previous") {
+    out(`previous ${decision.version}`);
+    return 0;
+  }
+  if (decision.kind === "first-publish") {
+    out("first-publish");
+    return 0;
+  }
+  err(`::error::${workflowCommandData(`release gate probe: ${decision.message}`)}`);
+  return 1;
+}
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
@@ -223,7 +498,25 @@ function describeExit(exitCode) {
   return `exited ${exitCode}`;
 }
 
+/**
+ * @param {string[]} argv
+ * @param {{
+ *   out?: (line: string) => void,
+ *   err?: (line: string) => void,
+ *   spawn?: any,
+ *   makeDir?: () => string,
+ *   removeDir?: (dir: string) => void,
+ *   read?: (path: string) => string,
+ * }} [io]
+ */
 export function main(argv, { out = console.log, err = console.error, ...seams } = {}) {
+  if (argv[0] === "resolve-previous") {
+    return mainResolvePrevious(argv.slice(1), {
+      out,
+      err,
+      read: seams.read ?? ((path) => readFileSync(path, "utf8")),
+    });
+  }
   let args;
   try {
     args = parseArgs(argv);
