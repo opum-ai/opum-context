@@ -133,3 +133,6 @@ opencode.jsonc
 # opum-ai-lore-0.3.5.tgz in the root mid-commit. Release tarballs are large build output and
 # a committed one is a second, unverified copy of a release artifact.
 *.tgz
+# OCTX-907: the one committed .tgz is a deliberately small REAL `npm pack` fixture for the
+# candidate receipt's tar reader accept case (test/fixtures/real-npm-pack-opum-ai-lore-1.0.0.tgz).
+!test/fixtures/real-npm-pack-opum-ai-lore-1.0.0.tgz
