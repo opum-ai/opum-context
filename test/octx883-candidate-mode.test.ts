@@ -752,6 +752,16 @@ test("each candidate rule goes red when its line is mutated", () => {
       /launcher equivalence step carries continue-on-error/,
     ],
     [
+      "the package job gains continue-on-error",
+      inPackage((block) =>
+        block.replace(
+          "  package:\n    name: package + install-sanity (dry-run, never publishes)\n",
+          "  package:\n    name: package + install-sanity (dry-run, never publishes)\n    continue-on-error: true\n",
+        ),
+      ),
+      /the package job carries continue-on-error/,
+    ],
+    [
       "the equivalence softened with || true",
       inPackage((block) =>
         block.replace(

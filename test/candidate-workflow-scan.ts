@@ -414,6 +414,11 @@ export function workflowProblems(source: string): string[] {
     if (![pkg.needs].flat().includes("gate")) {
       problems.push("the package job does not need the gate, so its step guards cannot read the mode");
     }
+    // N11: a job-level continue-on-error would neuter the equivalence step (and every other
+    // package step) just as surely as the step-level key refused below.
+    if (pkg["continue-on-error"] !== undefined) {
+      problems.push("the package job carries continue-on-error");
+    }
     const pkgSteps = (pkg.steps ?? []) as Step[];
     for (const name of PACKAGE_RELEASE_ONLY_STEPS) {
       const step = pkgSteps.find((entry) => entry.name === name);

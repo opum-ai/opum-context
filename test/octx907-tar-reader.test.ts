@@ -5,7 +5,6 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
-import * as tar from "tar";
 
 import { readPackedManifest, readTarEntries } from "../scripts/candidate-receipt.mjs";
 
@@ -25,14 +24,18 @@ import { readPackedManifest, readTarEntries } from "../scripts/candidate-receipt
  *
  * The common rule: refuse any tarball where the strict reader and npm's reading could differ. The
  * accept cases are a REAL `npm pack` of `npm/lore-alias` and handcrafted canonical archives; the
- * refusals are crafted gzip/ustar archives. The node-tar ORACLE (pinned 7.5.22, the version npm
- * 12.2.3 bundles) is the second half of every proof: it reads the accepted archives exactly as
- * the strict reader does, and it reads the hidden manifest out of each attack archive that the
- * strict reader refuses.
+ * refusals are crafted gzip/ustar archives. The node-tar ORACLE (pinned 7.5.22 by this
+ * repository's package.json and lockfile, not by an assertion about what npm bundles) is the
+ * second half of every proof: it runs under the probed REAL Node (test/fixtures/octx907-tar-oracle.cjs),
+ * reads the accepted archives exactly as the strict reader does, and reads the hidden manifest out
+ * of each attack archive that the strict reader refuses.
  */
 
 const PLATFORM = "@opum-ai/lore";
 const HIDDEN_VERSION = "9.9.9-rc.7";
+const ROOT = resolve(import.meta.dir, "..");
+const ORACLE_FIXTURE = join(import.meta.dir, "fixtures/octx907-tar-oracle.cjs");
+const NODE = Bun.which("node");
 const require = createRequire(import.meta.url);
 const TAR_VERSION = (require("tar/package.json") as { version: string }).version;
 
@@ -47,6 +50,8 @@ interface HeaderOptions {
   corruptMtime?: boolean;
   linkname?: string;
   badMode?: boolean;
+  /** Exact bytes for the 8-byte mode field (e.g. a byte after its terminator). */
+  modeBytes?: Buffer;
   unterminatedChecksum?: boolean;
   sizeBytes?: Buffer;
   checksumBytes?: Buffer;
@@ -54,6 +59,9 @@ interface HeaderOptions {
   badField?: { start: number; value: number };
   /** Exact bytes for a string field (to put a non-NUL byte after its first NUL). */
   rawFields?: { name?: Buffer; prefix?: Buffer; uname?: Buffer; gname?: Buffer };
+  /** Canonical octal atime/ctime (read by node-tar only when byte 475 is 0). */
+  atimeBytes?: Buffer;
+  ctimeBytes?: Buffer;
   /** The all-NUL allowance a real npm pack needs. */
   allNulMode?: boolean;
   allNulMtime?: boolean;
@@ -70,18 +78,22 @@ function header(options: HeaderOptions): Buffer {
     corruptMtime = false,
     linkname = "",
     badMode = false,
+    modeBytes,
     unterminatedChecksum = false,
     sizeBytes,
     checksumBytes,
     badField,
     rawFields,
+    atimeBytes,
+    ctimeBytes,
     allNulMode = false,
     allNulMtime = false,
   } = options;
   const block = Buffer.alloc(512);
   if (rawFields?.name) rawFields.name.copy(block, 0);
   else block.write(name, 0, 100, "latin1");
-  if (badMode) block[100] = 0x81;
+  if (modeBytes) modeBytes.copy(block, 100);
+  else if (badMode) block[100] = 0x81;
   else if (!allNulMode) block.write("0000644\0", 100, "latin1");
   block.write("0000000\0", 108, "latin1");
   block.write("0000000\0", 116, "latin1");
@@ -97,6 +109,8 @@ function header(options: HeaderOptions): Buffer {
   if (rawFields?.gname) rawFields.gname.copy(block, 297);
   if (rawFields?.prefix) rawFields.prefix.copy(block, 345);
   else block.write(prefix, 345, 155, "latin1");
+  if (atimeBytes) atimeBytes.copy(block, 476);
+  if (ctimeBytes) ctimeBytes.copy(block, 488);
   if (badField) block[badField.start] = badField.value;
   if (checksumBytes) {
     checksumBytes.copy(block, 148);
@@ -126,43 +140,56 @@ function archive(members: HeaderOptions[], { end = "double" }: { end?: "double" 
 
 const realPack = () => readFileSync(join(import.meta.dir, "fixtures/real-npm-pack-opum-ai-lore-1.0.0.tgz"));
 
+interface OracleResult {
+  entries: { path: string; size: number }[];
+  warnings: string[];
+}
+
 /**
- * The node-tar oracle. `strict` is true for the ACCEPTED set (a warning rejects, so the reader
- * must not be more permissive than npm); false for the attack archives, where the expected
- * warning is the point and the parser must continue to the hidden manifest.
+ * The node-tar oracle, run out-of-process in the probed REAL Node (review B1). Under `bun test`,
+ * importing `tar` runs node-tar on Bun's Buffer and zlib, so an in-process verdict would not come
+ * from Node at all. The fixture prints JSON and this helper asserts, on EVERY call, that the
+ * runtime was not Bun and the loaded tar is the pinned 7.5.22. `strict` is true for the ACCEPTED
+ * set (a warning rejects, so the reader must not be more permissive than npm); false for the
+ * attack archives, where the expected warning is the point and the parser must continue to the
+ * hidden manifest.
  */
-async function oracle(
-  bytes: Buffer,
-  { strict = true }: { strict?: boolean } = {},
-): Promise<{ entries: { path: string; size: number }[]; warnings: string[] }> {
+async function oracle(bytes: Buffer, { strict = true }: { strict?: boolean } = {}): Promise<OracleResult> {
+  const node = NODE;
+  if (node === null) throw new Error("the tar oracle needs a real node on PATH");
   const dir = mkdtempSync(join(tmpdir(), "octx907-tar-"));
   const file = join(dir, "archive.tgz");
   writeFileSync(file, bytes);
-  const entries: { path: string; size: number }[] = [];
-  const warnings: string[] = [];
   try {
-    await tar.t({
-      file,
-      strict,
-      onwarn: (code, message) => warnings.push(`${code}: ${message}`),
-      onentry: (entry) => {
-        if (typeof entry.path === "string" && entry.path !== "")
-          entries.push({ path: entry.path, size: entry.size ?? 0 });
-      },
+    const run = spawnSync(node, [ORACLE_FIXTURE, file, strict ? "1" : "0"], {
+      cwd: ROOT,
+      encoding: "utf8",
     });
-  } catch (error) {
-    warnings.push(`THROW: ${error instanceof Error ? error.message : String(error)}`);
+    if (run.status !== 0) {
+      throw new Error(`the tar oracle fixture failed (status ${run.status}): ${run.stderr}`);
+    }
+    const info = JSON.parse(String(run.stdout).trim()) as OracleResult & {
+      node: string;
+      execPath: string;
+      bun?: string;
+      tar: string;
+    };
+    // On every call: a real Node ran node-tar, and it is the pinned 7.5.22.
+    expect(info.node).toMatch(/^v\d+\./);
+    expect(info.bun).toBeUndefined();
+    expect(info.tar).toBe("7.5.22");
+    return { entries: info.entries, warnings: info.warnings };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return { entries, warnings };
 }
 
 const ours = (bytes: Buffer) => readTarEntries(bytes).map(({ path, size }) => ({ path, size }));
 
-test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
+test("the probed node is a real node running node-tar 7.5.22 (not Bun)", () => {
   // Under `bun test`, process.version is Bun's EMULATED value, not the Node that runs node-tar.
   // A probe in the real Node must report ITS OWN process.version, execPath and loaded tar version.
+  // The oracle fixture (test/fixtures/octx907-tar-oracle.cjs) is spawned by this same probed node.
   const node = Bun.which("node");
   expect(node).not.toBeNull();
   const probe = spawnSync(
@@ -171,7 +198,7 @@ test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
       "-e",
       "const p=require.resolve('tar/package.json'); const t=require(p); console.log(JSON.stringify({node:process.version, execPath:process.execPath, tar:t.version, tarPath:p, bun:process.versions.bun}))",
     ],
-    { cwd: resolve(import.meta.dir, ".."), encoding: "utf8" },
+    { cwd: ROOT, encoding: "utf8" },
   );
   expect(probe.status, `${probe.stdout}\n${probe.stderr}`).toBe(0);
   const info = JSON.parse(String(probe.stdout).trim()) as {
@@ -187,6 +214,8 @@ test("the oracle is node-tar 7.5.22 on the runtime, in strict mode", () => {
   expect(info.bun).toBeUndefined();
   // NOT a host pin: the probe's realpath must be the node the test resolved, and its major must
   // meet node-tar 7.5.22's engines floor (>=18). CI's runner version differs from this host's.
+  // A version-manager shim (volta/asdf/mise) can make the two realpaths differ while still handing
+  // the probe to the same binary; that is a host-dependence of the assertion, not of the oracle.
   expect(realpathSync(info.execPath)).toBe(realpathSync(String(node)));
   expect(Number(info.node.slice(1).split(".")[0])).toBeGreaterThanOrEqual(18);
   expect(info.tar).toBe("7.5.22");
@@ -216,6 +245,18 @@ test("accepts a REAL npm pack of npm/lore-alias, and node-tar reads it identical
 });
 
 test("the accept control: handcrafted canonical archives read identically by both", async () => {
+  // N3: a NUL typeflag is a regular file, same as "0".
+  const nulTypeflag = archive([{ name: "package/package.json", body: manifest(), typeflag: "\0" }]);
+  // N4: with byte 475 === 0 the prefix field is 130 bytes and atime/ctime (476-500) are parsed by
+  // node-tar; canonical octal there must be accepted, not read as part of a prefix.
+  const canonicalTimes = archive([
+    {
+      name: "package/package.json",
+      body: manifest(),
+      atimeBytes: Buffer.from("00000000000\0", "latin1"),
+      ctimeBytes: Buffer.from("00000000000\0", "latin1"),
+    },
+  ]);
   const accepted = [
     archive([{ name: "package/package.json", body: manifest() }]),
     archive([
@@ -223,6 +264,8 @@ test("the accept control: handcrafted canonical archives read identically by bot
       { name: "package/LICENSE", body: Buffer.from("license") },
       { name: "package/package.json", body: manifest() },
     ]),
+    nulTypeflag,
+    canonicalTimes,
   ];
   for (const bytes of accepted) {
     const { entries, warnings } = await oracle(bytes);
@@ -287,11 +330,17 @@ test("refuses filesystem aliases: case-fold duplicates, trailing dot/space, non-
   expect(() =>
     readPackedManifest(
       archive([
-        { name: "package/read me", body: Buffer.from("x") },
+        { name: "package/read\u00a0me", body: Buffer.from("x") },
         { name: "package/package.json", body: manifest() },
       ]),
     ),
   ).toThrow(/not printable ASCII/);
+});
+
+test("refuses a backslash or colon in a member name", () => {
+  for (const name of ["package/a\\b", "package/a:b"]) {
+    expect(() => readPackedManifest(archive([{ name, body: Buffer.from("x") }])), name).toThrow(/backslash or colon/);
+  }
 });
 
 test("refuses a NUL followed by a newline in a name (node-tar stops at the newline)", () => {
@@ -316,8 +365,10 @@ test("refuses a PREFIX with a non-NUL byte after its first NUL (addendum 3's str
   expect(entry?.path).not.toBe("package/package.json");
 });
 
-test("refuses a non-regular typeflag (a pax, longname or directory header)", () => {
-  for (const typeflag of ["x", "L", "5"]) {
+test("refuses a non-regular typeflag (pax, longname, directory, links, global, longlink, contiguous)", () => {
+  // "1" and "2" are symlink and hardlink, both with an empty linkname; the rest are pax,
+  // longname, directory, global pax, GNU longlink and contiguous-file headers.
+  for (const typeflag of ["x", "L", "5", "1", "2", "g", "K", "7"]) {
     expect(
       () => readPackedManifest(archive([{ name: "package/package.json", body: manifest(), typeflag }])),
       typeflag,
@@ -340,9 +391,40 @@ test("refuses a non-empty ustar prefix", () => {
 test("refuses a non-octal size, a size with no terminator, and a body past the archive end", () => {
   const nonOctal = archive([{ name: "package/package.json", body: manifest(), size: Number.NaN }]);
   expect(() => readPackedManifest(nonOctal)).toThrow(/not terminated by a space or NUL/);
+  // N5: a full 12-digit octal size has no terminator inside its field.
+  const sizeNoTerminator = archive([
+    { name: "package/package.json", body: manifest(), sizeBytes: Buffer.from("000000017500", "latin1") },
+  ]);
+  expect(() => readPackedManifest(sizeNoTerminator)).toThrow(/size has no terminator within its 12-byte field/);
   const body = manifest();
   const truncated = gzipSync(Buffer.concat([header({ name: "package/package.json", body }), body.subarray(0, 10)]));
   expect(() => readPackedManifest(truncated)).toThrow(/truncated/);
+});
+
+test("refuses a byte after a numeric field's terminator", () => {
+  // 8-byte mode field: six octal digits, a NUL terminator, then a non-space, non-NUL byte.
+  const modeBytes = Buffer.from("000064\u00001", "latin1");
+  expect(() => readPackedManifest(archive([{ name: "package/package.json", body: manifest(), modeBytes }]))).toThrow(
+    /mode carries a byte after its terminator that is not a space or NUL/,
+  );
+});
+
+test("refuses a partial or non-zero trailing block after the end-of-archive blocks", () => {
+  const bytes = gzipSync(
+    Buffer.concat([
+      member({ name: "package/package.json", body: manifest() }),
+      Buffer.alloc(1024),
+      Buffer.alloc(100, 0x61),
+    ]),
+  );
+  expect(() => readTarEntries(bytes)).toThrow(/partial or non-zero trailing block/);
+});
+
+test("refuses a gzip payload whose decompressed output exceeds the 256 MiB ceiling", () => {
+  const bomb = gzipSync(Buffer.alloc(257 * 2 ** 20));
+  expect(() => readTarEntries(bomb)).toThrow(
+    /not a gzipped archive: .*Cannot create a Buffer larger than 268435456 bytes/,
+  );
 });
 
 test("refuses an archive that does not end with two zero blocks", () => {

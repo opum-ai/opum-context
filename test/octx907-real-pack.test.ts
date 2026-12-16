@@ -21,11 +21,16 @@ afterAll(() => {
 
 function pack(directory: string): string {
   const out = mkdtempSync(join(tmpdir(), "octx907-real-pack-"));
-  made.push(out);
+  // A live npm writes its cache under ~/.npm; the OCTX-870 preload fails the CI test run if
+  // ~/.npm changes during it. Point the cache at a temp dir outside the repository (never a
+  // TMPDIR inside it: `npm prefix` walks up to the package root).
+  const cache = mkdtempSync(join(tmpdir(), "octx907-real-pack-cache-"));
+  made.push(out, cache);
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const run = spawnSync(npm, ["pack", "--ignore-scripts", "--pack-destination", out, directory], {
     encoding: "utf8",
     shell: process.platform === "win32",
+    env: { ...process.env, npm_config_cache: cache },
   });
   expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
   const tarballs = readdirSync(out).filter((file) => file.endsWith(".tgz"));

@@ -69,9 +69,10 @@ const tarString = (block, start, length) => untilNul(fieldOf(block, start, lengt
  * A BYTE-CANONICAL numeric field (OCTX-907, the opum-core canonical-header finding): ASCII octal
  * digits followed by at least one space or NUL WITHIN the field's own width, and nothing but
  * terminators after that. This is node-tar's own padOctal output. `allowAllNul` is for the fields
- * a real `npm pack` leaves as all-NUL (mode, uid, gid, mtime, devmaj, devmin, atime, ctime),
- * which node-tar decodes as undefined and tolerates; SIZE and the CHECKSUM must carry digits, so
- * a lenient 12-byte checksum read or a trimmed "\xA0" cannot disagree with us.
+ * a real `npm pack` leaves as all-NUL (mode, uid, gid, mtime, devmaj, devmin, and the atime/ctime
+ * pair when the 130-byte prefix branch is taken), which node-tar decodes as undefined and
+ * tolerates; SIZE and the CHECKSUM must carry digits, so a lenient 12-byte checksum read or a
+ * trimmed "\xA0" cannot disagree with us.
  */
 function canonicalOctal(block, start, length, label, allowAllNul = false) {
   const bytes = fieldOf(block, start, length);
@@ -90,9 +91,9 @@ function canonicalOctal(block, start, length, label, allowAllNul = false) {
       fail(`the tarball header's ${label} carries a byte after its terminator that is not a space or NUL`);
     }
   }
-  const value = Number.parseInt(bytes.subarray(0, end).toString("latin1"), 8);
-  if (!Number.isSafeInteger(value)) fail(`the tarball header's ${label} is not a safe integer`);
-  return value;
+  // At most 11 octal digits (a field is at most 12 bytes, with a terminator) is at most
+  // 8^11 - 1, far under Number.MAX_SAFE_INTEGER, so no safe-integer branch is reachable here.
+  return Number.parseInt(bytes.subarray(0, end).toString("latin1"), 8);
 }
 
 /** Every byte after the first NUL must be NUL; a full field with no NUL is allowed. */
@@ -146,7 +147,9 @@ function tarChecksum(block) {
 export function readTarEntries(bytes) {
   let tar;
   try {
-    tar = gunzipSync(bytes);
+    // A 256 MiB ceiling on the decompressed output so a gzip bomb is a refusal, not memory
+    // exhaustion (OCTX-907 review N9).
+    tar = gunzipSync(bytes, { maxOutputLength: 256 * 2 ** 20 });
   } catch (error) {
     fail(`the tarball is not a gzipped archive: ${messageOf(error)}`);
   }
@@ -195,7 +198,12 @@ export function readTarEntries(bytes) {
       );
     }
     const name = asciiTextField(header.subarray(0, 100), "name");
-    const prefix = asciiTextField(header.subarray(345, 500), "prefix");
+    if (name.includes("\\") || name.includes(":")) {
+      fail(`the tarball member ${JSON.stringify(name)} carries a backslash or colon in its name; refusing`);
+    }
+    // node-tar reads a 130-byte prefix when byte 475 is 0 (atime/ctime live at 476-500 and are
+    // parsed then), and the 155-byte prefix only when byte 475 is set (header.js:120-127).
+    const prefix = asciiTextField(header.subarray(345, header[475] === 0 ? 475 : 500), "prefix");
     asciiTextField(header.subarray(265, 297), "uname");
     asciiTextField(header.subarray(297, 329), "gname");
     if (prefix !== "") fail(`the tarball member ${JSON.stringify(name)} carries a ustar prefix; refusing`);
