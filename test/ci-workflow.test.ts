@@ -184,6 +184,16 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     expect(testScript).toContain("lore_max_attempts=3");
     expect(testScript).toContain("reason=budget");
     expect(testScript).toContain('if [[ "${lore_bun_status}" -eq 125 ]]; then');
+    // B2 / N7 of lore-cli-review-95b: under 600s remaining refuses up front; a 125 from a clipped
+    // wall or after a retry carries the RETRY-RED reason=budget marker and summary bullet.
+    expect(testScript).toContain('if [[ "${lore_wall_s}" -lt 600 ]]; then');
+    expect(testScript).toContain('if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 900 ]]; then');
+    expect(testScript).toContain(
+      'echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s',
+    );
+    expect(testScript).toContain(
+      'echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"',
+    );
     // N4 (lore-cli-review-95a): the summary is a markdown bullet list and the log lines carry the
     // same stable RETRY-RED / RETRY-GREEN markers as the summary.
     expect(testScript).toContain('echo "- OCTX-891 RETRY attempt=');

@@ -328,6 +328,12 @@ jobs:
             # attempt rate materially above 29% is reported, not absorbed by more
             # retries.
             #
+            # Count retried attempts from a job log with
+            # `grep -oE 'OCTX-891 RETRY attempt=[0-9]'`, never a bare 'OCTX-891 RETRY' match:
+            # the step's script text is echoed in the log and contains the source of every
+            # marker line (`attempt=${lore_attempt}`), so only the substituted attempt=<digit>
+            # identifies a runtime marker.
+            #
             # LCLI-507: the race has TWO observed presentations, and both must
             # retry, not just the noisy one. It can print
             # "error: EEXIST: file already exists, epoll_ctl" and exit non-zero
@@ -338,8 +344,9 @@ jobs:
             # went green. Retrying on EITHER signal is the fix; do not narrow this
             # back to the grep alone. A silent hang is caught at ~120s by
             # scripts/run-hang-guarded.mjs (the macOS guard, LCLI-760) rather than
-            # waiting out a 10-minute wrapper; its 15-minute wall backstop (exit
-            # 125, output still arriving) is NOT a race signal and is never retried.
+            # waiting out a 10-minute wrapper; its wall backstop (exit 125, output still
+            # arriving; 900s, or the remaining step budget when clipped) is NOT a race signal
+            # and is never retried.
             #
             # OCTX-844 / OCTX-891: the 10m bound (raised from 6m when a clean suite
             # took 358.98s) is too tight now: on 2026-12-16 clean Test steps
@@ -348,22 +355,27 @@ jobs:
             # measured clean duration; the silence guard is what catches a hang. Each attempt's
             # --timeout-seconds is min(900, the step's remaining lore_job_budget_s), so the three
             # attempts cannot outrun the 35m job timeout and lose the final marker (B1 of
-            # lore-cli-review-95a).
+            # lore-cli-review-95a). An attempt is refused up front when under 600s (the clean-suite
+            # ceiling) remains, so a doomed attempt is never launched; a 125 from a clipped wall or
+            # after a retry is recorded as RETRY-RED reason=budget in the log and summary (B2 of
+            # lore-cli-review-95b).
             lore_per_test_ms=10000
             lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
             lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
             lore_max_attempts=3
-            # The ubuntu job's 35m timeout is 2100s; pre-Test steps measured 29s (job 153163201248,
-            # 2026-12-16) plus a few seconds of teardown. 2000s leaves a 100s setup margin. Before
-            # each attempt the wall is min(900, remaining); under 120s (the silence window) there
-            # is no useful attempt left, so the job records RETRY-RED reason=budget and exits 1.
+            # The ubuntu job's 35m timeout is 2100s, and the Test step starts after the pre-Test
+            # steps (17-29s on recent ubuntu jobs, e.g. job 153163201248 = 29s on 2026-12-16) and
+            # about a second of teardown; 2000s therefore leaves at most about 85s of real slack,
+            # not the nominal 100s. Before each attempt the wall is min(900, remaining); under
+            # 600s (the 509-593s clean-suite ceiling) there is no useful attempt left, so the job
+            # records RETRY-RED reason=budget and exits 1.
             lore_job_budget_s=2000
             lore_attempt=1
             lore_retried=0
             while true; do
               lore_wall_s=$(( lore_job_budget_s - SECONDS ))
               if [[ "${lore_wall_s}" -gt 900 ]]; then lore_wall_s=900; fi
-              if [[ "${lore_wall_s}" -lt 120 ]]; then
+              if [[ "${lore_wall_s}" -lt 600 ]]; then
                 lore_waited_s=${SECONDS}
                 echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget waited=${lore_waited_s}s budget=${lore_job_budget_s}s max_attempts=${lore_max_attempts}: too little budget remains for attempt ${lore_attempt}. This run is red."
                 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -405,9 +417,19 @@ jobs:
               fi
               # DEC-341: exit 125 is the guard's wall backstop (900s or the clipped remaining
               # budget; output still arriving), not the silent hang and not a race signal. It is
-              # never retried.
+              # never retried. When a retry already ran or the wall was clipped below 900s, the
+              # 125 is a budget outcome rather than a clean wall (two late hangs leave attempt 3
+              # only ~556s, under a clean suite's 509-593s), so it carries the same RETRY-RED
+              # reason=budget marker as the refusal gate (B2 of lore-cli-review-95b).
               if [[ "${lore_bun_status}" -eq 125 ]]; then
-                echo "::error::attempt ${lore_attempt} was still running after the ${lore_wall_s}s wall backstop (exit 125); that is not the Linux epoll race and is not retried. This run is red."
+                if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 900 ]]; then
+                  echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s: attempt ${lore_attempt} was still running after the ${lore_wall_s}s clipped wall backstop (exit 125); that is not the Linux epoll race and is not retried. This run is red."
+                  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                    echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"
+                  fi
+                else
+                  echo "::error::attempt ${lore_attempt} was still running after the ${lore_wall_s}s wall backstop (exit 125); that is not the Linux epoll race and is not retried. This run is red."
+                fi
                 exit 125
               fi
               # LCLI-659: the race's THIRD presentation. It hangs a few tests, each dies at its own
@@ -455,8 +477,8 @@ jobs:
             done
           elif [[ "${{ matrix.os }}" == "macos-15" ]]; then
             # LCLI-760 / DEC-236. This leg wedges: the last `(pass)` prints 2-18 s into the step,
-            # then nothing for ~19.5 minutes until the then 20-minute JOB timeout (25 since OCTX-844,
-            # 35 since OCTX-891) cancels it (13 of the
+            # then nothing for ~19.5 minutes until the then 20-minute JOB timeout (25 since OCTX-844;
+            # the 35m from OCTX-891 is ubuntu-latest only) cancels it (13 of the
             # last 43 main-push attempts, 9 of 20 since 2026-10-06; every one a cancel, never a test
             # failure). macOS has no GNU `timeout`, and a wall-clock cap alone cannot bound it: the
             # slowest healthy Test step is 579 s (28 passing runs, 283-579 s, median 428 s), so two
@@ -474,7 +496,9 @@ jobs:
             # and each one on main is to be noted on LCLI-760 with its sample (DEC-236), so the
             # retry cannot hide a rising wedge rate.
             #
-            # Budget (derived from the job's former 20-minute limit; the job limit is 25 minutes since OCTX-844 and 35 since OCTX-891, which only makes it more conservative), so the red lands at this step and not at the job's cancel: pre-Test
+            # Budget (derived from the job's former 20-minute limit; this leg's limit is 25
+            # minutes since OCTX-844 -- the 35m from OCTX-891 is ubuntu-latest only), so the red
+            # lands at this step and not at the job's cancel: pre-Test
             # steps took 11-36 s; hang-then-pass is ~36 s + <=150 s (detect + sample + kill) + the
             # slowest healthy run 579 s = ~765 s; hang-twice is red after ~2 x 150 s.
             # Attempt 2's wall backstop is clipped to what is left of the job, so even the
