@@ -26,6 +26,12 @@ export interface TarEntry {
   size: number;
   data: Uint8Array;
 }
+/** The 256 MiB gunzip output ceiling in readTarEntries (OCTX-911). */
+export const GUNZIP_CEILING_BYTES: number;
+/** Measured uncompressed sizes of the six platform tarballs from the latest release artifact (OCTX-911). */
+export const PLATFORM_TARBALL_UNCOMPRESSED_BYTES: Readonly<Record<string, number>>;
+/** The largest measured platform tarball size, the headroom guard's input (OCTX-911). */
+export const LARGEST_PLATFORM_TARBALL_UNCOMPRESSED_BYTES: number;
 export function sha512Integrity(bytes: Uint8Array | string): string;
 export function readTarEntries(bytes: Uint8Array | string): TarEntry[];
 export function readPackedManifest(bytes: Uint8Array | string): Record<string, unknown>;

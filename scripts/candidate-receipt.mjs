@@ -129,6 +129,52 @@ function tarChecksum(block) {
 }
 
 /**
+ * OCTX-911: the gunzip output ceiling and the measured platform tarballs it is guarded against.
+ *
+ * `readTarEntries` caps the decompressed output so a gzip bomb is a refusal, not memory
+ * exhaustion (OCTX-907 review N9). Each platform tarball carries the compiled binary, so the
+ * ceiling is measured against the largest REAL platform tarball.
+ *
+ * MEASURED 2026-12-16T04:29Z from the latest real release artifact in this repository: release
+ * run 48909340295 (workflow_dispatch of release.yml, 2026-12-12, head
+ * 6a71fc3e096e0310670298e5178b11060eb00242 on fix/OCTX-898-repoint-peers). No candidate run has
+ * been dispatched, so the six `ladybug-package-qualification-<platform>-48909340295` artifacts
+ * are the latest real packed platform tarballs (packed before that job failed later in its
+ * qualification step). Uncompressed size is the gunzip output, the quantity the ceiling bounds:
+ *
+ *   platform      tgz bytes   uncompressed bytes   MiB     sha256 of the .tgz
+ *   linux-x64     46644758    125146112            119.35  24ac4f24cf8a3f48e9324d99a67034bd9434137ea7d225e19839c64cae14d3ca
+ *   linux-arm64   46423665    122663936            116.98  cc674bf591ab8818b543148a437444081deaea246ab673a2a0ad3a46c1aa2dab
+ *   win32-x64     39515003    100170752             95.53  c71c4f3a96985d688d7953efb01e9f8ff5367934c99373655a00b0e9f74da3ee
+ *   win32-arm64   38467870     96997376             92.50  9c37176243578c5f3636b8c344282015d3187e3fea57745a98fc7f0dc8f51cfa
+ *   darwin-x64    33270110     92507136             88.22  b4c848fe5f35dd37815d8be86aacaef1e3049759845f2baa68e0eb4aa8e4d89e
+ *   darwin-arm64  30756728     85872128             81.89  8ae7410dce83d6aea2aa9801f6a5622021ee68535f2b9f666ba3674e283b9fef
+ *
+ * The largest is linux-x64 at 125,146,112 bytes (119.35 MiB), 2.145x under the 256 MiB ceiling;
+ * 2x it is 238.70 MiB, and 128 MiB (half the ceiling) is the headroom limit. The guard in
+ * test/octx911-gunzip-ceiling.test.ts fails when the recorded largest is within 2x of the
+ * ceiling (above 128 MiB) or when the ceiling is below 2x the measurement. Re-measure from a new
+ * candidate or release artifact when the compiled binary grows; never widen the guard to pass.
+ */
+export const GUNZIP_CEILING_BYTES = 256 * 2 ** 20;
+
+/**
+ * The measured uncompressed sizes (gunzip output bytes) of the six platform tarballs from the
+ * 2026-12-12 release artifact named above, keyed by platform (win32 included).
+ */
+export const PLATFORM_TARBALL_UNCOMPRESSED_BYTES = Object.freeze({
+  "linux-x64": 125_146_112,
+  "linux-arm64": 122_663_936,
+  "win32-x64": 100_170_752,
+  "win32-arm64": 96_997_376,
+  "darwin-x64": 92_507_136,
+  "darwin-arm64": 85_872_128,
+});
+
+/** The largest measured platform tarball (linux-x64, 125,146,112 bytes); the headroom guard's input. */
+export const LARGEST_PLATFORM_TARBALL_UNCOMPRESSED_BYTES = 125_146_112;
+
+/**
  * The validated entries of a gzipped ustar archive (OCTX-883 B1, OCTX-907).
  *
  * A receipt binds the name and version read from the tarball's OWN package.json, so this reader
@@ -147,9 +193,9 @@ function tarChecksum(block) {
 export function readTarEntries(bytes) {
   let tar;
   try {
-    // A 256 MiB ceiling on the decompressed output so a gzip bomb is a refusal, not memory
-    // exhaustion (OCTX-907 review N9).
-    tar = gunzipSync(bytes, { maxOutputLength: 256 * 2 ** 20 });
+    // The 256 MiB ceiling on the decompressed output so a gzip bomb is a refusal, not memory
+    // exhaustion (OCTX-907 review N9); OCTX-911 records the measured platform tarballs beside it.
+    tar = gunzipSync(bytes, { maxOutputLength: GUNZIP_CEILING_BYTES });
   } catch (error) {
     fail(`the tarball is not a gzipped archive: ${messageOf(error)}`);
   }
