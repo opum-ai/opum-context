@@ -15,6 +15,7 @@ import {
   classifyWindowsProbeOutcome,
   flaglessGlobalInstall,
   INSTALL_SECRET_ENV_NAMES,
+  installedPackagePath,
   isKnownNativeCrash,
   isProvenAbruptWindowsImportCrash,
   LADYBUG_PACKAGE_QUALIFICATION_SCHEMA,
@@ -1355,6 +1356,40 @@ describe("DEC-240 (a4) condition 2: the flagless global install env carries no t
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * OCTX-912: release run 48909340295 failed all six matching-host package qualification jobs with
+ * "installed platform binary is missing or empty" because package-qualification.ts built the installed
+ * platform path as node_modules/@opum-ai/opum-context-<name> while npm installed @opum-ai/context-<name>
+ * (:436). The path is now derived from platformPackageName; these tests hold the mapping for every
+ * distribution and pin the call site to that derivation so a second spelling fails here.
+ */
+describe("OCTX-912: the installed platform package path derives from the platform package name", () => {
+  test("installedPackagePath places each distribution's package under node_modules by its manifest name", () => {
+    for (const distribution of QUALIFICATION_DISTRIBUTIONS) {
+      const packageName = `@opum-ai/context-${distribution}`;
+      const manifest = JSON.parse(
+        readFileSync(join(import.meta.dir, "..", "npm", distribution, "package.json"), "utf8"),
+      ) as { name?: string };
+      // Positive control: the package npm installs is named @opum-ai/context-<name>.
+      expect(manifest.name).toBe(packageName);
+      expect(installedPackagePath("/project", packageName)).toBe(
+        join("/project", "node_modules", "@opum-ai", `context-${distribution}`),
+      );
+    }
+  });
+
+  test("qualify's installedPlatform is derived from platformPackageName, not a second spelling", () => {
+    const source = readFileSync(PACKAGE_RUNNER_PATH, "utf8");
+    expect(source).toContain("const platformPackageName = `@opum-ai/context-${input.name}`;");
+    const installedPlatform = source
+      .split("\n")
+      .find((line) => line.trimStart().startsWith("const installedPlatform ="));
+    expect(installedPlatform).toBeDefined();
+    expect(installedPlatform).toContain("installedPackagePath(installRoot, platformPackageName)");
+    expect(source).not.toContain("`opum-context-${input.name}`");
   });
 });
 
