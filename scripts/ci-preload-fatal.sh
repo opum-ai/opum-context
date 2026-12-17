@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 #
-# Refuse a retry when attempt 1's log carries a preload fatal (OCTX-879).
+# Refuse a retry when the failed attempt's log carries a preload fatal (OCTX-879).
 #
 # WHY THIS EXISTS. test/preload-symlink-guard.ts fails the run when the host runtime or the home
 # npm tree changed during the test run. That is a HOST-STATE condition: re-running cannot fix it,
 # and a retry that goes green hides both the change and the evidence for it. The ubuntu Test arm
-# retries once on the LCLI-507 epoll race (`error: EEXIST: file already exists, epoll_ctl`, or the
-# bounded-timeout exit 124) and once on the LCLI-659 per-test-hang shape. NEITHER retry decision
-# requires the ABSENCE of other failures, so a log carrying both a race signal and a preload
-# refusal would be retried. The ubuntu arm now runs this FIRST and refuses.
+# retries on the LCLI-507 epoll race (`error: EEXIST: file already exists, epoll_ctl`, or the
+# hang-guard exit 124) and on the LCLI-659 per-test-hang shape, up to twice since DEC-341/OCTX-891.
+# NEITHER retry decision requires the ABSENCE of other failures, so a log carrying both a race
+# signal and a preload refusal would be retried. The ubuntu arm runs this FIRST before every retry
+# and refuses.
 #
 # IT MATCHES ONE SENTINEL, NOT A LIST OF MESSAGES. Every deliberate fatal the preload throws
 # begins with PRELOAD_FATAL_SENTINEL ("OCTX870_PRELOAD_FATAL:"). Measured on the pinned Bun 1.3.14
