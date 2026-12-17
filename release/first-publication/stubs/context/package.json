@@ -1,0 +1,19 @@
+{
+  "name": "@opum-ai/context",
+  "version": "0.0.0",
+  "description": "Reserved name. Not released yet; install @opum-ai/lore.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-context.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "opum-context": "./bin/opum-context.cjs"
+  },
+  "files": [
+    "bin/"
+  ]
+}
