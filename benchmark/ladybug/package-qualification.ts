@@ -531,8 +531,8 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
       env: npmEnvironment,
       timeoutMs: 600_000,
     });
-    const installedRoot = join(installRoot, "node_modules", "@opum-ai", "context");
-    const installedPlatform = join(installRoot, "node_modules", "@opum-ai", `opum-context-${input.name}`);
+    const installedRoot = installedPackagePath(installRoot, "@opum-ai/context");
+    const installedPlatform = installedPackagePath(installRoot, platformPackageName);
     const launcher = join(installedRoot, "bin", "opum-context.cjs");
     assertRegularFile(launcher, "installed Node launcher");
     assertRegularFile(join(installedPlatform, "bin", input.binary), "installed platform binary");
@@ -762,6 +762,17 @@ function assertFrozenLadybugInstall(input: PackageQualificationInput): { addonSh
     throw new Error("Ladybug core lbugjs.node is not the byte-identical matching-host addon copy");
   }
   return { addonSha256: coreHash };
+}
+
+/**
+ * The path npm installs a package name at inside a project's node_modules
+ * (`@opum-ai/context-linux-x64` -> `<projectRoot>/node_modules/@opum-ai/context-linux-x64`).
+ * Deriving it from the package name keeps layout assertions tied to what npm was actually given
+ * (OCTX-912: the platform install path was once spelled `opum-context-<name>` here while npm
+ * installed `@opum-ai/context-<name>`).
+ */
+export function installedPackagePath(projectRoot: string, packageName: string): string {
+  return join(projectRoot, "node_modules", ...packageName.split("/"));
 }
 
 /** Resolve either a hoisted optional package or Bun's isolated package-store layout. */

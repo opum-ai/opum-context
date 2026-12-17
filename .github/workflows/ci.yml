@@ -143,7 +143,10 @@ jobs:
     # no upstream job can fail/skip and silently drop these (soon-to-be-required,
     # LCLI-196) legs.
     name: "lint · typecheck · test (${{ matrix.os }})"
-    timeout-minutes: 25
+    # DEC-341 / OCTX-891: only the ubuntu-latest leg gets 35m, so its up to three attempts fit
+    # inside the arm's own 2000s step budget (below; B1 of lore-cli-review-95a). Every other leg
+    # keeps the 25m limit it had: the unguarded legs must not be loosened (N3 of that review).
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
@@ -308,89 +311,174 @@ jobs:
             # on 1.3.14 (0/20 in both windows) -- which is why DEC-163 (8) pinned
             # back to 1.3.14. The retry STAYS as the guard for the race; it comes
             # off only once the SAME two-window measurement confirms a Bun epoll
-            # fix. Keep file isolation and serialization, and retry once only
-            # when the first bounded run proves that exact runtime failure.
-            # Product-test failures remain fatal without a retry.
+            # fix. Keep file isolation and serialization, and retry only when the
+            # failed run proves that exact runtime failure. Product-test failures
+            # remain fatal without a retry.
+            #
+            # DEC-341 / OCTX-891 (2026-12-16): the ubuntu arm allows UP TO TWO
+            # retries (three attempts total) on the three existing race signals
+            # below, with the preload-fatal gate before each retry and a visible
+            # marker (OCTX-891 RETRY ... signal=<signal>) in the job summary for
+            # every retried attempt, so masked hits can be counted and never pass
+            # silently. Measured over 138 completed ubuntu jobs 2026-12-09..12-16:
+            # 29% hit the race, a retry succeeded 55% of the time, and retry-once
+            # left 13% of jobs red. This is interim: the root-cause route (a newer
+            # Bun pin under DEC-163's measurement, tracked as OCTX-822) stays open
+            # and the retry count is revisited when it lands; a measured retried-
+            # attempt rate materially above 29% is reported, not absorbed by more
+            # retries.
+            #
+            # Count retried attempts from a job log with
+            # `grep -oE 'OCTX-891 RETRY attempt=[0-9]'`, never a bare 'OCTX-891 RETRY' match:
+            # the step's script text is echoed in the log and contains the source of every
+            # marker line (`attempt=${lore_attempt}`), so only the substituted attempt=<digit>
+            # identifies a runtime marker.
             #
             # LCLI-507: the race has TWO observed presentations, and both must
             # retry, not just the noisy one. It can print
             # "error: EEXIST: file already exists, epoll_ctl" and exit non-zero
             # quickly (the original guard), OR it can hang before ever printing
-            # that line, in which case the `timeout --kill-after=10s 10m` wrapper
-            # below is what actually kills it, ten minutes later, with exit 124.
-            # Job 104458113048 on PR #107 (2026-09-15) hit exactly that: grep
-            # found nothing because the process never got far enough to log the
-            # EEXIST, the job failed outright, and a re-run with no code change
-            # went green. Retrying on EITHER signal is the fix; do not narrow
-            # this back to the grep alone, and do not raise either timeout
-            # to wait out the race — a longer wait models the wrong theory of the failure
-            # (see the diff-reachability note on the step above for why this
-            # was judged a flake and not a regression).
-            # OCTX-844: the bound was 6m while a clean suite took 358.98s (run
-            # 48114789156), about 1 s under it. Run 48135056021 (PR #17) was then cut
-            # at 6m twice: attempt 1 hit the race (an EEXIST line, then 5m22s of
-            # silence), and attempt 2, which printed continuously, was still cut at
-            # the bound a few seconds short of where the clean run finished. The bound
-            # is 10m now because the SUITE outgrew 6m, not to wait out the race: the
-            # sentence above stands for the race, where a longer wait still models the
-            # wrong theory. The retry stays, and a hang is still killed, ten minutes later.
+            # that line. Job 104458113048 on PR #107 (2026-09-15) hit exactly that:
+            # grep found nothing because the process never got far enough to log
+            # the EEXIST, the job failed outright, and a re-run with no code change
+            # went green. Retrying on EITHER signal is the fix; do not narrow this
+            # back to the grep alone. A silent hang is caught at ~120s by
+            # scripts/run-hang-guarded.mjs (the macOS guard, LCLI-760) rather than
+            # waiting out a 10-minute wrapper; its wall backstop (exit 125, output still
+            # arriving; 900s, or the remaining step budget when clipped) is NOT a race signal
+            # and is never retried.
+            #
+            # OCTX-844 / OCTX-891: the 10m bound (raised from 6m when a clean suite
+            # took 358.98s) is too tight now: on 2026-12-16 clean Test steps
+            # measured 509-593s, and 6 of 40 race-retry jobs were healthy runs still
+            # printing at the 10m mark. The wall is 15m here, chosen above the
+            # measured clean duration; the silence guard is what catches a hang. Each attempt's
+            # --timeout-seconds is min(900, the step's remaining lore_job_budget_s), so the three
+            # attempts cannot outrun the 35m job timeout and lose the final marker (B1 of
+            # lore-cli-review-95a). An attempt is refused up front when under 600s (the clean-suite
+            # ceiling) remains, so a doomed attempt is never launched; a 125 from a clipped wall or
+            # after a retry is recorded as RETRY-RED reason=budget in the log and summary (B2 of
+            # lore-cli-review-95b).
             lore_per_test_ms=10000
             lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
             lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
-            : > "${lore_hung_log}"
-            set +e
-            timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
-            lore_bun_status=${PIPESTATUS[0]}
-            set -e
-            if [[ "${lore_bun_status}" -eq 0 ]]; then
-              exit 0
-            fi
-            # OCTX-879: a preload fatal from test/preload-symlink-guard.ts is a HOST-STATE change
-            # -- a retry cannot fix it, and a retry that goes green hides both the change and the
-            # evidence for it. The epoll retry below must never mask one, so this runs FIRST and
-            # FAILS CLOSED: a scan error (classifier exit 2) also refuses. The script matches ONE
-            # anchored sentinel, never message text: an earlier message list was defeated by bun's
-            # own "(pass) <describe> > <test name>" lines, which quote the guard's messages.
-            # Only this arm is gated: windows and macOS retry only when EVERY failing test hung at
-            # the per-test budget (or, on macOS, on the silent-wedge exit 124), and a preload
-            # refusal is neither.
-            lore_preload_status=0
-            lore_preload_fatal=$(bash scripts/ci-preload-fatal.sh "${lore_bun_log}") || lore_preload_status=$?
-            if [[ "${lore_preload_status}" -eq 1 ]]; then
-              echo "::error::attempt 1's log carries the preload-fatal sentinel ('${lore_preload_fatal}'). A retry cannot fix a host-state change and would hide it, so this job is red. Not retrying."
-              exit 1
-            elif [[ "${lore_preload_status}" -ne 0 ]]; then
-              echo "::error::could not scan attempt 1's log for the preload-fatal sentinel (exit ${lore_preload_status}); failing closed rather than retrying."
-              exit 1
-            fi
-            # LCLI-659: the race's THIRD presentation. It hangs a few tests, each dies at its own
-            # per-test budget, and the suite COMPLETES with those as failures -- so the status is
-            # neither 124 nor accompanied by the EEXIST line, and the two older signals below are
-            # both silent. Classified over the WHOLE run on purpose: retryable only when EVERY
-            # failing test hung at the budget. One sub-budget failure is a product signal, and the
-            # script exits non-zero for it, so an assertion failure never reaches the retry.
-            lore_race_retry=false
-            if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "${lore_bun_log}" || [[ "${lore_bun_status}" -eq 124 ]]; then
-              lore_race_retry=true
-              echo "::warning::The known Linux epoll runtime race fired on attempt 1 (exit ${lore_bun_status}); attempt 2 follows. No per-test durations are listed because this presentation kills the run rather than individual tests."
-            elif bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" > "${lore_hung_log}"; then
-              lore_race_retry=true
-              echo "::warning::The known Linux epoll runtime race hung every failing test on attempt 1; attempt 2 follows."
-              echo "::notice::attempt 1's failures were ALL hangs at the ${lore_per_test_ms}ms per-test budget (${lore_bun_status}):"
-              sed 's/^/    /' "${lore_hung_log}"
-            else
-              exit "${lore_bun_status}"
-            fi
-            if [[ "${lore_race_retry}" == "true" ]]; then
-              if ! timeout --kill-after=10s 10m bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}"; then
-                echo "::error::attempt 2 ALSO failed after the race retry. The retry count stays at one by design -- a test that hangs every time must still fail this job -- so this run is red and belongs to whoever can measure the race."
+            lore_max_attempts=3
+            # The ubuntu job's 35m timeout is 2100s, and the Test step starts after the pre-Test
+            # steps (17-29s on recent ubuntu jobs, e.g. job 153163201248 = 29s on 2026-12-16) and
+            # about a second of teardown; 2000s therefore leaves at most about 85s of real slack,
+            # not the nominal 100s. Before each attempt the wall is min(900, remaining); under
+            # 600s (the 509-593s clean-suite ceiling) there is no useful attempt left, so the job
+            # records RETRY-RED reason=budget and exits 1.
+            lore_job_budget_s=2000
+            lore_attempt=1
+            lore_retried=0
+            while true; do
+              lore_wall_s=$(( lore_job_budget_s - SECONDS ))
+              if [[ "${lore_wall_s}" -gt 900 ]]; then lore_wall_s=900; fi
+              if [[ "${lore_wall_s}" -lt 600 ]]; then
+                lore_waited_s=${SECONDS}
+                echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget waited=${lore_waited_s}s budget=${lore_job_budget_s}s max_attempts=${lore_max_attempts}: too little budget remains for attempt ${lore_attempt}. This run is red."
+                if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                  echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget waited=${lore_waited_s}s budget=${lore_job_budget_s}s max_attempts=${lore_max_attempts}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
                 exit 1
               fi
-              echo "::warning::attempt 2 PASSED. This job's green is a RETRY-GREEN, not a clean run: attempt 1's failures were the Linux epoll runtime race, and if they were per-test hangs they are listed above."
-            fi
+              : > "${lore_hung_log}"
+              set +e
+              node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds "${lore_wall_s}" -- bun test --isolate --max-concurrency=1 --timeout="${lore_per_test_ms}" 2>&1 | tee "${lore_bun_log}"
+              lore_bun_status=${PIPESTATUS[0]}
+              set -e
+              if [[ "${lore_bun_status}" -eq 0 ]]; then
+                if [[ "${lore_retried}" -gt 0 ]]; then
+                  echo "::warning::OCTX-891 RETRY-GREEN attempt=${lore_attempt} passed after ${lore_retried} raced attempt(s); this job's green is a RETRY-GREEN, not a clean run."
+                  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                    echo "- OCTX-891 RETRY-GREEN attempt=${lore_attempt} passed after ${lore_retried} raced attempt(s)" >> "${GITHUB_STEP_SUMMARY}"
+                  fi
+                fi
+                exit 0
+              fi
+              # OCTX-879: a preload fatal from test/preload-symlink-guard.ts is a HOST-STATE change
+              # -- a retry cannot fix it, and a retry that goes green hides both the change and the
+              # evidence for it. The epoll retry below must never mask one, so this runs FIRST and
+              # FAILS CLOSED: a scan error (classifier exit 2) also refuses. The script matches ONE
+              # anchored sentinel, never message text: an earlier message list was defeated by bun's
+              # own "(pass) <describe> > <test name>" lines, which quote the guard's messages.
+              # Only this arm is gated: windows and macOS retry only when EVERY failing test hung at
+              # the per-test budget (or, on macOS, on the silent-wedge exit 124), and a preload
+              # refusal is neither. Run before EVERY retry (DEC-341).
+              lore_preload_status=0
+              lore_preload_fatal=$(bash scripts/ci-preload-fatal.sh "${lore_bun_log}") || lore_preload_status=$?
+              if [[ "${lore_preload_status}" -eq 1 ]]; then
+                echo "::error::attempt ${lore_attempt:-1}'s log carries the preload-fatal sentinel ('${lore_preload_fatal}'). A retry cannot fix a host-state change and would hide it, so this job is red. Not retrying."
+                exit 1
+              elif [[ "${lore_preload_status}" -ne 0 ]]; then
+                echo "::error::could not scan attempt ${lore_attempt:-1}'s log for the preload-fatal sentinel (exit ${lore_preload_status}); failing closed rather than retrying."
+                exit 1
+              fi
+              # DEC-341: exit 125 is the guard's wall backstop (900s or the clipped remaining
+              # budget; output still arriving), not the silent hang and not a race signal. It is
+              # never retried. When a retry already ran or the wall was clipped below 900s, the
+              # 125 is a budget outcome rather than a clean wall (two late hangs leave attempt 3
+              # only ~556s, under a clean suite's 509-593s), so it carries the same RETRY-RED
+              # reason=budget marker as the refusal gate (B2 of lore-cli-review-95b).
+              if [[ "${lore_bun_status}" -eq 125 ]]; then
+                if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 900 ]]; then
+                  echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s: attempt ${lore_attempt} was still running after the ${lore_wall_s}s clipped wall backstop (exit 125); that is not the Linux epoll race and is not retried. This run is red."
+                  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                    echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"
+                  fi
+                else
+                  echo "::error::attempt ${lore_attempt} was still running after the ${lore_wall_s}s wall backstop (exit 125); that is not the Linux epoll race and is not retried. This run is red."
+                fi
+                exit 125
+              fi
+              # LCLI-659: the race's THIRD presentation. It hangs a few tests, each dies at its own
+              # per-test budget, and the suite COMPLETES with those as failures -- so the status is
+              # neither 124 nor accompanied by the EEXIST line, and the two older signals below are
+              # both silent. Classified over the WHOLE run on purpose: retryable only when EVERY
+              # failing test hung at the budget. One sub-budget failure is a product signal, and the
+              # script exits non-zero for it, so an assertion failure never reaches the retry.
+              lore_race_retry=false
+              lore_race_signal=""
+              if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "${lore_bun_log}" || [[ "${lore_bun_status}" -eq 124 ]]; then
+                lore_race_retry=true
+                if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "${lore_bun_log}"; then
+                  lore_race_signal="eexist"
+                else
+                  lore_race_signal="exit-124"
+                fi
+              elif bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" > "${lore_hung_log}"; then
+                lore_race_retry=true
+                lore_race_signal="all-failing-tests-hung"
+              fi
+              if [[ "${lore_race_retry}" != "true" ]]; then
+                exit "${lore_bun_status}"
+              fi
+              if [[ "${lore_attempt}" -ge "${lore_max_attempts}" ]]; then
+                echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} signal=${lore_race_signal} exit=${lore_bun_status} attempts=${lore_max_attempts}: attempt ${lore_attempt} ALSO failed with the known Linux epoll runtime race; all ${lore_max_attempts} attempts are spent. The retry count stays bounded by design -- a test that hangs every time must still fail this job -- so this run is red and belongs to whoever can measure the race."
+                if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                  echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} signal=${lore_race_signal} exit=${lore_bun_status} attempts=${lore_max_attempts}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                exit 1
+              fi
+              lore_retried=$((lore_retried + 1))
+              lore_next=$((lore_attempt + 1))
+              if [[ "${lore_race_signal}" == "all-failing-tests-hung" ]]; then
+                echo "::warning::OCTX-891 RETRY attempt=${lore_attempt} signal=${lore_race_signal} exit=${lore_bun_status}: the known Linux epoll runtime race hung every failing test on attempt ${lore_attempt}; attempt ${lore_next}/${lore_max_attempts} follows."
+                echo "::notice::attempt ${lore_attempt}'s failures were ALL hangs at the ${lore_per_test_ms}ms per-test budget (${lore_bun_status}):"
+                sed 's/^/    /' "${lore_hung_log}"
+              else
+                echo "::warning::OCTX-891 RETRY attempt=${lore_attempt} signal=${lore_race_signal} exit=${lore_bun_status}: the known Linux epoll runtime race fired on attempt ${lore_attempt}; attempt ${lore_next}/${lore_max_attempts} follows. No per-test durations are listed because this presentation kills the run rather than individual tests."
+              fi
+              if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                echo "- OCTX-891 RETRY attempt=${lore_attempt} signal=${lore_race_signal} exit=${lore_bun_status} next_attempt=${lore_next} max_attempts=${lore_max_attempts}" >> "${GITHUB_STEP_SUMMARY}"
+              fi
+              lore_attempt=${lore_next}
+            done
           elif [[ "${{ matrix.os }}" == "macos-15" ]]; then
             # LCLI-760 / DEC-236. This leg wedges: the last `(pass)` prints 2-18 s into the step,
-            # then nothing for ~19.5 minutes until the then 20-minute JOB timeout (25 since OCTX-844) cancels it (13 of the
+            # then nothing for ~19.5 minutes until the then 20-minute JOB timeout (25 since OCTX-844;
+            # the 35m from OCTX-891 is ubuntu-latest only) cancels it (13 of the
             # last 43 main-push attempts, 9 of 20 since 2026-10-06; every one a cancel, never a test
             # failure). macOS has no GNU `timeout`, and a wall-clock cap alone cannot bound it: the
             # slowest healthy Test step is 579 s (28 passing runs, 283-579 s, median 428 s), so two
@@ -400,14 +488,17 @@ jobs:
             # lines each), and a wedge never prints again. Before killing, it samples every bun in
             # the process group into this log so each wedge leaves cause evidence.
             #
-            # Same shape as the ubuntu arm: a HUNG run (exit 124) retries once, as does the LCLI-659
-            # classifier's "every failing test hung at the per-test budget"; any other failure is a
-            # product signal and is never retried. Exit 125 (output arriving but 660 s elapsed) is
+            # Same shape as the ubuntu arm (which allows two retries since DEC-341/OCTX-891; macOS
+            # keeps one): a HUNG run (exit 124) retries once, as does the LCLI-659 classifier's
+            # "every failing test hung at the per-test budget"; any other failure is a product
+            # signal and is never retried. Exit 125 (output arriving but 660 s elapsed) is
             # NOT a hang and is not retried either. A green after a retry is labelled RETRY-GREEN,
             # and each one on main is to be noted on LCLI-760 with its sample (DEC-236), so the
             # retry cannot hide a rising wedge rate.
             #
-            # Budget (derived from the job's former 20-minute limit; the job limit is 25 minutes since OCTX-844, which only makes it more conservative), so the red lands at this step and not at the job's cancel: pre-Test
+            # Budget (derived from the job's former 20-minute limit; this leg's limit is 25
+            # minutes since OCTX-844 -- the 35m from OCTX-891 is ubuntu-latest only), so the red
+            # lands at this step and not at the job's cancel: pre-Test
             # steps took 11-36 s; hang-then-pass is ~36 s + <=150 s (detect + sample + kill) + the
             # slowest healthy run 579 s = ~765 s; hang-twice is red after ~2 x 150 s.
             # Attempt 2's wall backstop is clipped to what is left of the job, so even the

@@ -1724,9 +1724,21 @@ jobs:
   # stages -- so the control is the release users actually have.
   #
   # stage-plan lists this job in `needs:`, and the credential job needs stage-plan, so no real
-  # publish can start without both arms: the fresh
-  # binary accepts the feature and the previous one rejects it with the exact rejection it prints.
+  # publish can start without the probe: the fresh binary accepts the feature and, whenever a
+  # previous release exists, the previous one rejects it with the exact rejection it prints.
   # The job itself has no `if:`, so a publish:false rehearsal runs it too.
+  #
+  # FIRST PUBLISH (DEC-317 (a23)). On the first @opum-ai/context publish there is no previous
+  # release to serve as the negative control. The probe treats a run as a first publish only when
+  # BOTH hold: npm view @opum-ai/context reports E404 (read from npm's structured error code, not
+  # from prose), AND the repository has no release tag matching opum-context's own tag pattern
+  # (`v<X.Y.Z>`, the `v<version>` tag the release path cuts and resolves). Then the fresh present
+  # arm runs alone, the previous-release install and the absent arm are skipped, and the step
+  # writes a ::warning:: and a job-summary line naming the first publish with no previous-release
+  # control. Every other npm view failure (network, auth, a different code, an empty or malformed
+  # version), an E404 while a release tag exists, or an unreadable tag list fails closed.
+  # Release 1 therefore ships without a previous-rejects control; release 2 must carry it again on
+  # a feature new in release 2 (the self-obsolescence note below).
   #
   # THE JOB STILL CARRIES `quest`, but the probe no longer needs it (LCLI-714, re-based by
   # LCLI-751). The probe used to run `lore check`, which drives `quest` and exits 3 ("the `quest`
@@ -1820,20 +1832,58 @@ jobs:
             fi
           fi
 
-          previous_version="$(npm view @opum-ai/context version)" || {
-            echo "::error::could not read the previous release: npm view @opum-ai/context version failed. The negative control needs the published platform package at npm's latest dist-tag."
-            exit 1
-          }
-          if [ -z "$previous_version" ]; then
-            echo "::error::npm view @opum-ai/context version printed nothing, so the previous release could not be identified"
+          # DEC-317 (a23): resolve the previous published release, or recognise a FIRST PUBLISH.
+          # A first publish needs BOTH signals: npm's own E404 error code AND no release tag in the
+          # repository. `npm view --json` writes npm's structured error object to stdout
+          # ({ "error": { "code": "E404", ... } }) and the resolver reads the code from there,
+          # never from prose. A release tag is one matching opum-context's own tag pattern:
+          # `v<X.Y.Z>`, the tag scripts/github-release.mjs cuts as `v${version}` and
+          # scripts/pair-receipt.mjs resolves as exactly refs/tags/v<version>. Prerelease `-rc.N`
+          # tags and any other tag do not count. On a first publish ONLY the fresh present arm
+          # runs (the previous-release install and the absent control are skipped) under a visible
+          # warning and job-summary line; every other npm failure, an E404 while a release tag
+          # exists, or a tag read that fails, fails closed.
+          release_tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          npm_view_out="$RUNNER_TEMP/lore-release-gate-probe-npm-view.json"
+          npm_view_err="$RUNNER_TEMP/lore-release-gate-probe-npm-view.err"
+          tags_out="$RUNNER_TEMP/lore-release-gate-probe-tags.txt"
+          tags_err="$RUNNER_TEMP/lore-release-gate-probe-tags.err"
+          set +e
+          npm view @opum-ai/context version --json >"$npm_view_out" 2>"$npm_view_err"
+          npm_view_rc=$?
+          GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs origin >"$tags_out" 2>"$tags_err"
+          tags_rc=$?
+          set -e
+          if ! decision="$(node scripts/release-gate-probe.mjs resolve-previous \
+            --npm-rc "$npm_view_rc" --npm-stdout "$npm_view_out" --npm-stderr "$npm_view_err" \
+            --tags-rc "$tags_rc" --tags-stdout "$tags_out" --tags-stderr "$tags_err" \
+            --tag-pattern "$release_tag_pattern")"; then
             exit 1
           fi
-          # DEC-240 item 3: what npm printed reaches an install argument below, so it must be an exact X.Y.Z --
-          # the WHOLE value, not one of its lines. grep -q succeeds when ANY line matches, so a value carrying a
-          # second line rode through the old gate; a bash `=~` anchored at both ends matches the entire string
-          # or nothing (measured: "0.14.1\n;pwn" is refused here).
+          case "$decision" in
+            previous\ *)
+              previous_version="${decision#previous }"
+              ;;
+            first-publish)
+              echo "::warning::release gate probe: FIRST PUBLISH of @opum-ai/context — npm view reports E404 and no release tag matches ${release_tag_pattern}. Only the fresh present arm runs; the previous-release install and the absent control are SKIPPED because there is no previous release to be the control (DEC-317 (a23)). Release 2 must carry the control again."
+              if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                echo "- release gate probe: FIRST PUBLISH of @opum-ai/context — no previous-release control exists (DEC-317 (a23)): the fresh present arm is the only arm, and the previous-release install and absent arm are skipped. Release 2 must carry the control again." >> "${GITHUB_STEP_SUMMARY}"
+              fi
+              node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
+              echo "release gate probe: first publish — the fresh present arm passed; no previous-release control exists (DEC-317 (a23))."
+              exit 0
+              ;;
+            *)
+              echo "::error::release gate probe: resolve-previous returned an unexpected decision '$(printf '%s' "$decision" | tr -c '[:print:]' '?')'; refusing."
+              exit 1
+              ;;
+          esac
+          # DEC-240 item 3: the resolved version reaches an npm install argument below, so it must
+          # be an exact X.Y.Z -- the WHOLE value. The resolver already parsed it from npm's JSON and
+          # rejected ranges, flags, shell fragments and line breaks; this re-check keeps the
+          # invariant visible at the interpolation site (measured: "0.14.1\n;pwn" is refused).
           if [[ ! "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::npm view @opum-ai/context version printed $(printf '%s' "$previous_version" | head -c 80 | tr -c '[:print:]' '?'), which is not an exact X.Y.Z, so it is not installed"
+            echo "::error::the previous-release version resolved for the probe is not an exact X.Y.Z, so it is not installed"
             exit 1
           fi
           previous_dir="$RUNNER_TEMP/lore-release-gate-probe-previous-${PLATFORM_NAME}"
@@ -1853,11 +1903,12 @@ jobs:
             fi
           fi
 
-          # BOTH ARMS IN THE SAME JOB AND CHECKOUT. `present` runs the fresh, qualified binary;
-          # `absent` runs the previous release and requires a nonzero exit whose output carries
-          # the exact line `out-of-date .codex/skills/lore/SKILL.md` (release-gate-probe.mjs
-          # ABSENT_SIGNATURE), so neither an unrelated breakage nor output that merely mentions the
-          # word can stand in for the control.
+          # BOTH ARMS IN THE SAME JOB AND CHECKOUT (a previous release exists — with no release
+          # tag the first-publish branch above exited after the present arm). `present` runs the
+          # fresh, qualified binary; `absent` runs the previous release and requires a nonzero exit
+          # whose output carries the exact line `out-of-date .codex/skills/lore/SKILL.md`
+          # (release-gate-probe.mjs ABSENT_SIGNATURE), so neither an unrelated breakage nor output
+          # that merely mentions the word can stand in for the control.
           node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
           node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent --fresh-binary "$fresh_binary"
 
