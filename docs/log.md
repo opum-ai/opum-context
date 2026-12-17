@@ -509,6 +509,7 @@
 - 2026-12-10T10:28:39-06:00 aa24a1b2e8a0946b9c25a0064926b1fc5d335dc3 feat(OCTX-866): G3 binds the attestation source repository and commit, fail closed (#62)
 - 2026-12-15T21:20:56-06:00 3151d388480dad0ee6e4fa2e5472dfe012dfb394 fix(OCTX-903): promote-latest reads the real ten-name artifact and names the candidate shape (#90)
 - 2026-12-15T21:28:25-06:00 1587139da456628c7698c91e14b8a59e3190964c feat(OCTX-901): stage a stored candidate's six platforms under release-candidate (#87)
+- 2026-12-15T23:16:36-06:00 10f54b79f94bfbfb15a6c5642450f94f44c93487 fix(OCTX-908): promote-latest requires --without-alias and records the split (#94)
 
 ## docs/specs
 
