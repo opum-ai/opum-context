@@ -648,7 +648,11 @@ describe("DEC-240 (a5) item 1: every package-qualification host pins an exact No
 describe.skipIf(onWindows)(
   "DEC-240 item 3 (L5): release.yml's previous_version is an exact X.Y.Z before it is installed",
   () => {
-    /** The release-gate probe step's run body, cut from the assignment to the install, read as data. */
+    /**
+     * The release-gate probe step's shell re-check of the version resolved by
+     * `resolve-previous`, cut from the check to the install, read as data. (The resolver's own
+     * JSON parsing and exact-X.Y.Z refusal are covered in test/octx913-first-publish-probe.test.ts.)
+     */
     function probeSnippet(): string {
       const doc = yaml.load(readFileSync(join(WORKFLOWS_DIR, "release.yml"), "utf8")) as {
         jobs: Record<string, { steps?: Step[] }>;
@@ -656,37 +660,27 @@ describe.skipIf(onWindows)(
       const runs = Object.values(doc.jobs)
         .flatMap((job) => job.steps ?? [])
         .map((step) => step.run ?? "")
-        .filter((run) => run.includes('previous_version="$(npm view @opum-ai/context version)"'));
+        .filter((run) => run.includes('previous_version="${decision#previous }"'));
       expect(runs).toHaveLength(1);
       const run = runs[0] ?? "";
-      const from = run.indexOf('previous_version="$(npm view');
-      const to = run.indexOf('npm install --ignore-scripts --prefix "$previous_dir"');
+      const from = run.indexOf('if [[ ! "$previous_version" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then');
+      const to = run.indexOf('previous_dir="$RUNNER_TEMP/lore-release-gate-probe-previous-');
       expect(from).toBeGreaterThan(-1);
       expect(to).toBeGreaterThan(from);
       return run.slice(from, to);
     }
 
-    /** Runs the snippet with an `npm` stub that prints `printed`; the snippet's install is not reached. */
+    /** Runs the re-check with previous_version set from PREV_VERSION; the install is not reached. */
     function runWith(printed: string): { status: number | null; out: string } {
-      const work = mkdtempSync(join(tmpdir(), "lcli768-prevver-"));
-      try {
-        const bin = join(work, "bin");
-        mkdirSync(bin);
-        writeFileSync(join(bin, "npm"), `#!/bin/sh\nprintf '%s' "$NPM_STUB_OUT"\n`, { mode: 0o755 });
-        const result = spawnSync("bash", ["-c", `${probeSnippet()}\necho "REACHED:$previous_version"`], {
+      const result = spawnSync(
+        "bash",
+        ["-c", `previous_version="\${PREV_VERSION:-}"\n${probeSnippet()}\necho "REACHED:$previous_version"`],
+        {
           encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            NPM_STUB_OUT: printed,
-            RUNNER_TEMP: work,
-            PLATFORM_NAME: "linux-x64",
-          },
-        });
-        return { status: result.status, out: `${result.stdout}${result.stderr}` };
-      } finally {
-        rmSync(work, { recursive: true, force: true });
-      }
+          env: { ...process.env, PREV_VERSION: printed },
+        },
+      );
+      return { status: result.status, out: `${result.stdout}${result.stderr}` };
     }
 
     test("accepts an exact version, and reaches the install with it", () => {
@@ -704,8 +698,8 @@ describe.skipIf(onWindows)(
         "0.14",
         "latest",
         "",
-        // MULTI-LINE: the old gate was `printf '%s\n' | grep -Eq '^...$'`, which succeeds when ANY line matches,
-        // so this value passed it and carried its second line into the install argument below.
+        // MULTI-LINE: a gate that splits the value into lines could carry its second line into
+        // the install argument; the anchored bash `=~` matches the entire string or nothing.
         "0.14.1\n;pwned",
       ]) {
         const bad = runWith(printed);

@@ -45,6 +45,41 @@ export const ABSENT_SIGNATURE: string;
 
 export const STALE_CONTROL_GUIDANCE: string;
 
+/** opum-context's release tag pattern (DEC-317 (a23)): `v<X.Y.Z>`, regex source. */
+export const RELEASE_TAG_PATTERN: string;
+
+export type RegistryView =
+  | { kind: "version"; version: string }
+  | { kind: "e404" }
+  | { kind: "failed"; message: string };
+
+export type PreviousDecision =
+  | { kind: "previous"; version: string }
+  | { kind: "first-publish" }
+  | { kind: "failed"; message: string };
+
+export interface RegistryViewInput {
+  status: number | null;
+  stdout?: string | null;
+  stderr?: string | null;
+}
+
+export interface PreviousDecisionInput {
+  npmStatus: number | null;
+  npmStdout?: string | null;
+  npmStderr?: string | null;
+  tagsStatus?: number | null;
+  tagsStdout?: string | null;
+  tagsStderr?: string | null;
+  tagPattern?: string;
+}
+
+export function classifyRegistryView(input: RegistryViewInput): RegistryView;
+
+export function releaseTagsIn(refsText: string, pattern?: string): string[];
+
+export function decidePreviousRelease(input: PreviousDecisionInput): PreviousDecision;
+
 export function parseArgs(argv: string[]): ProbeArgs;
 
 export function runProbe(options: ProbeOptions): ProbeResult;
@@ -57,5 +92,6 @@ export function main(
     spawn?: SpawnLike;
     makeDir?: () => string;
     removeDir?: (dir: string) => void;
+    read?: (path: string) => string;
   },
 ): number;
