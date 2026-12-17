@@ -738,6 +738,17 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
     path: ".github/workflows/release.yml",
     text: 'npm stage publish "$tgz" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/',
   },
+  // OCTX-922: printer-only lines in the first-publication stub packer. publishArgs() renders an
+  // operator command and never spawns npm; this script's only npm spawns are `npm pack` and
+  // `npm --version`, and it publishes nothing (the operator runs the printed commands).
+  {
+    path: "scripts/pack-first-publication-stubs.mjs",
+    text: 'return ["publish", tarball, "--access", "public", "--tag", "latest", ...REGISTRY_PINS];',
+  },
+  {
+    path: "scripts/pack-first-publication-stubs.mjs",
+    text: '"# After each publish, compare the integrity npm prints with the hash above",',
+  },
   // OCTX-837 (P8b) moved the alias stage to release-verify.yml's `stage-alias`; its sites are
   // admitted with that file above.
   { path: "scripts/promote-latest.mjs", text: 'export const KEYCHAIN_SERVICE = "npm-opum-ai-publish";' },
