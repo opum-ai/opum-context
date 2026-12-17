@@ -36,7 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -184,6 +184,18 @@ async function sha512(tarball) {
   };
 }
 
+/** The npm version the hashes were measured with, from the running npm or the binary on PATH. */
+async function readNpmVersion() {
+  const fromAgent = process.env.npm_config_user_agent?.match(/npm\/(\S+)/)?.[1];
+  if (fromAgent) return fromAgent;
+  try {
+    const { stdout } = await execFile("npm", ["--version"], { shell: process.platform === "win32" });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const outFlag = process.argv.indexOf("--out");
   const requestedOut = outFlag === -1 ? null : process.argv[outFlag + 1];
@@ -219,7 +231,7 @@ async function main() {
         problems.push(
           `${stub.name}: two packs disagreed (${digestA.integrity} vs ${digestB.integrity}); the tarball is not reproducible`,
         );
-      const destination = join(out, runA.tarball.slice(runA.tarball.lastIndexOf("/") + 1));
+      const destination = join(out, basename(runA.tarball));
       packed.push({
         ...stub,
         tarball: destination,
@@ -236,10 +248,9 @@ async function main() {
     // Copy each verified tarball to its destination before printing it.
     for (const entry of packed) await copyFile(entry.source, entry.tarball);
 
-    // No npm spawn for the version: `npm run` already exports it, and a bare
-    // `npm --version` would be the one npm call in scripts/ that is neither
-    // pinned nor provably local.
-    const npmVersion = process.env.npm_config_user_agent?.match(/npm\/(\S+)/)?.[1];
+    // The hashes are a statement about this toolchain: `npm run` exports the version,
+    // and a bare `node scripts/...` reads it from the same npm binary `pack()` used.
+    const npmVersion = await readNpmVersion();
     process.stdout.write(
       [
         `Packed ${packed.length} reservation stubs; two runs agree on every sha512.`,

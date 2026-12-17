@@ -7,7 +7,7 @@ tags:
   - first-publication
   - stubs
 summary: Reserve seven opum-context npm names at 0.0.0 so the first 1.0.0 promotion records a plain prior latest (DEC-325 option A).
-timestamp: 2026-12-17T22:02:00.000Z
+timestamp: 2026-12-17T22:18:24.000Z
 ---
 
 # First-publication stubs for the opum-context npm names
@@ -35,8 +35,19 @@ and no credential leaves the operator's own session.
   `release/first-publication/stubs/` (OCTX-922).
 - The operator's own npm login as a member of the `@opum-ai` scope. Do not
   hand an agent a token; the login is the operator's.
-- Node and npm. The hashes below were measured with **node v22.23.1 and npm
-  10.9.8**; the pack script checks reproducibility itself.
+- **The release toolchain, checked before packing.** Node and npm must be the
+  toolchain the release workflow uses: node 24 and npm 12.2.1. Run:
+
+  ```
+  node --version && npm --version
+  ```
+
+  It must read `v24.x` and `12.2.1` before packing. The hashes below were
+  measured with **node v24.22.2 and npm 12.2.1**. A different toolchain may
+  produce different tarball bytes — npm 10 packs with an older tar format —
+  so if the versions differ, **stop and re-measure** rather than publishing a
+  hash that does not match this runbook. The pack script checks per-host
+  reproducibility itself, but not against this table.
 
 ## Scope: all seven names confirmed
 
@@ -51,8 +62,10 @@ and deprecate lines below are confirmed by DEC-325 (a2).
 
 ### 1. Pack and verify the tarballs
 
-From the repository root, pack into a directory outside the repository (tarballs
-are build artefacts and are never committed):
+First confirm the toolchain reads `v24.x` and `12.2.1` as Prerequisites
+require: run `node --version && npm --version` and stop and re-measure if it
+differs. Then, from the repository root, pack into a directory outside the
+repository (tarballs are build artefacts and are never committed):
 
 ```
 node scripts/pack-first-publication-stubs.mjs --out <tarball-dir>
