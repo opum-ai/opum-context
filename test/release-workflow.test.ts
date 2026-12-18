@@ -933,7 +933,7 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
   // that list, which is the point: the exception is a reviewed line, not a pattern. Hardened after
   // the final review (F4) got eight spellings past a scanner that looked only at `npm publish` at
   // the start of a line in scripts/ and .github/; each spelling is a case below.
-  test("exactly one npm publish site omits --tag release-candidate: promote-latest.mjs's X launcher, --tag latest", async () => {
+  test("exactly one RUNNING publish site omits --tag release-candidate: promote-latest.mjs's X launcher, --tag latest", async () => {
     const repo = join(import.meta.dir, "..");
     const tracked = execFileSync("git", ["ls-files"], { cwd: repo, encoding: "utf8" }).split("\n").filter(Boolean);
     const files: ScannedFile[] = [];
