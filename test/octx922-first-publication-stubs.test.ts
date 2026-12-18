@@ -234,7 +234,9 @@ const PUBLISH_ARGS_DEFINITION =
   /export function publishArgs\(tarball\) \{\s*return \["publish", tarball, "--access", "public", "--tag", "latest", \.\.\.REGISTRY_PINS\];\s*\}/;
 const PUBLISH_ARGS_CALL = /npmCommand\(publishArgs\(entry\.tarball\)\)/;
 const PUBLISH_LITERAL = /(?:"publish"|'publish'|`publish`)/g;
-const FORBIDDEN_SPAWN = /\b(?:spawn|spawnSync|exec|execSync|execFileSync|fork)\b/g;
+// The negative lookbehind for `.` keeps a future RegExp.prototype.exec call from failing
+// the pin while still flagging a bare or imported exec (verdict-tasks90 N5).
+const FORBIDDEN_SPAWN = /\b(?:spawn|spawnSync|execSync|execFileSync|fork)\b|(?<!\.)\bexec\b/g;
 const FORBIDDEN_LOADERS: Array<[string, RegExp]> = [
   ["dynamic import()", /\bimport\s*\(/],
   ["require()", /\brequire\b/],
@@ -372,6 +374,8 @@ test("OCTX-925: the stub packer's spawn set is pinned to the one child_process i
   expect(source).toMatch(/\bspawn\b/);
   expect(code).not.toMatch(/\bspawn\b/);
   expect(spawnPinProblems(source)).toEqual([]);
+  // A RegExp.exec method call is not a process spawn (negative control, N5).
+  expect(spawnPinProblems(`${source}\nconst match = /x/.exec("x");\n`)).toEqual([]);
 });
 
 test("OCTX-925: the spawn pin fails closed on an empty or unrelated source", () => {
@@ -413,6 +417,14 @@ test("OCTX-925: every added spawn surface, changed argv, extra import or publish
       /expected exactly 2 execFile calls, found 3/,
     ],
     [
+      "a rebound promisify",
+      source.replace(
+        "const execFile = promisify(execFileCallback);",
+        "const execFile = promisify(execFileCallback.bind(null));",
+      ),
+      /expected exactly one promisify\(execFileCallback\), bound into execFile/,
+    ],
+    [
       "a spawn-capable named import from the local pair-receipt module",
       `${source.replace(
         'import { PLATFORMS, REGISTRY_PINS, LAUNCHER as RELEASE_LAUNCHER } from "./pair-receipt.mjs";',
@@ -444,6 +456,11 @@ test("OCTX-925: every added spawn surface, changed argv, extra import or publish
       "a spawn import beside the allowed child_process import",
       source.replace(importLine, 'import { execFile as execFileCallback, spawn } from "node:child_process";'),
       /forbidden spawn surface: spawn/,
+    ],
+    [
+      "a trailing comma in the child_process import",
+      source.replace(importLine, 'import { execFile as execFileCallback, } from "node:child_process";'),
+      /the only child_process import must be/,
     ],
     ["a Bun spawn", `${source}\nawait Bun.$\`npm publish\`;\n`, /forbidden module-loading surface: Bun/],
     [
@@ -480,6 +497,11 @@ test("OCTX-925: every added spawn surface, changed argv, extra import or publish
       "a dynamic import()",
       `${source}\nawait import(\`node:child_process\`);\n`,
       /forbidden module-loading surface: dynamic import\(\)/,
+    ],
+    [
+      "a require() call",
+      `${source}\nconst cp = require("node:child_process");\n`,
+      /forbidden module-loading surface: require\(\)/,
     ],
     [
       "createRequire",
