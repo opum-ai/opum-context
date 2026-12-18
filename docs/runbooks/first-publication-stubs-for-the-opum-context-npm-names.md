@@ -35,8 +35,11 @@ and no credential leaves the operator's own session.
   `release/first-publication/stubs/` (OCTX-922).
 - The operator's own npm login as a member of the `@opum-ai` scope. Do not
   hand an agent a token; the login is the operator's.
-- **The release toolchain, checked before packing.** Node and npm must be the
-  toolchain the release workflow uses: node 24 and npm 12.2.1. Run:
+- **The package-qualification toolchain, checked before packing.** Node and npm
+  must be the package-qualification toolchain pinned by `release.yml:774-788`:
+  node 24 (`node-version: 24.21.0` at line 774) and npm 12.2.1 (`npm@12.2.1`
+  at lines 786 and 788). This is not the DEC-331 publish job's pin, which is
+  node 24.24.0 and npm 12.2.3 (`release.yml:2047`, `:2361`, `:2429-2437`). Run:
 
   ```
   node --version && npm --version
@@ -47,7 +50,9 @@ and no credential leaves the operator's own session.
   produce different tarball bytes — npm 10 packs with an older tar format —
   so if the versions differ, **stop and re-measure** rather than publishing a
   hash that does not match this runbook. The pack script checks per-host
-  reproducibility itself, but not against this table.
+  reproducibility itself, but not against this table. The hashes below are
+  unaffected by the publish job's different pin: they reproduce identically on
+  the publish toolchain too.
 
 ## Scope: all seven names confirmed
 
@@ -62,10 +67,10 @@ and deprecate lines below are confirmed by DEC-325 (a2).
 
 ### 1. Pack and verify the tarballs
 
-First confirm the toolchain reads `v24.x` and `12.2.1` as Prerequisites
-require: run `node --version && npm --version` and stop and re-measure if it
-differs. Then, from the repository root, pack into a directory outside the
-repository (tarballs are build artefacts and are never committed):
+First confirm the package-qualification toolchain reads `v24.x` and `12.2.1`
+as Prerequisites require: run `node --version && npm --version` and stop and
+re-measure if it differs. Then, from the repository root, pack into a directory
+outside the repository (tarballs are build artefacts and are never committed):
 
 ```
 node scripts/pack-first-publication-stubs.mjs --out <tarball-dir>
