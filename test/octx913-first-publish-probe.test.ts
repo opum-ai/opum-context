@@ -1,17 +1,24 @@
 /**
- * OCTX-913 (DEC-317 (a23)): the release gate probe's first-publish handling.
+ * OCTX-913 (DEC-317 (a23)) and OCTX-933 (DEC-317 (a36)(2)): the release gate probe's
+ * first-publish handling.
  *
- * RULING: on the first @opum-ai/context publish there is no previous release to be the negative
- * control. The probe treats a run as a first publish ONLY when BOTH hold: npm view
+ * RULING (a23): on the first @opum-ai/context publish there is no previous release to be the
+ * negative control. The probe treats a run as a first publish ONLY when BOTH hold: npm view
  * @opum-ai/context reports E404 (read from npm's error CODE, not from prose), AND the repository
  * has no release tag matching opum-context's own tag pattern. Then it runs the fresh present arm
  * only, skipping the previous-release install and the absent arm, and writes a ::warning:: and a
  * job-summary line naming the first publish with no previous-release control. Every other npm
  * failure, or an E404 while a release tag exists, fails closed.
  *
+ * RULING (a36)(2) / OCTX-933: after the DEC-325 (a1) reservation sitting, npm's latest is the
+ * deprecated 0.0.0 reservation stub. The probe must treat that stub as no previous release and run
+ * the first-publication arm, recognising it specifically as version 0.0.0 WITH the exact launcher
+ * reservation deprecation message — never any 0.0.0. A non-deprecated 0.0.0, or a 0.0.0 carrying
+ * another deprecation message, takes the previous-release path.
+ *
  * Two layers are proven here:
- *   1. the resolver (scripts/release-gate-probe.mjs resolve-previous): the two-signal truth table,
- *      npm's structured error-code parsing, and the release-tag pattern; and
+ *   1. the resolver (scripts/release-gate-probe.mjs resolve-previous): the truth table, npm's
+ *      structured error-code parsing, npm 10 and npm 12 answer shapes, and the release-tag pattern;
  *   2. the release.yml probe step itself, executed as bash with stub npm/git and the REAL probe
  *      script against fake binaries, so the warning, summary line and fresh-arm-only calls are
  *      the workflow's own text.
@@ -22,12 +29,16 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as yaml from "js-yaml";
+import { LAUNCHER_NOTICE, RESERVED_VERSION } from "../scripts/pack-first-publication-stubs.mjs";
 import {
   classifyRegistryView,
   decidePreviousRelease,
   main,
   RELEASE_TAG_PATTERN,
+  RESERVATION_DEPRECATION,
+  RESERVATION_VERSION,
   releaseTagsIn,
 } from "../scripts/release-gate-probe.mjs";
 
@@ -48,9 +59,24 @@ function probeStepText(): string {
 
 const E404_JSON = '{\n  "error": {\n    "code": "E404",\n    "summary": "Not Found"\n  }\n}\n';
 
+// OCTX-933 (DEC-317 (a36)(2)): the DEC-325 (a1) reservation answer in both npm shapes measured
+// 2026-12-19 — npm 10.9.8 prints the object, npm 12.2.1 wraps it in a one-element array.
+const RESERVATION_OBJECT = '{"version":"0.0.0","deprecated":"not released yet; install @opum-ai/lore"}\n';
+const RESERVATION_ARRAY = `[${RESERVATION_OBJECT.trim()}]\n`;
+const NON_DEPRECATED_ZERO_STRING = '"0.0.0"\n';
+const NON_DEPRECATED_ZERO_ARRAY = '["0.0.0"]\n';
+const OTHER_DEPRECATION_ZERO = '[{"version":"0.0.0","deprecated":"yanked; do not use"}]\n';
+
 describe("OCTX-913: npm view classification reads npm's error CODE, not prose", () => {
   test("an exact version in npm's JSON string is the previous release", () => {
     expect(classifyRegistryView({ status: 0, stdout: '"0.14.1"\n', stderr: "" })).toEqual({
+      kind: "version",
+      version: "0.14.1",
+    });
+  });
+
+  test("npm 12's one-element array of a version string is the same previous release", () => {
+    expect(classifyRegistryView({ status: 0, stdout: '["0.14.1"]\n', stderr: "" })).toEqual({
       kind: "version",
       version: "0.14.1",
     });
@@ -63,8 +89,25 @@ describe("OCTX-913: npm view classification reads npm's error CODE, not prose", 
       { status: 0, stdout: "0.14.1", stderr: "" },
       /not a JSON version string/,
     ],
-    ["exit 0 with a non-string JSON value", { status: 0, stdout: '["0.14.1"]', stderr: "" }, /not an exact X\.Y\.Z/],
+    ["exit 0 with a number", { status: 0, stdout: "123", stderr: "" }, /not an exact X\.Y\.Z/],
+    ["exit 0 with null", { status: 0, stdout: "null", stderr: "" }, /not an exact X\.Y\.Z/],
+    [
+      "exit 0 with an object lacking a version",
+      { status: 0, stdout: '{"deprecated":"x"}', stderr: "" },
+      /not an exact X\.Y\.Z/,
+    ],
+    [
+      "exit 0 with an empty array",
+      { status: 0, stdout: "[]", stderr: "" },
+      /0 answers rather than exactly one version/,
+    ],
+    [
+      "exit 0 with two answers in npm 12's array",
+      { status: 0, stdout: '["0.14.1","0.15.0"]', stderr: "" },
+      /2 answers rather than exactly one version/,
+    ],
     ["exit 0 with a range", { status: 0, stdout: '"^0.14.1"', stderr: "" }, /not an exact X\.Y\.Z/],
+    ["exit 0 with a range in npm 12's array", { status: 0, stdout: '["^0.14.1"]', stderr: "" }, /not an exact X\.Y\.Z/],
     ["exit 0 with a flag", { status: 0, stdout: '"0.14.1 --foreground-scripts"', stderr: "" }, /not an exact X\.Y\.Z/],
     ["exit 0 with a shell fragment", { status: 0, stdout: '"0.14.1;touch pwned"', stderr: "" }, /not an exact X\.Y\.Z/],
     ["exit 0 with a prerelease", { status: 0, stdout: '"0.14.1-rc.1"', stderr: "" }, /not an exact X\.Y\.Z/],
@@ -147,11 +190,15 @@ describe("OCTX-913: the two-signal first-publish guard (DEC-317 (a23))", () => {
     npmStderr: "npm error code E404\n",
   };
 
-  test("E404 AND no release tag is the only first-publish combination", () => {
-    expect(decidePreviousRelease({ ...e404, tagsStatus: 0, tagsStdout: "" })).toEqual({ kind: "first-publish" });
+  test("E404 AND no release tag is the only E404 first-publish combination", () => {
+    expect(decidePreviousRelease({ ...e404, tagsStatus: 0, tagsStdout: "" })).toEqual({
+      kind: "first-publish",
+      reason: "e404",
+    });
     expect(decidePreviousRelease({ ...e404, tagsStatus: 0, tagsStdout: "a\trefs/tags/v1.0.0\n" }).kind).toBe("failed");
     expect(decidePreviousRelease({ ...e404, tagsStatus: 0, tagsStdout: "a\trefs/tags/v1.0.0-rc.1\n" })).toEqual({
       kind: "first-publish",
+      reason: "e404",
     });
   });
 
@@ -326,15 +373,250 @@ describe("OCTX-913: the resolve-previous subcommand", () => {
   });
 });
 
+describe("OCTX-933: the deprecated 0.0.0 reservation stub is no previous release (DEC-317 (a36)(2))", () => {
+  const NO_TAGS = { tagsStatus: 0, tagsStdout: "", tagsStderr: "" };
+
+  type DecisionInput = Parameters<typeof decidePreviousRelease>[0];
+  type Decision = ReturnType<typeof decidePreviousRelease>;
+  interface SelfTestRow {
+    name: string;
+    input: DecisionInput;
+    expect: Decision;
+  }
+
+  /**
+   * The four cases DEC-317 (a36)(2) names — the reservation, a non-deprecated 0.0.0, E404, and a
+   * real prior release — plus the near-miss reservation rows. Each row states its expected
+   * decision up front; the mutant test below runs this same table against a mutated parser.
+   */
+  const SELF_TEST_ROWS: SelfTestRow[] = [
+    {
+      name: "the reservation (npm 10 object) + no release tag is first-publish (reservation)",
+      input: { npmStatus: 0, npmStdout: RESERVATION_OBJECT, npmStderr: "", ...NO_TAGS },
+      expect: { kind: "first-publish", reason: "reservation" },
+    },
+    {
+      name: "the reservation (npm 12 array) + no release tag is first-publish (reservation)",
+      input: { npmStatus: 0, npmStdout: RESERVATION_ARRAY, npmStderr: "", ...NO_TAGS },
+      expect: { kind: "first-publish", reason: "reservation" },
+    },
+    {
+      name: "a non-deprecated 0.0.0 + no release tag is the previous release 0.0.0, NEVER a reservation",
+      input: { npmStatus: 0, npmStdout: NON_DEPRECATED_ZERO_STRING, npmStderr: "", ...NO_TAGS },
+      expect: { kind: "previous", version: "0.0.0" },
+    },
+    {
+      name: "a non-deprecated 0.0.0 (npm 12 array) is the previous release 0.0.0, NEVER a reservation",
+      input: { npmStatus: 0, npmStdout: NON_DEPRECATED_ZERO_ARRAY, npmStderr: "", ...NO_TAGS },
+      expect: { kind: "previous", version: "0.0.0" },
+    },
+    {
+      name: "a 0.0.0 with another deprecation message is the previous release 0.0.0, NEVER a reservation",
+      input: { npmStatus: 0, npmStdout: OTHER_DEPRECATION_ZERO, npmStderr: "", ...NO_TAGS },
+      expect: { kind: "previous", version: "0.0.0" },
+    },
+    {
+      name: "E404 + no release tag is first-publish (e404)",
+      input: { npmStatus: 1, npmStdout: E404_JSON, npmStderr: "npm error code E404\n", ...NO_TAGS },
+      expect: { kind: "first-publish", reason: "e404" },
+    },
+    {
+      name: "a real prior release is the previous release",
+      input: { npmStatus: 0, npmStdout: '["0.14.1"]\n', npmStderr: "", ...NO_TAGS },
+      expect: { kind: "previous", version: "0.14.1" },
+    },
+  ];
+
+  test("the reservation constants are the DEC-325 packer's own text, not a second copy", () => {
+    expect(RESERVATION_VERSION).toBe(RESERVED_VERSION);
+    expect(RESERVATION_VERSION).toBe("0.0.0");
+    expect(RESERVATION_DEPRECATION).toBe(LAUNCHER_NOTICE);
+    expect(RESERVATION_DEPRECATION).toBe("not released yet; install @opum-ai/lore");
+  });
+
+  test.each([
+    ["npm 10 object shape", RESERVATION_OBJECT],
+    ["npm 12 one-element array shape", RESERVATION_ARRAY],
+  ])("%s classifies as the reservation", (_name, stdout) => {
+    expect(classifyRegistryView({ status: 0, stdout, stderr: "" })).toEqual({ kind: "reservation" });
+  });
+
+  test.each([
+    // DEC-317 (a36)(2): "not any 0.0.0".
+    ["a non-deprecated 0.0.0 (npm 10 string)", NON_DEPRECATED_ZERO_STRING, "0.0.0"],
+    ["a non-deprecated 0.0.0 (npm 12 array)", NON_DEPRECATED_ZERO_ARRAY, "0.0.0"],
+    ["an object 0.0.0 with no deprecated key", '{"version":"0.0.0"}\n', "0.0.0"],
+    ["an array object 0.0.0 with no deprecated key", '[{"version":"0.0.0"}]\n', "0.0.0"],
+    ["a 0.0.0 with an empty deprecation", '[{"version":"0.0.0","deprecated":""}]\n', "0.0.0"],
+    ["a 0.0.0 deprecated with some other message", OTHER_DEPRECATION_ZERO, "0.0.0"],
+    [
+      "a 0.0.0 whose notice merely contains the reservation phrase",
+      '[{"version":"0.0.0","deprecated":"not released yet; install @opum-ai/lore later"}]\n',
+      "0.0.0",
+    ],
+    [
+      "a 0.0.0 whose notice has a trailing space",
+      '[{"version":"0.0.0","deprecated":"not released yet; install @opum-ai/lore "}]\n',
+      "0.0.0",
+    ],
+    ["a 0.0.0 whose deprecated value is not a string", '[{"version":"0.0.0","deprecated":true}]\n', "0.0.0"],
+    [
+      "a real release carrying the reservation notice text",
+      '[{"version":"1.0.0","deprecated":"not released yet; install @opum-ai/lore"}]\n',
+      "1.0.0",
+    ],
+  ])("%s is NOT a reservation: it takes the previous-release path", (_name, stdout, version) => {
+    expect(classifyRegistryView({ status: 0, stdout, stderr: "" })).toEqual({ kind: "version", version });
+  });
+
+  test("a deprecated real release is still a previous release", () => {
+    expect(
+      classifyRegistryView({
+        status: 0,
+        stdout: '[{"version":"0.14.1","deprecated":"superseded by 0.15.0"}]\n',
+        stderr: "",
+      }),
+    ).toEqual({ kind: "version", version: "0.14.1" });
+  });
+
+  test("the self-test rows: reservation, non-deprecated 0.0.0, E404 and a real prior release", () => {
+    for (const row of SELF_TEST_ROWS) expect(decidePreviousRelease(row.input), row.name).toEqual(row.expect);
+  });
+
+  test("a reservation while a release tag exists FAILS CLOSED and names the tag", () => {
+    const decision = decidePreviousRelease({
+      npmStatus: 0,
+      npmStdout: RESERVATION_ARRAY,
+      npmStderr: "",
+      tagsStatus: 0,
+      tagsStdout: "abc\trefs/tags/v1.0.0\n",
+      tagsStderr: "",
+    });
+    expect(decision.kind).toBe("failed");
+    if (decision.kind === "failed") {
+      expect(decision.message).toContain("reservation stub");
+      expect(decision.message).toContain("v1.0.0");
+      expect(decision.message).toContain("not a first publish");
+    }
+  });
+
+  test("a reservation with an unreadable tag list FAILS CLOSED", () => {
+    const decision = decidePreviousRelease({
+      npmStatus: 0,
+      npmStdout: RESERVATION_ARRAY,
+      npmStderr: "",
+      tagsStatus: 128,
+      tagsStdout: "",
+      tagsStderr: "fatal: could not read from remote repository\n",
+    });
+    expect(decision.kind).toBe("failed");
+    if (decision.kind === "failed") {
+      expect(decision.message).toMatch(/release tags could not be read/);
+      expect(decision.message).toContain("reservation stub");
+    }
+  });
+
+  test("resolve-previous prints first-publish-reservation for the reservation and previous 0.0.0 otherwise", () => {
+    const cases: Array<[string, { rc: number; out: string; err: string }, string[]]> = [
+      ["reservation (npm 10 object)", { rc: 0, out: RESERVATION_OBJECT, err: "" }, ["first-publish-reservation"]],
+      ["reservation (npm 12 array)", { rc: 0, out: RESERVATION_ARRAY, err: "" }, ["first-publish-reservation"]],
+      ["non-deprecated 0.0.0", { rc: 0, out: NON_DEPRECATED_ZERO_STRING, err: "" }, ["previous 0.0.0"]],
+      ["0.0.0 with another deprecation", { rc: 0, out: OTHER_DEPRECATION_ZERO, err: "" }, ["previous 0.0.0"]],
+      ["E404", { rc: 1, out: E404_JSON, err: "npm error code E404\n" }, ["first-publish"]],
+      ["real prior release", { rc: 0, out: '["0.14.1"]\n', err: "" }, ["previous 0.14.1"]],
+    ];
+    for (const [name, npm, expected] of cases) {
+      const dir = mkdtempSync(join(tmpdir(), "octx933-cli-"));
+      try {
+        writeFileSync(join(dir, "npm.out"), npm.out);
+        writeFileSync(join(dir, "npm.err"), npm.err);
+        writeFileSync(join(dir, "tags.out"), "");
+        writeFileSync(join(dir, "tags.err"), "");
+        const out: string[] = [];
+        const err: string[] = [];
+        const code = main(
+          [
+            "resolve-previous",
+            "--npm-rc",
+            String(npm.rc),
+            "--npm-stdout",
+            join(dir, "npm.out"),
+            "--npm-stderr",
+            join(dir, "npm.err"),
+            "--tags-rc",
+            "0",
+            "--tags-stdout",
+            join(dir, "tags.out"),
+            "--tags-stderr",
+            join(dir, "tags.err"),
+            "--tag-pattern",
+            RELEASE_TAG_PATTERN,
+          ],
+          { out: (line) => out.push(line), err: (line) => err.push(line) },
+        );
+        expect(code, name).toBe(0);
+        expect(out, name).toEqual(expected);
+        expect(err, name).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("MUTANT: dropping the deprecation check flips exactly the three non-reservation 0.0.0 rows", async () => {
+    const source = readFileSync(PROBE_SCRIPT, "utf8");
+    const marker = "answer.version === RESERVATION_VERSION && answer.deprecated === RESERVATION_DEPRECATION";
+    expect(source).toContain(marker);
+    const mutatedSource = source.replace(marker, "answer.version === RESERVATION_VERSION");
+    expect(mutatedSource).not.toBe(source);
+
+    // PREDICTED: the three rows whose answer is a 0.0.0 that is NOT the reservation (the two
+    // non-deprecated 0.0.0 rows and the other-deprecation row) flip to first-publish reservation.
+    // Every other row — the reservation rows, E404, and the real prior release — is unchanged.
+    const predictedFlipped = [
+      "a non-deprecated 0.0.0 + no release tag is the previous release 0.0.0, NEVER a reservation",
+      "a non-deprecated 0.0.0 (npm 12 array) is the previous release 0.0.0, NEVER a reservation",
+      "a 0.0.0 with another deprecation message is the previous release 0.0.0, NEVER a reservation",
+    ];
+
+    const dir = mkdtempSync(join(tmpdir(), "octx933-mutant-"));
+    try {
+      const script = join(dir, "release-gate-probe.mjs");
+      writeFileSync(script, mutatedSource);
+      writeFileSync(join(dir, "is-main.mjs"), readFileSync(IS_MAIN_SCRIPT));
+      const mutated = (await import(pathToFileURL(script).href)) as typeof import("../scripts/release-gate-probe.mjs");
+
+      const flipped: string[] = [];
+      for (const row of SELF_TEST_ROWS) {
+        const actual = mutated.decidePreviousRelease(row.input);
+        if (JSON.stringify(actual) !== JSON.stringify(row.expect)) {
+          flipped.push(row.name);
+          // The only flip the mutation predicts: a previous 0.0.0 becomes the reservation.
+          if (row.expect.kind !== "previous")
+            throw new Error(`${row.name}: unexpected flip to ${JSON.stringify(actual)}`);
+          expect(row.expect.version).toBe("0.0.0");
+          expect(actual).toEqual({ kind: "first-publish", reason: "reservation" });
+        }
+      }
+      expect(flipped).toEqual(predictedFlipped);
+      // Positive control: the unmutated module keeps every row as expected.
+      for (const row of SELF_TEST_ROWS) expect(decidePreviousRelease(row.input), row.name).toEqual(row.expect);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 test("OCTX-913: the workflow carries the same tag pattern, asks npm for JSON and reads tags by pattern", () => {
   const run = probeStepText();
   const patterns = [...run.matchAll(/^release_tag_pattern='([^']*)'$/gm)].map((m) => m[1]);
   expect(patterns).toEqual([RELEASE_TAG_PATTERN]);
-  expect(run).toContain("npm view @opum-ai/context version --json");
+  expect(run).toContain("npm view @opum-ai/context version deprecated --json");
   expect(run).toContain("git ls-remote --tags --refs origin");
   expect(run).not.toMatch(/git tag --list\s*\|\s*wc/);
   expect(run).toContain("resolve-previous");
   expect(run).toContain("::warning::release gate probe: FIRST PUBLISH");
+  expect(run).toContain("first-publish-reservation");
   expect(run).toContain("GITHUB_STEP_SUMMARY");
 });
 
@@ -517,12 +799,87 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.summary).toMatch(/^- release gate probe: FIRST PUBLISH of @opum-ai\/context/m);
     expect(r.summary).toContain("no previous-release control");
     expect(r.summary).toContain("DEC-317 (a23)");
-    expect(r.npmLog).toContain("view @opum-ai/context version --json");
+    expect(r.npmLog).toContain("view @opum-ai/context version deprecated --json");
     expect(r.npmLog).not.toContain("install");
     expect(r.freshLog).toContain("agents --target codex");
     expect(r.freshLog).toContain("agents --check --target codex");
     expect(r.previousLog).toBe("");
     expect(r.gitLog).toContain("ls-remote --tags --refs origin");
+  });
+
+  test("the reservation (npm 12 array, no release tag): fresh present arm only, ::warning:: naming the reservation", () => {
+    const r = runProbeStep({
+      npm: { rc: 0, stdout: RESERVATION_ARRAY, stderr: "" },
+      tags: { rc: 0, stdout: "", stderr: "" },
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("::warning::release gate probe: FIRST PUBLISH of @opum-ai/context");
+    expect(r.out).toContain("deprecated 0.0.0 reservation stub (DEC-325 (a1))");
+    expect(r.out).toContain("no previous release to be the control");
+    expect(r.out).toContain("DEC-317 (a36)(2)");
+    expect(r.out).not.toContain("reports E404");
+    expect(r.summary).toMatch(/^- release gate probe: FIRST PUBLISH of @opum-ai\/context/m);
+    expect(r.summary).toContain("reservation stub (DEC-325 (a1))");
+    expect(r.summary).toContain("DEC-317 (a36)(2)");
+    expect(r.npmLog).toContain("view @opum-ai/context version deprecated --json");
+    expect(r.npmLog).not.toContain("install");
+    expect(r.freshLog).toContain("agents --target codex");
+    expect(r.freshLog).toContain("agents --check --target codex");
+    expect(r.previousLog).toBe("");
+  });
+
+  test("a non-deprecated 0.0.0 is NOT a reservation: it takes the two-arm previous-release path", () => {
+    const r = runProbeStep({
+      npm: { rc: 0, stdout: NON_DEPRECATED_ZERO_STRING, stderr: "" },
+      tags: { rc: 0, stdout: "", stderr: "" },
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).not.toContain("FIRST PUBLISH");
+    expect(r.npmLog).toContain("install --ignore-scripts");
+    expect(r.npmLog).toContain("@opum-ai/context-linux-x64@0.0.0");
+    expect(r.freshLog).not.toBe("");
+    expect(r.previousLog).toContain("agents --check --target codex");
+    expect(r.summary).toBe("");
+  });
+
+  test("a 0.0.0 with any other deprecation message is NOT a reservation", () => {
+    const r = runProbeStep({
+      npm: { rc: 0, stdout: OTHER_DEPRECATION_ZERO, stderr: "" },
+      tags: { rc: 0, stdout: "", stderr: "" },
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).not.toContain("FIRST PUBLISH");
+    expect(r.npmLog).toContain("install --ignore-scripts");
+    expect(r.npmLog).toContain("@opum-ai/context-linux-x64@0.0.0");
+    expect(r.previousLog).toContain("agents --check --target codex");
+  });
+
+  test("the reservation while a release tag exists FAILS CLOSED and runs no arm", () => {
+    const r = runProbeStep({
+      npm: { rc: 0, stdout: RESERVATION_ARRAY, stderr: "" },
+      tags: { rc: 0, stdout: "abc123\trefs/tags/v1.0.0\n", stderr: "" },
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("::error::release gate probe:");
+    expect(r.out).toContain("reservation stub");
+    expect(r.out).toContain("v1.0.0");
+    expect(r.out).toContain("not a first publish");
+    expect(r.summary).toBe("");
+    expect(r.npmLog).not.toContain("install");
+    expect(r.freshLog).toBe("");
+    expect(r.previousLog).toBe("");
+  });
+
+  test("the reservation with an UNREADABLE tag list FAILS CLOSED and runs no arm", () => {
+    const r = runProbeStep({
+      npm: { rc: 0, stdout: RESERVATION_ARRAY, stderr: "" },
+      tags: { rc: 128, stdout: "", stderr: "fatal: could not read from remote repository\n" },
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("release tags could not be read");
+    expect(r.out).toContain("reservation stub");
+    expect(r.freshLog).toBe("");
+    expect(r.previousLog).toBe("");
   });
 
   test("E404 while a release tag exists FAILS CLOSED and runs no arm", () => {

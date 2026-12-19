@@ -48,14 +48,21 @@ export const STALE_CONTROL_GUIDANCE: string;
 /** opum-context's release tag pattern (DEC-317 (a23)): `v<X.Y.Z>`, regex source. */
 export const RELEASE_TAG_PATTERN: string;
 
+/** The DEC-325 (a1) reservation stub's version (OCTX-933). */
+export const RESERVATION_VERSION: string;
+
+/** The exact deprecation notice on the @opum-ai/context reservation stub (OCTX-933). */
+export const RESERVATION_DEPRECATION: string;
+
 export type RegistryView =
   | { kind: "version"; version: string }
+  | { kind: "reservation" }
   | { kind: "e404" }
   | { kind: "failed"; message: string };
 
 export type PreviousDecision =
   | { kind: "previous"; version: string }
-  | { kind: "first-publish" }
+  | { kind: "first-publish"; reason: "e404" | "reservation" }
   | { kind: "failed"; message: string };
 
 export interface RegistryViewInput {
