@@ -347,7 +347,7 @@ describe("DEC-240 item 1: lore and quest install without lifecycle scripts", () 
       .flatMap((unit) => unit.steps)
       .flatMap((step) => joinContinuations(step.run ?? ""))
       .filter((line) => NPM_INSTALL_VERB.test(line) && OUR_INSTALL_TARGET.test(line));
-    // Positive control: setup-quest (two installs) and release.yml (two) were found.
+    // Positive control: setup-quest (three installs: exact, staged rc, newest published) and release.yml (two) were found.
     expect(installs.length).toBeGreaterThanOrEqual(4);
     expect(installViolations(units)).toEqual([]);
   });
