@@ -866,6 +866,17 @@ jobs:
               throw new Error("package qualification artifact violates the approved native support policy");
             }
           '
+      - name: "Win32 alias smoke: lore --version through the installed npm .cmd shim (DEC-317 (a5))"
+        # DEC-317 (a5): on Windows the alias runs through npm's .cmd shim. This step runs only on
+        # the win32 legs, installs the packed alias, module and platform tarballs in one npm
+        # global install (the Opum-e2e finding: one command naming both the alias and the module
+        # dedupes the module to one copy), and runs `lore --version` through the installed shim.
+        if: ${{ matrix.os == 'win32' }}
+        shell: bash
+        env:
+          PLATFORM_NAME: ${{ matrix.name }}
+          PACKED_DIR: artifacts
+        run: bash scripts/win32-alias-smoke.sh --platform "$PLATFORM_NAME" --packed-dir "$PACKED_DIR"
       - name: Upload matching-host package evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -1926,6 +1937,16 @@ jobs:
           # that merely mentions the word can stand in for the control.
           node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
           node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent --fresh-binary "$fresh_binary"
+      - name: "Win32 alias smoke: lore --version through the installed npm .cmd shim (DEC-317 (a5))"
+        # DEC-317 (a5): the probe's win32 legs run the same alias smoke from the packed module
+        # and platform tarballs downloaded for the probe step above; the alias tarball is packed
+        # from ./npm/lore-alias by scripts/win32-alias-smoke.sh.
+        if: ${{ matrix.os == 'win32' }}
+        shell: bash
+        env:
+          PLATFORM_NAME: ${{ matrix.name }}
+          PACKED_DIR: qualified-packages/ladybug-package-qualification-${{ matrix.name }}-${{ github.run_id }}
+        run: bash scripts/win32-alias-smoke.sh --platform "$PLATFORM_NAME" --packed-dir "$PACKED_DIR"
 
   provenance-pre:
     name: re-verify published provenance still resolves (LCLI-481)
