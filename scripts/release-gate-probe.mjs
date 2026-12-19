@@ -35,17 +35,27 @@
 // must move the probe to a feature new in THAT release. The failure message says exactly that;
 // running without it would let the control quietly stop being a control.
 //
-// FIRST PUBLISH (DEC-317 (a23)). On the first @opum-ai/context publish there is no previous
-// release to be the negative control. `resolve-previous` decides, from TWO signals, whether this
-// run is that case: npm's own structured E404 error code for `npm view @opum-ai/context version
-// --json` (read from the JSON error object, never from prose) AND no release tag in the
-// repository matching opum-context's own tag pattern (`v<X.Y.Z>`, the tag scripts/github-release.mjs
-// cuts as `v${version}` and scripts/pair-receipt.mjs resolves as exactly refs/tags/v<version>;
-// the workflow passes its own `release_tag_pattern`). Only then does the job run the fresh
-// present arm alone, with a visible warning and job-summary line naming the first publish with
-// no previous-release control. Every other npm failure, an E404 while a release tag exists, or a
-// tag read that fails, refuses rather than dropping the control. Release 2 must carry the control
-// again, on a feature new in release 2.
+// FIRST PUBLISH (DEC-317 (a23), DEC-317 (a36)(2) / OCTX-933). On the first @opum-ai/context
+// publish there is no previous release to be the negative control. `resolve-previous` decides,
+// from npm's answer and the repository's release tags, whether this run is that case. It is the
+// first publish only when NO release tag in the repository matches opum-context's own tag pattern
+// (`v<X.Y.Z>`, the tag scripts/github-release.mjs cuts as `v${version}` and scripts/pair-receipt.mjs
+// resolves as exactly refs/tags/v<version>; the workflow passes its own `release_tag_pattern`) AND
+// npm's answer is either
+//   - the structured E404 error code for `npm view @opum-ai/context version deprecated --json`
+//     (read from npm's error object, never from prose), or
+//   - the DEC-325 (a1) reservation stub: version 0.0.0 WITH the exact launcher reservation
+//     deprecation message (`not released yet; install @opum-ai/lore`). A 0.0.0 without that
+//     message, or with any other message, is NOT a reservation and takes the previous-release path.
+// Only then does the job run the fresh present arm alone, with a visible warning and job-summary
+// line naming the first publish with no previous-release control. Every other npm failure, an E404
+// or a reservation while a release tag exists, or a tag read that fails, refuses rather than
+// dropping the control. Release 2 must carry the control again, on a feature new in release 2.
+//
+// NPM SHAPES. Measured 2026-12-19: npm 10.9.8 prints `npm view <pkg> version deprecated --json`
+// as a JSON string when only the version resolves (`"0.15.1"`) and as an object when deprecated
+// also resolves (`{"version":"0.0.0","deprecated":"..."}`); npm 12.2.1 prints a ONE-ELEMENT ARRAY
+// of either. The parser accepts both shapes and fails closed on zero or several answers.
 //
 // NO SHELL, NO PLUGIN DETECTION. Binaries are spawned as argv arrays with no shell string, so a
 // path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy `LORE_AGENT_PLUGINS=off`, for the pre-rebrand binaries this probe also reads) keeps `agents --check` from invoking
@@ -93,6 +103,18 @@ export const STALE_CONTROL_GUIDANCE =
  */
 export const RELEASE_TAG_PATTERN = "^v[0-9]+\\.[0-9]+\\.[0-9]+$";
 
+/** The DEC-325 (a1) reservation stub's version (OCTX-933). */
+export const RESERVATION_VERSION = "0.0.0";
+
+/**
+ * The exact deprecation notice the DEC-325 (a1) reservation sitting puts on @opum-ai/context
+ * (OCTX-933). scripts/pack-first-publication-stubs.mjs exports the same text as LAUNCHER_NOTICE
+ * and test/octx913-first-publish-probe.test.ts pins the two equal. Matched as the WHOLE string: a
+ * 0.0.0 carrying any other notice, or no notice, is NOT the reservation and takes the
+ * previous-release path.
+ */
+export const RESERVATION_DEPRECATION = "not released yet; install @opum-ai/lore";
+
 /** A version npm may hand to an install argument: exact X.Y.Z, and no line break anywhere. */
 const EXACT_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 
@@ -113,15 +135,39 @@ function show(value) {
 }
 
 /**
- * Classify one `npm view @opum-ai/context version --json` run (DEC-317 (a23)).
+ * One parsed npm answer (after unwrapping npm 12's one-element array): a bare `"X.Y.Z"` from npm
+ * 10, or an object `{ version, deprecated? }`. Returns `{ ok: true, version, deprecated }` or
+ * `{ ok: false }` when the answer is not an exact version.
+ */
+function parseRegistryAnswer(value) {
+  if (typeof value === "string") {
+    return isExactVersion(value) ? { ok: true, version: value, deprecated: undefined } : { ok: false };
+  }
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    if (!isExactVersion(value.version)) return { ok: false };
+    return { ok: true, version: value.version, deprecated: value.deprecated };
+  }
+  return { ok: false };
+}
+
+/**
+ * Classify one `npm view @opum-ai/context version deprecated --json` run (DEC-317 (a23),
+ * DEC-317 (a36)(2)).
  *
- * With `--json`, npm puts its structured error object on stdout on failure (`{ "error": {
- * "code": "E404", ... } }`, exit 1) and a JSON string (`"1.2.3"`) on success (exit 0). The E404
- * is read from npm's error CODE in that object, never from prose in stderr: a message merely
- * mentioning 404 or E404 is not evidence the package is absent. Anything else -- another code, an
- * empty or malformed answer, a non-zero exit without a readable error object -- is `failed`.
+ * `--json` success output shapes measured 2026-12-19: npm 10.9.8 prints `"1.2.3"` when only the
+ * version resolves and `{"version":"0.0.0","deprecated":"..."}` when deprecated also resolves;
+ * npm 12.2.1 prints a one-element array of either. On failure npm puts its structured error object
+ * on stdout (`{ "error": { "code": "E404", ... } }`, exit 1). The E404 is read from npm's error
+ * CODE in that object, never from prose in stderr: a message merely mentioning 404 or E404 is not
+ * evidence the package is absent. Anything else -- another code, an empty or malformed answer, a
+ * non-zero exit without a readable error object -- is `failed`.
  *
- * @returns {{ kind: "version", version: string } | { kind: "e404" } | { kind: "failed", message: string }}
+ * A successful answer is `reservation` ONLY when it is version 0.0.0 AND carries the exact
+ * DEC-325 (a1) launcher reservation deprecation message. Any other 0.0.0 (no deprecation, or a
+ * different message) is a `version`, so it takes the previous-release path, never the
+ * first-publication arm.
+ *
+ * @returns {{ kind: "version", version: string } | { kind: "reservation" } | { kind: "e404" } | { kind: "failed", message: string }}
  */
 export function classifyRegistryView({ status, stdout = "", stderr = "" }) {
   const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
@@ -131,7 +177,7 @@ export function classifyRegistryView({ status, stdout = "", stderr = "" }) {
       return {
         kind: "failed",
         message:
-          "npm view @opum-ai/context version --json printed nothing, so the previous release could not be identified",
+          "npm view @opum-ai/context version deprecated --json printed nothing, so the previous release could not be identified",
       };
     }
     let parsed;
@@ -140,16 +186,28 @@ export function classifyRegistryView({ status, stdout = "", stderr = "" }) {
     } catch {
       return {
         kind: "failed",
-        message: `npm view @opum-ai/context version --json printed ${show(out)}, which is not a JSON version string, so the previous release could not be identified`,
+        message: `npm view @opum-ai/context version deprecated --json printed ${show(out)}, which is not a JSON version string, so the previous release could not be identified`,
       };
     }
-    if (!isExactVersion(parsed)) {
+    // npm 12 wraps the answer in a one-element array; npm 10 prints the value itself. Normalise.
+    const entries = Array.isArray(parsed) ? parsed : [parsed];
+    if (entries.length !== 1) {
       return {
         kind: "failed",
-        message: `npm view @opum-ai/context version --json printed ${show(parsed)}, which is not an exact X.Y.Z, so it is not installed`,
+        message: `npm view @opum-ai/context version deprecated --json printed ${show(parsed)}, which is ${entries.length} answers rather than exactly one version, so the previous release could not be identified`,
       };
     }
-    return { kind: "version", version: parsed };
+    const answer = parseRegistryAnswer(entries[0]);
+    if (!answer.ok) {
+      return {
+        kind: "failed",
+        message: `npm view @opum-ai/context version deprecated --json printed ${show(parsed)}, which is not an exact X.Y.Z version, so it is not installed`,
+      };
+    }
+    if (answer.version === RESERVATION_VERSION && answer.deprecated === RESERVATION_DEPRECATION) {
+      return { kind: "reservation" };
+    }
+    return { kind: "version", version: answer.version };
   }
   let doc;
   try {
@@ -170,7 +228,7 @@ export function classifyRegistryView({ status, stdout = "", stderr = "" }) {
   const firstErrorLine = err.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
   return {
     kind: "failed",
-    message: `could not read the previous release: npm view @opum-ai/context version --json exited ${status}${code === undefined ? " without a readable npm error code" : ` with npm error code ${show(code)}`}; the negative control needs the published platform package at npm's latest dist-tag.${firstErrorLine === "" ? "" : ` npm said: ${show(firstErrorLine)}`}`,
+    message: `could not read the previous release: npm view @opum-ai/context version deprecated --json exited ${status}${code === undefined ? " without a readable npm error code" : ` with npm error code ${show(code)}`}; the negative control needs the published platform package at npm's latest dist-tag.${firstErrorLine === "" ? "" : ` npm said: ${show(firstErrorLine)}`}`,
   };
 }
 
@@ -196,14 +254,16 @@ export function releaseTagsIn(refsText, pattern = RELEASE_TAG_PATTERN) {
 }
 
 /**
- * DEC-317 (a23)'s two-signal first-publish guard.
+ * DEC-317 (a23) and (a36)(2)'s first-publish guard.
  *
- * `first-publish` ONLY when npm's structured error code is E404 AND the repository has no release
- * tag matching `tagPattern`. A version resolves the existing two-arm probe; every other answer --
- * non-E404, empty/malformed version, E404 with a release tag present, or a tag read that failed --
+ * `first-publish` ONLY when the repository has no release tag matching `tagPattern` AND npm's
+ * answer is the structured E404 error code (`reason: "e404"`) or the DEC-325 (a1) reservation stub
+ * (`reason: "reservation"`, version 0.0.0 with the exact reservation deprecation message). A
+ * resolved non-reservation version (0.0.0 included) is `previous`; every other answer -- non-E404,
+ * empty/malformed, E404 or a reservation with a release tag present, or a tag read that failed --
  * is `failed`, so the job fails closed rather than silently dropping the previous-release control.
  *
- * @returns {{ kind: "previous", version: string } | { kind: "first-publish" } | { kind: "failed", message: string }}
+ * @returns {{ kind: "previous", version: string } | { kind: "first-publish", reason: "e404" | "reservation" } | { kind: "failed", message: string }}
  */
 export function decidePreviousRelease({
   npmStatus,
@@ -217,6 +277,11 @@ export function decidePreviousRelease({
   const view = classifyRegistryView({ status: npmStatus, stdout: npmStdout, stderr: npmStderr });
   if (view.kind === "version") return { kind: "previous", version: view.version };
   if (view.kind === "failed") return view;
+  // view.kind is "e404" or "reservation": both need the release-tag signal before first publish.
+  const reservation = view.kind === "reservation";
+  const npmDescription = reservation
+    ? "npm view reports the deprecated 0.0.0 reservation stub (DEC-325 (a1))"
+    : "npm view reports E404";
   if (tagsStatus !== 0) {
     const firstErrorLine =
       String(tagsStderr ?? "")
@@ -225,9 +290,11 @@ export function decidePreviousRelease({
     return {
       kind: "failed",
       message:
-        "npm view reports E404, but the release tags could not be read " +
+        `${npmDescription}, but the release tags could not be read ` +
         `(git ls-remote --tags exited ${tagsStatus}${firstErrorLine === "" ? "" : `: ${show(firstErrorLine)}`}); ` +
-        "without that second signal a first publish cannot be told from a registry fault, so failing closed",
+        (reservation
+          ? "without the release-tag signal this reservation cannot be told from the state after a release, so failing closed"
+          : "without that second signal a first publish cannot be told from a registry fault, so failing closed"),
     };
   }
   const tags = releaseTagsIn(tagsStdout, tagPattern);
@@ -235,12 +302,12 @@ export function decidePreviousRelease({
     return {
       kind: "failed",
       message:
-        "npm view reports E404, but the repository has release tag(s) " +
+        `${npmDescription}, but the repository has release tag(s) ` +
         `${tags.map(show).join(", ")} matching ${show(tagPattern)}: a previous release exists, ` +
-        "so this E404 is not a first publish; failing closed rather than dropping the previous-release control",
+        `so this ${reservation ? "reservation" : "E404"} is not a first publish; failing closed rather than dropping the previous-release control`,
     };
   }
-  return { kind: "first-publish" };
+  return { kind: "first-publish", reason: reservation ? "reservation" : "e404" };
 }
 
 const USAGE =
@@ -343,7 +410,7 @@ function mainResolvePrevious(argv, { out, err, read }) {
     return 0;
   }
   if (decision.kind === "first-publish") {
-    out("first-publish");
+    out(decision.reason === "reservation" ? "first-publish-reservation" : "first-publish");
     return 0;
   }
   err(`::error::${workflowCommandData(`release gate probe: ${decision.message}`)}`);

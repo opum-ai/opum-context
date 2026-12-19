@@ -1728,15 +1728,20 @@ jobs:
   # previous release exists, the previous one rejects it with the exact rejection it prints.
   # The job itself has no `if:`, so a publish:false rehearsal runs it too.
   #
-  # FIRST PUBLISH (DEC-317 (a23)). On the first @opum-ai/context publish there is no previous
-  # release to serve as the negative control. The probe treats a run as a first publish only when
-  # BOTH hold: npm view @opum-ai/context reports E404 (read from npm's structured error code, not
-  # from prose), AND the repository has no release tag matching opum-context's own tag pattern
-  # (`v<X.Y.Z>`, the `v<version>` tag the release path cuts and resolves). Then the fresh present
-  # arm runs alone, the previous-release install and the absent arm are skipped, and the step
-  # writes a ::warning:: and a job-summary line naming the first publish with no previous-release
-  # control. Every other npm view failure (network, auth, a different code, an empty or malformed
-  # version), an E404 while a release tag exists, or an unreadable tag list fails closed.
+  # FIRST PUBLISH (DEC-317 (a23), DEC-317 (a36)(2) / OCTX-933). On the first @opum-ai/context
+  # publish there is no previous release to serve as the negative control. The probe treats a run
+  # as a first publish only when the repository has NO release tag matching opum-context's own tag
+  # pattern (`v<X.Y.Z>`, the `v<version>` tag the release path cuts and resolves) AND npm's answer
+  # to `npm view @opum-ai/context version deprecated --json` is either:
+  #   - its structured E404 error code (read from npm's error object, not from prose); or
+  #   - the DEC-325 (a1) reservation stub: version 0.0.0 WITH the exact launcher reservation
+  #     deprecation message `not released yet; install @opum-ai/lore`. A 0.0.0 without that
+  #     message, or with any other message, is NOT a reservation and takes the previous-release path.
+  # Then the fresh present arm runs alone, the previous-release install and the absent arm are
+  # skipped, and the step writes a ::warning:: and a job-summary line naming the first publish with
+  # no previous-release control. Every other npm view failure (network, auth, a different code, an
+  # empty or malformed answer), an E404 or a reservation while a release tag exists, or an
+  # unreadable tag list fails closed.
   # Release 1 therefore ships without a previous-rejects control; release 2 must carry it again on
   # a feature new in release 2 (the self-obsolescence note below).
   #
@@ -1832,24 +1837,27 @@ jobs:
             fi
           fi
 
-          # DEC-317 (a23): resolve the previous published release, or recognise a FIRST PUBLISH.
-          # A first publish needs BOTH signals: npm's own E404 error code AND no release tag in the
-          # repository. `npm view --json` writes npm's structured error object to stdout
-          # ({ "error": { "code": "E404", ... } }) and the resolver reads the code from there,
-          # never from prose. A release tag is one matching opum-context's own tag pattern:
-          # `v<X.Y.Z>`, the tag scripts/github-release.mjs cuts as `v${version}` and
+          # DEC-317 (a23), DEC-317 (a36)(2): resolve the previous published release, or recognise a
+          # FIRST PUBLISH. A first publish needs NO release tag in the repository AND one of two
+          # npm answers: npm's own E404 error code, or the DEC-325 (a1) reservation stub (version
+          # 0.0.0 with the exact launcher reservation deprecation message). `npm view --json` writes
+          # npm's structured error object to stdout ({ "error": { "code": "E404", ... } }) on
+          # failure and the version/deprecation answer on success (a JSON string/object on npm 10,
+          # a one-element array on npm 12); the resolver reads both shapes and the E404 code from
+          # the error object, never from prose. A release tag is one matching opum-context's own tag
+          # pattern: `v<X.Y.Z>`, the tag scripts/github-release.mjs cuts as `v${version}` and
           # scripts/pair-receipt.mjs resolves as exactly refs/tags/v<version>. Prerelease `-rc.N`
-          # tags and any other tag do not count. On a first publish ONLY the fresh present arm
-          # runs (the previous-release install and the absent control are skipped) under a visible
-          # warning and job-summary line; every other npm failure, an E404 while a release tag
-          # exists, or a tag read that fails, fails closed.
+          # tags and any other tag do not count. On a first publish ONLY the fresh present arm runs
+          # (the previous-release install and the absent control are skipped) under a visible
+          # warning and job-summary line; every other npm failure, an E404 or a reservation while a
+          # release tag exists, or a tag read that fails, fails closed.
           release_tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
           npm_view_out="$RUNNER_TEMP/lore-release-gate-probe-npm-view.json"
           npm_view_err="$RUNNER_TEMP/lore-release-gate-probe-npm-view.err"
           tags_out="$RUNNER_TEMP/lore-release-gate-probe-tags.txt"
           tags_err="$RUNNER_TEMP/lore-release-gate-probe-tags.err"
           set +e
-          npm view @opum-ai/context version --json >"$npm_view_out" 2>"$npm_view_err"
+          npm view @opum-ai/context version deprecated --json >"$npm_view_out" 2>"$npm_view_err"
           npm_view_rc=$?
           GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs origin >"$tags_out" 2>"$tags_err"
           tags_rc=$?
@@ -1864,13 +1872,20 @@ jobs:
             previous\ *)
               previous_version="${decision#previous }"
               ;;
-            first-publish)
-              echo "::warning::release gate probe: FIRST PUBLISH of @opum-ai/context — npm view reports E404 and no release tag matches ${release_tag_pattern}. Only the fresh present arm runs; the previous-release install and the absent control are SKIPPED because there is no previous release to be the control (DEC-317 (a23)). Release 2 must carry the control again."
+            first-publish|first-publish-reservation)
+              if [ "$decision" = "first-publish-reservation" ]; then
+                first_publish_cause="npm's latest is the deprecated 0.0.0 reservation stub (DEC-325 (a1)), not a previous release"
+                first_publish_summary="npm's latest is the deprecated 0.0.0 reservation stub (DEC-325 (a1))"
+              else
+                first_publish_cause="npm view reports E404 and no release tag matches ${release_tag_pattern}"
+                first_publish_summary="npm view reports E404 and no release tag exists"
+              fi
+              echo "::warning::release gate probe: FIRST PUBLISH of @opum-ai/context — ${first_publish_cause}. Only the fresh present arm runs; the previous-release install and the absent control are SKIPPED because there is no previous release to be the control (DEC-317 (a23), DEC-317 (a36)(2)). Release 2 must carry the control again."
               if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-                echo "- release gate probe: FIRST PUBLISH of @opum-ai/context — no previous-release control exists (DEC-317 (a23)): the fresh present arm is the only arm, and the previous-release install and absent arm are skipped. Release 2 must carry the control again." >> "${GITHUB_STEP_SUMMARY}"
+                echo "- release gate probe: FIRST PUBLISH of @opum-ai/context — no previous-release control exists (DEC-317 (a23), DEC-317 (a36)(2)): ${first_publish_summary}; the fresh present arm is the only arm, and the previous-release install and absent arm are skipped. Release 2 must carry the control again." >> "${GITHUB_STEP_SUMMARY}"
               fi
               node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
-              echo "release gate probe: first publish — the fresh present arm passed; no previous-release control exists (DEC-317 (a23))."
+              echo "release gate probe: first publish — the fresh present arm passed; no previous-release control exists (DEC-317 (a23), DEC-317 (a36)(2))."
               exit 0
               ;;
             *)
