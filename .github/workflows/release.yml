@@ -2042,9 +2042,13 @@ jobs:
     # version-parity and release-window jobs still gate a rehearsal on their own (LCLI-620/634).
     # OCTX-883: the exact release-mode guard keeps a candidate dispatch off this staging path.
     # OCTX-901: the producer is EITHER the packer or the stored-candidate verifier. A skipped
-    # need would otherwise skip this job by default, so the guard is `always()` plus an explicit
-    # success check on every dependency; a failed gate, parity job or producer still refuses.
-    if: "always() && needs.gate.result == 'success' && needs.setup.result == 'success' && needs.version-parity.result == 'success' && needs.release-window.result == 'success' && needs.breaking-bump.result == 'success' && needs.release-gate-probe.result == 'success' && needs.provenance-pre.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true"
+    # need would otherwise skip this job by default, so the guard starts with `!cancelled()` plus an
+    # explicit success check on every dependency: a skipped need still lets the job run when the
+    # explicit success checks on every dependency pass, while a failed gate, parity job or producer
+    # still refuses. OCTX-939: `always()` must never be used here — GitHub re-evaluates a job-level
+    # `if:` on cancellation and `always()` would remain true, so a cancelled run could stage on npm;
+    # `!cancelled()` is false once the run is cancelled.
+    if: "!cancelled() && needs.gate.result == 'success' && needs.setup.result == 'success' && needs.version-parity.result == 'success' && needs.release-window.result == 'success' && needs.breaking-bump.result == 'success' && needs.release-gate-probe.result == 'success' && needs.provenance-pre.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true"
     needs: [gate, setup, version-parity, release-window, breaking-bump, package, stage-candidate, release-gate-probe, provenance-pre]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -2354,7 +2358,12 @@ jobs:
     # workflow is itself workflow_dispatch-only (never fires on a push or tag), so a real publish
     # always requires a maintainer to deliberately opt in on that one run.
     # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.
-    if: "always() && needs.gate.result == 'success' && needs.stage-plan.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true"
+    # OCTX-939: `!cancelled()`, never `always()` — GitHub re-evaluates the job-level `if:` on
+    # cancellation and `always()` would remain true, so a cancelled run whose upstream needs
+    # succeeded could still reach this job and stage on npm. `!cancelled()` is false once the run
+    # is cancelled, while a skipped need still lets the job run when the explicit success checks on
+    # every dependency pass.
+    if: "!cancelled() && needs.gate.result == 'success' && needs.stage-plan.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true"
     # DEC-331 (a7) option B, OCTX-870. THE CREDENTIAL JOB RUNS NO CHECKOUT AND NO REPOSITORY CODE:
     # only SHA-pinned actions, the version-pinned npm and inline pinned bash. Everything that needs
     # the tree or node -- the version-parity gate, the npm-release preflight (now requiring exactly

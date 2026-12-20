@@ -73,15 +73,18 @@ export const MODE_INPUT = {
 };
 
 /**
- * OCTX-883 (DEC-317 a13) and OCTX-901: the exact guard each release-only job carries. A stored
- * candidate skips the `package` job (or the packer skips the candidate job), and a skipped need
- * would skip its dependents by default, so both guards are `always()` plus an explicit success
- * check on every dependency and on EITHER producer.
+ * OCTX-883 (DEC-317 a13), OCTX-901 and OCTX-939: the exact guard each release-only job carries. A
+ * stored candidate skips the `package` job (or the packer skips the candidate job), and a skipped
+ * need would skip its dependents by default, so both guards start with `!cancelled()` plus an
+ * explicit success check on every dependency and on EITHER producer. They must never use
+ * `always()`: GitHub re-evaluates a job-level `if:` when the run is cancelled and `always()` stays
+ * true, so a cancelled release run could still reach stage-plan or publish and stage on npm, while
+ * `!cancelled()` is false once the run is cancelled.
  */
 export const STAGE_PLAN_IF =
-  "always() && needs.gate.result == 'success' && needs.setup.result == 'success' && needs.version-parity.result == 'success' && needs.release-window.result == 'success' && needs.breaking-bump.result == 'success' && needs.release-gate-probe.result == 'success' && needs.provenance-pre.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true";
+  "!cancelled() && needs.gate.result == 'success' && needs.setup.result == 'success' && needs.version-parity.result == 'success' && needs.release-window.result == 'success' && needs.breaking-bump.result == 'success' && needs.release-gate-probe.result == 'success' && needs.provenance-pre.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true";
 export const PUBLISH_IF =
-  "always() && needs.gate.result == 'success' && needs.stage-plan.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true";
+  "!cancelled() && needs.gate.result == 'success' && needs.stage-plan.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true";
 export const CANDIDATE_IF = "${{ needs.gate.outputs.mode == 'candidate' }}";
 /** The jobs that can reach a stage, a registry write, an environment or a credential step. */
 export const RELEASE_ONLY_JOBS = ["stage-plan", "publish"];

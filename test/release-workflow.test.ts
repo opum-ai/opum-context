@@ -1598,3 +1598,251 @@ describe("release.yml's release gate probe can obtain the quest peer it once dro
     expect(steps.filter((step) => INLINE_QUEST_INSTALL.test(step.run ?? ""))).toEqual([]);
   });
 });
+
+/**
+ * OCTX-939: a cancelled release run must never reach `stage-plan` or `publish`. GitHub re-evaluates
+ * a job-level `if:` on cancellation, and `always()` remains true then, so a cancelled run whose
+ * upstream needs had already succeeded could still stage packages on npm. The guards use
+ * `!cancelled()` instead, which is false once the run is cancelled. This evaluates the ACTUAL guard
+ * expressions parsed from release.yml under GitHub's expression semantics, with a negative control
+ * proving the previous `always()` expression would have let the cancelled run through.
+ */
+describe("release.yml stage-plan and publish guards stop a cancelled run (OCTX-939)", () => {
+  type GuardState = {
+    cancelled: boolean;
+    needs: Record<string, { result?: string; outputs?: Record<string, string> }>;
+    inputs: Record<string, boolean | string>;
+  };
+  type GuardValue = boolean | string | undefined;
+  type GuardToken =
+    | { kind: "op"; value: string }
+    | { kind: "string"; value: string }
+    | { kind: "ident"; value: string };
+
+  const tokenize = (expression: string): GuardToken[] => {
+    const tokens: GuardToken[] = [];
+    let rest = expression;
+    while (rest.trimStart().length > 0) {
+      rest = rest.trimStart();
+      const op = /^(&&|\|\||==|!|\(|\))/.exec(rest)?.[1];
+      if (op !== undefined) {
+        tokens.push({ kind: "op", value: op });
+        rest = rest.slice(op.length);
+        continue;
+      }
+      const quoted = /^'([^']*)'/.exec(rest) ?? /^"([^"]*)"/.exec(rest);
+      const quotedText = quoted?.[1];
+      if (quoted !== null && quotedText !== undefined) {
+        tokens.push({ kind: "string", value: quotedText });
+        rest = rest.slice(quoted[0].length);
+        continue;
+      }
+      const ident = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(rest)?.[0];
+      if (ident !== undefined) {
+        tokens.push({ kind: "ident", value: ident });
+        rest = rest.slice(ident.length);
+        continue;
+      }
+      throw new Error(`unsupported token in release.yml guard at ${JSON.stringify(rest.slice(0, 20))}`);
+    }
+    return tokens;
+  };
+
+  const resolve = (path: string, state: GuardState): string | boolean | undefined => {
+    const parts = path.split(".");
+    const [head, job, third, fourth] = parts;
+    if (head === "needs" && job !== undefined && third === "result" && parts.length === 3) {
+      return state.needs[job]?.result;
+    }
+    if (head === "needs" && job !== undefined && third === "outputs" && fourth !== undefined && parts.length === 4) {
+      return state.needs[job]?.outputs?.[fourth];
+    }
+    if (head === "inputs" && job !== undefined && parts.length === 2) return state.inputs[job];
+    throw new Error(`unsupported release.yml guard reference: ${path}`);
+  };
+
+  // A small recursive-descent evaluator for the GitHub expression subset the two guards use:
+  // always(), cancelled(), !, &&, ||, parentheses, == and needs/inputs paths. Precedence matches
+  // GitHub: `!` binds tighter than `==`, which binds tighter than `&&`, then `||`.
+  const evaluateGuard = (expression: string, state: GuardState): boolean => {
+    const tokens = tokenize(expression);
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const take = () => tokens[pos++];
+    const isOp = (value: string) => peek()?.kind === "op" && peek()?.value === value;
+
+    const parseOr = (): GuardValue => {
+      let left = parseAnd();
+      while (isOp("||")) {
+        take();
+        const right = parseAnd();
+        left = Boolean(left) || Boolean(right);
+      }
+      return left;
+    };
+    const parseAnd = (): GuardValue => {
+      let left = parseComparison();
+      while (isOp("&&")) {
+        take();
+        const right = parseComparison();
+        left = Boolean(left) && Boolean(right);
+      }
+      return left;
+    };
+    const parseComparison = (): GuardValue => {
+      const left = parseUnary();
+      if (isOp("==")) {
+        take();
+        return left === parseUnary();
+      }
+      return left;
+    };
+    const parseUnary = (): GuardValue => {
+      if (isOp("!")) {
+        take();
+        return !Boolean(parseUnary());
+      }
+      return parsePrimary();
+    };
+    const parsePrimary = (): GuardValue => {
+      if (isOp("(")) {
+        take();
+        const value = parseOr();
+        if (!isOp(")")) throw new Error(`unclosed parenthesis in release.yml guard: ${expression}`);
+        take();
+        return value;
+      }
+      const token = take();
+      if (token === undefined) throw new Error(`unexpected end of release.yml guard: ${expression}`);
+      if (token.kind === "string") return token.value;
+      if (token.kind !== "ident") throw new Error(`expected a value in release.yml guard, got ${token.value}`);
+      if (token.value === "true") return true;
+      if (token.value === "false") return false;
+      if (token.value === "always" || token.value === "cancelled") {
+        if (!isOp("(")) throw new Error(`${token.value} is not called in release.yml guard: ${expression}`);
+        take();
+        if (!isOp(")")) throw new Error(`${token.value}( takes arguments in release.yml guard: ${expression}`);
+        take();
+        // GitHub's cancellation semantics: always() stays true on a cancelled run; cancelled() is
+        // true once the run is cancelled, so !cancelled() is false.
+        return token.value === "always" ? true : state.cancelled;
+      }
+      return resolve(token.value, state);
+    };
+
+    const value = parseOr();
+    if (pos !== tokens.length) {
+      throw new Error(
+        `trailing tokens in release.yml guard: ${JSON.stringify(tokens.slice(pos).map((token) => token.value))}`,
+      );
+    }
+    return Boolean(value);
+  };
+
+  const succeeded = { result: "success" };
+  const skipped = { result: "skipped" };
+  const failed = { result: "failure" };
+  const cancelledNeed = { result: "cancelled" };
+  const mode = (value: string) => ({ result: "success", outputs: { mode: value } });
+  const allSucceededNeeds = {
+    gate: mode("release"),
+    setup: succeeded,
+    "version-parity": succeeded,
+    "release-window": succeeded,
+    "breaking-bump": succeeded,
+    "release-gate-probe": succeeded,
+    "provenance-pre": succeeded,
+    package: succeeded,
+    "stage-candidate": succeeded,
+    "stage-plan": succeeded,
+  };
+  const state = (
+    cancelled: boolean,
+    overrides: Record<string, { result?: string; outputs?: Record<string, string> }> = {},
+    inputs: Record<string, boolean | string> = { publish: true },
+  ): GuardState => ({ cancelled, needs: { ...allSucceededNeeds, ...overrides }, inputs });
+
+  const cases: Array<{
+    name: string;
+    state: GuardState;
+    want: { "stage-plan"?: boolean; publish?: boolean };
+  }> = [
+    {
+      name: "a cancelled run whose needs all succeeded reaches neither stage-plan nor publish",
+      state: state(true),
+      want: { "stage-plan": false, publish: false },
+    },
+    {
+      name: "POSITIVE CONTROL: the same run, not cancelled, reaches both",
+      state: state(false),
+      want: { "stage-plan": true, publish: true },
+    },
+    {
+      name: "a skipped producer still reaches both when every explicit success check passes",
+      state: state(false, { "stage-candidate": skipped }),
+      want: { "stage-plan": true, publish: true },
+    },
+    {
+      name: "a skipped package need likewise reaches both",
+      state: state(false, { package: skipped }),
+      want: { "stage-plan": true, publish: true },
+    },
+    {
+      name: "not cancelled, but a required need failed: neither job runs",
+      state: state(false, { gate: failed, "stage-plan": skipped }),
+      want: { "stage-plan": false, publish: false },
+    },
+    {
+      name: "not cancelled, but a required need was cancelled: neither job runs",
+      state: state(false, { "provenance-pre": cancelledNeed, "stage-plan": skipped }),
+      want: { "stage-plan": false, publish: false },
+    },
+    {
+      name: "not cancelled, but the producer failed and the other was skipped: publish refuses",
+      state: state(false, { package: failed, "stage-candidate": skipped }),
+      want: { publish: false },
+    },
+    {
+      name: "not cancelled, but stage-plan was cancelled: publish refuses",
+      state: state(false, { "stage-plan": cancelledNeed }),
+      want: { publish: false },
+    },
+    {
+      name: "a candidate-mode dispatch reaches neither job",
+      state: state(false, { gate: mode("candidate") }),
+      want: { "stage-plan": false, publish: false },
+    },
+    {
+      name: "a publish:false rehearsal reaches neither job",
+      state: state(false, {}, { publish: false }),
+      want: { "stage-plan": false, publish: false },
+    },
+  ];
+
+  test("the real guards are false on a cancelled run and true on the same uncancelled run", () => {
+    const doc = loadWorkflow();
+    const guards = { "stage-plan": doc.jobs["stage-plan"]?.if, publish: doc.jobs.publish?.if };
+    for (const [job, guard] of Object.entries(guards)) {
+      expect(typeof guard, job).toBe("string");
+      expect(guard, job).toStartWith("!cancelled() && ");
+    }
+    for (const { name, state: guardState, want } of cases) {
+      for (const [job, expected] of Object.entries(want)) {
+        const guard = guards[job as keyof typeof guards] as string;
+        expect(evaluateGuard(guard, guardState), `${name} (${job})`).toBe(expected);
+      }
+    }
+  });
+
+  test("NEGATIVE CONTROL: the previous always() guard would have allowed the cancelled run", () => {
+    const doc = loadWorkflow();
+    const cancelledAllSucceeded = state(true);
+    for (const job of ["stage-plan", "publish"] as const) {
+      const guard = doc.jobs[job]?.if ?? "";
+      expect(guard, job).not.toContain("always()");
+      const previous = guard.replace("!cancelled()", "always()");
+      expect(previous, `${job} did not carry the !cancelled() prefix`).not.toBe(guard);
+      expect(evaluateGuard(previous, cancelledAllSucceeded), `${job} previous always()`).toBe(true);
+    }
+  });
+});

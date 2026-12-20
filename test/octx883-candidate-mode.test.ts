@@ -527,10 +527,7 @@ test("each candidate rule goes red when its line is mutated", () => {
     ],
     [
       "the publish guard widened to publish-only",
-      releaseText().replace(
-        `    # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.\n    if: "${PUBLISH_IF}"`,
-        "    # OCTX-883: the exact release-mode guard, so a candidate dispatch can never reach this job.\n    if: ${{ inputs.publish == true }}",
-      ),
+      releaseText().replace(`    if: "${PUBLISH_IF}"`, "    if: ${{ inputs.publish == true }}"),
       /job publish is not gated on exactly the release mode/,
     ],
     [
@@ -581,7 +578,7 @@ test("each candidate rule goes red when its line is mutated", () => {
     ],
     [
       "the candidate gate widened to release",
-      inCandidate((block) => block.replace(`    if: ${CANDIDATE_IF}`, `    if: ${STAGE_PLAN_IF}`)),
+      inCandidate((block) => block.replace(`    if: ${CANDIDATE_IF}`, `    if: "${STAGE_PLAN_IF}"`)),
       /candidate-receipt job is not gated on exactly the candidate mode/,
     ],
     [
