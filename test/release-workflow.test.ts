@@ -1735,7 +1735,7 @@ describe("release.yml stage-plan and publish guards stop a cancelled run (OCTX-9
     const parseUnary = (): GuardValue => {
       if (isOp("!")) {
         take();
-        return !parseUnary();
+        return !Boolean(parseUnary());
       }
       return parsePrimary();
     };
