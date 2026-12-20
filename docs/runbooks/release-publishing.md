@@ -475,13 +475,19 @@ To stage that candidate, dispatch **Release** from `main` with `publish: true`,
 is refused by name), the order is: candidate at S, promote `main` to exactly S,
 then dispatch the stage from `main` with M = S, and nothing else lands on
 `main` in between; any change that must ship means a new candidate. To promote
-`main` to **exactly S**, push that commit: `git push origin <S>:main` (still a
-fast-forward, since S is contained in `dev`). Do **NOT** use `git push origin
+`main` to **exactly S**, push that commit: `git push origin <S>:main`, with
+`<S>` the full 40-hex candidate commit. That push is a fast-forward only while
+`origin/main` is an **ancestor** of S — S being contained in `dev` is not the
+condition — and if `main` is already past S git rejects it: **never force**;
+cut a new candidate from `dev` head instead (DEC-317 (a52): no 1.0.1 code
+lands on `dev` until 1.0.0 stages). Do **NOT** use `git push origin
 origin/dev:main` once `dev` has moved past S: that overshoots S, so the stage
 then refuses the mismatch and the qualified candidate is lost. Confirm
 `origin/main` equals S before dispatching the stage (`release.yml` with
-`candidate_run_id`, M = S). The run takes the **verify path** instead of
-packing:
+`candidate_run_id`, M = S): `git fetch origin` first, then read it back with
+`git rev-parse origin/main` or
+`gh api repos/opum-ai/opum-context/commits/main --jq .sha` — the read must
+print the full 40-hex S. The run takes the **verify path** instead of packing:
 
 - it downloads the candidate's stored tarballs and receipt, binds the run
   record (this repository's `release.yml`, `workflow_dispatch`, completed and
@@ -512,8 +518,11 @@ the same `candidate_run_id`) checks the registry serves each platform at the
 receipt's `dist.integrity`, not just the same sha1; a mismatch or an
 unpropagated platform fails the verify run, which holds the launch. It also
 skips the alias stage (P8c owns the alias X), reads the retained candidate
-receipt and exposes `tag_sha=S`, the candidate's own commit. **The tag itself is
-created by release-promote's finalize (OCTX-867); this path never tags M.**
+receipt and exposes `tag_sha=S`, the candidate's own commit. It refuses a
+receipt whose S does not equal the staging run's head M by name (`S != M`,
+DEC-317 (a47)): a verify run whose staging run was dispatched at any head other
+than S stops at the receipt step. **The tag itself is created by
+release-promote's finalize (OCTX-867); this path never tags M.**
 
 A staging run whose head predates the commit that added
 `scripts/check-candidate-declaration.mjs` carries no declaration check;
@@ -547,6 +556,9 @@ The verify run:
   main`, head repository this repository, and its head commit must be on
   `main` (`compare/<sha>...main` is `identical` or `ahead`). A run id is not an
   identity; this repository is public, so a fork's run would otherwise pass;
+- on the stored-candidate route, refuses a candidate receipt whose S does not
+  equal the staging run's head M by name (`S != M`, DEC-317 (a47)); the tag
+  commit is only ever the candidate's own S;
 - confirms the publish job under its exact rendered name concluded `success`;
 - waits, within one shared window (`REGISTRY_WINDOW_SECONDS`, default 1800),
   for the staged versions to become visible on the registry read API, and

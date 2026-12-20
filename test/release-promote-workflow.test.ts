@@ -1040,7 +1040,7 @@ describe("the executable refusals, proved both ways", () => {
     } finally {
       malformed.cleanup();
     }
-    const refusals: [Record<string, unknown>, string][] = [
+    const refusals: Array<[Record<string, unknown>, string, string?]> = [
       [{ kind: "x" }, "kind is"],
       [{ schemaVersion: 2 }, "schemaVersion"],
       [{ product: "quest" }, "product is"],
@@ -1072,9 +1072,9 @@ describe("the executable refusals, proved both ways", () => {
         },
         "aliasSubstitution",
       ],
-      [{ aliasSubstitution: null }, "aliasSubstitution"],
-      [{ aliasSubstitution: false }, "aliasSubstitution"],
-      [{ aliasSubstitution: {} }, "aliasSubstitution"],
+      [{ aliasSubstitution: null }, "aliasSubstitution", "DEC-317 (a45)"],
+      [{ aliasSubstitution: false }, "aliasSubstitution", "DEC-317 (a45)"],
+      [{ aliasSubstitution: {} }, "aliasSubstitution", "DEC-317 (a45)"],
       // DEC-317 (a49): aliasIntegrity accepts EXACTLY {filename, integrity}; any other key is
       // refused by name.
       [{ aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }, "sha256"],
@@ -1089,12 +1089,13 @@ describe("the executable refusals, proved both ways", () => {
       [{ aliasIntegrity: { filename: `opum-ai-lore-${VERSION}.tgz` } }, "aliasIntegrity.integrity"],
       [{ aliasIntegrity: { integrity: ALIAS_INTEGRITY } }, "aliasIntegrity.filename"],
     ];
-    for (const [over, message] of refusals) {
+    for (const [over, message, also] of refusals) {
       const ws = workspace({ receipt: receipt(over) });
       try {
         const r = ws.invoke(STEP.receipt, env());
         expect(r.code).toBe(2);
         expect(r.out).toContain(message);
+        if (also !== undefined) expect(r.out).toContain(also);
         expect(r.output).toBe("");
       } finally {
         ws.cleanup();
@@ -1161,8 +1162,9 @@ describe("the executable refusals, proved both ways", () => {
       ["if (doc.commit !== process.env.SHA) die(", { commit: "f".repeat(40) }],
       ["if (doc.launcherVersion !== version) die(", { launcherVersion: `${VERSION}-rc.3` }],
       ['if (doc.verdict !== "QUALIFIED") die(', { verdict: "NOT QUALIFIED" }],
-      // N5: aimed at the NULL row, so a truthiness weakening (`if (doc.aliasSubstitution) die(`)
-      // would let null or false through and this mutant would stay green when it should not.
+      // N5: aimed at the NULL row, proving it depends on the `!== undefined` check. The refused
+      // null and false rows above are what catch a truthiness weakening
+      // (`if (doc.aliasSubstitution) die(`), which would let both through.
       ["if (doc.aliasSubstitution !== undefined) die(", { aliasSubstitution: null }],
       ["if (unexpectedAliasKeys.length > 0) die(", { aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }],
       ["if (alias.filename !== expected) die(", { aliasIntegrity: aliasBlock({ filename: "wrong.tgz" }) }],
