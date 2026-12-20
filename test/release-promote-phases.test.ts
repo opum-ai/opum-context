@@ -48,6 +48,11 @@ import {
 
 const ROOT = join(import.meta.dir, "..");
 const WORKFLOW_PATH = join(ROOT, ".github", "workflows", "release-promote.yml");
+// The whole-step harness builds a POSIX toolchain tree (symlinks, /usr/bin/tar, /bin/bash) and
+// executes the workflow's pinned bash run blocks under it, the same POSIX-only shape as
+// test/release-credential-scan.test.ts's describeOnPosix; Windows has no /usr/bin/tar and needs
+// elevation for symlinks. The structural workflow tests run on every platform.
+const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 const HOST_NODE = Bun.which("node") ?? "";
 const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
 const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
@@ -288,7 +293,7 @@ function restoreLine(name: string, prior: string) {
   return `npm dist-tag add "${name}@${prior}" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`;
 }
 
-describe("AC0: the fail-closed refusal is step 0 and re-checks every gate output and inputs.phase", () => {
+describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate output and inputs.phase", () => {
   const baseEnv = () => ({
     CANDIDATE_RUN_ID: "654321",
     SHA: "b".repeat(40),
@@ -375,7 +380,7 @@ describe("AC0: the fail-closed refusal is step 0 and re-checks every gate output
   });
 });
 
-describe("AC1/AC2: the alias token step binds alias_integrity, waits for the consumer read, and never restores automatically", () => {
+describeOnPosix("AC1/AC2: the alias token step binds alias_integrity, waits for the consumer read, and never restores automatically", () => {
   const aliasFixtures = (integrity: string) => {
     const chain = makeChain();
     const bytes = Buffer.from("alias-tarball-bytes\n");
@@ -487,7 +492,7 @@ describe("AC1/AC2: the alias token step binds alias_integrity, waits for the con
   });
 });
 
-describe("promote token step: platform moves, launcher stage, restore lines and no automatic rollback (AC2)", () => {
+describeOnPosix("promote token step: platform moves, launcher stage, restore lines and no automatic rollback (AC2)", () => {
   const promoteEnv = (chain: ReturnType<typeof makeChain>) => {
     const bytes = Buffer.from("launcher-tarball-bytes\n");
     const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
@@ -617,7 +622,7 @@ describe("promote token step: platform moves, launcher stage, restore lines and 
   });
 });
 
-describe("setup-node / prelude refusals: BASH_ENV, ENV, NODE_OPTIONS, .npmrc, userconfig and globalconfig", () => {
+describeOnPosix("setup-node / prelude refusals: BASH_ENV, ENV, NODE_OPTIONS, .npmrc, userconfig and globalconfig", () => {
   test("the token step refuses when BASH_ENV, ENV or NODE_OPTIONS is set, before reading a token or running npm", () => {
     for (const [name, value] of [
       ["BASH_ENV", "/tmp/hook.sh"],
@@ -715,7 +720,7 @@ describe("setup-node / prelude refusals: BASH_ENV, ENV, NODE_OPTIONS, .npmrc, us
   });
 });
 
-describe("plan job: the real plan step run texts execute from S (verify, registry plan, bind)", () => {
+describeOnPosix("plan job: the real plan step run texts execute from S (verify, registry plan, bind)", () => {
   function planCandidate(chain: ReturnType<typeof makeChain>) {
     const candidateDir = join(chain.root, "candidate");
     mkdirSync(candidateDir, { recursive: true });
