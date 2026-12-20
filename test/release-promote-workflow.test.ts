@@ -1,12 +1,18 @@
 /**
  * release-promote-workflow.test.ts — `.github/workflows/release-promote.yml`, the credential-free
- * gate in front of DEC-331's promotion (OCTX-838 / OCTX-864).
+ * gate in front of DEC-331's promotion (OCTX-838 / OCTX-864), rebound to the stored-candidate route
+ * (DEC-317 (a38) and (a44), OCTX-931).
  *
  * The gate's defining property is NEGATIVE: no environment, no id-token, no npm credential, no
  * checkout. That is exactly what a later "just add the token here" edit removes, so the surface is
  * pinned to one step and one secret. Every refusal is proved BOTH WAYS against a stub `gh` (a
  * positive control plus the negative case), and then the CHECK is mutated -- neutralised, so the
  * same failing fixture passes -- which shows the clause, not something else in the step, refuses.
+ *
+ * N3 (verdict-context108-9968ee9.md) is folded in: the stub now feeds RAW API payloads through the
+ * real `jq` binary on the workflow's own `--jq` projections, `continue-on-error` and a job- or
+ * step-level `if:` are refused structurally, `${{` is refused inside any `run:` text, the skipped
+ * publish conclusion is covered, and the event, head_branch and compare clauses each have a mutant.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -17,24 +23,45 @@ import * as yaml from "js-yaml";
 
 const ROOT = join(import.meta.dir, "..");
 const FILE = join(ROOT, ".github/workflows/release-promote.yml");
+const RELEASE_FILE = join(ROOT, ".github/workflows/release.yml");
 const REPO = "opum-ai/opum-context";
-const SHA = "0123456789abcdef0123456789abcdef01234567";
+const S = "b".repeat(40); // the candidate run head S
+const M = "c".repeat(40); // the release run head M
 const VERSION = "0.15.1";
 const RC = "4";
-const LAUNCHER = `${VERSION}-rc.${RC}`;
-const ALIAS_SHA = "a".repeat(64);
+const RUN_ID = "123456";
+const CANDIDATE_RUN_ID = "654321";
+const ALIAS_INTEGRITY = `sha512-${"A".repeat(86)}==`;
+const OTHER_INTEGRITY = `sha512-${"Z".repeat(86)}==`;
+const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
+const PUBLISH_JOB = "publish (npm stage, DEC-331)";
+const STAGE_CANDIDATE_JOB = "stage from a stored candidate (verify; no credential)";
+/** An Actions expression without writing the literal delimiter into JS source. */
+const I = (value: string) => ["$", "{{ ", value, " }}"].join("");
 const STEP = {
   ref: "Refuse any ref but main",
   inputs: "Refuse malformed inputs",
   run: "Resolve the release run and prove it is this repository's dispatched main run",
-  version: "Prove the version at the proven sha, read through the API (no checkout)",
-  receipt: "Read the opum-e2e receipt and require the alias substitution",
+  candidate: "Read the release run's staged candidate receipt and bind the candidate run",
+  version: "Prove the version at the candidate sha, read through the API (no checkout)",
+  receipt: "Read the opum-e2e receipt and require the X alias integrity match",
 };
 
 interface Step {
   name?: string;
   run?: string;
   uses?: string;
+  env?: Record<string, string>;
+  if?: unknown;
+  "continue-on-error"?: unknown;
+}
+interface Job {
+  environment?: string;
+  if?: unknown;
+  "continue-on-error"?: unknown;
+  permissions?: Record<string, string>;
+  outputs?: Record<string, string>;
+  steps?: Step[];
 }
 interface Workflow {
   on: {
@@ -43,14 +70,12 @@ interface Workflow {
     };
   };
   permissions?: Record<string, string>;
-  jobs: Record<
-    string,
-    { environment?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; steps?: Step[] }
-  >;
+  jobs: Record<string, Job>;
 }
 
 const raw = () => readFileSync(FILE, "utf8");
 const doc = () => yaml.load(raw(), { schema: yaml.JSON_SCHEMA }) as Workflow;
+const releaseDoc = () => yaml.load(readFileSync(RELEASE_FILE, "utf8"), { schema: yaml.JSON_SCHEMA }) as Workflow;
 const steps = () => doc().jobs.gate?.steps ?? [];
 const stepRun = (name: string) => {
   const found = steps().find((step) => step.name === name);
@@ -58,10 +83,59 @@ const stepRun = (name: string) => {
   return found.run;
 };
 
+const integrityFor = (name: string) => (name === "@opum-ai/lore" ? ALIAS_INTEGRITY : `sha512-${"B".repeat(86)}==`);
+const candidateTarballs = () => [
+  ...PLATFORMS.map((platform) => {
+    const name = `@opum-ai/context-${platform}`;
+    return {
+      name,
+      version: VERSION,
+      filename: `opum-ai-context-${platform}-${VERSION}.tgz`,
+      integrity: integrityFor(name),
+      attestation_id: "att-candidate",
+    };
+  }),
+  {
+    name: "@opum-ai/context",
+    version: VERSION,
+    filename: `opum-ai-context-${VERSION}.tgz`,
+    integrity: integrityFor("@opum-ai/context"),
+    attestation_id: "att-candidate",
+  },
+  {
+    name: "@opum-ai/lore",
+    version: VERSION,
+    filename: `opum-ai-lore-${VERSION}.tgz`,
+    integrity: ALIAS_INTEGRITY,
+    attestation_id: "att-candidate",
+  },
+];
+const candidateReceipt = (over: Record<string, unknown> = {}) => ({
+  repository: REPO,
+  workflow: ".github/workflows/release.yml",
+  run_id: Number(CANDIDATE_RUN_ID),
+  run_attempt: 1,
+  ref: "refs/heads/dev",
+  sha: S,
+  rc: Number(RC),
+  tarballs: candidateTarballs(),
+  ...over,
+});
+const goodCandidateRun = {
+  id: Number(CANDIDATE_RUN_ID),
+  path: ".github/workflows/release.yml",
+  event: "workflow_dispatch",
+  repository: { full_name: REPO },
+  head_repository: { full_name: REPO },
+  status: "completed",
+  conclusion: "success",
+  head_sha: S,
+  head_branch: "dev",
+  run_attempt: 1,
+};
 const aliasBlock = (over: Record<string, unknown> = {}) => ({
-  verdict: "MATCH",
-  finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: ALIAS_SHA },
-  mismatches: [],
+  filename: `opum-ai-lore-${VERSION}.tgz`,
+  integrity: ALIAS_INTEGRITY,
   ...over,
 });
 const receipt = (over: Record<string, unknown> = {}) => ({
@@ -69,13 +143,25 @@ const receipt = (over: Record<string, unknown> = {}) => ({
   schemaVersion: 1,
   product: "lore",
   version: VERSION,
-  commit: SHA,
-  releaseRunId: 123456,
-  launcherVersion: LAUNCHER,
+  commit: S,
+  releaseRunId: Number(CANDIDATE_RUN_ID),
+  launcherVersion: VERSION,
   verdict: "QUALIFIED",
-  aliasSubstitution: aliasBlock(),
+  aliasIntegrity: aliasBlock(),
   ...over,
 });
+const goodRun = {
+  path: ".github/workflows/release.yml",
+  event: "workflow_dispatch",
+  head_branch: "main",
+  head_repository: { full_name: REPO },
+  conclusion: "success",
+  head_sha: M,
+};
+const goodJobs = [
+  { name: PUBLISH_JOB, conclusion: "success" },
+  { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
+];
 
 interface Fixtures {
   run?: unknown;
@@ -84,6 +170,15 @@ interface Fixtures {
   jobsFails?: boolean;
   compare?: string;
   compareFails?: boolean;
+  compareAncestor?: string;
+  compareAncestorFails?: boolean;
+  artifacts?: unknown;
+  artifactsFails?: boolean;
+  downloadFails?: boolean;
+  downloadEmpty?: boolean;
+  candidateReceipt?: unknown;
+  candidateRun?: unknown;
+  candidateRunFails?: boolean;
   pkg?: unknown;
   pkgFails?: boolean;
   receipt?: unknown;
@@ -91,28 +186,24 @@ interface Fixtures {
 }
 
 function workspace(fixtures: Fixtures = {}) {
+  // The stub must feed the RAW payload through the workflow's own --jq expression, so a wrong
+  // projection fails here rather than being hidden by a fixture that already applied it.
+  if (!Bun.which("jq")) throw new Error("jq is required to exercise the workflow's real --jq projections");
   const root = mkdtempSync(join(tmpdir(), "promote-"));
+  // Paths embedded in the bash stub use forward slashes: MSYS bash on Windows accepts C:/...
+  // everywhere, while a backslash path is easy for a quoting layer to mangle.
+  const sh = (name: string) => join(root, name).replaceAll("\\", "/");
   const bin = join(root, "bin");
   mkdirSync(bin);
   const put = (name: string, value: unknown) =>
     writeFileSync(join(root, name), typeof value === "string" ? value : JSON.stringify(value));
-  put(
-    "run.json",
-    fixtures.run ?? {
-      path: ".github/workflows/release.yml",
-      event: "workflow_dispatch",
-      head_branch: "main",
-      head_repository: { full_name: REPO },
-      conclusion: "success",
-      head_sha: SHA,
-    },
-  );
+  put("run.json", fixtures.run ?? goodRun);
   put("pkg.json", fixtures.pkg ?? { version: VERSION });
-  const jobsValue = fixtures.jobs ?? [{ name: "publish (npm stage, DEC-331)", conclusion: "success" }];
-  put(
-    "jobs.ndjson",
-    typeof jobsValue === "string" ? jobsValue : `${jobsValue.map((job) => JSON.stringify(job)).join("\n")}\n`,
-  );
+  const jobsValue = fixtures.jobs ?? goodJobs;
+  put("jobs.json", typeof jobsValue === "string" ? jobsValue : { total_count: jobsValue.length, jobs: jobsValue });
+  put("candidate-receipt.json", fixtures.candidateReceipt ?? candidateReceipt());
+  put("candidate-run-fixture.json", fixtures.candidateRun ?? goodCandidateRun);
+  put("artifacts.json", fixtures.artifacts ?? { total_count: 1, artifacts: [{ name: "release-candidate-receipt" }] });
   // Not `receipt.json`: the step redirects its own gh read into that name.
   put("fixture-receipt.json", fixtures.receipt ?? receipt());
   const log = join(root, "gh.log");
@@ -120,18 +211,74 @@ function workspace(fixtures: Fixtures = {}) {
   writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env bash
-printf '%s\n' "$*" >> "${log}"
+printf '%s\\n' "$*" >> "${sh("gh.log")}"
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  shift 2
+  name=""; dir=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name|-n) name="$2"; shift 2 ;;
+      --dir|-D) dir="$2"; shift 2 ;;
+      --repo|-R) shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  [ "\${DOWNLOAD_FAILS:-0}" = 1 ] && { echo "gh: download failed" >&2; exit 1; }
+  if [ "$name" = "release-candidate-receipt" ] && [ -n "$dir" ]; then
+    mkdir -p "$dir"
+    [ "\${DOWNLOAD_EMPTY:-0}" = 1 ] || cat "${sh("candidate-receipt.json")}" > "$dir/candidate-receipt.json"
+    exit 0
+  fi
+  echo "gh: no such artifact" >&2
+  exit 1
+fi
 [ "$1" = api ] || exit 1
 shift
+jq_expr=""
 url=""
-while [ $# -gt 0 ]; do case "$1" in --jq|-H) shift 2 ;; --paginate) shift ;; *) url="$1"; shift ;; esac; done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jq) jq_expr="$2"; shift 2 ;;
+    --paginate|--slurp) shift ;;
+    -H) shift 2 ;;
+    *) url="$1"; shift ;;
+  esac
+done
+emit() {
+  if [ -n "$jq_expr" ]; then jq -r -c "$jq_expr"; else cat; fi
+}
 case "$url" in
-  */actions/runs/*/jobs) [ "\${JOBS_FAILS:-0}" = 1 ] && { echo "gh: no jobs" >&2; exit 1; }; cat "${join(root, "jobs.ndjson")}" ;;
-  */actions/runs/*) [ "\${RUN_FAILS:-0}" = 1 ] && { echo "gh: no run" >&2; exit 1; }; cat "${join(root, "run.json")}" ;;
-  */compare/*) [ "\${COMPARE_FAILS:-0}" = 1 ] && { echo "gh: no compare" >&2; exit 1; }; printf '%s\n' "\${COMPARE_STATUS:-ahead}" ;;
-  */contents/package.json?ref=*) [ "\${PKG_FAILS:-0}" = 1 ] && { echo "gh: 404" >&2; exit 1; }; cat "${join(root, "pkg.json")}" ;;
-  */contents/receipts/lore/*) [ "\${RECEIPT_FAILS:-0}" = 1 ] && { echo "gh: 404" >&2; exit 1; }; cat "${join(root, "fixture-receipt.json")}" ;;
-  *) exit 1 ;;
+  */actions/runs/*/jobs)
+    [ "\${JOBS_FAILS:-0}" = 1 ] && { echo "gh: no jobs" >&2; exit 1; }
+    emit < "${sh("jobs.json")}" ;;
+  */actions/runs/*/artifacts*)
+    [ "\${ARTIFACTS_FAILS:-0}" = 1 ] && { echo "gh: no artifacts" >&2; exit 1; }
+    emit < "${sh("artifacts.json")}" ;;
+  */actions/runs/${CANDIDATE_RUN_ID})
+    [ "\${CANDIDATE_RUN_FAILS:-0}" = 1 ] && { echo "gh: no candidate run" >&2; exit 1; }
+    emit < "${sh("candidate-run-fixture.json")}" ;;
+  */actions/runs/*)
+    [ "\${RUN_FAILS:-0}" = 1 ] && { echo "gh: no run" >&2; exit 1; }
+    emit < "${sh("run.json")}" ;;
+  */compare/*)
+    key="\${url#*/compare/}"
+    if [ "$key" = "${M}...main" ]; then
+      [ "\${COMPARE_FAILS:-0}" = 1 ] && { echo "gh: no compare" >&2; exit 1; }
+      status="\${COMPARE_STATUS:-ahead}"
+    elif [ "$key" = "${S}...${M}" ]; then
+      [ "\${COMPARE_ANCESTOR_FAILS:-0}" = 1 ] && { echo "gh: no compare" >&2; exit 1; }
+      status="\${COMPARE_ANCESTOR_STATUS:-ahead}"
+    else
+      echo "gh: unexpected compare $key" >&2; exit 1
+    fi
+    printf '{"status":"%s"}\\n' "$status" | emit ;;
+  */contents/package.json?ref=*)
+    [ "\${PKG_FAILS:-0}" = 1 ] && { echo "gh: 404" >&2; exit 1; }
+    emit < "${sh("pkg.json")}" ;;
+  */contents/receipts/lore/*)
+    [ "\${RECEIPT_FAILS:-0}" = 1 ] && { echo "gh: 404" >&2; exit 1; }
+    emit < "${sh("fixture-receipt.json")}" ;;
+  *) echo "gh: unexpected url $url" >&2; exit 1 ;;
 esac
 `,
   );
@@ -139,8 +286,14 @@ esac
   const output = join(root, "out.txt");
   writeFileSync(output, "");
   const invokeScript = (script: string, env: Record<string, string>) => {
+    // Run the step from a FILE, never `bash -c <script>`: on the Windows runner an argument this
+    // long (the candidate step is 11,798 chars) is truncated around 8 KiB, and the truncated
+    // `node -e '...'` block surfaces as "line 77: unexpected EOF while looking for matching `'`".
+    // A step file has no command-line length limit on any OS, and GitHub's runner runs steps from
+    // a file too.
+    writeFileSync(join(root, "step.sh"), script);
     const result = Bun.spawnSync({
-      cmd: ["bash", "-e", "-c", script],
+      cmd: ["bash", "-e", "step.sh"],
       cwd: root,
       env: {
         ...process.env,
@@ -148,8 +301,14 @@ esac
         GITHUB_OUTPUT: output,
         RUN_FAILS: fixtures.runFails ? "1" : "0",
         JOBS_FAILS: fixtures.jobsFails ? "1" : "0",
+        ARTIFACTS_FAILS: fixtures.artifactsFails ? "1" : "0",
+        DOWNLOAD_FAILS: fixtures.downloadFails ? "1" : "0",
+        DOWNLOAD_EMPTY: fixtures.downloadEmpty ? "1" : "0",
+        CANDIDATE_RUN_FAILS: fixtures.candidateRunFails ? "1" : "0",
         COMPARE_FAILS: fixtures.compareFails ? "1" : "0",
         COMPARE_STATUS: fixtures.compare ?? "ahead",
+        COMPARE_ANCESTOR_FAILS: fixtures.compareAncestorFails ? "1" : "0",
+        COMPARE_ANCESTOR_STATUS: fixtures.compareAncestor ?? "ahead",
         PKG_FAILS: fixtures.pkgFails ? "1" : "0",
         RECEIPT_FAILS: fixtures.receiptFails ? "1" : "0",
         ...env,
@@ -169,7 +328,7 @@ esac
   };
 }
 
-describe("shape and credential surface (DEC-331 a1(1), a3)", () => {
+describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
   test("one gate job, credential-free, with one secret in one step and no checkout", () => {
     const workflow = doc();
     expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
@@ -196,28 +355,90 @@ describe("shape and credential surface (DEC-331 a1(1), a3)", () => {
         .map((step) => step.name),
     ).toEqual([STEP.receipt]);
     expect(raw()).not.toMatch(/secrets\.GITHUB_TOKEN|NPM_STAGE_TOKEN/);
-    expect(gate.outputs?.sha).toContain("steps.staging.outputs.sha");
+    // OCTX-931 (a38)/(a44): S is the proven commit and the tag target, M the release run head.
+    expect(gate.outputs?.sha).toContain("steps.candidate.outputs.sha");
+    expect(gate.outputs?.release_sha).toContain("steps.staging.outputs.release_sha");
     expect(gate.outputs?.version).toContain("steps.version.outputs.version");
     expect(gate.outputs?.launcher_version).toContain("steps.version.outputs.launcher_version");
-    expect(gate.outputs?.alias_sha256).toContain("steps.receipt.outputs.alias_sha256");
+    expect(gate.outputs?.alias_integrity).toContain("steps.receipt.outputs.alias_integrity");
+  });
+
+  test("N3: no continue-on-error, no job-level or step-level if:, and no ${{ inside any run: text", () => {
+    const workflow = doc();
+    for (const [jobId, job] of Object.entries(workflow.jobs)) {
+      expect(`${jobId}.continue-on-error=${String(job["continue-on-error"])}`).toBe(
+        `${jobId}.continue-on-error=undefined`,
+      );
+      expect(`${jobId}.if=${String(job.if)}`).toBe(`${jobId}.if=undefined`);
+      for (const step of job.steps ?? []) {
+        expect(`${jobId}/${step.name}/continue-on-error=${String(step["continue-on-error"])}`).toBe(
+          `${jobId}/${step.name}/continue-on-error=undefined`,
+        );
+        expect(`${jobId}/${step.name}/if=${String(step.if)}`).toBe(`${jobId}/${step.name}/if=undefined`);
+        if (typeof step.run === "string") {
+          expect(`${step.name}:${step.run.includes("${{")}`).toBe(`${step.name}:false`);
+        }
+      }
+    }
+  });
+
+  test("the two release.yml job names the gate reads match the parsed release.yml", () => {
+    const releaseJobNames = Object.values(releaseDoc().jobs).map((job) => (job as Job & { name?: string }).name);
+    expect(releaseJobNames).toContain(PUBLISH_JOB);
+    expect(releaseJobNames).toContain(STAGE_CANDIDATE_JOB);
+    expect(stepRun(STEP.run)).toContain(PUBLISH_JOB);
+    expect(stepRun(STEP.run)).toContain(STAGE_CANDIDATE_JOB);
+  });
+
+  test("N2: the receipt parser runs under env -u GH_TOKEN so only gh holds the receipt token", () => {
+    const script = stepRun(STEP.receipt);
+    expect(script).toContain("out=\"$(env -u GH_TOKEN node -e '");
+    expect(script.match(/env -u GH_TOKEN node -e/g)).toHaveLength(1);
+    const receiptStep = steps().find((step) => step.name === STEP.receipt);
+    expect(receiptStep?.env?.GH_TOKEN).toBe(I("secrets.E2E_RECEIPT_READ_TOKEN"));
+  });
+
+  test("step wiring: each step reads the previous step's output and the right sha/run (F1)", () => {
+    const envOf = (name: string) => steps().find((step) => step.name === name)?.env;
+    // The isolated step tests inject their own env; a swapped wiring (e.g. SHA = the staging M, or
+    // RELEASE_SHA = the candidate S) would leave them green and break the gate in production.
+    expect(envOf(STEP.run)).toEqual({
+      GH_TOKEN: I("github.token"),
+      RUN_ID: I("inputs.run_id"),
+      REPOSITORY: I("github.repository"),
+    });
+    expect(envOf(STEP.candidate)).toEqual({
+      GH_TOKEN: I("github.token"),
+      RUN_ID: I("inputs.run_id"),
+      REPOSITORY: I("github.repository"),
+      VERSION: I("inputs.version"),
+      LAUNCHER_RC: I("inputs.launcher_rc"),
+      RELEASE_SHA: I("steps.staging.outputs.release_sha"),
+    });
+    expect(envOf(STEP.version)).toEqual({
+      GH_TOKEN: I("github.token"),
+      REPOSITORY: I("github.repository"),
+      SHA: I("steps.candidate.outputs.sha"),
+      VERSION: I("inputs.version"),
+    });
+    expect(envOf(STEP.receipt)).toEqual({
+      GH_TOKEN: I("secrets.E2E_RECEIPT_READ_TOKEN"),
+      GH_HOST: "github.com",
+      VERSION: I("inputs.version"),
+      SHA: I("steps.candidate.outputs.sha"),
+      CANDIDATE_RUN_ID: I("steps.candidate.outputs.candidate_run_id"),
+      CANDIDATE_ALIAS_INTEGRITY: I("steps.candidate.outputs.alias_integrity"),
+    });
   });
 });
 
-const runEnv = () => ({ RUN_ID: "123456", REPOSITORY: REPO, GH_TOKEN: "stub" });
-const goodRun = {
-  path: ".github/workflows/release.yml",
-  event: "workflow_dispatch",
-  head_branch: "main",
-  head_repository: { full_name: REPO },
-  conclusion: "success",
-  head_sha: SHA,
-};
+const runEnv = () => ({ RUN_ID, REPOSITORY: REPO, GH_TOKEN: "stub" });
 
 describe("the executable refusals, proved both ways", () => {
   test("ref and input gates: main and valid values pass; anything else exits 2 before any API read", () => {
     const cases: [string, Record<string, string>, number, string][] = [
       [STEP.ref, { REF: "refs/heads/main" }, 0, ""],
-      [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID: "123456", LAUNCHER_RC: RC }, 0, ""],
+      [STEP.inputs, { PHASE: "promote", VERSION, RUN_ID, LAUNCHER_RC: RC }, 0, ""],
       [STEP.ref, { REF: "refs/tags/v0.15.1" }, 2, "dispatched from main only"],
       [STEP.ref, { REF: "refs/heads/dev" }, 2, "dispatched from main only"],
       [STEP.inputs, { PHASE: "publish", VERSION, RUN_ID: "1", LAUNCHER_RC: RC }, 2, "phase must be"],
@@ -244,14 +465,16 @@ describe("the executable refusals, proved both ways", () => {
     }
   });
 
-  test("which-run proof: every clause refuses, and a mutation shows each clause is what refuses", () => {
+  test("release-run proof: every clause refuses, and a mutation shows each clause is what refuses", () => {
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.run, runEnv());
-      expect(r.code).toBe(0);
-      expect(r.output).toContain(`sha=${SHA}`);
-      expect(r.calls).toContain(`compare/${SHA}...main`);
+      expect(r.code, r.out).toBe(0);
+      expect(r.output).toContain(`release_sha=${M}`);
+      expect(r.calls).toContain(`compare/${M}...main`);
       expect(r.calls).toContain("/jobs");
+      expect(r.calls).toContain("--paginate");
+      expect(r.calls).toContain("--jq .jobs[] | {name: .name, conclusion: .conclusion}");
     } finally {
       ok.cleanup();
     }
@@ -277,8 +500,8 @@ describe("the executable refusals, proved both ways", () => {
     const identical = workspace({ compare: "identical" });
     try {
       const r = identical.invoke(STEP.run, runEnv());
-      expect(r.code).toBe(0);
-      expect(r.output).toContain(`sha=${SHA}`);
+      expect(r.code, r.out).toBe(0);
+      expect(r.output).toContain(`release_sha=${M}`);
     } finally {
       identical.cleanup();
     }
@@ -297,7 +520,9 @@ describe("the executable refusals, proved both ways", () => {
       [{ runFails: true }, "could not read run"],
       [{ jobsFails: true }, "could not read the jobs"],
       [{ run: "not json" }, "was not JSON"],
-      [{ jobs: "not-ndjson" }, "was not readable NDJSON"],
+      // The real --jq projection refuses a malformed jobs payload before the node parse runs; the
+      // node NDJSON guard backstops a truncated read. Both refuse with no output.
+      [{ jobs: "not-ndjson" }, "could not read the jobs"],
     ];
     for (const [fixtures, message] of readRefusals) {
       const ws = workspace(fixtures);
@@ -332,12 +557,52 @@ describe("the executable refusals, proved both ways", () => {
       [[], "not exactly one"],
       [
         [
-          { name: "publish (npm stage, DEC-331)", conclusion: "success" },
-          { name: "publish (npm stage, DEC-331)", conclusion: "success" },
+          { name: PUBLISH_JOB, conclusion: "success" },
+          { name: PUBLISH_JOB, conclusion: "success" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
         ],
         "not exactly one",
       ],
-      [[{ name: "publish (npm stage, DEC-331)", conclusion: "failure" }], "concluded"],
+      [
+        [
+          { name: PUBLISH_JOB, conclusion: "failure" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
+        ],
+        "concluded",
+      ],
+      // N3: the realistic rehearsal case -- a publish:false run leaves publish skipped.
+      [
+        [
+          { name: PUBLISH_JOB, conclusion: "skipped" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
+        ],
+        "concluded",
+      ],
+      // The stored-candidate route: stage-candidate must run and succeed (a publish-only run has
+      // zero stage-candidate jobs).
+      [[{ name: PUBLISH_JOB, conclusion: "success" }], "not exactly one"],
+      [
+        [
+          { name: PUBLISH_JOB, conclusion: "success" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "skipped" },
+        ],
+        "concluded",
+      ],
+      [
+        [
+          { name: PUBLISH_JOB, conclusion: "success" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "failure" },
+        ],
+        "concluded",
+      ],
+      [
+        [
+          { name: PUBLISH_JOB, conclusion: "success" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
+          { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
+        ],
+        "not exactly one",
+      ],
     ];
     for (const [jobs, message] of jobRefusals) {
       const ws = workspace({ jobs });
@@ -354,6 +619,9 @@ describe("the executable refusals, proved both ways", () => {
         'if (run.path !== ".github/workflows/release.yml") die(',
         { run: { ...goodRun, path: ".github/workflows/ci.yml" } },
       ],
+      // N3: event and head_branch each have a mutant of their own.
+      ['if (run.event !== "workflow_dispatch") die(', { run: { ...goodRun, event: "pull_request" } }],
+      ['if (run.head_branch !== "main") die(', { run: { ...goodRun, head_branch: "dev" } }],
       ['if (run.conclusion !== "success") die(', { run: { ...goodRun, conclusion: "failure" } }],
       [
         'if (typeof headRepository !== "string" || headRepository.toLowerCase() !== String(process.env.REPOSITORY).toLowerCase()) die(',
@@ -363,14 +631,20 @@ describe("the executable refusals, proved both ways", () => {
         "if (named.length !== 1) die(",
         {
           jobs: [
-            { name: "publish (npm stage, DEC-331)", conclusion: "success" },
-            { name: "publish (npm stage, DEC-331)", conclusion: "success" },
+            { name: PUBLISH_JOB, conclusion: "success" },
+            { name: PUBLISH_JOB, conclusion: "success" },
+            { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
           ],
         },
       ],
       [
         'if (conclusion !== "success") die(',
-        { jobs: [{ name: "publish (npm stage, DEC-331)", conclusion: "failure" }] },
+        {
+          jobs: [
+            { name: PUBLISH_JOB, conclusion: "skipped" },
+            { name: STAGE_CANDIDATE_JOB, conclusion: "success" },
+          ],
+        },
       ],
     ];
     for (const [from, fixtures] of mutations) {
@@ -384,17 +658,270 @@ describe("the executable refusals, proved both ways", () => {
         ws.cleanup();
       }
     }
+    // N3: the compare clause has a shell mutant of its own: accept every compare status.
+    const compareFrom = "identical|ahead) ;;";
+    const runScript = stepRun(STEP.run);
+    expect(runScript).toContain(compareFrom);
+    const compareWs = workspace({ compare: "behind" });
+    try {
+      expect(compareWs.invoke(STEP.run, runEnv()).code).toBe(2);
+      expect(compareWs.invokeScript(runScript.replace(compareFrom, "*) ;;"), runEnv()).code).toBe(0);
+    } finally {
+      compareWs.cleanup();
+    }
   }, 60_000);
 
-  test("version proof: X and X-rc.N from package.json at the proven sha; a bad version or unreadable file refuses", () => {
-    const env = () => ({ REPOSITORY: REPO, SHA, VERSION, LAUNCHER_RC: RC, GH_TOKEN: "stub" });
+  test("candidate binding: the release receipt names the candidate run C and S; S must be an ancestor of M", () => {
+    const env = () => ({
+      RUN_ID,
+      REPOSITORY: REPO,
+      VERSION,
+      LAUNCHER_RC: RC,
+      RELEASE_SHA: M,
+      GH_TOKEN: "stub",
+    });
+    const ok = workspace();
+    try {
+      const r = ok.invoke(STEP.candidate, env());
+      expect(r.code, r.out).toBe(0);
+      expect(r.output).toContain(`sha=${S}`);
+      expect(r.output).toContain(`candidate_run_id=${CANDIDATE_RUN_ID}`);
+      expect(r.output).toContain(`alias_integrity=${ALIAS_INTEGRITY}`);
+      expect(r.calls).toContain(`/actions/runs/${RUN_ID}/artifacts?per_page=100`);
+      expect(r.calls).toContain(`run download ${RUN_ID} --repo ${REPO} --name release-candidate-receipt`);
+      expect(r.calls).toContain(`/actions/runs/${CANDIDATE_RUN_ID}`);
+      expect(r.calls).toContain(`compare/${S}...${M}`);
+      expect(r.calls).toContain("--jq .artifacts[].name");
+      expect(r.calls).toContain("--jq .status");
+    } finally {
+      ok.cleanup();
+    }
+    const identical = workspace({ compareAncestor: "identical" });
+    try {
+      const r = identical.invoke(STEP.candidate, env());
+      expect(r.code, r.out).toBe(0);
+    } finally {
+      identical.cleanup();
+    }
+    const artifactRefusals: [Fixtures, string][] = [
+      [{ artifactsFails: true }, "could not list the artifacts"],
+      [{ artifacts: { total_count: 0, artifacts: [] } }, "carries no usable release-candidate-receipt artifact"],
+      [
+        { artifacts: { total_count: 1, artifacts: [{ name: "npm-packages" }] } },
+        "carries no usable release-candidate-receipt",
+      ],
+      [{ downloadFails: true }, "could not download the release-candidate-receipt"],
+      [{ downloadEmpty: true }, "carries no candidate-receipt.json"],
+      [{ candidateReceipt: "not json" }, "was not JSON"],
+    ];
+    for (const [fixtures, message] of artifactRefusals) {
+      const ws = workspace(fixtures);
+      try {
+        const r = ws.invoke(STEP.candidate, env());
+        expect(r.code).toBe(2);
+        expect(r.out).toContain(message);
+        expect(r.output).toBe("");
+      } finally {
+        ws.cleanup();
+      }
+    }
+    const receiptRefusals: [Record<string, unknown>, string][] = [
+      [{ repository: "attacker/x" }, "belongs to"],
+      [{ workflow: ".github/workflows/ci.yml" }, "names workflow"],
+      [{ run_id: 0 }, "run_id"],
+      [{ run_id: "654321" }, "run_id"],
+      [{ run_attempt: 0 }, "run_attempt"],
+      [{ ref: "refs/tags/v0.15.1" }, "not a named branch ref"],
+      [{ ref: "dev" }, "not a named branch ref"],
+      [{ sha: "nope" }, "not 40 lowercase hex"],
+      [{ rc: 9 }, "candidate label rc"],
+      [{ tarballs: candidateTarballs().slice(0, 7) }, "not the candidate contract eight"],
+      [{ tarballs: candidateTarballs().slice(1) }, "not the candidate contract eight"],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/lore" ? { ...row, version: "9.9.9" } : row,
+          ),
+        },
+        "at version",
+      ],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/lore" ? { ...row, filename: "wrong.tgz" } : row,
+          ),
+        },
+        `not "opum-ai-lore-${VERSION}.tgz"`,
+      ],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/lore" ? { ...row, integrity: "sha256-abc" } : row,
+          ),
+        },
+        "not a sha512 npm integrity",
+      ],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/lore" ? { ...row, attestation_id: "" } : row,
+          ),
+        },
+        "not a readable attestation id",
+      ],
+      [
+        {
+          tarballs: [
+            ...candidateTarballs().map((row) =>
+              row.name === "@opum-ai/context-darwin-arm64"
+                ? { ...row, name: "@opum-ai/other", filename: `opum-ai-other-${VERSION}.tgz` }
+                : row,
+            ),
+          ],
+        },
+        "not a platform package",
+      ],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/context-win32-x64"
+              ? { ...row, name: "@opum-ai/lore", filename: `opum-ai-lore-${VERSION}.tgz` }
+              : row,
+          ),
+        },
+        "more than once",
+      ],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/context"
+              ? { ...row, name: "@opum-ai/context-extra-arm64", filename: `opum-ai-context-extra-arm64-${VERSION}.tgz` }
+              : row,
+          ),
+        },
+        "does not carry the candidate contract eight tarballs",
+      ],
+      [
+        {
+          tarballs: candidateTarballs().map((row) =>
+            row.name === "@opum-ai/context" ? { ...row, name: "@opum-ai/context-darwin-arm64" } : row,
+          ),
+        },
+        "more than once",
+      ],
+    ];
+    for (const [over, message] of receiptRefusals) {
+      const ws = workspace({ candidateReceipt: candidateReceipt(over) });
+      try {
+        const r = ws.invoke(STEP.candidate, env());
+        expect(r.code).toBe(2);
+        expect(r.out).toContain(message);
+        expect(r.output).toBe("");
+      } finally {
+        ws.cleanup();
+      }
+    }
+    const runFail = workspace({ candidateRunFails: true });
+    try {
+      const r = runFail.invoke(STEP.candidate, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("could not read the candidate run");
+      expect(r.output).toBe("");
+    } finally {
+      runFail.cleanup();
+    }
+    const runRefusals: [Record<string, unknown>, string][] = [
+      [{ id: 1 }, "candidate run record is run"],
+      [{ path: ".github/workflows/ci.yml" }, "was started from"],
+      [{ event: "pull_request" }, "has event"],
+      [{ repository: { full_name: "attacker/x" } }, "candidate run belongs to"],
+      [{ head_repository: { full_name: "attacker/x" } }, "head repository"],
+      [{ status: "in_progress", conclusion: null }, "not completed/success"],
+      [{ conclusion: "failure" }, "not completed/success"],
+      [{ head_sha: "d".repeat(40) }, "is not the candidate receipt sha"],
+      [{ head_branch: "main" }, "head_branch"],
+      [{ run_attempt: 2 }, "run_attempt"],
+    ];
+    for (const [over, message] of runRefusals) {
+      const ws = workspace({ candidateRun: { ...goodCandidateRun, ...over } });
+      try {
+        const r = ws.invoke(STEP.candidate, env());
+        expect(r.code).toBe(2);
+        expect(r.out).toContain(message);
+        expect(r.output).toBe("");
+      } finally {
+        ws.cleanup();
+      }
+    }
+    for (const compareAncestor of ["behind", "diverged"]) {
+      const ws = workspace({ compareAncestor });
+      try {
+        const r = ws.invoke(STEP.candidate, env());
+        expect(r.code).toBe(2);
+        expect(r.out).toContain("is NOT an ancestor of the release run head");
+        expect(r.output).toBe("");
+      } finally {
+        ws.cleanup();
+      }
+    }
+    const ancestorFails = workspace({ compareAncestorFails: true });
+    try {
+      const r = ancestorFails.invoke(STEP.candidate, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("could not ask whether");
+    } finally {
+      ancestorFails.cleanup();
+    }
+    const escapedAncestor = workspace({ compareAncestor: "weird%0Avalue" });
+    try {
+      const r = escapedAncestor.invoke(STEP.candidate, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("weird%250Avalue");
+    } finally {
+      escapedAncestor.cleanup();
+    }
+    const mutations: [string, Record<string, unknown>, Partial<Fixtures>][] = [
+      ["if (doc.rc !== Number(process.env.LAUNCHER_RC)) die(", { rc: 9 }, {}],
+      [
+        "if (run.head_sha !== process.env.CANDIDATE_SHA) die(",
+        {},
+        { candidateRun: { ...goodCandidateRun, head_sha: "d".repeat(40) } },
+      ],
+      ["if (run.head_branch !== branch) die(", {}, { candidateRun: { ...goodCandidateRun, head_branch: "main" } }],
+    ];
+    for (const [from, over, fixtures] of mutations) {
+      const script = stepRun(STEP.candidate);
+      expect(script).toContain(from);
+      const ws = workspace({ candidateReceipt: candidateReceipt(over), ...fixtures });
+      try {
+        expect(ws.invoke(STEP.candidate, env()).code).toBe(2);
+        expect(ws.invokeScript(script.replace(from, "if (false) die("), env()).code).toBe(0);
+      } finally {
+        ws.cleanup();
+      }
+    }
+    const compareFrom = "identical|ahead) ;;";
+    const candidateScript = stepRun(STEP.candidate);
+    expect(candidateScript).toContain(compareFrom);
+    const compareWs = workspace({ compareAncestor: "behind" });
+    try {
+      expect(compareWs.invoke(STEP.candidate, env()).code).toBe(2);
+      expect(compareWs.invokeScript(candidateScript.replace(compareFrom, "*) ;;"), env()).code).toBe(0);
+    } finally {
+      compareWs.cleanup();
+    }
+  }, 60_000);
+
+  test("version proof: X at the candidate sha, and launcher_version is X (no rc launcher on this route)", () => {
+    const env = () => ({ REPOSITORY: REPO, SHA: S, VERSION, GH_TOKEN: "stub" });
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.version, env());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.output).toContain(`version=${VERSION}`);
-      expect(r.output).toContain(`launcher_version=${LAUNCHER}`);
-      expect(r.calls).toContain(`contents/package.json?ref=${SHA}`);
+      expect(r.output).toContain(`launcher_version=${VERSION}`);
+      expect(r.output).not.toContain("-rc.");
+      expect(r.calls).toContain(`contents/package.json?ref=${S}`);
     } finally {
       ok.cleanup();
     }
@@ -427,22 +954,29 @@ describe("the executable refusals, proved both ways", () => {
     }
   });
 
-  test("receipt gate: bound to the proven run, and aliasSubstitution must MATCH the alias X tarball", () => {
-    const env = () => ({ RUN_ID: "123456", SHA, VERSION, LAUNCHER_VERSION: LAUNCHER, GH_TOKEN: "token" });
+  test("receipt gate: candidate S, candidate run C, launcherVersion X, and the alias integrity must match the candidate", () => {
+    const env = () => ({
+      VERSION,
+      SHA: S,
+      CANDIDATE_RUN_ID,
+      CANDIDATE_ALIAS_INTEGRITY: ALIAS_INTEGRITY,
+      GH_TOKEN: "token",
+    });
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.receipt, env());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.calls).toContain(`receipts/lore/${VERSION}.json`);
-      expect(r.out).toContain("alias substitution: MATCH");
-      expect(r.output.split("\n").find((line) => line.startsWith("alias_sha256="))).toBe(`alias_sha256=${ALIAS_SHA}`);
+      expect(r.out).toContain("alias integrity");
+      expect(r.output.split("\n").find((line) => line.startsWith("alias_integrity="))).toBe(
+        `alias_integrity=${ALIAS_INTEGRITY}`,
+      );
     } finally {
       ok.cleanup();
     }
-    const stringRun = workspace({ receipt: receipt({ releaseRunId: "123456" }) });
+    const stringRun = workspace({ receipt: receipt({ releaseRunId: CANDIDATE_RUN_ID }) });
     try {
-      const r = stringRun.invoke(STEP.receipt, env());
-      expect(r.code).toBe(0);
+      expect(stringRun.invoke(STEP.receipt, env()).code).toBe(0);
     } finally {
       stringRun.cleanup();
     }
@@ -480,8 +1014,8 @@ describe("the executable refusals, proved both ways", () => {
       [{ version: "9.9.9" }, "receipt version"],
       [{ commit: "f".repeat(40) }, "receipt commit"],
       [{ releaseRunId: 9 }, "releaseRunId"],
-      [{ releaseRunId: "654321" }, "releaseRunId"],
-      [{ releaseRunId: "0123456" }, "releaseRunId"],
+      [{ releaseRunId: Number(RUN_ID) }, "releaseRunId"],
+      [{ releaseRunId: `0${CANDIDATE_RUN_ID}` }, "releaseRunId"],
       [{ launcherVersion: `${VERSION}-rc.3` }, "launcherVersion"],
       [
         {
@@ -490,23 +1024,25 @@ describe("the executable refusals, proved both ways", () => {
         },
         'not "QUALIFIED"',
       ],
-      [{ aliasSubstitution: undefined }, "no aliasSubstitution"],
-      [{ aliasSubstitution: aliasBlock({ verdict: "MISMATCH" }) }, 'not "MATCH"'],
-      [{ aliasSubstitution: aliasBlock({ mismatches: [{ path: "x" }] }) }, "lists 1 mismatch"],
-      [{ aliasSubstitution: aliasBlock({ mismatches: undefined }) }, "not an array"],
-      [{ aliasSubstitution: aliasBlock({ mismatches: "no" }) }, "not an array"],
-      [{ aliasSubstitution: aliasBlock({ finalTarball: "no" }) }, "not {filename, sha256}"],
+      [{ aliasIntegrity: undefined }, "no aliasIntegrity"],
+      [{ aliasIntegrity: "no" }, "no aliasIntegrity"],
       [
         {
-          aliasSubstitution: aliasBlock({
-            finalTarball: { filename: `opum-ai-context-${VERSION}.tgz`, sha256: "a".repeat(64) },
-          }),
+          aliasIntegrity: undefined,
+          aliasSubstitution: {
+            verdict: "MATCH",
+            finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
+            mismatches: [],
+          },
         },
-        "not the basename",
+        "no aliasIntegrity",
       ],
+      [{ aliasIntegrity: aliasBlock({ filename: `opum-ai-context-${VERSION}.tgz` }) }, "not the basename"],
+      [{ aliasIntegrity: aliasBlock({ integrity: "abc" }) }, "not an npm sha512 integrity"],
+      [{ aliasIntegrity: aliasBlock({ integrity: `sha256-${"a".repeat(64)}` }) }, "not an npm sha512 integrity"],
       [
-        { aliasSubstitution: aliasBlock({ finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "abc" } }) },
-        "not a 64-hex",
+        { aliasIntegrity: aliasBlock({ integrity: OTHER_INTEGRITY }) },
+        "not the candidate receipt @opum-ai/lore integrity",
       ],
     ];
     for (const [over, message] of refusals) {
@@ -515,17 +1051,23 @@ describe("the executable refusals, proved both ways", () => {
         const r = ws.invoke(STEP.receipt, env());
         expect(r.code).toBe(2);
         expect(r.out).toContain(message);
+        expect(r.output).toBe("");
       } finally {
         ws.cleanup();
       }
     }
     const mutations: [string, Record<string, unknown>][] = [
-      ["if (ridText === null || ridText !== process.env.RUN_ID) die(", { releaseRunId: "0123456" }],
-      ['if (doc.verdict !== "QUALIFIED") die(', { verdict: "NOT QUALIFIED" }],
-      ['if (alias.verdict !== "MATCH") die(', { aliasSubstitution: aliasBlock({ verdict: "MISMATCH" }) }],
       [
-        "if (final.filename !== expected) die(",
-        { aliasSubstitution: aliasBlock({ finalTarball: { filename: "wrong.tgz", sha256: ALIAS_SHA } }) },
+        "if (ridText === null || ridText !== process.env.CANDIDATE_RUN_ID) die(",
+        { releaseRunId: `0${CANDIDATE_RUN_ID}` },
+      ],
+      ["if (doc.commit !== process.env.SHA) die(", { commit: "f".repeat(40) }],
+      ["if (doc.launcherVersion !== version) die(", { launcherVersion: `${VERSION}-rc.3` }],
+      ['if (doc.verdict !== "QUALIFIED") die(', { verdict: "NOT QUALIFIED" }],
+      ["if (alias.filename !== expected) die(", { aliasIntegrity: aliasBlock({ filename: "wrong.tgz" }) }],
+      [
+        "if (alias.integrity !== process.env.CANDIDATE_ALIAS_INTEGRITY) die(",
+        { aliasIntegrity: aliasBlock({ integrity: OTHER_INTEGRITY }) },
       ],
     ];
     for (const [from, over] of mutations) {
