@@ -322,9 +322,12 @@ jobs:
             console.log(`candidate run ${process.env.CANDIDATE_RUN_ID}: release.yml, workflow_dispatch, completed/success, head ${process.env.CANDIDATE_SHA} on ${branch}`);
           '
           # DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: the release run head M MUST
-          # EQUAL the candidate commit S. compare/<S>...<M> is "identical" only when they are the
-          # same commit; "ahead" (M ahead of S, i.e. S a proper ancestor of M), "behind" and
-          # "diverged" all mean S != M and are refused by name.
+          # EQUAL the candidate commit S. Layer 1 (first) is a direct shell string equality check of
+          # S against M, so a literal S != M refuses before any compare API call. Layer 2 (second)
+          # is compare/<S>...<M>, which is "identical" only when they are the same commit; "ahead"
+          # (M ahead of S, i.e. S a proper ancestor of M), "behind" and "diverged" all mean S != M
+          # and are refused by name.
+          [ "$candidate_sha" = "$RELEASE_SHA" ] || { printf '::error::S != M: the candidate sha %s is NOT the release run head %s. DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S, and any change that must ship means a new candidate. Nothing was promoted.\n' "$candidate_sha" "$RELEASE_SHA"; exit 2; }
           compare_rc=0
           compare_status="$(gh api "repos/${REPOSITORY}/compare/${candidate_sha}...${RELEASE_SHA}" --jq .status 2>&1)" || compare_rc=$?
           if [ "$compare_rc" -ne 0 ]; then

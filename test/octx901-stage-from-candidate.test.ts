@@ -794,6 +794,135 @@ test("release-verify is candidate-aware: six platforms, alias skipped, platform 
   }
 });
 
+// N2 (OCTX-942): release-verify's receipt step names the tag commit from the candidate receipt,
+// so it must refuse S != M against the staging run head PROVEN by name (DEC-317 (a47)).
+const verifyReceiptStepRun = (source = verifyText()) => {
+  const step = (Bun.YAML.parse(source) as any).jobs.verify.steps.find((entry: any) => entry.id === "receipt");
+  expect(step).toBeDefined();
+  return String(step?.run ?? "");
+};
+
+test("release-verify refuses S != M against PROVEN before naming the tag commit (DEC-317 (a47))", () => {
+  const doc = Bun.YAML.parse(verifyText()) as any;
+  const step = doc.jobs.verify.steps.find((entry: any) => entry.id === "receipt");
+  expect(step.env.PROVEN).toBe("${{ steps.staging.outputs.head_sha }}");
+  const run = verifyReceiptStepRun();
+  // The refusal names S != M and cites DEC-317 (a47), sitting after the 40-hex sha validation and
+  // before tag_sha is printed.
+  expect(run).toContain("r.sha !== process.env.PROVEN");
+  expect(run).toContain("S != M");
+  expect(run).toContain("DEC-317 (a47)");
+  expect(run.indexOf("r.sha !== process.env.PROVEN")).toBeGreaterThan(run.indexOf("!/^[0-9a-f]{40}$/.test(r.sha)"));
+  expect(run.indexOf("r.sha !== process.env.PROVEN")).toBeLessThan(run.indexOf("tag_sha=${r.sha}"));
+  // PROVEN reaches the node process: the step env carries it and the inline invocation passes it.
+  expect(run).toContain('PROVEN="$PROVEN" node -e');
+
+  // Mutations: neutralising the check, or dropping the S != M name or the ruling citation, makes
+  // the pinned property go red.
+  const properties = (source: string) => {
+    const text = verifyReceiptStepRun(source);
+    return {
+      check: text.includes("if (r.sha !== process.env.PROVEN) die("),
+      named: text.includes("S != M"),
+      cites: text.includes("DEC-317 (a47)"),
+    };
+  };
+  expect(properties(verifyText())).toEqual({ check: true, named: true, cites: true });
+  const mutations: Array<[string, string, "check" | "named" | "cites"]> = [
+    [
+      "the S != M check is neutralised",
+      verifyText().replace("if (r.sha !== process.env.PROVEN) die(", "if (false) die("),
+      "check",
+    ],
+    [
+      "the error stops naming S != M",
+      verifyText().replace("S != M: the candidate receipt names commit", "the candidate receipt names commit"),
+      "named",
+    ],
+    [
+      "the error stops citing DEC-317 (a47)",
+      verifyText().replace(
+        "DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S, and any change that must ship means a new candidate. Nothing was verified.",
+        "the candidate receipt does not name the staging run head. Nothing was verified.",
+      ),
+      "cites",
+    ],
+  ];
+  for (const [label, source, property] of mutations) {
+    expect(source, `${label} did not change the file`).not.toBe(verifyText());
+    expect(properties(source)[property], label).toBe(false);
+  }
+});
+
+function runVerifyReceiptStep(opts: { proven: string; sha?: string; runText?: string }) {
+  const dir = mkdtempSync(join(tmpdir(), "octx901-receipt-"));
+  try {
+    mkdirSync(join(dir, "candidate-receipt-dl"));
+    writeFileSync(
+      join(dir, "candidate-receipt-dl", "candidate-receipt.json"),
+      JSON.stringify({
+        repository: REPOSITORY,
+        workflow: ".github/workflows/release.yml",
+        run_id: 4242,
+        sha: opts.sha ?? S,
+        tarballs: Array.from({ length: 8 }, () => ({})),
+      }),
+    );
+    const output = join(dir, "github-output.txt");
+    const summary = join(dir, "github-summary.txt");
+    writeFileSync(output, "");
+    writeFileSync(summary, "");
+    const nodeBin = Bun.which("node");
+    expect(nodeBin).not.toBeNull();
+    const nodeDir = String(nodeBin).replace(/\/[^/]+$/, "");
+    const result = spawnSync("bash", ["-e", "-c", opts.runText ?? verifyReceiptStepRun()], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: `${nodeDir}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+        HOME: dir,
+        CANDIDATE_RUN_ID: "4242",
+        REPOSITORY,
+        PROVEN: opts.proven,
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    });
+    return {
+      status: result.status,
+      stdout: String(result.stdout),
+      stderr: String(result.stderr),
+      output: readFileSync(output, "utf8"),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(process.platform === "win32")(
+  "the release-verify receipt step, run WHOLE: equal S == M passes; S != M exits 2 naming the ruling",
+  () => {
+    const equal = runVerifyReceiptStep({ proven: S, sha: S });
+    expect(equal.status, `${equal.stdout}\n${equal.stderr}`).toBe(0);
+    expect(equal.output).toBe(`tag_sha=${S}\n`);
+
+    const unequal = runVerifyReceiptStep({ proven: M, sha: S });
+    expect(unequal.status, `${unequal.stdout}\n${unequal.stderr}`).toBe(2);
+    expect(`${unequal.stdout}\n${unequal.stderr}`).toContain("S != M");
+    expect(`${unequal.stdout}\n${unequal.stderr}`).toContain("DEC-317 (a47)");
+    expect(unequal.output).toBe("");
+
+    // Mutation control: neutralising the check lets the unequal pair pass through to tag_sha=S.
+    const neutralised = runVerifyReceiptStep({
+      proven: M,
+      sha: S,
+      runText: verifyReceiptStepRun().replace("if (r.sha !== process.env.PROVEN) die(", "if (false) die("),
+    });
+    expect(neutralised.status, `${neutralised.stdout}\n${neutralised.stderr}`).toBe(0);
+    expect(neutralised.output).toBe(`tag_sha=${S}\n`);
+  },
+);
+
 test("the declaration check's job name is the PARSED release.yml's stage-candidate job", () => {
   const doc = Bun.YAML.parse(releaseText()) as any;
   expect(doc.jobs["stage-candidate"].name).toBe(CANDIDATE_STAGE_JOB_NAME);

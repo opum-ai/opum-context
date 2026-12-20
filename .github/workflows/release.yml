@@ -91,8 +91,8 @@ on:
         # OCTX-901 (DEC-317 Q11 item 4): release mode only. When set, the release stages the
         # candidate run's OWN stored tarballs instead of re-packing; the stage-candidate job
         # downloads them, verifies every sha512 against candidate-receipt.json, binds the run
-        # record and the signed attestation, and proves S is inside this run's head M and M is on
-        # a fresh main.
+        # record and the signed attestation, and proves M == S (DEC-317 (a47): the release run head
+        # M MUST EQUAL the candidate commit S; S != M is refused by name) and M is on a fresh main.
         description: "Release mode only: the id of the candidate run whose stored tarballs this release stages instead of re-packing (OCTX-901, DEC-317 Q11 item 4). Leave empty to pack as before."
         type: string
         default: ""
