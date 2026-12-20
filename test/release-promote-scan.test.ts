@@ -114,6 +114,7 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
       "CANDIDATE_RUN_ID",
       "SHA",
       "RELEASE_SHA",
+      "GITHUB_SHA",
       "VERSION",
       "LAUNCHER_VERSION",
       "ALIAS_INTEGRITY",
@@ -632,6 +633,27 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
           ),
         ),
         /removed closure refusal text|step 0 run text is not byte for byte/,
+      ],
+      // ── B1: step 0 must require the dispatch GITHUB_SHA == the gate's proven S ──────────────
+      [
+        "promote step 0 drops the dispatch GITHUB_SHA check",
+        inStep(source(), "promote", RECHECK_NAME_PROMOTE, (region) =>
+          region.replace(
+            '          [ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was promoted."\n',
+            "",
+          ),
+        ),
+        /step 0 run text is not byte for byte/,
+      ],
+      [
+        "alias step 0 drops the dispatch GITHUB_SHA check",
+        inStep(source(), "alias", RECHECK_NAME_ALIAS, (region) =>
+          region.replace(
+            '          [ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was staged."\n',
+            "",
+          ),
+        ),
+        /step 0 run text is not byte for byte/,
       ],
       ["finalize job removed", inJob(source(), "finalize", () => ""), /there is no finalize job|job names are/],
       // ── AC1: the G3 read with both expectations and all refusal-engaging flags ──────────────

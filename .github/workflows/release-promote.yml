@@ -8,8 +8,9 @@ name: Release promote
 # for those tasks only.
 #
 # NO CREDENTIAL ROUTE WITHOUT THE G3 READ AND THE PEEL CHECK (OCTX-867 AC0): `promote` and `alias`
-# open with a re-check guard at step 0 that re-checks inputs.phase and every gate output before any
-# other step (no checkout, download or setup precedes it). OCTX-865 AC0's blanket refusal was
+# open with a re-check guard at step 0 that re-checks inputs.phase, every gate output and the
+# dispatch GITHUB_SHA == the gate's proven S before any other step (no checkout, download or setup
+# precedes it). OCTX-865 AC0's blanket refusal was
 # removed by OCTX-867 in the same change that added `finalize`'s G3 read and tag peel assertion, so
 # no commit on dev carries a credential route without them.
 #
@@ -56,9 +57,10 @@ name: Release promote
 #     DEC-317 (a45) refuses any receipt carrying `aliasSubstitution` by name, and DEC-317 (a49)
 #     accepts EXACTLY {filename, integrity} in `aliasIntegrity`, refusing any other key by name.
 # The tag goes at S (gate outputs.sha). `npm stage publish --provenance` attests the dispatch
-# GITHUB_SHA; under DEC-317 (a47) M == S, and the (a48)/(a47) guard refuses a stage dispatch
-# unless main == S (scripts/verify-candidate.mjs; release.yml), so provenance at the dispatch
-# GITHUB_SHA equals S because of that guard.
+# GITHUB_SHA; promote and alias step 0 refuses unless the dispatch GITHUB_SHA equals the gate's
+# proven S (DEC-317 (a47): M == S), so provenance at the dispatch GITHUB_SHA equals S because
+# step 0 enforces it here. The release.yml stage guard covers release.yml's dispatch, not this
+# workflow's.
 #
 # DISPATCHED FROM `main`, NOT A TAG. The npm-release environment is restricted to `main`, so a job
 # at `refs/tags/v<X>` could never receive it. `finalize` runs from `main` with no environment and
@@ -699,6 +701,7 @@ jobs:
           [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was promoted."
           [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was promoted."
           [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was promoted."
+          [ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was promoted."
           [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was promoted."
           [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was promoted."
           [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was promoted."
@@ -1319,6 +1322,7 @@ jobs:
           [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
           [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
           [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was staged."
+          [ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was staged."
           [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was staged."
           [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was staged."
           [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was staged."

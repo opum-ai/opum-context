@@ -227,9 +227,10 @@
  *           stay refused. It checks ALL EIGHT packages at X -- the six platform packages, the
  *           launcher and @opum-ai/lore -- because on the stored-candidate route promote and alias
  *           staged the launcher and alias at X with provenance minted at the dispatch GITHUB_SHA,
- *           which equals S under DEC-317 (a47) and the (a48)/(a47) guard that refuses a stage
- *           dispatch unless main == S. No X-rc.N exists on this route, so --launcher-rc and
- *           --publish-result are refused and their ordinary --post requirement is exempted.
+ *           and promote/alias step 0 refuses unless that dispatch GITHUB_SHA equals S (DEC-317
+ *           (a47): M == S), so the attestations bind S. No X-rc.N exists on this route, so
+ *           --launcher-rc and --publish-result are refused and their ordinary --post requirement
+ *           is exempted.
  *
  * THE BASELINE, AND WHY --pre WOULD OTHERWISE BE USELESS
  *
@@ -1699,7 +1700,7 @@ async function runPost(options, manifest) {
   // never read as that launcher having been checked and found clean (OPAG-127 wording).
   const notes = options.promoted
     ? [
-        `On the promoted route ALL EIGHT packages are checked at X here: the six platform packages, the launcher ${manifest.name}, and the alias ${PROMOTED_ALIAS_PACKAGE}. No X-rc.N exists on this route: the promote and alias jobs staged the launcher and alias at X with --provenance at the dispatch GITHUB_SHA, which equals the candidate commit S under DEC-317 (a47) and the (a48)/(a47) guard that refuses a stage dispatch unless main == S. Every package's SLSA statement must bind ${options.expectRepo}@${options.expectCommit} (DEC-331 (a5)).`,
+        `On the promoted route ALL EIGHT packages are checked at X here: the six platform packages, the launcher ${manifest.name}, and the alias ${PROMOTED_ALIAS_PACKAGE}. No X-rc.N exists on this route: the promote and alias jobs staged the launcher and alias at X with --provenance at the dispatch GITHUB_SHA, and their step 0 refuses unless that dispatch GITHUB_SHA equals the candidate commit S (DEC-317 (a47): M == S). Every package's SLSA statement must bind ${options.expectRepo}@${options.expectCommit} (DEC-331 (a5)).`,
       ]
     : [
         `${launcherFinal} is NOT checked here, because this run does not publish it: the Release run stages the launcher as ${rcVersion}, and scripts/promote-latest.mjs will publish ${launcherFinal} later with --tag latest, outside the CI OIDC path, so it will carry no provenance. It will be provenance-missing, byte-bound to the qualified rc: before that publish, promote-latest.mjs will require the equivalence gate to find it identical to the qualified ${rcVersion} once ${rcVersion} is substituted for ${version}, and its sha256 to equal finalTarball.sha256 in the pass-1 qualification receipt, which does not exist yet when this check runs. That binding is not a substitute for provenance, which attests where and from what the bytes were built (workflow, commit, runner). Restoring provenance on that final publish is opum-agent's OPAG-127, for both CLIs.`,

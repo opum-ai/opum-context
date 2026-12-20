@@ -372,7 +372,7 @@ describeOnPosix("AC0: the re-check guard is step 0, and finalize carries the G3 
       ["alias", RECHECK_RUN_ALIAS, "alias"],
     ] as const) {
       const chain = makeChain();
-      const r = chain.run(script, { ...baseEnv(), PHASE: phase });
+      const r = chain.run(script, { ...baseEnv(), PHASE: phase, GITHUB_SHA: baseEnv().SHA });
       expect(r.code, `${label}: ${r.out}`).toBe(0);
       expect(r.out, label).not.toContain("CLOSED");
       expect(r.out, label).not.toContain("OCTX-867");
@@ -386,6 +386,7 @@ describeOnPosix("AC0: the re-check guard is step 0, and finalize carries the G3 
       ["candidate run id", { CANDIDATE_RUN_ID: "0" }, /candidate_run_id .* not a plain positive integer/],
       ["sha malformed", { SHA: "nope", RELEASE_SHA: "nope" }, /gate sha .* not 40 lowercase hex/],
       ["M != S", { RELEASE_SHA: "c".repeat(40) }, /M MUST EQUAL S/],
+      ["dispatch GITHUB_SHA is not S", { GITHUB_SHA: "c".repeat(40) }, /dispatch GITHUB_SHA .* is not the gate sha S/],
       ["version malformed", { VERSION: "1.0", LAUNCHER_VERSION: "1.0" }, /gate version .* is not an X\.Y\.Z release/],
       ["rc launcher version", { LAUNCHER_VERSION: `${VERSION}-rc.1` }, /launcher_version .* is not an X\.Y\.Z release/],
       ["launcher version differs", { LAUNCHER_VERSION: "2.0.0" }, /no X-rc\.N launcher/],
@@ -406,6 +407,15 @@ describeOnPosix("AC0: the re-check guard is step 0, and finalize carries the G3 
     const alias = makeChain().run(RECHECK_RUN_ALIAS, { ...baseEnv(), PHASE: "promote" });
     expect(alias.code).toBe(2);
     expect(alias.out).toMatch(/is for phase=alias only/);
+    // B1: the alias re-check refuses a dispatch GITHUB_SHA that is not the gate's proven S.
+    const aliasDispatch = makeChain().run(RECHECK_RUN_ALIAS, {
+      ...baseEnv(),
+      PHASE: "alias",
+      GITHUB_SHA: "c".repeat(40),
+    });
+    expect(aliasDispatch.code).toBe(2);
+    expect(aliasDispatch.out).toMatch(/dispatch GITHUB_SHA .* is not the gate sha S/);
+    expect(aliasDispatch.calls).toBe("");
   });
 });
 
