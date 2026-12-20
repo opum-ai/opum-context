@@ -380,260 +380,337 @@ describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate
   });
 });
 
-describeOnPosix("AC1/AC2: the alias token step binds alias_integrity, waits for the consumer read, and never restores automatically", () => {
-  const aliasFixtures = (integrity: string) => {
-    const chain = makeChain();
-    const bytes = Buffer.from("alias-tarball-bytes\n");
-    const actual = chain.writeTarball(`opum-ai-lore-${VERSION}.tgz`, bytes);
-    const launcherIntegrity = `sha512-${"L".repeat(86)}==`;
-    chain.setViews({
-      [`${LAUNCHER}@${VERSION}|version`]: { status: 0, stdout: `${VERSION}\n` },
-      [`${LAUNCHER}@${VERSION}|dist.integrity`]: { status: 0, stdout: `${launcherIntegrity}\n` },
-      [`${LAUNCHER}|dist-tags.latest`]: { status: 0, stdout: `${VERSION}\n` },
-    });
-    const env = {
-      VERSION,
-      STAGE_NEEDED: "true",
-      TARBALL_BASENAME: `opum-ai-lore-${VERSION}.tgz`,
-      TARBALL_SHA512: actual,
-      ALIAS_INTEGRITY: integrity,
-      LAUNCHER_INTEGRITY: launcherIntegrity,
-      PRIOR_LATEST: `${ALIAS}\t0.6.0`,
-    };
-    return { chain, actual, env, launcherIntegrity };
-  };
-
-  test("green: matching sha512 + passing consumer read stages the alias X at latest", () => {
-    const { chain, actual, env } = aliasFixtures("PLACEHOLDER");
-    const green = { ...env, ALIAS_INTEGRITY: actual };
-    const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), green);
-    expect(r.code, r.out).toBe(0);
-    expect(r.calls).toContain(
-      `view ${LAUNCHER}@${VERSION} version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-    );
-    expect(r.calls).toContain(
-      `view ${LAUNCHER}@${VERSION} dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-    );
-    expect(r.calls).toContain(
-      `view ${LAUNCHER} dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-    );
-    expect(r.calls).toContain(
-      `stage publish staging-tarball/opum-ai-lore-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-    );
-    expect(r.calls).not.toContain("unpublish");
-    expect(r.calls).not.toContain("dist-tag add");
-    expect(r.out).not.toContain("Restore any moved dist-tag");
-  });
-
-  test("RED: the staged tarball's sha512 must equal needs.gate.outputs.alias_integrity", () => {
-    const { chain, env } = aliasFixtures(`sha512-${"Z".repeat(86)}==`);
-    const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), env);
-    expect(r.code).not.toBe(0);
-    expect(r.out).toMatch(/not the gate's alias_integrity/);
-    // No npm read and no npm stage publish: it refused before any npm call.
-    expect(r.calls).toBe("");
-    // AC2: the failure printed the exact alias restore line for a human, and executed nothing.
-    expect(r.out).toContain(restoreLine(ALIAS, "0.6.0"));
-    expect(r.out).toContain("nothing was restored automatically");
-  });
-
-  test("RED: a failing consumer-side read refuses the alias and never stages it", () => {
-    const { chain, actual, env, launcherIntegrity } = aliasFixtures("PLACEHOLDER");
-    const green = { ...env, ALIAS_INTEGRITY: actual };
-    const failures: Array<[string, Record<string, View>, RegExp]> = [
-      [
-        "launcher version does not resolve",
-        { [`${LAUNCHER}@${VERSION}|version`]: { status: 1, stdout: "" } },
-        /consumer-side read of @opum-ai\/context@1\.0\.0 failed/,
-      ],
-      [
-        "launcher version differs",
-        { [`${LAUNCHER}@${VERSION}|version`]: { status: 0, stdout: "0.15.1\n" } },
-        /does not resolve for a consumer/,
-      ],
-      [
-        "launcher bytes differ",
-        { [`${LAUNCHER}@${VERSION}|dist.integrity`]: { status: 0, stdout: `sha512-${"Q".repeat(86)}==\n` } },
-        /serves .* not the candidate receipt's/,
-      ],
-      [
-        "launcher latest differs",
-        { [`${LAUNCHER}|dist-tags.latest`]: { status: 0, stdout: "0.15.1\n" } },
-        /latest is '0\.15\.1', not 1\.0\.0/,
-      ],
-      [
-        "consumer read fails",
-        { [`${LAUNCHER}|dist-tags.latest`]: { status: 1, stdout: "" } },
-        /consumer-side read of @opum-ai\/context dist-tags\.latest failed/,
-      ],
-    ];
-    for (const [label, over, expected] of failures) {
-      chain.clearCalls();
+describeOnPosix(
+  "AC1/AC2: the alias token step binds alias_integrity, waits for the consumer read, and never restores automatically",
+  () => {
+    const aliasFixtures = (integrity: string) => {
+      const chain = makeChain();
+      const bytes = Buffer.from("alias-tarball-bytes\n");
+      const actual = chain.writeTarball(`opum-ai-lore-${VERSION}.tgz`, bytes);
+      const launcherIntegrity = `sha512-${"L".repeat(86)}==`;
       chain.setViews({
         [`${LAUNCHER}@${VERSION}|version`]: { status: 0, stdout: `${VERSION}\n` },
         [`${LAUNCHER}@${VERSION}|dist.integrity`]: { status: 0, stdout: `${launcherIntegrity}\n` },
         [`${LAUNCHER}|dist-tags.latest`]: { status: 0, stdout: `${VERSION}\n` },
-        ...over,
       });
-      const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), green);
-      expect(r.code, label).not.toBe(0);
-      expect(r.out, label).toMatch(expected);
-      expect(r.calls, label).not.toContain("stage publish");
-      expect(r.out, label).toContain(restoreLine(ALIAS, "0.6.0"));
-    }
-  });
-
-  test("green: STAGE_NEEDED=false skips the tarball and stages nothing", () => {
-    const { chain, env } = aliasFixtures("PLACEHOLDER");
-    const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), { ...env, STAGE_NEEDED: "false" });
-    expect(r.code, r.out).toBe(0);
-    expect(r.calls).toBe("");
-    expect(r.out).toContain("STAGE_NEEDED is false");
-  });
-});
-
-describeOnPosix("promote token step: platform moves, launcher stage, restore lines and no automatic rollback (AC2)", () => {
-  const promoteEnv = (chain: ReturnType<typeof makeChain>) => {
-    const bytes = Buffer.from("launcher-tarball-bytes\n");
-    const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
-    return {
-      env: {
+      const env = {
         VERSION,
         STAGE_NEEDED: "true",
+        TARBALL_BASENAME: `opum-ai-lore-${VERSION}.tgz`,
+        TARBALL_SHA512: actual,
+        ALIAS_INTEGRITY: integrity,
+        LAUNCHER_INTEGRITY: launcherIntegrity,
+        PRIOR_LATEST: `${ALIAS}\t0.6.0`,
+      };
+      return { chain, actual, env, launcherIntegrity };
+    };
+
+    test("green: matching sha512 + passing consumer read stages the alias X at latest", () => {
+      const { chain, actual, env } = aliasFixtures("PLACEHOLDER");
+      const green = { ...env, ALIAS_INTEGRITY: actual };
+      const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), green);
+      expect(r.code, r.out).toBe(0);
+      expect(r.calls).toContain(
+        `view ${LAUNCHER}@${VERSION} version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+      );
+      expect(r.calls).toContain(
+        `view ${LAUNCHER}@${VERSION} dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+      );
+      expect(r.calls).toContain(
+        `view ${LAUNCHER} dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+      );
+      expect(r.calls).toContain(
+        `stage publish staging-tarball/opum-ai-lore-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+      );
+      expect(r.calls).not.toContain("unpublish");
+      expect(r.calls).not.toContain("dist-tag add");
+      expect(r.out).not.toContain("Restore any moved dist-tag");
+    });
+
+    test("RED: the staged tarball's sha512 must equal needs.gate.outputs.alias_integrity", () => {
+      const { chain, env } = aliasFixtures(`sha512-${"Z".repeat(86)}==`);
+      const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), env);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/not the gate's alias_integrity/);
+      // No npm read and no npm stage publish: it refused before any npm call.
+      expect(r.calls).toBe("");
+      // AC2: the failure printed the exact alias restore line for a human, and executed nothing.
+      expect(r.out).toContain(restoreLine(ALIAS, "0.6.0"));
+      expect(r.out).toContain("nothing was restored automatically");
+    });
+
+    test("RED: a failing consumer-side read refuses the alias and never stages it", () => {
+      const { chain, actual, env, launcherIntegrity } = aliasFixtures("PLACEHOLDER");
+      const green = { ...env, ALIAS_INTEGRITY: actual };
+      const failures: Array<[string, Record<string, View>, RegExp]> = [
+        [
+          "launcher version does not resolve",
+          { [`${LAUNCHER}@${VERSION}|version`]: { status: 1, stdout: "" } },
+          /consumer-side read of @opum-ai\/context@1\.0\.0 failed/,
+        ],
+        [
+          "launcher version differs",
+          { [`${LAUNCHER}@${VERSION}|version`]: { status: 0, stdout: "0.15.1\n" } },
+          /does not resolve for a consumer/,
+        ],
+        [
+          "launcher bytes differ",
+          { [`${LAUNCHER}@${VERSION}|dist.integrity`]: { status: 0, stdout: `sha512-${"Q".repeat(86)}==\n` } },
+          /serves .* not the candidate receipt's/,
+        ],
+        [
+          "launcher latest differs",
+          { [`${LAUNCHER}|dist-tags.latest`]: { status: 0, stdout: "0.15.1\n" } },
+          /latest is '0\.15\.1', not 1\.0\.0/,
+        ],
+        [
+          "consumer read fails",
+          { [`${LAUNCHER}|dist-tags.latest`]: { status: 1, stdout: "" } },
+          /consumer-side read of @opum-ai\/context dist-tags\.latest failed/,
+        ],
+      ];
+      for (const [label, over, expected] of failures) {
+        chain.clearCalls();
+        chain.setViews({
+          [`${LAUNCHER}@${VERSION}|version`]: { status: 0, stdout: `${VERSION}\n` },
+          [`${LAUNCHER}@${VERSION}|dist.integrity`]: { status: 0, stdout: `${launcherIntegrity}\n` },
+          [`${LAUNCHER}|dist-tags.latest`]: { status: 0, stdout: `${VERSION}\n` },
+          ...over,
+        });
+        const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), green);
+        expect(r.code, label).not.toBe(0);
+        expect(r.out, label).toMatch(expected);
+        expect(r.calls, label).not.toContain("stage publish");
+        expect(r.out, label).toContain(restoreLine(ALIAS, "0.6.0"));
+      }
+    });
+
+    test("green: STAGE_NEEDED=false skips the tarball and stages nothing", () => {
+      const { chain, env } = aliasFixtures("PLACEHOLDER");
+      const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), { ...env, STAGE_NEEDED: "false" });
+      expect(r.code, r.out).toBe(0);
+      expect(r.calls).toBe("");
+      expect(r.out).toContain("STAGE_NEEDED is false");
+    });
+  },
+);
+
+describeOnPosix(
+  "promote token step: platform moves, launcher stage, restore lines and no automatic rollback (AC2)",
+  () => {
+    const promoteEnv = (chain: ReturnType<typeof makeChain>) => {
+      const bytes = Buffer.from("launcher-tarball-bytes\n");
+      const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
+      return {
+        env: {
+          VERSION,
+          STAGE_NEEDED: "true",
+          TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
+          TARBALL_SHA512: actual,
+          LAUNCHER_INTEGRITY: actual,
+          ALIAS_INTEGRITY: `sha512-${"A".repeat(86)}==`,
+          PLATFORM_INTEGRITIES: platformIntegrities(),
+          PRIOR_LATEST: priorLatestLines(),
+          GITHUB_REPOSITORY: "opum-ai/opum-context",
+        },
+        actual,
+      };
+    };
+
+    test("green: checks the six registry integrities, moves the six dist-tags and stages the launcher X", () => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      const { env } = promoteEnv(chain);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), env);
+      expect(r.code, r.out).toBe(0);
+      for (const platform of PLATFORMS) {
+        const name = `${LAUNCHER}-${platform}`;
+        expect(r.calls).toContain(
+          `view ${name}@${VERSION} dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+        );
+      }
+      for (const platform of PLATFORMS) {
+        const name = `${LAUNCHER}-${platform}`;
+        expect(r.calls).toContain(
+          `dist-tag add ${name}@${VERSION} latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+        );
+      }
+      expect(r.calls).toContain(
+        `stage publish staging-tarball/opum-ai-context-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+      );
+      expect(r.calls.match(/^dist-tag add /gm) ?? []).toHaveLength(6);
+      expect(r.calls).not.toContain("unpublish");
+      expect(r.calls).not.toContain("0.0.0");
+      expect(r.out).not.toContain("npm dist-tag add");
+    });
+
+    test("RED on failure: exact restore lines for all eight are printed and nothing is restored or unpublished", () => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      chain.failOn([`dist-tag add @opum-ai/context-linux-x64@${VERSION}`]);
+      const { env } = promoteEnv(chain);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), env);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("nothing was restored automatically");
+      for (const name of ALL_PACKAGES) {
+        expect(r.out).toContain(restoreLine(name, name === ALIAS ? "0.6.0" : "0.0.0"));
+      }
+      // No automatic restore and no unpublish: the executed npm calls never carry a prior version,
+      // a restore version, or unpublish.
+      expect(r.calls).not.toContain("unpublish");
+      expect(r.calls).not.toContain("0.0.0");
+      expect(r.calls).not.toContain("0.6.0");
+      // The forward moves stop at the failing platform; no stage publish runs after the failure.
+      expect(r.calls).not.toContain("stage publish");
+      expect(r.calls.match(/^dist-tag add /gm) ?? []).toHaveLength(4);
+    });
+
+    test("RED: a registry platform integrity mismatch refuses before any dist-tag move", () => {
+      const chain = makeChain();
+      chain.setViews({
+        ...platformViews(),
+        [`${LAUNCHER}-linux-x64@${VERSION}|dist.integrity`]: { status: 0, stdout: `sha512-${"Z".repeat(86)}==\n` },
+      });
+      const { env } = promoteEnv(chain);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), env);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/registry dist\.integrity .* is not the candidate receipt integrity/);
+      expect(r.calls).not.toContain("dist-tag add");
+      expect(r.calls).not.toContain("stage publish");
+      expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
+    });
+
+    test("RED: a download digest mismatch refuses BEFORE any move or stage", () => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      const { env } = promoteEnv(chain);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), { ...env, TARBALL_SHA512: `sha512-${"Z".repeat(86)}==` });
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/hashes to .* not the plan's/);
+      expect(r.calls).toBe("");
+      expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
+    });
+
+    test("RED: the bind step before the token checks the download digest (red and green)", () => {
+      const chain = makeChain();
+      const bytes = Buffer.from("bind-me\n");
+      const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
+      const base = {
+        VERSION,
         TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
         TARBALL_SHA512: actual,
         LAUNCHER_INTEGRITY: actual,
-        ALIAS_INTEGRITY: `sha512-${"A".repeat(86)}==`,
-        PLATFORM_INTEGRITIES: platformIntegrities(),
-        PRIOR_LATEST: priorLatestLines(),
-        GITHUB_REPOSITORY: "opum-ai/opum-context",
-      },
-      actual,
-    };
-  };
-
-  test("green: checks the six registry integrities, moves the six dist-tags and stages the launcher X", () => {
-    const chain = makeChain();
-    chain.setViews(platformViews());
-    const { env } = promoteEnv(chain);
-    const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), env);
-    expect(r.code, r.out).toBe(0);
-    for (const platform of PLATFORMS) {
-      const name = `${LAUNCHER}-${platform}`;
-      expect(r.calls).toContain(
-        `view ${name}@${VERSION} dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-      );
-    }
-    for (const platform of PLATFORMS) {
-      const name = `${LAUNCHER}-${platform}`;
-      expect(r.calls).toContain(
-        `dist-tag add ${name}@${VERSION} latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-      );
-    }
-    expect(r.calls).toContain(
-      `stage publish staging-tarball/opum-ai-context-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
-    );
-    expect(r.calls.match(/^dist-tag add /gm) ?? []).toHaveLength(6);
-    expect(r.calls).not.toContain("unpublish");
-    expect(r.calls).not.toContain("0.0.0");
-    expect(r.out).not.toContain("npm dist-tag add");
-  });
-
-  test("RED on failure: exact restore lines for all eight are printed and nothing is restored or unpublished", () => {
-    const chain = makeChain();
-    chain.setViews(platformViews());
-    chain.failOn([`dist-tag add @opum-ai/context-linux-x64@${VERSION}`]);
-    const { env } = promoteEnv(chain);
-    const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), env);
-    expect(r.code).not.toBe(0);
-    expect(r.out).toContain("nothing was restored automatically");
-    for (const name of ALL_PACKAGES) {
-      expect(r.out).toContain(restoreLine(name, name === ALIAS ? "0.6.0" : "0.0.0"));
-    }
-    // No automatic restore and no unpublish: the executed npm calls never carry a prior version,
-    // a restore version, or unpublish.
-    expect(r.calls).not.toContain("unpublish");
-    expect(r.calls).not.toContain("0.0.0");
-    expect(r.calls).not.toContain("0.6.0");
-    // The forward moves stop at the failing platform; no stage publish runs after the failure.
-    expect(r.calls).not.toContain("stage publish");
-    expect(r.calls.match(/^dist-tag add /gm) ?? []).toHaveLength(4);
-  });
-
-  test("RED: a registry platform integrity mismatch refuses before any dist-tag move", () => {
-    const chain = makeChain();
-    chain.setViews({
-      ...platformViews(),
-      [`${LAUNCHER}-linux-x64@${VERSION}|dist.integrity`]: { status: 0, stdout: `sha512-${"Z".repeat(86)}==\n` },
+      };
+      const green = chain.run(chain.withPins(PROMOTE_BIND_RUN), base);
+      expect(green.code, green.out).toBe(0);
+      expect(green.out).toContain(`bound opum-ai-context-${VERSION}.tgz ${actual}`);
+      const red = chain.run(chain.withPins(PROMOTE_BIND_RUN), {
+        ...base,
+        TARBALL_SHA512: `sha512-${"Z".repeat(86)}==`,
+      });
+      expect(red.code).not.toBe(0);
+      expect(red.out).toMatch(/hashes to .* not the plan's/);
+      const aliasBytes = Buffer.from("bind-alias\n");
+      const aliasActual = chain.writeTarball(`opum-ai-lore-${VERSION}.tgz`, aliasBytes);
+      const aliasGreen = chain.run(chain.withPins(ALIAS_BIND_RUN), {
+        VERSION,
+        TARBALL_BASENAME: `opum-ai-lore-${VERSION}.tgz`,
+        TARBALL_SHA512: aliasActual,
+        ALIAS_INTEGRITY: aliasActual,
+      });
+      expect(aliasGreen.code, aliasGreen.out).toBe(0);
+      const aliasRed = chain.run(chain.withPins(ALIAS_BIND_RUN), {
+        VERSION,
+        TARBALL_BASENAME: `opum-ai-lore-${VERSION}.tgz`,
+        TARBALL_SHA512: aliasActual,
+        ALIAS_INTEGRITY: `sha512-${"Z".repeat(86)}==`,
+      });
+      expect(aliasRed.code).not.toBe(0);
+      expect(aliasRed.out).toMatch(/not the gate's alias_integrity/);
     });
-    const { env } = promoteEnv(chain);
-    const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), env);
-    expect(r.code).not.toBe(0);
-    expect(r.out).toMatch(/registry dist\.integrity .* is not the candidate receipt integrity/);
-    expect(r.calls).not.toContain("dist-tag add");
-    expect(r.calls).not.toContain("stage publish");
-    expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
-  });
+  },
+);
 
-  test("RED: a download digest mismatch refuses BEFORE any move or stage", () => {
-    const chain = makeChain();
-    chain.setViews(platformViews());
-    const { env } = promoteEnv(chain);
-    const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), { ...env, TARBALL_SHA512: `sha512-${"Z".repeat(86)}==` });
-    expect(r.code).not.toBe(0);
-    expect(r.out).toMatch(/hashes to .* not the plan's/);
-    expect(r.calls).toBe("");
-    expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
-  });
-
-  test("RED: the bind step before the token checks the download digest (red and green)", () => {
-    const chain = makeChain();
-    const bytes = Buffer.from("bind-me\n");
-    const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
-    const base = {
-      VERSION,
-      TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
-      TARBALL_SHA512: actual,
-      LAUNCHER_INTEGRITY: actual,
-    };
-    const green = chain.run(chain.withPins(PROMOTE_BIND_RUN), base);
-    expect(green.code, green.out).toBe(0);
-    expect(green.out).toContain(`bound opum-ai-context-${VERSION}.tgz ${actual}`);
-    const red = chain.run(chain.withPins(PROMOTE_BIND_RUN), { ...base, TARBALL_SHA512: `sha512-${"Z".repeat(86)}==` });
-    expect(red.code).not.toBe(0);
-    expect(red.out).toMatch(/hashes to .* not the plan's/);
-    const aliasBytes = Buffer.from("bind-alias\n");
-    const aliasActual = chain.writeTarball(`opum-ai-lore-${VERSION}.tgz`, aliasBytes);
-    const aliasGreen = chain.run(chain.withPins(ALIAS_BIND_RUN), {
-      VERSION,
-      TARBALL_BASENAME: `opum-ai-lore-${VERSION}.tgz`,
-      TARBALL_SHA512: aliasActual,
-      ALIAS_INTEGRITY: aliasActual,
+describeOnPosix(
+  "setup-node / prelude refusals: BASH_ENV, ENV, NODE_OPTIONS, .npmrc, userconfig and globalconfig",
+  () => {
+    test("the token step refuses when BASH_ENV, ENV or NODE_OPTIONS is set, before reading a token or running npm", () => {
+      for (const [name, value] of [
+        ["BASH_ENV", "/tmp/hook.sh"],
+        ["ENV", "/dev/null"],
+        ["NODE_OPTIONS", "--require /tmp/x.js"],
+      ] as const) {
+        const chain = makeChain();
+        chain.setViews(platformViews());
+        const bytes = Buffer.from("launcher\n");
+        const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
+        const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), {
+          VERSION,
+          STAGE_NEEDED: "true",
+          TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
+          TARBALL_SHA512: actual,
+          LAUNCHER_INTEGRITY: actual,
+          PLATFORM_INTEGRITIES: platformIntegrities(),
+          PRIOR_LATEST: priorLatestLines(),
+          [name]: value,
+        });
+        expect(r.code, name).toBe(1);
+        expect(r.out, name).toMatch(new RegExp(`${name} is set in the credential job`));
+        expect(r.calls, name).toBe("");
+      }
     });
-    expect(aliasGreen.code, aliasGreen.out).toBe(0);
-    const aliasRed = chain.run(chain.withPins(ALIAS_BIND_RUN), {
-      VERSION,
-      TARBALL_BASENAME: `opum-ai-lore-${VERSION}.tgz`,
-      TARBALL_SHA512: aliasActual,
-      ALIAS_INTEGRITY: `sha512-${"Z".repeat(86)}==`,
-    });
-    expect(aliasRed.code).not.toBe(0);
-    expect(aliasRed.out).toMatch(/not the gate's alias_integrity/);
-  });
-});
 
-describeOnPosix("setup-node / prelude refusals: BASH_ENV, ENV, NODE_OPTIONS, .npmrc, userconfig and globalconfig", () => {
-  test("the token step refuses when BASH_ENV, ENV or NODE_OPTIONS is set, before reading a token or running npm", () => {
-    for (const [name, value] of [
-      ["BASH_ENV", "/tmp/hook.sh"],
-      ["ENV", "/dev/null"],
-      ["NODE_OPTIONS", "--require /tmp/x.js"],
-    ] as const) {
+    test("the prelude refuses .npmrc in the checkout, a home .npmrc, an altered userconfig and a foreign globalconfig", () => {
+      const cases: Array<[string, (chain: ReturnType<typeof makeChain>) => void, RegExp]> = [
+        [
+          ".npmrc in checkout",
+          (chain) => writeFileSync(join(chain.root, ".npmrc"), "registry=https://evil.example/\n"),
+          /a \.npmrc exists in the working directory/,
+        ],
+        [
+          "~/.npmrc",
+          (chain) => writeFileSync(join(chain.home, ".npmrc"), "registry=https://evil.example/\n"),
+          /a \.npmrc exists in the home directory/,
+        ],
+        [
+          "altered userconfig",
+          (chain) =>
+            writeFileSync(
+              join(chain.temp, ".npmrc"),
+              "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=true",
+            ),
+          /not exactly setup-node's content/,
+        ],
+        [
+          "foreign globalconfig",
+          (chain) => {
+            const etc = join(chain.toolcache, "node", "24.24.0", "x64", "etc");
+            mkdirSync(etc, { recursive: true });
+            writeFileSync(join(etc, "npmrc"), "registry=https://evil.example/\n");
+          },
+          /globalconfig is in effect/,
+        ],
+      ];
+      for (const [label, setup, expected] of cases) {
+        const chain = makeChain();
+        setup(chain);
+        const r = chain.run(chain.withPins(PROMOTE_BIND_RUN), {
+          VERSION,
+          TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
+          TARBALL_SHA512: `sha512-${"A".repeat(86)}==`,
+          LAUNCHER_INTEGRITY: `sha512-${"A".repeat(86)}==`,
+        });
+        expect(r.code, label).toBe(1);
+        expect(r.out, label).toMatch(expected);
+      }
+    });
+
+    test("red: the token step refuses an empty/placeholder token before any npm call", () => {
       const chain = makeChain();
       chain.setViews(platformViews());
       const bytes = Buffer.from("launcher\n");
       const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
-      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), {
+      const base = {
         VERSION,
         STAGE_NEEDED: "true",
         TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
@@ -641,84 +718,19 @@ describeOnPosix("setup-node / prelude refusals: BASH_ENV, ENV, NODE_OPTIONS, .np
         LAUNCHER_INTEGRITY: actual,
         PLATFORM_INTEGRITIES: platformIntegrities(),
         PRIOR_LATEST: priorLatestLines(),
-        [name]: value,
-      });
-      expect(r.code, name).toBe(1);
-      expect(r.out, name).toMatch(new RegExp(`${name} is set in the credential job`));
-      expect(r.calls, name).toBe("");
-    }
-  });
-
-  test("the prelude refuses .npmrc in the checkout, a home .npmrc, an altered userconfig and a foreign globalconfig", () => {
-    const cases: Array<[string, (chain: ReturnType<typeof makeChain>) => void, RegExp]> = [
-      [
-        ".npmrc in checkout",
-        (chain) => writeFileSync(join(chain.root, ".npmrc"), "registry=https://evil.example/\n"),
-        /a \.npmrc exists in the working directory/,
-      ],
-      [
-        "~/.npmrc",
-        (chain) => writeFileSync(join(chain.home, ".npmrc"), "registry=https://evil.example/\n"),
-        /a \.npmrc exists in the home directory/,
-      ],
-      [
-        "altered userconfig",
-        (chain) =>
-          writeFileSync(
-            join(chain.temp, ".npmrc"),
-            "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\nregistry=https://registry.npmjs.org/\nalways-auth=true",
-          ),
-        /not exactly setup-node's content/,
-      ],
-      [
-        "foreign globalconfig",
-        (chain) => {
-          const etc = join(chain.toolcache, "node", "24.24.0", "x64", "etc");
-          mkdirSync(etc, { recursive: true });
-          writeFileSync(join(etc, "npmrc"), "registry=https://evil.example/\n");
-        },
-        /globalconfig is in effect/,
-      ],
-    ];
-    for (const [label, setup, expected] of cases) {
-      const chain = makeChain();
-      setup(chain);
-      const r = chain.run(chain.withPins(PROMOTE_BIND_RUN), {
-        VERSION,
-        TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
-        TARBALL_SHA512: `sha512-${"A".repeat(86)}==`,
-        LAUNCHER_INTEGRITY: `sha512-${"A".repeat(86)}==`,
-      });
-      expect(r.code, label).toBe(1);
-      expect(r.out, label).toMatch(expected);
-    }
-  });
-
-  test("red: the token step refuses an empty/placeholder token before any npm call", () => {
-    const chain = makeChain();
-    chain.setViews(platformViews());
-    const bytes = Buffer.from("launcher\n");
-    const actual = chain.writeTarball(`opum-ai-context-${VERSION}.tgz`, bytes);
-    const base = {
-      VERSION,
-      STAGE_NEEDED: "true",
-      TARBALL_BASENAME: `opum-ai-context-${VERSION}.tgz`,
-      TARBALL_SHA512: actual,
-      LAUNCHER_INTEGRITY: actual,
-      PLATFORM_INTEGRITIES: platformIntegrities(),
-      PRIOR_LATEST: priorLatestLines(),
-    };
-    const requireToken = Bun.YAML.parse(readFileSync(WORKFLOW_PATH, "utf8")) as any;
-    const tokenStep = requireToken.jobs.promote.steps.find((step: any) => step.name === TOKEN_NAME);
-    for (const token of ["", "undefined", "XXXXX-XXXXX-XXXXX-XXXXX"]) {
-      chain.clearCalls();
-      const r = chain.run(chain.withPins(tokenStep.run), { ...base, NODE_AUTH_TOKEN: token });
-      expect(r.code, token).toBe(2);
-      expect(r.out, token).toContain("NPM_STAGE_TOKEN secret is empty");
-      expect(r.calls, token).toBe("");
-    }
-  });
-});
+      };
+      const requireToken = Bun.YAML.parse(readFileSync(WORKFLOW_PATH, "utf8")) as any;
+      const tokenStep = requireToken.jobs.promote.steps.find((step: any) => step.name === TOKEN_NAME);
+      for (const token of ["", "undefined", "XXXXX-XXXXX-XXXXX-XXXXX"]) {
+        chain.clearCalls();
+        const r = chain.run(chain.withPins(tokenStep.run), { ...base, NODE_AUTH_TOKEN: token });
+        expect(r.code, token).toBe(2);
+        expect(r.out, token).toContain("NPM_STAGE_TOKEN secret is empty");
+        expect(r.calls, token).toBe("");
+      }
+    });
+  },
+);
 
 describeOnPosix("plan job: the real plan step run texts execute from S (verify, registry plan, bind)", () => {
   function planCandidate(chain: ReturnType<typeof makeChain>) {
