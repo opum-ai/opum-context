@@ -907,10 +907,9 @@ describe("the executable refusals, proved both ways", () => {
       const compareWs = workspace({ compareAncestor });
       try {
         expect(compareWs.invoke(STEP.candidate, env()).code, compareAncestor).toBe(2);
-        expect(
-          compareWs.invokeScript(candidateScript.replace(compareFrom, "*) ;;"), env()).code,
-          compareAncestor,
-        ).toBe(0);
+        expect(compareWs.invokeScript(candidateScript.replace(compareFrom, "*) ;;"), env()).code, compareAncestor).toBe(
+          0,
+        );
       } finally {
         compareWs.cleanup();
       }
