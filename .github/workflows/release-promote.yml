@@ -22,6 +22,8 @@ name: Release promote
 #     this route: release.yml packs none when candidate_run_id is set);
 #   - the X alias tarball: the receipt's `aliasIntegrity` must equal the candidate receipt's
 #     `@opum-ai/lore` row (filename and npm sha512 integrity), replacing the rc-alias substitution.
+#     DEC-317 (a45) refuses any receipt carrying `aliasSubstitution` by name, and DEC-317 (a49)
+#     accepts EXACTLY {filename, integrity} in `aliasIntegrity`, refusing any other key by name.
 # The tag goes at S (gate outputs.sha); npm provenance stays at M (gate outputs.release_sha).
 #
 # DISPATCHED FROM `main`, NOT A TAG. The npm-release environment is restricted to `main`, so a job
@@ -379,6 +381,9 @@ jobs:
       #   commit = candidate S; releaseRunId = the candidate run C; launcherVersion = X;
       #   aliasIntegrity = { filename: opum-ai-lore-<X>.tgz, integrity: sha512-<base64> }, matched
       #   against the candidate receipt's own @opum-ai/lore row above (no rc alias exists here).
+      #   DEC-317 (a45) refuses any receipt carrying `aliasSubstitution` by name (even alongside a
+      #   valid aliasIntegrity); DEC-317 (a49) accepts EXACTLY {filename, integrity} in
+      #   aliasIntegrity and refuses any other key by name.
       # A MISMATCH means the tarball about to become irreversible was never the one tested, which
       # is exactly what this gate exists to refuse. The receipt is read as DATA; no code from that
       # repository is checked out or executed. N2: the parser runs under `env -u GH_TOKEN`, so only
@@ -427,8 +432,11 @@ jobs:
             if (ridText === null || ridText !== process.env.CANDIDATE_RUN_ID) die(`receipt releaseRunId is ${shown(rid)}, not the candidate run ${shown(process.env.CANDIDATE_RUN_ID)} the release run staged; a receipt for another run did not qualify these bytes. Nothing was promoted.`);
             if (doc.launcherVersion !== version) die(`receipt launcherVersion is ${shown(doc.launcherVersion)}, not ${shown(version)}; on the stored-candidate route no X-rc.N launcher exists and the receipt names X. Nothing was promoted.`);
             if (doc.verdict !== "QUALIFIED") die(`receipt verdict is ${shown(doc.verdict)}, not "QUALIFIED"; only the qualifying verdict from the e2e suite may move this release, and no override is honoured here. Nothing was promoted.`);
+            if (doc.aliasSubstitution !== undefined) die(`receipt carries aliasSubstitution, which DEC-317 (a45) refuses by name: the stored-candidate route binds the X alias tarball only through aliasIntegrity {filename, integrity}, and a receipt carrying both is refused. Nothing was promoted.`);
             const alias = doc.aliasIntegrity;
             if (!isObject(alias)) die(`receipt has no aliasIntegrity object naming the X alias tarball and its npm integrity (the OE2E-204 stored-candidate contract); the rc-alias substitution does not exist on this route. Nothing was promoted.`);
+            const unexpectedAliasKeys = Object.keys(alias).filter((key) => key !== "filename" && key !== "integrity").sort();
+            if (unexpectedAliasKeys.length > 0) die(`receipt aliasIntegrity carries key(s) ${unexpectedAliasKeys.map((key) => shown(key)).join(", ")}, which DEC-317 (a49) refuses by name: both modules accept EXACTLY {filename, integrity} in aliasIntegrity and refuse any other key. Nothing was promoted.`);
             const expected = `opum-ai-lore-${version}.tgz`;
             if (alias.filename !== expected) die(`aliasIntegrity.filename is ${shown(alias.filename)}, not the basename ${shown(expected)}; the receipt must name the X alias tarball this candidate packed. Nothing was promoted.`);
             if (typeof alias.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(alias.integrity)) die(`aliasIntegrity.integrity is ${shown(alias.integrity)}, not an npm sha512 integrity; nothing binds the X alias tarball bytes. Nothing was promoted.`);

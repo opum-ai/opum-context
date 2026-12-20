@@ -1031,17 +1031,21 @@ describe("the executable refusals, proved both ways", () => {
       ],
       [{ aliasIntegrity: undefined }, "no aliasIntegrity"],
       [{ aliasIntegrity: "no" }, "no aliasIntegrity"],
+      // DEC-317 (a45): aliasSubstitution is refused by name even when a valid aliasIntegrity is
+      // also present (receipt() supplies the valid two-key aliasIntegrity).
       [
         {
-          aliasIntegrity: undefined,
           aliasSubstitution: {
             verdict: "MATCH",
             finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
             mismatches: [],
           },
         },
-        "no aliasIntegrity",
+        "aliasSubstitution",
       ],
+      // DEC-317 (a49): aliasIntegrity accepts EXACTLY {filename, integrity}; any other key is
+      // refused by name.
+      [{ aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }, "sha256"],
       [{ aliasIntegrity: aliasBlock({ filename: `opum-ai-context-${VERSION}.tgz` }) }, "not the basename"],
       [{ aliasIntegrity: aliasBlock({ integrity: "abc" }) }, "not an npm sha512 integrity"],
       [{ aliasIntegrity: aliasBlock({ integrity: `sha256-${"a".repeat(64)}` }) }, "not an npm sha512 integrity"],
@@ -1061,6 +1065,38 @@ describe("the executable refusals, proved both ways", () => {
         ws.cleanup();
       }
     }
+    // DEC-317 (a45): the by-name aliasSubstitution refusal cites the ruling and fires even when a
+    // valid aliasIntegrity is present. DEC-317 (a49): an extra aliasIntegrity key is named and
+    // cites its ruling.
+    const a45 = workspace({
+      receipt: receipt({
+        aliasSubstitution: {
+          verdict: "MATCH",
+          finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
+          mismatches: [],
+        },
+      }),
+    });
+    try {
+      const r = a45.invoke(STEP.receipt, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("aliasSubstitution");
+      expect(r.out).toContain("DEC-317 (a45)");
+      expect(r.out).toContain("Nothing was promoted");
+      expect(r.output).toBe("");
+    } finally {
+      a45.cleanup();
+    }
+    const a49 = workspace({ receipt: receipt({ aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }) });
+    try {
+      const r = a49.invoke(STEP.receipt, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain('"sha256"');
+      expect(r.out).toContain("DEC-317 (a49)");
+      expect(r.output).toBe("");
+    } finally {
+      a49.cleanup();
+    }
     const mutations: [string, Record<string, unknown>][] = [
       [
         "if (ridText === null || ridText !== process.env.CANDIDATE_RUN_ID) die(",
@@ -1069,6 +1105,17 @@ describe("the executable refusals, proved both ways", () => {
       ["if (doc.commit !== process.env.SHA) die(", { commit: "f".repeat(40) }],
       ["if (doc.launcherVersion !== version) die(", { launcherVersion: `${VERSION}-rc.3` }],
       ['if (doc.verdict !== "QUALIFIED") die(', { verdict: "NOT QUALIFIED" }],
+      [
+        "if (doc.aliasSubstitution !== undefined) die(",
+        {
+          aliasSubstitution: {
+            verdict: "MATCH",
+            finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
+            mismatches: [],
+          },
+        },
+      ],
+      ["if (unexpectedAliasKeys.length > 0) die(", { aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }],
       ["if (alias.filename !== expected) die(", { aliasIntegrity: aliasBlock({ filename: "wrong.tgz" }) }],
       [
         "if (alias.integrity !== process.env.CANDIDATE_ALIAS_INTEGRITY) die(",

@@ -603,7 +603,9 @@ binds the opum-e2e receipt's `commit` to the candidate run head S and its
 refused by name) with M on main, proves the version X at S with
 `launcherVersion` X, and matches the
 receipt's `aliasIntegrity` (`{filename, integrity}`, npm sha512) to the
-candidate receipt's `@opum-ai/lore` tarball. The promote, alias and finalize
+candidate receipt's `@opum-ai/lore` tarball, refusing any receipt carrying
+`aliasSubstitution` or any `aliasIntegrity` key beyond `filename` and
+`integrity` by name (DEC-317 (a45), (a49)). The promote, alias and finalize
 jobs are the remaining P8c work (OCTX-865, OCTX-867). Until those land,
 `scripts/promote-latest.mjs` is the only promotion path G1 permits, and only
 with `--without-alias` (DEC-317 (a21)): without that flag it refuses, because
