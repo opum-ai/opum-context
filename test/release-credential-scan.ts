@@ -700,3 +700,57 @@ export function credentialJobProblems(source: string): string[] {
   }
   return problems;
 }
+
+/**
+ * OCTX-941 (from the OCTX-939 review N1/N5): a structural guard against job-level `always()` on any
+ * credential-bearing job and on every job it transitively needs. GitHub re-evaluates a job-level
+ * `if:` when a run is cancelled and `always()` stays true then, so a job that carries one can run
+ * on a cancelled run even though the explicit success checks say otherwise. Credential-bearing
+ * means the job declares an `environment`, requests `id-token: write` (at job or workflow level)
+ * or `write-all`, or references `secrets.*`. A step-level `always()` (the evidence uploads in
+ * release.yml and
+ * ci.yml) is deliberately NOT refused: only a job-level `if:` is read.
+ *
+ * Returns one line per offending job. `[]` means clean.
+ */
+export function jobLevelAlwaysProblems(source: string): string[] {
+  const doc = Bun.YAML.parse(source) as Record<string, any> | null;
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return ["the workflow is not a YAML mapping"];
+  const jobs: Record<string, any> = doc.jobs ?? {};
+  const workflowGrantsIdToken = doc.permissions === "write-all" || doc.permissions?.["id-token"] === "write";
+  const credentialJobs = new Set<string>();
+  for (const [name, job] of Object.entries<any>(jobs)) {
+    if (job === null || typeof job !== "object") continue;
+    if (
+      job.environment !== undefined ||
+      job.permissions === "write-all" ||
+      job.permissions?.["id-token"] === "write" ||
+      (job.permissions === undefined && workflowGrantsIdToken) ||
+      /\bsecrets\b/i.test(JSON.stringify(job))
+    ) {
+      credentialJobs.add(name);
+    }
+  }
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  const visit = (name: string, root: string): void => {
+    const job = jobs[name];
+    if (job === undefined || job === null || typeof job !== "object") return;
+    const key = `${root}\u0000${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const guard = typeof job.if === "string" ? job.if : "";
+    if (/\balways\s*\(\s*\)/u.test(guard)) {
+      problems.push(
+        name === root
+          ? `job ${name} is credential-bearing and carries always() in its job-level if: ${JSON.stringify(job.if)}`
+          : `job ${name} is needed by credential-bearing job ${root} and carries always() in its job-level if: ${JSON.stringify(job.if)}`,
+      );
+    }
+    for (const need of [job.needs].flat()) {
+      if (typeof need === "string") visit(need, root);
+    }
+  };
+  for (const name of credentialJobs) visit(name, name);
+  return [...new Set(problems)];
+}
