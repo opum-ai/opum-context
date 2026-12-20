@@ -1514,8 +1514,9 @@ describe("release.yml publish is gated by the release gate probe (LCLI-738)", ()
  * artifact itself was clean. The probe now runs `lore agents --check --target codex`, which never
  * reaches quest (no quest adapter on its import path), so the step is probably dead weight; these
  * pins stay on purpose because promote-latest.mjs's DEC-204 (a4) Windows excuse keys on the step's
- * refusal, and LCLI-773 tracks removing both together. They assert the WIRING rather than the prose
- * that describes it.
+ * residual refusal (DEC-317 (a36)(3), narrowed to Windows by DEC-317 (a43): on Windows the action
+ * substitutes the newest published quest first and refuses by the source fallback only when that
+ * substitution itself fails). They assert the WIRING rather than the prose that describes it.
  */
 describe("release.yml's release gate probe can obtain the quest peer it once drove (LCLI-714)", () => {
   function parseDoc(text: string): WorkflowDoc {

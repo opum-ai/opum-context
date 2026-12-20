@@ -866,6 +866,17 @@ jobs:
               throw new Error("package qualification artifact violates the approved native support policy");
             }
           '
+      - name: "Win32 alias smoke: lore --version through the installed npm .cmd shim (DEC-317 (a5))"
+        # DEC-317 (a5): on Windows the alias runs through npm's .cmd shim. This step runs only on
+        # the win32 legs, installs the packed alias, module and platform tarballs in one npm
+        # global install (the Opum-e2e finding: one command naming both the alias and the module
+        # dedupes the module to one copy), and runs `lore --version` through the installed shim.
+        if: ${{ matrix.os == 'win32' }}
+        shell: bash
+        env:
+          PLATFORM_NAME: ${{ matrix.name }}
+          PACKED_DIR: artifacts
+        run: bash scripts/win32-alias-smoke.sh --platform "$PLATFORM_NAME" --packed-dir "$PACKED_DIR"
       - name: Upload matching-host package evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -1752,16 +1763,18 @@ jobs:
   # `lore agents --check --target codex`, and `agents` imports no quest adapter and the CLI start-up
   # does not touch quest, so the step is probably dead weight here. It stays because
   # test/release-workflow.test.ts pins it and promote-latest.mjs's DEC-204 (a4) Windows excuse
-  # keys on its refusal; the follow-up removal is tracked as LCLI-773. The step is the same
-  # composite action the tracker, docs-gate and build jobs use, so the npm-then-source resolution
-  # -- and its assertion that the built quest reports CLAUDE.md's declared version -- is the ONE
+  # keys on its residual refusal (DEC-317 (a36)(3)/(a43)). The step is the same composite action
+  # the tracker, docs-gate and build jobs use, so the npm-then-source resolution -- and its
+  # assertion that the built quest reports CLAUDE.md's declared version -- is the ONE
   # implementation, not a fourth inline install that bypasses the source fallback.
   #
   # The version is DERIVED from CLAUDE.md rather than pinned a second time here, and the derive
   # step needs `shell: bash` because this matrix includes Windows runners, whose default shell is
-  # PowerShell. On Windows the action's source fallback refuses an extensionless shim it cannot
-  # resolve rather than no-opping, so a Windows runner whose npm install failed fails loudly —
-  # the correct outcome, and the reason the fallback is not silently useless there.
+  # PowerShell. On Windows, when the declared version is unobtainable from npm and no staged
+  # candidate matches, setup-quest first substitutes the newest PUBLISHED quest (DEC-317 (a36)(3),
+  # narrowed to Windows by (a43)) and logs it; only if that substitution itself fails does the
+  # source fallback refuse the extensionless shim it cannot resolve — loudly and fail-closed,
+  # which is the residual that the DEC-204 (a4) excuse keys on.
   release-gate-probe:
     name: "release gate probe (${{ matrix.name }}: fresh build accepts [targets], previous release rejects it)"
     needs: [setup, package-qualification]
@@ -1829,7 +1842,7 @@ jobs:
           fi
           # npm pack preserves the compiled binary's mode; assert it rather than assume it.
           # Windows binaries need no executable bit (and chmod on one is meaningless there).
-          if [ "" != "opum-context.exe" ]; then
+          if [ "$BINARY_NAME" != "opum-context.exe" ]; then
             chmod +x "$fresh_binary"
             if [ ! -x "$fresh_binary" ]; then
               echo "::error::the qualified binary $fresh_binary is not executable after chmod, so the probe could not run it"
@@ -1843,9 +1856,11 @@ jobs:
           # 0.0.0 with the exact launcher reservation deprecation message). `npm view --json` writes
           # npm's structured error object to stdout ({ "error": { "code": "E404", ... } }) on
           # failure and the version/deprecation answer on success (a JSON string/object on npm 10,
-          # a one-element array on npm 12); the resolver reads both shapes and the E404 code from
-          # the error object, never from prose. A release tag is one matching opum-context's own tag
-          # pattern: `v<X.Y.Z>`, the tag scripts/github-release.mjs cuts as `v${version}` and
+          # a one-element array on npm 12); measured on npm 12.2.1 the E404 failure is the plain
+          # error object, exit 1, NOT wrapped in that one-element array (#111 N2). The resolver
+          # reads both shapes and the E404 code from the error object, never from prose. A release
+          # tag is one matching opum-context's own tag pattern: `v<X.Y.Z>`, the tag
+          # scripts/github-release.mjs cuts as `v${version}` and
           # scripts/pair-receipt.mjs resolves as exactly refs/tags/v<version>. Prerelease `-rc.N`
           # tags and any other tag do not count. On a first publish ONLY the fresh present arm runs
           # (the previous-release install and the absent control are skipped) under a visible
@@ -1910,7 +1925,7 @@ jobs:
             echo "::error::npm installed @opum-ai/context-${PLATFORM_NAME}@${previous_version} but $previous_binary is missing"
             exit 1
           fi
-          if [ "" != "opum-context.exe" ]; then
+          if [ "$BINARY_NAME" != "opum-context.exe" ]; then
             chmod +x "$previous_binary"
             if [ ! -x "$previous_binary" ]; then
               echo "::error::the previous release binary $previous_binary is not executable after chmod, so the control could not run it"
@@ -1926,6 +1941,16 @@ jobs:
           # that merely mentions the word can stand in for the control.
           node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
           node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent --fresh-binary "$fresh_binary"
+      - name: "Win32 alias smoke: lore --version through the installed npm .cmd shim (DEC-317 (a5))"
+        # DEC-317 (a5): the probe's win32 legs run the same alias smoke from the packed module
+        # and platform tarballs downloaded for the probe step above; the alias tarball is packed
+        # from ./npm/lore-alias by scripts/win32-alias-smoke.sh.
+        if: ${{ matrix.os == 'win32' }}
+        shell: bash
+        env:
+          PLATFORM_NAME: ${{ matrix.name }}
+          PACKED_DIR: qualified-packages/ladybug-package-qualification-${{ matrix.name }}-${{ github.run_id }}
+        run: bash scripts/win32-alias-smoke.sh --platform "$PLATFORM_NAME" --packed-dir "$PACKED_DIR"
 
   provenance-pre:
     name: re-verify published provenance still resolves (LCLI-481)

@@ -483,6 +483,7 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     if?: string;
     run?: string;
     uses?: string;
+    env?: Record<string, string>;
     "continue-on-error"?: boolean;
   }
 
@@ -525,6 +526,29 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     const installAt = (npm?.run ?? "").indexOf("if npm install");
     expect(installAt).toBeGreaterThan(-1);
     expect((npm?.run ?? "").slice(installAt)).not.toContain("exit 1");
+  });
+
+  test("DEC-317 (a43): the newest-published substitution is Windows-only; an empty source-ref no longer gates it", () => {
+    const npmRun = loadSetupQuest().runs.steps[0]?.run ?? "";
+    expect(npmRun).toContain('if [ "$RUNNER_OS" = "Windows" ]; then');
+    // The (a36)(3) empty-source-ref half is gone (a43): a Linux/macOS caller with no source-ref
+    // must fail early in the build step, never silently substitute an older quest.
+    expect(npmRun).not.toContain('[ -z "$SOURCE_REF" ]');
+    const gate = npmRun.indexOf('if [ "$RUNNER_OS" = "Windows" ]; then');
+    expect(gate).toBeGreaterThan(-1);
+    expect(npmRun.indexOf("newest published quest")).toBeGreaterThan(gate);
+  });
+
+  test("the npm step writers and the assertion step env are wired by name (METHOD and SUBSTITUTED pinned)", () => {
+    const steps = loadSetupQuest().runs.steps;
+    const npmRun = steps[0]?.run ?? "";
+    expect(npmRun).toContain('echo "method=npm-substituted" >> "$GITHUB_OUTPUT"');
+    expect(npmRun).toContain('echo "substituted=$latest" >> "$GITHUB_OUTPUT"');
+    expect(steps[3]?.env).toEqual({
+      METHOD: "${{ steps.npm.outputs.method }}",
+      DECLARED: "${{ inputs.version }}",
+      SUBSTITUTED: "${{ steps.npm.outputs.substituted }}",
+    });
   });
 
   test("exactly the two build steps are gated on the fallback, the assertion is unconditional, and none can be neutralised", () => {
@@ -658,6 +682,10 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     published?: string;
     /** Whether `npm install -g "@opum-ai/quest@<published>"` succeeds. */
     publishedInstallable?: boolean;
+    /** The version the published install spec resolves to when `published` carries extra lines. */
+    publishedInstallableVersion?: string;
+    /** Fail the FIRST install call only (a transient npm failure), then behave normally. */
+    exactTransientFail?: boolean;
     /** The RUNNER_OS the step sees; defaults to Linux (the ci.yml legs and the probe's ubuntu arm). */
     runnerOs?: string;
     /** The source-ref input; defaults to a SHA. Pass "" for a caller with no source build. */
@@ -697,11 +725,15 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
           "#!/usr/bin/env bash",
           'printf "%s\\n" "$*" >> "$NPM_LOG"',
           'if [ "$1" = "install" ]; then',
+          '  count="$(cat "$NPM_INSTALL_COUNT" 2>/dev/null || echo 0)"',
+          "  count=$((count + 1))",
+          '  echo "$count" > "$NPM_INSTALL_COUNT"',
+          '  if [ "$EXACT_TRANSIENT_FAIL" = "1" ] && [ "$count" = "1" ]; then echo "npm error network timeout" >&2; exit 1; fi',
           // The spec is the LAST argument: `install -g --ignore-scripts <spec>` (DEC-240 item 1).
           '  last="${!#}"',
           '  if [ -n "$EXACT_AVAILABLE" ] && [ "$last" = "@opum-ai/quest@$EXACT_AVAILABLE" ]; then exit 0; fi',
           '  if [ "$STAGED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/quest@$STAGED" ]; then exit 0; fi',
-          '  if [ "$PUBLISHED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/quest@$PUBLISHED" ]; then exit 0; fi',
+          '  if [ "$PUBLISHED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/quest@$PUBLISHED_INSTALLABLE_VERSION" ]; then exit 0; fi',
           '  echo "npm error code E404 no such version" >&2',
           "  exit 1",
           "fi",
@@ -741,6 +773,9 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
           STAGED_INSTALLABLE: behaviour.stagedInstallable === true ? "1" : "",
           PUBLISHED: behaviour.published ?? "",
           PUBLISHED_INSTALLABLE: behaviour.publishedInstallable === true ? "1" : "",
+          PUBLISHED_INSTALLABLE_VERSION: behaviour.publishedInstallableVersion ?? behaviour.published ?? "",
+          EXACT_TRANSIENT_FAIL: behaviour.exactTransientFail ? "1" : "",
+          NPM_INSTALL_COUNT: join(dir, "install-count"),
           RUNNER_OS: behaviour.runnerOs ?? "Linux",
           RUNNER_TEMP: dir,
         },
@@ -804,13 +839,14 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
   });
 
   // -------------------------------------------------------------------------
-  // DEC-317 (a36)(3) / OCTX-773: the newest PUBLISHED quest substitution.
+  // DEC-317 (a36)(3) / OCTX-773, narrowed by DEC-317 (a43): the newest PUBLISHED quest
+  // substitution, ON WINDOWS ONLY.
   //
-  // When the declared version is on neither npm nor a matching staged candidate AND a
-  // source build cannot run (Windows, or no source-ref), setup-quest installs the newest
-  // published quest and logs the substitution. The Linux callers that passed a source-ref
-  // (ci.yml docs-gate/compile-smoke/tracker; lore's pair lock, LCLI-650) keep the exact
-  // declared version from the source build.
+  // When the declared version is on neither npm nor a matching staged candidate AND the runner
+  // is Windows (the source build cannot run there), setup-quest installs the newest published
+  // quest (an exact X.Y.Z `latest`) and logs the substitution. Every other runner — with or
+  // without a source-ref — never substitutes: the Linux callers keep the exact declared version
+  // from the source build (lore's pair lock, LCLI-650), and a no-source-ref caller fails early.
   // -------------------------------------------------------------------------
 
   test("both arms: the declared version present on npm installs exactly and substitutes nothing", () => {
@@ -844,8 +880,21 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     expect(outcome.installs).not.toContain("@opum-ai/quest@0.15.1-rc.1");
   });
 
-  test("on Linux with no source-ref, an absent declared version installs the newest PUBLISHED quest", () => {
+  test("on Linux with no source-ref, an absent declared version does NOT substitute (DEC-317 (a43)) and falls through to the source step", () => {
     const outcome = runNpmStep("1.0.0", {
+      sourceRef: "",
+      published: "0.15.1",
+      publishedInstallable: true,
+    });
+    expect(outcome.method).toBe("source");
+    expect(outcome.substituted).toBe("");
+    expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0"]);
+    expect(outcome.log).not.toContain("newest published quest");
+  });
+
+  test("on Windows with an empty source-ref, the newest-published substitution still runs (a43 narrowed the gate; it does not gate on source-ref)", () => {
+    const outcome = runNpmStep("1.0.0", {
+      runnerOs: "Windows",
       sourceRef: "",
       published: "0.15.1",
       publishedInstallable: true,
@@ -853,6 +902,54 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     expect(outcome.method).toBe("npm-substituted");
     expect(outcome.substituted).toBe("0.15.1");
     expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0", "@opum-ai/quest@0.15.1"]);
+  });
+
+  test("the latest != VERSION guard: on Windows, latest equal to the declared version is not substituted", () => {
+    // The exact install fails transiently, then npm latest is the declared version itself: the
+    // substitution guard must not reinstall it as a "substitution" (Opus N5(a) safe edge).
+    const outcome = runNpmStep("1.0.0", {
+      runnerOs: "Windows",
+      sourceRef: "",
+      published: "1.0.0",
+      publishedInstallable: true,
+      exactTransientFail: true,
+    });
+    expect(outcome.method).toBe("source");
+    expect(outcome.substituted).toBe("");
+    expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0"]);
+    expect(outcome.log).not.toContain("newest published quest");
+  });
+
+  test("a prerelease latest is NOT substituted (exact X.Y.Z only) and falls through fail closed", () => {
+    const outcome = runNpmStep("1.0.0", {
+      runnerOs: "Windows",
+      published: "1.0.0-rc.1",
+      publishedInstallable: true,
+    });
+    expect(outcome.method).toBe("source");
+    expect(outcome.substituted).toBe("");
+    expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0"]);
+    expect(outcome.log).toContain("npm view @opum-ai/quest version => '<none>'");
+  });
+
+  test("the newest-published read takes the first version line (head) and tolerates an npm warning line", () => {
+    const warning = runNpmStep("1.0.0", {
+      runnerOs: "Windows",
+      published: "npm warn something\n0.15.1",
+      publishedInstallable: true,
+      publishedInstallableVersion: "0.15.1",
+    });
+    expect(warning.method).toBe("npm-substituted");
+    expect(warning.substituted).toBe("0.15.1");
+
+    const multi = runNpmStep("1.0.0", {
+      runnerOs: "Windows",
+      published: "0.15.1\n0.14.0",
+      publishedInstallable: true,
+      publishedInstallableVersion: "0.15.1",
+    });
+    expect(multi.method).toBe("npm-substituted");
+    expect(multi.substituted).toBe("0.15.1");
   });
 
   test("on Linux with a source-ref, the source build is preferred over the newest-published substitution", () => {
@@ -982,6 +1079,17 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     });
     expect(noRecord.status).toBe(1);
     expect(noRecord.out).toContain("wrote no substituted version");
+  });
+
+  test("a non-substituted method carrying SUBSTITUTED set is still held to the declared version", () => {
+    // The substitution is accepted ONLY for METHOD=npm-substituted: a stray substituted record
+    // beside method=npm or method=source must not relax the declared-version check.
+    for (const method of ["npm", "source"]) {
+      const r = runAssertionStep("1.0.0", { reported: "0.15.1", method, substituted: "0.15.1" });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain(`reports '0.15.1'`);
+      expect(r.out).toContain("expected version is '1.0.0'");
+    }
   });
 });
 
