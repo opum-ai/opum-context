@@ -328,7 +328,7 @@ jobs:
             printf '::error::the release-candidate-receipt artifact of the staging run carries no candidate-receipt.json (candidate run %s); the tag commit cannot be named. Nothing was verified.\n' "$CANDIDATE_RUN_ID"
             exit 2
           fi
-          out="$(RECEIPT="$receipt" CANDIDATE_RUN_ID="$CANDIDATE_RUN_ID" REPOSITORY="$REPOSITORY" node -e '
+          out="$(RECEIPT="$receipt" CANDIDATE_RUN_ID="$CANDIDATE_RUN_ID" REPOSITORY="$REPOSITORY" PROVEN="$PROVEN" node -e '
             const fs = require("node:fs");
             const die = (message) => { console.error(`::error::${message}`); process.exit(2); };
             let r;
@@ -338,7 +338,8 @@ jobs:
             if (r.workflow !== ".github/workflows/release.yml") die(`the candidate receipt names workflow ${JSON.stringify(r.workflow)}, not release.yml`);
             if (r.run_id !== Number(process.env.CANDIDATE_RUN_ID)) die(`the candidate receipt is run ${JSON.stringify(r.run_id)}, not the declared ${process.env.CANDIDATE_RUN_ID}`);
             if (typeof r.sha !== "string" || !/^[0-9a-f]{40}$/.test(r.sha)) die(`the candidate receipt names no readable sha`);
-            if (!Array.isArray(r.tarballs) || r.tarballs.length !== 8) die(`the candidate receipt carries ${Array.isArray(r.tarballs) ? r.tarballs.length : 0} tarballs, expected the candidate contract's 8`);
+            if (r.sha !== process.env.PROVEN) die(`S != M: the candidate receipt names commit S=${JSON.stringify(r.sha)}, not the staging run head M=${JSON.stringify(process.env.PROVEN)}. DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S, and any change that must ship means a new candidate. Nothing was verified.`);
+            if (!Array.isArray(r.tarballs) || r.tarballs.length !== 8) die(`the candidate receipt carries ${Array.isArray(r.tarballs) ? r.tarballs.length : 0} tarballs, expected the candidate contract to carry 8`);
             process.stdout.write(`tag_sha=${r.sha}\n`);
           ')" || exit 2
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"

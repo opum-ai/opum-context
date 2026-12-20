@@ -474,8 +474,14 @@ To stage that candidate, dispatch **Release** from `main` with `publish: true`,
 (a47), the staging run's head M **MUST EQUAL** the candidate commit S (S != M
 is refused by name), the order is: candidate at S, promote `main` to exactly S,
 then dispatch the stage from `main` with M = S, and nothing else lands on
-`main` in between; any change that must ship means a new candidate. The run
-takes the **verify path** instead of packing:
+`main` in between; any change that must ship means a new candidate. To promote
+`main` to **exactly S**, push that commit: `git push origin <S>:main` (still a
+fast-forward, since S is contained in `dev`). Do **NOT** use `git push origin
+origin/dev:main` once `dev` has moved past S: that overshoots S, so the stage
+then refuses the mismatch and the qualified candidate is lost. Confirm
+`origin/main` equals S before dispatching the stage (`release.yml` with
+`candidate_run_id`, M = S). The run takes the **verify path** instead of
+packing:
 
 - it downloads the candidate's stored tarballs and receipt, binds the run
   record (this repository's `release.yml`, `workflow_dispatch`, completed and
@@ -595,10 +601,11 @@ staged with `--tag latest` only after a consumer-side read confirms
 `@opum-ai/context@X` resolves; a `finalize` job with `contents: write` and no
 npm credential; and **no automatic rollback**.
 
-The credential-free gate job is built (OCTX-864). A pending rebind, OCTX-931
-(DEC-317 (a38) and (a44)), moves it to the stored-candidate route: once that
-lands, the gate requires the release run to have staged a stored candidate,
-binds the opum-e2e receipt's `commit` to the candidate run head S and its
+The credential-free gate job is built (OCTX-864) and rebound by OCTX-931 to
+the stored-candidate route (DEC-317 (a38); (a47) supersedes (a44)'s
+proper-ancestor allowance): the gate requires the release run to have staged a
+stored candidate, binds the opum-e2e receipt's `commit` to the candidate run
+head S and its
 `releaseRunId` to the candidate run, requires M == S (DEC-317 (a47), S != M
 refused by name) with M on main, proves the version X at S with
 `launcherVersion` X, and matches the
