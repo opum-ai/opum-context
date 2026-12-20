@@ -40,7 +40,7 @@ const EXPECTED_WORKFLOW_FILES = [
   "upstream-backlog-watch.yml",
 ];
 const EXPECTED_ACTION_FILES = ["setup-bun/action.yml", "setup-quest/action.yml", "strict-check/action.yml"];
-const MINIMUM_RUN_BLOCKS = 121;
+const MINIMUM_RUN_BLOCKS = 147;
 
 type WorkflowSource = { file: string; source: string };
 type GateInputs = { workflows: WorkflowSource[]; actions: WorkflowSource[] };

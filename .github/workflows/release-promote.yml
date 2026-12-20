@@ -2,16 +2,17 @@ name: Release promote
 
 # DEC-331 (a2), OTSK-614's opum-context counterpart (OCTX-838/OCTX-864/OCTX-931): promotion moves
 # `latest` from CI, in three approval windows -- promote, alias, finalize -- each dispatched by hand
-# from `main`. This file carries the credential-free `gate` and `plan` jobs and the two credential
-# jobs `promote` and `alias` (OCTX-865); `finalize` lands in OCTX-867. DEC-317 (a56, 2026-12-20)
+# from `main`. This file carries the credential-free `gate` and `plan` jobs, the two credential
+# jobs `promote` and `alias` (OCTX-865) and `finalize` (OCTX-867). DEC-317 (a56, 2026-12-20)
 # places OCTX-865 (promote + alias) and OCTX-867 in 1.0.0 scope as an explicit exception to (a52)
 # for those tasks only.
 #
-# FAIL-CLOSED (OCTX-865 AC0): while OCTX-867's finalize peel assertion is not yet on the route,
-# the FIRST step of `promote` and of `alias` is a pinned refusal that exits non-zero before any
-# other step (no checkout, download or setup precedes it). It re-checks every gate output and
-# inputs.phase, then refuses whatever the trigger. OCTX-867 removes that step in the same change
-# that adds `finalize`. Until then no npm dist-tag add or npm stage publish can run here.
+# NO CREDENTIAL ROUTE WITHOUT THE G3 READ AND THE PEEL CHECK (OCTX-867 AC0): `promote` and `alias`
+# open with a re-check guard at step 0 that re-checks inputs.phase, every gate output and the
+# dispatch GITHUB_SHA == the gate's proven S before any other step (no checkout, download or setup
+# precedes it). OCTX-865 AC0's blanket refusal was
+# removed by OCTX-867 in the same change that added `finalize`'s G3 read and tag peel assertion, so
+# no commit on dev carries a credential route without them.
 #
 # WHAT HOLDS THE NPM CREDENTIAL (DEC-331 (a7) shape, AC3/AC4): `plan` is credential-free -- no
 # environment, no id-token, no npm token -- and checks out the gate's proven candidate sha S,
@@ -21,9 +22,13 @@ name: Release promote
 # (artifact id and digest) plus, for promote, the promotion-record artifact. `promote` and `alias`
 # hold environment npm-release, id-token: write and secrets.NPM_STAGE_TOKEN, run NO checkout and
 # NO repository code, receive the tarball by artifact id, re-hash it against the plan digest and
-# the gate integrity, and run inline pinned npm only. No automatic rollback exists: a failure
-# prints the exact `npm dist-tag add "<name>@<priorLatest>" latest ...` restore lines for a human
-# and nothing is ever unpublished (OCTX-838 index 4).
+# the gate integrity, and run inline pinned npm only. `finalize` holds `github.token` with
+# `contents: write` and `actions: read` only: no environment, no id-token and no npm credential;
+# it sparse-checks-out S, verifies latest and served dist.integrity on all eight packages, runs G3
+# (`--post --promoted`), creates the tag vX at S and asserts its peel independently, and cuts the
+# GitHub Release. No automatic rollback exists: a failure prints the exact `npm dist-tag add
+# "<name>@<priorLatest>" latest ...` restore lines for a human (in finalize, points at the promote
+# dispatch's promotion-record artifact) and nothing is ever unpublished (OCTX-838 index 4).
 #
 # THE ALIAS BINDING (OCTX-865 AC1): the alias tarball staged MUST hash (sha512) to
 # needs.gate.outputs.alias_integrity, the gate's candidate-receipt-bound @opum-ai/lore integrity.
@@ -51,10 +56,15 @@ name: Release promote
 #     `@opum-ai/lore` row (filename and npm sha512 integrity), replacing the rc-alias substitution.
 #     DEC-317 (a45) refuses any receipt carrying `aliasSubstitution` by name, and DEC-317 (a49)
 #     accepts EXACTLY {filename, integrity} in `aliasIntegrity`, refusing any other key by name.
-# The tag goes at S (gate outputs.sha); npm provenance stays at M (gate outputs.release_sha).
+# The tag goes at S (gate outputs.sha). `npm stage publish --provenance` attests the dispatch
+# GITHUB_SHA; promote and alias step 0 refuses unless the dispatch GITHUB_SHA equals the gate's
+# proven S (DEC-317 (a47): M == S), so provenance at the dispatch GITHUB_SHA equals S because
+# step 0 enforces it here. The release.yml stage guard covers release.yml's dispatch, not this
+# workflow's.
 #
 # DISPATCHED FROM `main`, NOT A TAG. The npm-release environment is restricted to `main`, so a job
-# at `refs/tags/v<X>` could never receive it. `finalize` creates the tag at the sha this gate proves.
+# at `refs/tags/v<X>` could never receive it. `finalize` runs from `main` with no environment and
+# creates the tag at the sha this gate proves.
 #
 # WHY THE GATE IS ITS OWN JOB. The opum-e2e qualification receipt lives in the PRIVATE repository
 # opum-ai/opum-e2e, so reading it needs a fine-grained read token. A job that reads that token must
@@ -675,10 +685,10 @@ jobs:
       PRIOR_LATEST: ${{ needs.plan.outputs.prior_latest_lines }}
       PLATFORM_INTEGRITIES: ${{ needs.plan.outputs.platform_integrities }}
     steps:
-      # AC0: the fail-closed refusal is STEP 0 and re-checks every gate output and inputs.phase
-      # before refusing non-zero. No checkout, download or setup may precede it; OCTX-867 removes
-      # it in the same change that adds the finalize peel assertion.
-      - name: Refuse -- the promote credential job is closed until OCTX-867 finalize peel lands (fail-closed, OCTX-865 AC0)
+      # Re-check guard, STEP 0: re-checks inputs.phase and every gate output before any other
+      # step (no checkout, download or setup precedes it). OCTX-867 removed the OCTX-865 AC0
+      # blanket refusal in the same change that added `finalize`'s G3 read and tag peel assertion.
+      - name: Re-check -- the promote credential job re-checks inputs.phase and the gate outputs before any other step (OCTX-865 AC0 guard)
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -691,13 +701,12 @@ jobs:
           [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was promoted."
           [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was promoted."
           [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was promoted."
+          [ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was promoted."
           [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was promoted."
           [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was promoted."
           [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was promoted."
           [[ "${ALIAS_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate alias_integrity $(shown "${ALIAS_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was promoted."
           [[ "${LAUNCHER_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate launcher_integrity $(shown "${LAUNCHER_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was promoted."
-          printf '::error::the promote credential job is CLOSED (fail-closed, OCTX-865 AC0): this refusal is step 0 and runs before every other step until OCTX-867 finalize peel assertion lands. Nothing was promoted.\n'
-          exit 1
       # The one artifact this job receives: the tarball the credential-free plan job verified and
       # uploaded, by artifact id. No checkout.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1297,10 +1306,10 @@ jobs:
       TARBALL_SHA512: ${{ needs.plan.outputs.tarball_sha512 }}
       PRIOR_LATEST: ${{ needs.plan.outputs.prior_latest_lines }}
     steps:
-      # AC0: the fail-closed refusal is STEP 0 and re-checks every gate output and inputs.phase
-      # before refusing non-zero. No checkout, download or setup may precede it; OCTX-867 removes
-      # it in the same change that adds the finalize peel assertion.
-      - name: Refuse -- the alias credential job is closed until OCTX-867 finalize peel lands (fail-closed, OCTX-865 AC0)
+      # Re-check guard, STEP 0: re-checks inputs.phase and every gate output before any other
+      # step (no checkout, download or setup precedes it). OCTX-867 removed the OCTX-865 AC0
+      # blanket refusal in the same change that added `finalize`'s G3 read and tag peel assertion.
+      - name: Re-check -- the alias credential job re-checks inputs.phase and the gate outputs before any other step (OCTX-865 AC0 guard)
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1313,13 +1322,12 @@ jobs:
           [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
           [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
           [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was staged."
+          [ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was staged."
           [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was staged."
           [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was staged."
           [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was staged."
           [[ "${ALIAS_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate alias_integrity $(shown "${ALIAS_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was staged."
           [[ "${LAUNCHER_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate launcher_integrity $(shown "${LAUNCHER_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was staged."
-          printf '::error::the alias credential job is CLOSED (fail-closed, OCTX-865 AC0): this refusal is step 0 and runs before every other step until OCTX-867 finalize peel assertion lands. Nothing was staged.\n'
-          exit 1
       # The one artifact this job receives: the tarball the credential-free plan job verified and
       # uploaded, by artifact id. No checkout.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1848,8 +1856,240 @@ jobs:
           else
             echo "::notice::STAGE_NEEDED is false; the alias ${VERSION} is already live at latest, no stage attempted."
           fi
-      - name: Print the finalize next step (OCTX-867, not yet built)
+      - name: Print the finalize dispatch
         shell: bash
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
         run: |
           set -euo pipefail
-          echo "::notice::The alias ${VERSION} is STAGED, not live. After the operator approves it on npmjs.com with a second 2FA, the finalize phase (OCTX-867) is the next step; this workflow cuts no GitHub Release until OCTX-867 lands."
+          echo "::notice::The alias ${VERSION} is STAGED, not live. After the operator approves it on npmjs.com with a second 2FA, run:"
+          echo "gh workflow run release-promote.yml --repo ${GITHUB_REPOSITORY} --ref main -f phase=finalize -f version=${VERSION} -f run_id=${RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
+
+  # OCTX-867: the finalize job (DEC-331 (a2)). It holds github.token with contents: write and
+  # actions: read only -- no environment, no id-token and no npm credential. It sparse-checks-out
+  # the gate's candidate sha S, verifies latest and served dist.integrity on all eight packages
+  # against the candidate receipt, runs the G3 read with --promoted over all eight at X, creates
+  # the tag vX at S and asserts independently that it peels to S, cuts the GitHub Release, and on
+  # failure points at the promote dispatch's promotion-record artifact. It never moves a dist-tag,
+  # never restores automatically and nothing is ever unpublished.
+  finalize:
+    name: finalize (latest verification, attestations, GitHub Release)
+    if: inputs.phase == 'finalize'
+    needs: [gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Non-cancellable: the tag and GitHub Release mutations serialize with promote/alias, and a
+    # half-finished sequence is never interrupted. Job-level so the credential-free gate is not
+    # serialized behind a release write.
+    concurrency:
+      group: release-promote-credential
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      # The gate's proven candidate sha S only: every repository script below runs from S. Sparse,
+      # anchored with a leading "/" (non-cone mode), and with no persisted credential.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /scripts/release-provenance.mjs
+            /scripts/verify-promoted-latest.mjs
+            /scripts/github-release.mjs
+            /scripts/pair-receipt.mjs
+            /scripts/is-main.mjs
+      - name: Prove the checked-out commit is the candidate sha S and equals the release head M
+        shell: bash
+        env:
+          PROVEN: ${{ needs.gate.outputs.sha }}
+          RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          got="$(git rev-parse HEAD)"
+          [ "$got" = "$PROVEN" ] || { echo "::error::the finalize checkout is ${got}, not the gate's candidate sha S ${PROVEN}; refusing"; exit 1; }
+          [ "$PROVEN" = "$RELEASE_SHA" ] || { echo "::error::the gate's sha ${PROVEN} is not the release head M ${RELEASE_SHA} (DEC-317 (a47): M MUST EQUAL S); refusing"; exit 1; }
+      # No registry-url: setup-node would write an _authToken line into .npmrc. This job reads
+      # public registry metadata anonymously and must hold no npm credential of any kind.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - name: Download the release run's candidate receipt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf release-candidate-receipt
+          if ! gh run download "$RUN_ID" --repo "$REPOSITORY" --name release-candidate-receipt --dir release-candidate-receipt; then
+            echo "::error::could not download the release-candidate-receipt artifact of release run ${RUN_ID}; release.yml uploads it with retention-days 45, and without it the candidate receipt cannot be bound. Refusing. Nothing was finalized."
+            exit 2
+          fi
+          [ -f release-candidate-receipt/candidate-receipt.json ] || { echo "::error::the release-candidate-receipt artifact carries no candidate-receipt.json; refusing. Nothing was finalized."; exit 2; }
+      - name: Verify latest and served dist.integrity on all eight packages
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-promoted-latest.mjs \
+            --receipt release-candidate-receipt/candidate-receipt.json \
+            --version "$VERSION" \
+            --repository "$REPOSITORY" \
+            --expect-sha "$SHA" \
+            --launcher-rc "$LAUNCHER_RC" \
+            --wait-seconds "$WAIT_SECONDS"
+      # The OCTX-866 G3 read over ALL EIGHT promoted packages at X (six platforms, launcher, alias),
+      # bound to the releasing repository and the gate's proven candidate sha S (never github.sha
+      # and never HEAD). All four refusal-engaging flags plus --promoted are mandatory here.
+      - name: Verify the promoted release's attestations (DEC-331 G3)
+        shell: bash
+        env:
+          CONTROL: "@opum-ai/lore@0.6.0"
+          PROVENANCE_WAIT_SECONDS: ${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}
+          EXPECT_REPO: ${{ github.repository }}
+          PROVEN_SHA: ${{ needs.gate.outputs.sha }}
+        run: node scripts/release-provenance.mjs --post --promoted --require-attestations --control "$CONTROL" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"
+      - name: Create the release tag at the candidate sha S (idempotent, never force)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const fail = (message) => { console.error(`::error::${message}`); process.exit(1); };
+          const runGh = (args) => {
+            try {
+              return execFileSync("gh", args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+            } catch (error) {
+              const stderr = error && error.stderr ? String(error.stderr) : String(error && error.message ? error.message : error);
+              throw new Error(stderr.trim() || "gh failed");
+            }
+          };
+          const api = (path, body) => {
+            const args = ["api", `repos/${process.env.REPOSITORY}/${path}`];
+            if (body !== undefined) args.push("--method", "POST", ...body);
+            return JSON.parse(runGh(args));
+          };
+          const refName = `refs/tags/v${process.env.VERSION}`;
+          const sha = process.env.SHA;
+          if (!/^[0-9a-f]{40}$/.test(sha)) fail(`the gate sha ${JSON.stringify(sha)} is not 40 lowercase hex characters; refusing to create ${refName}. Nothing was finalized.`);
+          const peel = (object) => {
+            const chain = [];
+            let current = object;
+            for (let depth = 0; ; depth++) {
+              if (!current || typeof current.type !== "string" || !/^[0-9a-f]{40}$/.test(String(current.sha))) fail(`${refName} resolves to a malformed object ${JSON.stringify(current)}; refusing. Nothing was finalized.`);
+              chain.push(`${current.type} ${current.sha}`);
+              if (current.type === "commit") return { commit: current.sha, chain };
+              if (current.type !== "tag") fail(`${refName} peels to a ${current.type} ${current.sha}, not a commit (chain: ${chain.join(" -> ")}); refusing. Nothing was finalized.`);
+              if (depth >= 8) fail(`${refName} is still a tag after 8 dereferences (chain: ${chain.join(" -> ")}); refusing. Nothing was finalized.`);
+              let tag;
+              try { tag = api(`git/tags/${current.sha}`); } catch (error) { fail(`could not read tag object ${current.sha} under ${refName} (${error.message}); refusing. Nothing was finalized.`); }
+              if (!tag || tag.sha !== current.sha) fail(`asked for tag object ${current.sha} under ${refName}, the API answered for ${JSON.stringify(tag && tag.sha)}; refusing. Nothing was finalized.`);
+              current = tag.object;
+            }
+          };
+          let existing = null;
+          try {
+            existing = api(`git/ref/tags/v${process.env.VERSION}`);
+          } catch (error) {
+            if (!/HTTP 404|Not Found/i.test(error.message)) fail(`could not read ${refName} (${error.message}); refusing rather than guessing whether the tag exists. Nothing was finalized.`);
+          }
+          if (existing !== null) {
+            if (!existing || existing.ref !== refName) fail(`asked for ${refName}, the API answered ${JSON.stringify(existing && existing.ref)}; refusing. Nothing was finalized.`);
+            const peeled = peel(existing.object);
+            if (peeled.commit !== sha) fail(`the tag ${refName} already exists and peels to ${peeled.commit} (${peeled.chain.join(" -> ")}), not the candidate sha S ${sha}; refusing rather than forcing the tag. Nothing was finalized.`);
+            console.log(`tag ${refName} already exists and peels to S ${sha} (${peeled.chain.join(" -> ")}); nothing to create`);
+          } else {
+            const tagObject = api("git/tags", [
+              "-f", `tag=v${process.env.VERSION}`,
+              "-f", `message=Release v${process.env.VERSION}`,
+              "-f", `object=${sha}`,
+              "-f", "type=commit",
+            ]);
+            if (!tagObject || !/^[0-9a-f]{40}$/.test(String(tagObject.sha))) fail(`creating the annotated tag object for ${refName} returned no readable sha; refusing. Nothing was finalized.`);
+            if (tagObject.tag !== `v${process.env.VERSION}`) fail(`the tag object created for ${refName} names ${JSON.stringify(tagObject.tag)}; refusing. Nothing was finalized.`);
+            const created = api("git/refs", ["-f", `ref=${refName}`, "-f", `sha=${tagObject.sha}`]);
+            if (!created || created.ref !== refName) fail(`creating ${refName} answered for ${JSON.stringify(created && created.ref)}; refusing. Nothing was finalized.`);
+            console.log(`created annotated tag ${refName} -> tag object ${tagObject.sha} -> commit ${sha}`);
+          }
+          NODE
+      - name: Assert the release tag peels to the candidate sha S (second gate)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const fail = (message) => { console.error(`::error::${message}`); process.exit(1); };
+          const read = (path) => {
+            let stdout;
+            try {
+              stdout = execFileSync("gh", ["api", `repos/${process.env.REPOSITORY}/${path}`], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+            } catch (error) {
+              const stderr = error && error.stderr ? String(error.stderr) : String(error && error.message ? error.message : error);
+              fail(`could not read ${path} (${stderr.trim()}); the tag peel cannot be proved. Nothing was released.`);
+            }
+            try { return JSON.parse(stdout); } catch (error) { fail(`the API answer for ${path} was not JSON (${error.message}); the tag peel cannot be proved. Nothing was released.`); }
+          };
+          const refName = `refs/tags/v${process.env.VERSION}`;
+          const sha = process.env.SHA;
+          if (!/^[0-9a-f]{40}$/.test(sha)) fail(`the gate sha ${JSON.stringify(sha)} is not 40 lowercase hex characters; refusing. Nothing was released.`);
+          const answer = read(`git/ref/tags/v${process.env.VERSION}`);
+          if (!answer || answer.ref !== refName) fail(`asked for ${refName}, the API answered ${JSON.stringify(answer && answer.ref)}; refusing. Nothing was released.`);
+          const chain = [];
+          let object = answer.object;
+          let commit = null;
+          for (let depth = 0; ; depth++) {
+            if (!object || typeof object.type !== "string" || !/^[0-9a-f]{40}$/.test(String(object.sha))) fail(`${refName} resolves to a malformed object ${JSON.stringify(object)}; refusing. Nothing was released.`);
+            chain.push(`${object.type} ${object.sha}`);
+            if (object.type === "commit") { commit = object.sha; break; }
+            if (object.type !== "tag") fail(`${refName} peels to a ${object.type} ${object.sha}, not a commit (chain: ${chain.join(" -> ")}); refusing. Nothing was released.`);
+            if (depth >= 8) fail(`${refName} is still a tag after 8 dereferences (chain: ${chain.join(" -> ")}); refusing. Nothing was released.`);
+            const tag = read(`git/tags/${object.sha}`);
+            if (!tag || tag.sha !== object.sha) fail(`asked for tag object ${object.sha} under ${refName}, the API answered for ${JSON.stringify(tag && tag.sha)}; refusing. Nothing was released.`);
+            object = tag.object;
+          }
+          if (commit !== sha) fail(`${refName} peels to commit ${commit} (${chain.join(" -> ")}), not the candidate sha S ${sha}; refusing. Nothing was released.`);
+          console.log(`tag ${refName} peeled to commit ${commit} == S ${sha} (${chain.join(" -> ")})`);
+          NODE
+      - name: Cut the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/github-release.mjs --version "$VERSION" --create
+      # On any failure finalize moved no dist-tag and restores nothing: the restore lines live in
+      # the promote dispatch's promotion-record artifact (30-day retention), never here and never
+      # an unpublish. This step's `if: failure()` is the only status function allowed in this job.
+      - name: Print the restore instructions on failure (never unpublish)
+        if: failure()
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "::warning::finalize failed for ${VERSION}. finalize itself moves no npm dist-tag, restores nothing automatically, and nothing is ever unpublished."
+          echo "::notice::Any dist-tag restore line for all eight packages is recorded in the promotion-record artifact (promotion-record.json, packages[].restore) uploaded by the promote-phase dispatch of this workflow (30-day retention). Find that run in Actions (gh run list --workflow release-promote.yml), download it (gh run download <promote-run-id> --name promotion-record), and run the recorded npm dist-tag add \"<name>@<priorLatest>\" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ lines by hand."
+          echo "::notice::This dispatch's run_id is the Release run, not the promote-phase dispatch, so the promote run id cannot be embedded here."

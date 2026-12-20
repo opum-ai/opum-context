@@ -20,30 +20,39 @@ import { delimiter, dirname, join } from "node:path";
 import {
   ALIAS_BIND_RUN,
   ALIAS_WRITE_RUN,
+  FINALIZE_LATEST_NAME,
+  FINALIZE_NOTICE_NAME,
+  FINALIZE_PEEL_NAME,
+  FINALIZE_TAG_NAME,
   INSTALL_NAME,
   PROMOTE_BIND_RUN,
   PROMOTE_WRITE_RUN,
-  REFUSAL_NAME_ALIAS,
-  REFUSAL_NAME_PROMOTE,
-  REFUSAL_RUN_ALIAS,
-  REFUSAL_RUN_PROMOTE,
+  RECHECK_NAME_ALIAS,
+  RECHECK_NAME_PROMOTE,
+  RECHECK_RUN_ALIAS,
+  RECHECK_RUN_PROMOTE,
   TOKEN_NAME,
 } from "./release-promote-scan";
 
 /**
- * OCTX-865 whole-step tests: the REAL workflow run blocks (extracted from release-promote.yml
- * where the structural tests do not already bind them) are executed in a temp workspace against
- * a stub npm and a synthetic verified npm-12.2.3/v24 toolchain tree (so the pinned PRELUDE and
- * TREE_PROOF execute for real without the network). Proved here:
- *   - the fail-closed refusal is step 0, exits non-zero on valid inputs, re-checks every gate
- *     output and inputs.phase, and stops every phase before any npm write (AC0);
+ * OCTX-865/OCTX-867 whole-step tests: the REAL workflow run blocks (extracted from
+ * release-promote.yml where the structural tests do not already bind them) are executed in a temp
+ * workspace against a stub npm/gh and a synthetic verified npm-12.2.3/v24 toolchain tree (so the
+ * pinned PRELUDE and TREE_PROOF execute for real without the network). Proved here:
+ *   - the re-check guard is step 0, exits 0 on valid inputs, re-checks every gate output and
+ *     inputs.phase, and OCTX-865 AC0's closure refusal is gone (AC0, OCTX-867);
+ *   - finalize carries the G3 read with --promoted and the independent tag peel assertion;
  *   - alias staging refuses a tarball whose sha512 is not alias_integrity (red) and stages when
  *     it matches AND the consumer-side read passes (green) (AC1);
  *   - a failing consumer-side read refuses the alias with no npm stage publish;
+ *   - a promote tarball matching TARBALL_SHA512 but NOT LAUNCHER_INTEGRITY refuses before any
+ *     dist-tag add or stage publish (N4);
  *   - any failure prints the exact dist-tag restore lines and runs no unpublish / automatic
  *     restore (AC2);
  *   - the downloaded tarball's digest is re-checked before any write, so a mismatch refuses;
- *   - the prelude refuses BASH_ENV, ENV, NODE_OPTIONS, a .npmrc, a foreign userconfig/globalconfig.
+ *   - the prelude refuses BASH_ENV, ENV, NODE_OPTIONS, a .npmrc, a foreign userconfig/globalconfig;
+ *   - finalize's tag creation/peel assertion, latest verification and failure notice run against
+ *     stub gh/npm without network.
  */
 
 const ROOT = join(import.meta.dir, "..");
@@ -293,7 +302,7 @@ function restoreLine(name: string, prior: string) {
   return `npm dist-tag add "${name}@${prior}" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`;
 }
 
-describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate output and inputs.phase", () => {
+describeOnPosix("AC0: the re-check guard is step 0, and finalize carries the G3 read and the peel check", () => {
   const baseEnv = () => ({
     CANDIDATE_RUN_ID: "654321",
     SHA: "b".repeat(40),
@@ -304,17 +313,37 @@ describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate
     LAUNCHER_INTEGRITY: `sha512-${"B".repeat(86)}==`,
   });
 
-  test("step 0 of both credential jobs is the pinned refusal, before any download/setup/checkout", () => {
+  test("step 0 of both credential jobs is the pinned re-check guard, before any download/setup/checkout; finalize carries G3 + peel (AC0)", () => {
     const doc = Bun.YAML.parse(readFileSync(WORKFLOW_PATH, "utf8")) as any;
-    expect(doc.jobs.promote.steps[0].name).toBe(REFUSAL_NAME_PROMOTE);
-    expect(doc.jobs.promote.steps[0].run).toBe(REFUSAL_RUN_PROMOTE);
+    expect(doc.jobs.promote.steps[0].name).toBe(RECHECK_NAME_PROMOTE);
+    expect(doc.jobs.promote.steps[0].run).toBe(RECHECK_RUN_PROMOTE);
     expect(doc.jobs.promote.steps[0].uses).toBeUndefined();
-    expect(doc.jobs.alias.steps[0].name).toBe(REFUSAL_NAME_ALIAS);
-    expect(doc.jobs.alias.steps[0].run).toBe(REFUSAL_RUN_ALIAS);
+    expect(doc.jobs.alias.steps[0].name).toBe(RECHECK_NAME_ALIAS);
+    expect(doc.jobs.alias.steps[0].run).toBe(RECHECK_RUN_ALIAS);
     expect(doc.jobs.alias.steps[0].uses).toBeUndefined();
     // Nothing precedes step 0 by construction (index 0); no `uses` may be the first step.
     expect(doc.jobs.promote.steps[0].env).toEqual({ PHASE: "${{ inputs.phase }}" });
     expect(doc.jobs.alias.steps[0].env).toEqual({ PHASE: "${{ inputs.phase }}" });
+    // AC0 (OCTX-867): the OCTX-865 blanket closure refusal is gone from both re-check guards,
+    // and the finalize job carries the G3 read and the tag peel assertion that license them.
+    for (const job of ["promote", "alias"]) {
+      const text = `${doc.jobs[job].steps[0].name}\n${doc.jobs[job].steps[0].run}`;
+      for (const banned of ["CLOSED", "fail-closed", "OCTX-867", "Refuse --"]) expect(text, job).not.toContain(banned);
+    }
+    expect(doc.jobs.finalize).toBeDefined();
+    expect(doc.jobs.finalize.if).toBe("inputs.phase == 'finalize'");
+    const finalizeText = JSON.stringify(doc.jobs.finalize);
+    for (const needle of [
+      "--post --promoted",
+      "--require-attestations",
+      "--expect-repo",
+      "--expect-commit",
+      "git/ref/tags/v${process.env.VERSION}",
+      "type=commit",
+      "github-release.mjs --version",
+    ]) {
+      expect(finalizeText, needle).toContain(needle);
+    }
     // Phase gating is on the job-level if: (no status function).
     expect(doc.jobs.plan.if).toBe("inputs.phase == 'promote' || inputs.phase == 'alias'");
     expect(doc.jobs.promote.if).toBe("inputs.phase == 'promote'");
@@ -337,16 +366,16 @@ describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate
     }
   });
 
-  test("valid inputs still exit non-zero with the OCTX-867 closed message; no npm could run", () => {
+  test("valid inputs exit 0 at the re-check guard; no CLOSED message, no npm, no output", () => {
     for (const [label, script, phase] of [
-      ["promote", REFUSAL_RUN_PROMOTE, "promote"],
-      ["alias", REFUSAL_RUN_ALIAS, "alias"],
+      ["promote", RECHECK_RUN_PROMOTE, "promote"],
+      ["alias", RECHECK_RUN_ALIAS, "alias"],
     ] as const) {
       const chain = makeChain();
-      const r = chain.run(script, { ...baseEnv(), PHASE: phase });
-      expect(r.code, label).toBe(1);
-      expect(r.out, label).toContain("CLOSED (fail-closed, OCTX-865 AC0)");
-      expect(r.out, label).toContain("OCTX-867 finalize peel");
+      const r = chain.run(script, { ...baseEnv(), PHASE: phase, GITHUB_SHA: baseEnv().SHA });
+      expect(r.code, `${label}: ${r.out}`).toBe(0);
+      expect(r.out, label).not.toContain("CLOSED");
+      expect(r.out, label).not.toContain("OCTX-867");
       expect(r.calls, label).toBe("");
     }
   });
@@ -357,6 +386,7 @@ describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate
       ["candidate run id", { CANDIDATE_RUN_ID: "0" }, /candidate_run_id .* not a plain positive integer/],
       ["sha malformed", { SHA: "nope", RELEASE_SHA: "nope" }, /gate sha .* not 40 lowercase hex/],
       ["M != S", { RELEASE_SHA: "c".repeat(40) }, /M MUST EQUAL S/],
+      ["dispatch GITHUB_SHA is not S", { GITHUB_SHA: "c".repeat(40) }, /dispatch GITHUB_SHA .* is not the gate sha S/],
       ["version malformed", { VERSION: "1.0", LAUNCHER_VERSION: "1.0" }, /gate version .* is not an X\.Y\.Z release/],
       ["rc launcher version", { LAUNCHER_VERSION: `${VERSION}-rc.1` }, /launcher_version .* is not an X\.Y\.Z release/],
       ["launcher version differs", { LAUNCHER_VERSION: "2.0.0" }, /no X-rc\.N launcher/],
@@ -369,14 +399,23 @@ describeOnPosix("AC0: the fail-closed refusal is step 0 and re-checks every gate
     ];
     for (const [label, over, expected] of cases) {
       const chain = makeChain();
-      const r = chain.run(REFUSAL_RUN_PROMOTE, { ...baseEnv(), PHASE: "promote", ...over });
+      const r = chain.run(RECHECK_RUN_PROMOTE, { ...baseEnv(), PHASE: "promote", ...over });
       expect(r.code, label).toBe(2);
       expect(r.out, label).toMatch(expected);
       expect(r.calls, label).toBe("");
     }
-    const alias = makeChain().run(REFUSAL_RUN_ALIAS, { ...baseEnv(), PHASE: "promote" });
+    const alias = makeChain().run(RECHECK_RUN_ALIAS, { ...baseEnv(), PHASE: "promote" });
     expect(alias.code).toBe(2);
     expect(alias.out).toMatch(/is for phase=alias only/);
+    // B1: the alias re-check refuses a dispatch GITHUB_SHA that is not the gate's proven S.
+    const aliasDispatch = makeChain().run(RECHECK_RUN_ALIAS, {
+      ...baseEnv(),
+      PHASE: "alias",
+      GITHUB_SHA: "c".repeat(40),
+    });
+    expect(aliasDispatch.code).toBe(2);
+    expect(aliasDispatch.out).toMatch(/dispatch GITHUB_SHA .* is not the gate sha S/);
+    expect(aliasDispatch.calls).toBe("");
   });
 });
 
@@ -591,6 +630,26 @@ describeOnPosix(
       expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
     });
 
+    test("RED (N4): a tarball matching TARBALL_SHA512 but not LAUNCHER_INTEGRITY refuses before any dist-tag add or stage publish", () => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      const { env, actual } = promoteEnv(chain);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), {
+        ...env,
+        TARBALL_SHA512: actual,
+        LAUNCHER_INTEGRITY: `sha512-${"Z".repeat(86)}==`,
+      });
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/not the gate's launcher_integrity/);
+      // Refused before any registry read, any dist-tag add and any stage publish.
+      expect(r.calls).toBe("");
+      expect(r.calls).not.toContain("dist-tag add");
+      expect(r.calls).not.toContain("stage publish");
+      // AC2 still holds: the failure prints the restore lines for a human and restores nothing.
+      expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
+      expect(r.out).toContain("nothing was restored automatically");
+    });
+
     test("RED: the bind step before the token checks the download digest (red and green)", () => {
       const chain = makeChain();
       const bytes = Buffer.from("bind-me\n");
@@ -610,6 +669,13 @@ describeOnPosix(
       });
       expect(red.code).not.toBe(0);
       expect(red.out).toMatch(/hashes to .* not the plan's/);
+      // N4: the bind step's own LAUNCHER_INTEGRITY refusal, red when TARBALL_SHA512 matches.
+      const redIntegrity = chain.run(chain.withPins(PROMOTE_BIND_RUN), {
+        ...base,
+        LAUNCHER_INTEGRITY: `sha512-${"Z".repeat(86)}==`,
+      });
+      expect(redIntegrity.code).not.toBe(0);
+      expect(redIntegrity.out).toMatch(/not the gate's launcher_integrity/);
       const aliasBytes = Buffer.from("bind-alias\n");
       const aliasActual = chain.writeTarball(`opum-ai-lore-${VERSION}.tgz`, aliasBytes);
       const aliasGreen = chain.run(chain.withPins(ALIAS_BIND_RUN), {
@@ -916,3 +982,284 @@ describeOnPosix("plan job: the real plan step run texts execute from S (verify, 
     expect(readFileSync(out, "utf8")).toBe("");
   });
 });
+
+describeOnPosix(
+  "finalize: tag creation, the independent peel gate, latest verification and the failure notice (OCTX-867)",
+  () => {
+    const FINALIZE_SHA = "b".repeat(40);
+    const WRONG_COMMIT = "c".repeat(40);
+    const TAG_SHA = "1".repeat(40);
+    const finalizeStepRun = (name: string): string => {
+      const doc = Bun.YAML.parse(readFileSync(WORKFLOW_PATH, "utf8")) as any;
+      const step = doc.jobs.finalize.steps.find((entry: any) => entry.name === name);
+      if (!step?.run) throw new Error(`finalize step ${name} is missing a run block`);
+      return step.run as string;
+    };
+
+    function makeFinalizeWorkspace() {
+      const root = mkdtempSync(join(tmpdir(), "octx867-finalize-"));
+      made.push(root);
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      symlinkSync(hostNodeCopy(), join(bin, "node"));
+      symlinkSync(join(ROOT, "scripts"), join(root, "scripts"), "dir");
+      const config = join(root, "gh-stub");
+      mkdirSync(config);
+      writeFileSync(join(config, "calls.log"), "");
+      const stub = [
+        "#!/usr/bin/env node",
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        `const config = ${JSON.stringify(config)};`,
+        "const args = process.argv.slice(2);",
+        'fs.appendFileSync(path.join(config, "calls.log"), args.join(" ") + "\\n");',
+        'const fail = (message) => { process.stderr.write(message + "\\n"); process.exit(1); };',
+        'if (args[0] !== "api") fail("stub gh: unsupported command " + args[0]);',
+        'let method = "GET"; let endpoint = ""; const fields = {};',
+        "for (let i = 1; i < args.length; ) {",
+        "  const a = args[i];",
+        '  if (a === "--method" || a === "-X") { method = args[i + 1]; i += 2; }',
+        '  else if (a === "-f" || a === "-F") { const kv = args[i + 1]; const at = kv.indexOf("="); fields[kv.slice(0, at)] = kv.slice(at + 1); i += 2; }',
+        '  else if (a === "-H") { i += 2; }',
+        "  else { endpoint = a; i += 1; }",
+        "}",
+        'const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };',
+        'const refFile = path.join(config, "ref.json");',
+        "const refMatch = /^repos\\/[^/]+\\/[^/]+\\/git\\/ref\\/tags\\/(v.+)$/.exec(endpoint);",
+        'if (method === "GET" && refMatch) {',
+        '  const ref = "refs/tags/" + refMatch[1];',
+        "  const doc = readJson(refFile);",
+        '  if (!doc || doc.ref !== ref) fail("gh: Not Found (HTTP 404)");',
+        "  process.stdout.write(JSON.stringify(doc)); process.exit(0);",
+        "}",
+        "const tagReadMatch = /^repos\\/[^/]+\\/[^/]+\\/git\\/tags\\/([0-9a-f]{40})$/.exec(endpoint);",
+        'if (method === "GET" && tagReadMatch) {',
+        '  const doc = readJson(path.join(config, "tags", tagReadMatch[1] + ".json"));',
+        '  if (!doc) fail("gh: Not Found (HTTP 404)");',
+        "  process.stdout.write(JSON.stringify(doc)); process.exit(0);",
+        "}",
+        'if (method === "POST" && /\\/git\\/tags$/.test(endpoint)) {',
+        '  const counterFile = path.join(config, "tag-counter");',
+        '  const n = Number(fs.existsSync(counterFile) ? fs.readFileSync(counterFile, "utf8") : "0") + 1;',
+        "  fs.writeFileSync(counterFile, String(n));",
+        '  const sha = n.toString(16).padStart(40, "0");',
+        "  const doc = { sha, tag: fields.tag, message: fields.message, object: { type: fields.type, sha: fields.object } };",
+        '  fs.mkdirSync(path.join(config, "tags"), { recursive: true });',
+        '  fs.writeFileSync(path.join(config, "tags", sha + ".json"), JSON.stringify(doc));',
+        "  process.stdout.write(JSON.stringify(doc)); process.exit(0);",
+        "}",
+        'if (method === "POST" && /\\/git\\/refs$/.test(endpoint)) {',
+        '  const doc = { ref: fields.ref, object: { type: "tag", sha: fields.sha } };',
+        "  fs.writeFileSync(refFile, JSON.stringify(doc));",
+        "  process.stdout.write(JSON.stringify(doc)); process.exit(0);",
+        "}",
+        'fail("stub gh: unexpected api " + method + " " + endpoint);',
+      ].join("\n");
+      writeFileSync(join(bin, "gh"), stub);
+      chmodSync(join(bin, "gh"), 0o755);
+      const path = [bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter);
+      const callsPath = join(config, "calls.log");
+      return {
+        run(script: string, env: Record<string, string> = {}) {
+          writeFileSync(join(root, "step.sh"), script);
+          const result = Bun.spawnSync({
+            cmd: ["/bin/bash", "-e", "step.sh"],
+            cwd: root,
+            env: { PATH: path, HOME: root, ...env } as Record<string, string>,
+          });
+          return {
+            code: result.exitCode,
+            out: result.stdout.toString() + result.stderr.toString(),
+            calls: readFileSync(callsPath, "utf8"),
+          };
+        },
+        setRef(ref: { ref: string; object: { type: string; sha: string } }) {
+          writeFileSync(join(config, "ref.json"), JSON.stringify(ref));
+        },
+        addTag(sha: string, object: { type: string; sha: string }) {
+          mkdirSync(join(config, "tags"), { recursive: true });
+          writeFileSync(join(config, "tags", `${sha}.json`), JSON.stringify({ sha, tag: "v1.0.0", object }));
+        },
+        clearCalls() {
+          writeFileSync(callsPath, "");
+        },
+      };
+    }
+
+    const env = () => ({
+      GH_TOKEN: "stub",
+      REPOSITORY: "opum-ai/opum-context",
+      VERSION,
+      SHA: FINALIZE_SHA,
+    });
+
+    test("GREEN: an absent tag is created as an annotated tag object + ref at S, then the peel step independently peels to S", () => {
+      const ws = makeFinalizeWorkspace();
+      const tag = ws.run(finalizeStepRun(FINALIZE_TAG_NAME), env());
+      expect(tag.code, tag.out).toBe(0);
+      expect(tag.out).toContain(`created annotated tag refs/tags/v${VERSION}`);
+      expect(tag.calls).toContain("/git/ref/tags/v1.0.0");
+      expect(tag.calls).toContain("/git/tags --method POST");
+      expect(tag.calls).toContain("tag=v1.0.0");
+      expect(tag.calls).toContain("message=Release v1.0.0");
+      expect(tag.calls).toContain(`object=${FINALIZE_SHA}`);
+      expect(tag.calls).toContain("type=commit");
+      expect(tag.calls).toContain("/git/refs --method POST");
+      expect(tag.calls).toContain("ref=refs/tags/v1.0.0");
+      expect(tag.calls).not.toMatch(/\bforce\b/i);
+      const peel = ws.run(finalizeStepRun(FINALIZE_PEEL_NAME), env());
+      expect(peel.code, peel.out).toBe(0);
+      expect(peel.out).toContain(`tag refs/tags/v${VERSION} peeled to commit ${FINALIZE_SHA} == S ${FINALIZE_SHA}`);
+      expect(peel.out).toContain(`tag ${"0".repeat(39)}1`);
+    });
+
+    test("GREEN idempotent: an existing tag peeling to S is accepted with no write", () => {
+      const ws = makeFinalizeWorkspace();
+      ws.setRef({ ref: `refs/tags/v${VERSION}`, object: { type: "tag", sha: TAG_SHA } });
+      ws.addTag(TAG_SHA, { type: "commit", sha: FINALIZE_SHA });
+      const tag = ws.run(finalizeStepRun(FINALIZE_TAG_NAME), env());
+      expect(tag.code, tag.out).toBe(0);
+      expect(tag.out).toContain("already exists and peels to S");
+      expect(tag.calls).not.toContain("--method POST");
+    });
+
+    test("RED: an existing tag peeling to another commit refuses, and never forces the ref", () => {
+      const ws = makeFinalizeWorkspace();
+      ws.setRef({ ref: `refs/tags/v${VERSION}`, object: { type: "tag", sha: TAG_SHA } });
+      ws.addTag(TAG_SHA, { type: "commit", sha: WRONG_COMMIT });
+      const tag = ws.run(finalizeStepRun(FINALIZE_TAG_NAME), env());
+      expect(tag.code).not.toBe(0);
+      expect(tag.out).toContain(`peels to ${WRONG_COMMIT}`);
+      expect(tag.out).toContain("refusing rather than forcing the tag");
+      expect(tag.calls).not.toContain("--method POST");
+    });
+
+    test("RED/GREEN: the independent peel assertion accepts commit S and refuses another commit or a non-commit", () => {
+      const wrong = makeFinalizeWorkspace();
+      wrong.setRef({ ref: `refs/tags/v${VERSION}`, object: { type: "tag", sha: TAG_SHA } });
+      wrong.addTag(TAG_SHA, { type: "commit", sha: WRONG_COMMIT });
+      const red = wrong.run(finalizeStepRun(FINALIZE_PEEL_NAME), env());
+      expect(red.code).not.toBe(0);
+      expect(red.out).toContain(`peels to commit ${WRONG_COMMIT}`);
+      expect(red.out).toContain("not the candidate sha S");
+      expect(red.out).toContain("Nothing was released.");
+      // Direct-to-commit ref at S (lightweight) is accepted; a tree object is refused.
+      const green = makeFinalizeWorkspace();
+      green.setRef({ ref: `refs/tags/v${VERSION}`, object: { type: "commit", sha: FINALIZE_SHA } });
+      const ok = green.run(finalizeStepRun(FINALIZE_PEEL_NAME), env());
+      expect(ok.code, ok.out).toBe(0);
+      expect(ok.out).toContain(`peeled to commit ${FINALIZE_SHA} == S ${FINALIZE_SHA}`);
+      const nonCommit = makeFinalizeWorkspace();
+      nonCommit.setRef({ ref: `refs/tags/v${VERSION}`, object: { type: "tree", sha: FINALIZE_SHA } });
+      const redTree = nonCommit.run(finalizeStepRun(FINALIZE_PEEL_NAME), env());
+      expect(redTree.code).not.toBe(0);
+      expect(redTree.out).toContain("not a commit");
+    });
+
+    test("GREEN/RED: the verify-promoted-latest step reads latest + served dist.integrity on all eight and refuses a mismatch", () => {
+      const chain = makeChain();
+      symlinkSync(join(ROOT, "scripts"), join(chain.root, "scripts"), "dir");
+      const names = ALL_PACKAGES;
+      const rows = names.map((name, index) => ({
+        name,
+        version: VERSION,
+        filename: `${name.replace(/^@/, "").replace("/", "-")}-${VERSION}.tgz`,
+        integrity: `sha512-${String.fromCharCode(65 + index).repeat(86)}==`,
+        attestation_id: "att-1",
+      }));
+      const receipt = {
+        repository: "opum-ai/opum-context",
+        workflow: ".github/workflows/release.yml",
+        run_id: 654321,
+        run_attempt: 1,
+        ref: "refs/heads/dev",
+        sha: FINALIZE_SHA,
+        rc: 4,
+        tarballs: rows,
+      };
+      mkdirSync(join(chain.root, "release-candidate-receipt"), { recursive: true });
+      writeFileSync(join(chain.root, "release-candidate-receipt", "candidate-receipt.json"), JSON.stringify(receipt));
+      const views: Record<string, View> = {};
+      for (const row of rows) {
+        views[`${row.name}|dist-tags.latest`] = { status: 0, stdout: `${VERSION}\n` };
+        views[`${row.name}@${VERSION}|--json`] = {
+          status: 0,
+          stdout: JSON.stringify({ name: row.name, version: VERSION, dist: { integrity: row.integrity } }),
+        };
+      }
+      chain.setViews(views);
+      const stepEnv = {
+        VERSION,
+        REPOSITORY: "opum-ai/opum-context",
+        SHA: FINALIZE_SHA,
+        LAUNCHER_RC: "4",
+        WAIT_SECONDS: "0",
+      };
+      const green = chain.run(finalizeStepRun(FINALIZE_LATEST_NAME), stepEnv);
+      expect(green.code, green.out).toBe(0);
+      expect(green.out.match(/^ok {3}/gm) ?? []).toHaveLength(8);
+      expect(green.out).toContain(`verify-promoted-latest: all 8 package(s) at ${VERSION}`);
+      const calls = green.calls.trim().split("\n");
+      expect(calls).toHaveLength(16);
+      for (const name of names) {
+        expect(green.calls).toContain(
+          `view ${name} dist-tags.latest --prefer-online --userconfig=/dev/null --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+        );
+        expect(green.calls).toContain(
+          `view ${name}@${VERSION} --json --prefer-online --userconfig=/dev/null --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+        );
+      }
+      expect(green.calls).not.toContain("unpublish");
+      // RED: one package's latest was not moved.
+      chain.setViews({ ...views, [`${ALIAS}|dist-tags.latest`]: { status: 0, stdout: "0.6.0\n" } });
+      chain.clearCalls();
+      const wrongLatest = chain.run(finalizeStepRun(FINALIZE_LATEST_NAME), stepEnv);
+      expect(wrongLatest.code).toBe(1);
+      expect(wrongLatest.out).toContain(`FAIL ${ALIAS}@${VERSION} latest="0.6.0"`);
+      expect(wrongLatest.out).toContain(`latest reads "0.6.0", expected ${VERSION}`);
+      expect(wrongLatest.out).toContain("verify-promoted-latest refused");
+      // RED: one package serves different bytes than the candidate receipt.
+      const tampered = `sha512-${"Z".repeat(86)}==`;
+      chain.setViews({
+        ...views,
+        [`${LAUNCHER}@${VERSION}|--json`]: {
+          status: 0,
+          stdout: JSON.stringify({ name: LAUNCHER, version: VERSION, dist: { integrity: tampered } }),
+        },
+      });
+      chain.clearCalls();
+      const wrongIntegrity = chain.run(finalizeStepRun(FINALIZE_LATEST_NAME), stepEnv);
+      expect(wrongIntegrity.code).toBe(1);
+      expect(wrongIntegrity.out).toContain(`FAIL ${LAUNCHER}@${VERSION}`);
+      expect(wrongIntegrity.out).toMatch(/served dist\.integrity .* is not the candidate receipt integrity/);
+      // RED: an absent/E404 read is a failure, never a pass.
+      chain.setViews({ ...views, [`${LAUNCHER}|dist-tags.latest`]: { status: 1, stdout: "" } });
+      chain.clearCalls();
+      const absent = chain.run(finalizeStepRun(FINALIZE_LATEST_NAME), stepEnv);
+      expect(absent.code).toBe(1);
+      expect(absent.out).toContain("exited 1");
+    });
+
+    test("failure notice: points at the promote dispatch's promotion-record artifact, restores nothing and never unpublishes", () => {
+      const ws = makeFinalizeWorkspace();
+      const runText = finalizeStepRun(FINALIZE_NOTICE_NAME);
+      expect(runText).not.toMatch(/npm\s+unpublish/i);
+      const r = ws.run(runText, { VERSION, REPOSITORY: "opum-ai/opum-context" });
+      expect(r.code, r.out).toBe(0);
+      for (const needle of [
+        "finalize failed for 1.0.0",
+        "moves no npm dist-tag",
+        "restores nothing automatically",
+        "nothing is ever unpublished",
+        "promotion-record artifact",
+        "promotion-record.json",
+        "packages[].restore",
+        "30-day retention",
+        "gh run list --workflow release-promote.yml",
+        "gh run download <promote-run-id> --name promotion-record",
+      ]) {
+        expect(r.out, needle).toContain(needle);
+      }
+    });
+  },
+);

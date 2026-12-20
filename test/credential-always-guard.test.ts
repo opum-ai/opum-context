@@ -231,7 +231,9 @@ const EXPECTED_CREDENTIAL_JOBS: Record<string, string[]> = {
   "main-fast-forward-guard.yml": [],
   // OCTX-865: promote and alias hold environment npm-release, id-token: write and
   // secrets.NPM_STAGE_TOKEN; plan is credential-free (contents/actions read, no secret, no env).
-  "release-promote.yml": ["alias", "gate", "promote"],
+  // OCTX-867: finalize is credential-bearing via contents: write (github.token; no environment,
+  // no id-token, no secrets, no npm token).
+  "release-promote.yml": ["alias", "finalize", "gate", "promote"],
   "release-verify.yml": ["stage-alias"],
   "release.yml": ["candidate-receipt", "provenance-pre", "publish"],
   "upstream-backlog-watch.yml": ["watch"],

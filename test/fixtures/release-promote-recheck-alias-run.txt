@@ -6,10 +6,9 @@ fail() { printf '::error::%s\n' "$1"; exit 2; }
 [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
 [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
 [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was staged."
+[ "${GITHUB_SHA:-}" = "${SHA:-}" ] || fail "the dispatch GITHUB_SHA $(shown "${GITHUB_SHA:-}") is not the gate sha S $(shown "${SHA:-}"); npm provenance would name the wrong commit. Nothing was staged."
 [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was staged."
 [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was staged."
 [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was staged."
 [[ "${ALIAS_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate alias_integrity $(shown "${ALIAS_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was staged."
 [[ "${LAUNCHER_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate launcher_integrity $(shown "${LAUNCHER_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was staged."
-printf '::error::the alias credential job is CLOSED (fail-closed, OCTX-865 AC0): this refusal is step 0 and runs before every other step until OCTX-867 finalize peel assertion lands. Nothing was staged.\n'
-exit 1
