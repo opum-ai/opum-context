@@ -301,6 +301,7 @@
 - 2026-12-08T09:07:36-06:00 b99171ff02f82ab515069bb0783e94a419749f10 docs(OCTX-829): name OPUM_CONTEXT_* in docs, scripts and the package qualification (#9)
 - 2026-12-08T09:30:03-06:00 075acca79c0bc3a3ef4d5b0280981b23b7306331 feat(OCTX-827): rename the context and tasks verbs to pack and rollup (#7)
 - 2026-12-08T15:25:13-06:00 e427c979453f476b4311d0cabd0bc547c84b48d2 feat(OCTX-833): resolve the data directory everywhere, move the write guard, migrate fixtures (P5b) (#20)
+- 2026-12-19T19:03:22-06:00 7e5328fdb38d0d8507b1e463633b5924eafff036 fix(OCTX-934): review follow-ups for OCTX-933/OCTX-773 (a43 gate, probe/test pins, ADR-0023, wording) (#117)
 
 ## docs/adr
 
