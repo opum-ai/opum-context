@@ -10,6 +10,7 @@ import { CANDIDATE_STAGE_JOB_NAME, declarationProblems } from "../scripts/check-
 import {
   attestationProblems,
   candidateRunProblems,
+  candidateShaProblems,
   candidateStagingProblems,
   reachableProblems,
   stagedEntries,
@@ -17,10 +18,11 @@ import {
 import { releaseText, workflowProblems } from "./candidate-workflow-scan";
 
 /**
- * OCTX-901 (DEC-317 Q11 item 4, and (a13) Q2 A): the stage-from-candidate verifier. The stored
- * candidate is bound to its own run record, its signed attestation, S-inside-M and M-on-main;
- * every refusal is exercised beside a clean case. The attestation predicate is run against a
- * committed REAL `gh attestation verify --format json` fixture.
+ * OCTX-901 (DEC-317 Q11 item 4, and (a13) Q2 A), narrowed by DEC-317 (a47): the
+ * stage-from-candidate verifier. The stored candidate is bound to its own run record, its signed
+ * attestation, M == S (the release run head M MUST EQUAL the candidate commit S; S != M is
+ * refused by name) and M-on-main; every refusal is exercised beside a clean case. The attestation
+ * predicate is run against a committed REAL `gh attestation verify --format json` fixture.
  */
 
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
@@ -215,22 +217,36 @@ test("the candidate's own run record must be this repository's release.yml at S,
   }
 });
 
-test("S must be inside M, and M must be on a fresh main; the two are refused separately", () => {
-  expect(reachableProblems(S, M, () => ({ status: 0 }))).toEqual([]);
-  expect(reachableProblems(S, M, () => ({ status: 1 })).join("\n")).toMatch(
-    /the candidate's SHA .* is not reachable from/,
+test("S must equal M (DEC-317 (a47)), and M must be on a fresh main; the two are refused separately", () => {
+  // Equal commits pass; M reachable from a fresh origin/main passes.
+  expect(candidateShaProblems(S, S)).toEqual([]);
+  expect(reachableProblems(M, "origin/main", () => ({ status: 0 }))).toEqual([]);
+  // Any unequal pair is refused BY NAME as S != M, citing DEC-317 (a47).
+  for (const staging of [M, "c".repeat(40)]) {
+    const problems = candidateShaProblems(S, staging).join("\n");
+    expect(problems).toContain("S != M");
+    expect(problems).toContain("DEC-317 (a47)");
+  }
+  // Malformed or missing inputs fail closed, on either side.
+  for (const bad of ["", "short", "g".repeat(40), "A".repeat(40), undefined, null, 7, {}]) {
+    expect(candidateShaProblems(bad, S).length, `candidate sha ${JSON.stringify(bad)}`).toBeGreaterThan(0);
+    expect(candidateShaProblems(S, bad).length, `staging sha ${JSON.stringify(bad)}`).toBeGreaterThan(0);
+  }
+  // M must be reachable from a fresh origin/main; refusals name which check failed.
+  expect(reachableProblems(M, "origin/main", () => ({ status: 1 })).join("\n")).toMatch(
+    /the staging head M .* is not reachable from origin\/main/,
   );
   expect(reachableProblems(M, "origin/main", () => ({ status: 1 }), "M, the staging head,").join("\n")).toMatch(
     /M, the staging head, .* is not reachable from origin\/main/,
   );
-  expect(reachableProblems(S, M, () => undefined as never).join("\n")).toMatch(/returned no result/);
+  expect(reachableProblems(M, "origin/main", () => undefined as never).join("\n")).toMatch(/returned no result/);
   expect(
-    reachableProblems(S, M, () => {
+    reachableProblems(M, "origin/main", () => {
       throw new Error("git missing");
     }).join("\n"),
   ).toMatch(/could not check/);
-  expect(reachableProblems(S, "", () => ({ status: 0 })).join("\n")).toMatch(/no reachability ref/);
-  expect(reachableProblems("short", M, () => ({ status: 0 })).join("\n")).toMatch(/40 lowercase hex/);
+  expect(reachableProblems(M, "", () => ({ status: 0 })).join("\n")).toMatch(/no reachability ref/);
+  expect(reachableProblems("short", "origin/main", () => ({ status: 0 })).join("\n")).toMatch(/40 lowercase hex/);
 });
 
 test("the attestation predicate is judged against gh's REAL output shape (a committed fixture)", () => {
@@ -395,7 +411,7 @@ test("the declaration is resolved across attempts (the resume trap), both direct
   }
 });
 
-test("the CLI stages exactly the six stored platform bytes from a checkout where S is inside M and M is on main", () => {
+test("the CLI stages exactly the six stored platform bytes where S equals M (DEC-317 (a47)) and M is on main", () => {
   const dir = tmp();
   const git = (...args: string[]) =>
     spawnSync("git", args, {
@@ -406,10 +422,12 @@ test("the CLI stages exactly the six stored platform bytes from a checkout where
   git("init", "-q", "-b", "main");
   const commit = (message: string) =>
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", message);
-  commit("candidate S");
-  const s = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
-  commit("staging M");
-  const m = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  const head = () => spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  commit("before the candidate");
+  const before = head();
+  commit("candidate S = staging head M");
+  const s = head();
+  const m = s; // DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S
   git("update-ref", "refs/remotes/origin/main", m);
 
   const candidateDir = join(dir, "candidate-dl");
@@ -423,37 +441,43 @@ test("the CLI stages exactly the six stored platform bytes from a checkout where
   }
   writeFileSync(join(candidateDir, `opum-ai-context-${VERSION}.tgz`), packed("@opum-ai/context", VERSION));
   writeFileSync(join(candidateDir, `opum-ai-lore-${VERSION}.tgz`), packed("@opum-ai/lore", VERSION));
-  const r = buildCandidateReceipt({
-    repository: REPOSITORY,
-    workflowRef: WORKFLOW_REF,
-    runId: "4242",
-    runAttempt: "1",
-    ref: REF,
-    sha: s,
-    rc: "1",
-    version: VERSION,
-    attestationId: ATTESTATION,
-    platforms: platforms.join(" "),
-    dir: candidateDir,
-  });
-  const receiptFile = join(dir, "candidate-receipt.json");
-  writeFileSync(receiptFile, JSON.stringify(r));
-  const runFile = join(dir, "run.json");
-  writeFileSync(
-    runFile,
-    JSON.stringify({
-      id: 4242,
-      path: ".github/workflows/release.yml",
-      repository: { full_name: REPOSITORY },
-      head_repository: { full_name: REPOSITORY },
-      event: "workflow_dispatch",
-      status: "completed",
-      conclusion: "success",
-      head_sha: s,
-      head_branch: "release/1.0.0",
-      run_attempt: 1,
-    }),
-  );
+  const makeReceiptAndRun = (sha: string, suffix: string) => {
+    const r = buildCandidateReceipt({
+      repository: REPOSITORY,
+      workflowRef: WORKFLOW_REF,
+      runId: "4242",
+      runAttempt: "1",
+      ref: REF,
+      sha,
+      rc: "1",
+      version: VERSION,
+      attestationId: ATTESTATION,
+      platforms: platforms.join(" "),
+      dir: candidateDir,
+    });
+    const receiptFile = join(dir, `candidate-receipt-${suffix}.json`);
+    writeFileSync(receiptFile, JSON.stringify(r));
+    const runFile = join(dir, `run-${suffix}.json`);
+    writeFileSync(
+      runFile,
+      JSON.stringify({
+        id: 4242,
+        path: ".github/workflows/release.yml",
+        repository: { full_name: REPOSITORY },
+        head_repository: { full_name: REPOSITORY },
+        event: "workflow_dispatch",
+        status: "completed",
+        conclusion: "success",
+        head_sha: sha,
+        head_branch: "release/1.0.0",
+        run_attempt: 1,
+      }),
+    );
+    return { receiptFile, runFile };
+  };
+  const mainPair = makeReceiptAndRun(s, "main");
+  const receiptFile = mainPair.receiptFile;
+  const runFile = mainPair.runFile;
   const out = join(dir, "release-out");
   const args = [
     "--receipt",
@@ -471,8 +495,6 @@ test("the CLI stages exactly the six stored platform bytes from a checkout where
     "--platforms",
     platforms.join(" "),
     "--sha",
-    m,
-    "--reachable-from",
     m,
     "--head-reachable-from",
     "origin/main",
@@ -514,13 +536,33 @@ test("the CLI stages exactly the six stored platform bytes from a checkout where
     ),
   ).toBe(true);
 
-  // M off main refuses, and nothing is staged. `origin/other` points at S, which does not contain M.
-  git("update-ref", "refs/remotes/origin/other", s);
+  // DEC-317 (a47): S is a PROPER ANCESTOR of M (receipt sha = the earlier commit, staging head =
+  // M, M on fresh main): refused by name as S != M, and nothing is staged.
+  const ancestorPair = makeReceiptAndRun(before, "ancestor");
+  const outAncestor = join(dir, "release-out-ancestor");
+  const properAncestor = runWith({
+    "--receipt": ancestorPair.receiptFile,
+    "--run-json": ancestorPair.runFile,
+    "--out": outAncestor,
+  });
+  expect(properAncestor.status, properAncestor.stderr).toBe(1);
+  expect(String(properAncestor.stderr)).toContain("S != M");
+  expect(String(properAncestor.stderr)).toContain("DEC-317 (a47)");
+  expect(existsSync(outAncestor)).toBe(false);
+
+  // M off main refuses, and nothing is staged. `origin/other` points at the earlier commit, which
+  // does not contain M.
+  git("update-ref", "refs/remotes/origin/other", before);
   const out2 = join(dir, "release-out-2");
   const offMain = runWith({ "--head-reachable-from": "origin/other", "--out": out2 });
   expect(offMain.status, offMain.stderr).toBe(1);
   expect(String(offMain.stderr)).toContain("M, the staging head");
   expect(existsSync(out2)).toBe(false);
+
+  // `--reachable-from` is gone: passing it is a usage refusal (exit 2).
+  const oldFlag = run(["--reachable-from", m]);
+  expect(oldFlag.status, String(oldFlag.stderr)).toBe(2);
+  expect(String(oldFlag.stderr)).toContain("usage: verify-candidate.mjs");
 });
 
 test("a missing candidate directory refuses before anything is staged", () => {
@@ -620,7 +662,7 @@ test("a declared candidate whose receipt artifact is gone refuses, and the check
 
 test("the stage verifier runs no packer: its only child process is git", () => {
   const source = readFileSync(join(import.meta.dir, "..", "scripts/verify-candidate.mjs"), "utf8");
-  // It may spawn git for the two ancestry checks and nothing else.
+  // It may spawn git for the M-on-fresh-main ancestry check and nothing else.
   const spawned = [...source.matchAll(/spawnSync\(\s*["']([^"']+)["']/g)].map((m) => m[1]);
   expect(spawned.length).toBeGreaterThan(0);
   for (const command of spawned) expect(command).toBe("git");

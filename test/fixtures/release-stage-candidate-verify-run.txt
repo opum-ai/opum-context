@@ -15,6 +15,5 @@ node scripts/verify-candidate.mjs \
   --version "$VERSION" \
   --platforms "$PLATFORMS" \
   --sha "$PROVEN" \
-  --reachable-from "$PROVEN" \
   --head-reachable-from origin/main \
   --out dist-npm | tee -a "$GITHUB_STEP_SUMMARY"

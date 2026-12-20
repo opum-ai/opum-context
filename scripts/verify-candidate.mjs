@@ -6,8 +6,9 @@
 //
 // This script is the release side of that contract. It re-reads the receipt, binds every field
 // that identifies the run and the bytes, RECOMPUTES the sha512 of every stored tarball, requires
-// the candidate's commit S to be inside the staging run's commit M and M to be reachable from a
-// FRESH origin/main, and only then copies the SIX staged bytes into the release output
+// the candidate's commit S to EQUAL the staging run's commit M (DEC-317 (a47): the release run
+// head M MUST EQUAL the candidate commit S, and S != M is refused by name) and M to be reachable
+// from a FRESH origin/main, and only then copies the SIX staged bytes into the release output
 // directory. Nothing downstream can stage bytes this script did not hash, and no packer runs
 // here: the only file operations are read, copy and hash.
 //
@@ -251,15 +252,36 @@ export function candidateRunProblems(run, input) {
 }
 
 /**
- * `git merge-base --is-ancestor <sha> <ref>` over the checkout: S must be inside the staging head
- * M, and M must be reachable from a FRESH origin/main (DEC-317 (a13) Q2 A). `run` throws on a
- * non-ancestor; tests inject it. Both checks are refused SEPARATELY, so a log says which failed.
+ * DEC-317 (a47), superseding (a44)'s proper-ancestor allowance: the release run head M MUST EQUAL
+ * the candidate receipt's commit S. S != M is refused BY NAME -- whether M is ahead of S (S a
+ * proper ancestor), behind S, or diverged -- and malformed or missing inputs fail closed.
+ */
+export function candidateShaProblems(candidateSha, stagingSha) {
+  if (!SHA.test(str(candidateSha)))
+    return [
+      `the candidate receipt's sha ${JSON.stringify(candidateSha)} is not 40 lowercase hex characters; DEC-317 (a47) requires M == S, which cannot be proved`,
+    ];
+  if (!SHA.test(str(stagingSha)))
+    return [
+      `the staging head M ${JSON.stringify(stagingSha)} is not 40 lowercase hex characters; DEC-317 (a47) requires M == S, which cannot be proved`,
+    ];
+  if (candidateSha !== stagingSha)
+    return [
+      `S != M: the candidate receipt's sha ${candidateSha} is not the staging head M ${stagingSha}. DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S; between a module's candidate and its stage its main gets no promotion except the one that brings main to S itself, and any change that must ship means a new candidate. Refusing`,
+    ];
+  return [];
+}
+
+/**
+ * `git merge-base --is-ancestor <sha> <ref>` over the checkout: the staging head M must be
+ * reachable from a FRESH origin/main (DEC-317 (a13) Q2 A, (a47)). `run` throws on a non-ancestor;
+ * tests inject it. This is refused SEPARATELY from the M == S check, so a log says which failed.
  */
 export function reachableProblems(
   sha,
   ref,
   run = (a, b) => spawnSync("git", ["merge-base", "--is-ancestor", a, b], { stdio: "ignore" }),
-  label = "the candidate's SHA",
+  label = "the staging head M",
 ) {
   if (typeof ref !== "string" || ref === "") return ["no reachability ref was given; the commit cannot be checked"];
   if (!SHA.test(str(sha))) return [`${label} ${JSON.stringify(sha)} is not 40 lowercase hex characters`];
@@ -275,7 +297,7 @@ export function reachableProblems(
   const status = typeof result === "number" ? result : result.status;
   if (status !== 0)
     return [
-      `${label} ${sha} is not reachable from ${ref}; a release stages a candidate whose commit is in the release run's history (or is its head)`,
+      `${label} ${sha} is not reachable from ${ref}; the staging head M must be on main (DEC-317 (a47), (a13) Q2 A)`,
     ];
   return [];
 }
@@ -359,7 +381,6 @@ function main(argv) {
     "--version",
     "--platforms",
     "--sha",
-    "--reachable-from",
     "--head-reachable-from",
     "--out",
   ]);
@@ -375,13 +396,12 @@ function main(argv) {
       "version",
       "platforms",
       "sha",
-      "reachable-from",
       "head-reachable-from",
       "out",
     ].some((name) => !flag(name))
   ) {
     console.error(
-      'usage: verify-candidate.mjs --receipt <file> --run-json <file> --dir <candidate tarballs> --repository <owner/name> --run-id <digits> --version <X> --platforms "<p1 p2 ...>" --sha <the staging head M> --reachable-from <M> --head-reachable-from <fresh origin/main> --out <dir>',
+      'usage: verify-candidate.mjs --receipt <file> --run-json <file> --dir <candidate tarballs> --repository <owner/name> --run-id <digits> --version <X> --platforms "<p1 p2 ...>" --sha <the staging head M> --head-reachable-from <fresh origin/main> --out <dir>',
     );
     return 2;
   }
@@ -407,8 +427,9 @@ function main(argv) {
     platforms: flag("platforms"),
   });
   problems.push(...candidateRunProblems(run, { repository: flag("repository"), receipt }));
-  // (i) S is inside the staging head M (what ships), and (ii) M is on a fresh read of main.
-  problems.push(...reachableProblems(receipt?.sha, flag("reachable-from")));
+  // (i) S == M (DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S), and
+  // (ii) M is on a fresh read of main.
+  problems.push(...candidateShaProblems(receipt?.sha, flag("sha")));
   problems.push(...reachableProblems(flag("sha"), flag("head-reachable-from"), undefined, "M, the staging head,"));
   if (problems.length) {
     for (const problem of problems) console.error(`::error::${workflowCommandData(problem)}`);
