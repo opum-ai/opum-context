@@ -61,6 +61,16 @@ case "$platform" in
   *) usage_error "--platform must be win32-x64 or win32-arm64, got '$platform'" ;;
 esac
 
+# npm-package-arg runs its hosted-git check before the file fallback, so a one-segment relative
+# --packed-dir such as `artifacts` makes `artifacts/opum-ai-context-<X>.tgz` parse as the GitHub
+# shorthand `github:artifacts/opum-ai-context-<X>.tgz`: a remote fetch from an account anyone can
+# claim, and the install fails (release.yml PACKED_DIR=artifacts, #114 B1). Prefix a relative path
+# with `./` so npm reads it as a local file; absolute paths (POSIX, Windows drive, UNC) stay as-is.
+case "$packed_dir" in
+  /*|./*|../*|[A-Za-z]:*|\\\\*) ;;
+  *) packed_dir="./$packed_dir" ;;
+esac
+
 version="$(node -p "require('./package.json').version")"
 [ -n "$version" ] || fail "could not read the version from ./package.json"
 

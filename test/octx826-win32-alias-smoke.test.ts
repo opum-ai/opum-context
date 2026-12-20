@@ -33,7 +33,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import * as yaml from "js-yaml";
 import { LEGACY_ALIAS_MARKER, MODULE_PACKAGE_NAME } from "../src/core/legacy-alias.ts";
 
@@ -151,6 +151,8 @@ interface StubScenario {
   platform?: boolean;
   aliasPack?: boolean;
   installFails?: boolean;
+  /** B1: hand the script a one-segment relative --packed-dir (a directory directly under ROOT). */
+  relative?: boolean;
 }
 
 interface StubResult {
@@ -162,13 +164,14 @@ interface StubResult {
 /** Runs the REAL script with a stub npm that only logs its argv and lays down a fake shim. */
 function runWithStubNpm(scenario: StubScenario = {}): StubResult {
   const work = mkdtempSync(join(tmpdir(), "octx826-stub-"));
+  const relativeDir = scenario.relative ? mkdtempSync(join(ROOT, "octx826-rel-")) : null;
   try {
     const bin = join(work, "bin");
-    const packed = join(work, "packed");
+    const packed = relativeDir ?? join(work, "packed");
     const runnerTemp = join(work, "runner-temp");
     const npmLog = join(work, "npm.log");
     mkdirSync(bin);
-    mkdirSync(packed);
+    mkdirSync(packed, { recursive: true });
     mkdirSync(runnerTemp);
     const version = repoVersion();
     if (scenario.module !== false) writeFileSync(join(packed, `opum-ai-context-${version}.tgz`), "module\n");
@@ -222,7 +225,8 @@ exit 0
     );
     chmodSync(stub, 0o755);
     writeFileSync(npmLog, "");
-    const result = spawnSync("bash", [SCRIPT, "--platform", "win32-x64", "--packed-dir", packed], {
+    const packedArg = relativeDir === null ? packed : basename(relativeDir);
+    const result = spawnSync("bash", [SCRIPT, "--platform", "win32-x64", "--packed-dir", packedArg], {
       cwd: ROOT,
       encoding: "utf8",
       timeout: 30_000,
@@ -245,6 +249,7 @@ exit 0
     };
   } finally {
     rmSync(work, { recursive: true, force: true });
+    if (relativeDir !== null) rmSync(relativeDir, { recursive: true, force: true });
   }
 }
 
@@ -264,6 +269,17 @@ describePosix("OCTX-826: scripts/win32-alias-smoke.sh, executed both ways with a
     expect(install).toContain(`opum-ai-lore-${version}.tgz`);
     expect(install).toContain(`opum-ai-context-${version}.tgz`);
     expect(install).toContain(`opum-ai-context-win32-x64-${version}.tgz`);
+  });
+
+  test("B1: a one-segment relative --packed-dir is prefixed with ./ in the install argv", () => {
+    const r = runWithStubNpm({ relative: true });
+    const version = repoVersion();
+    expect(r.status).toBe(0);
+    const install = r.npmLog[1] ?? "";
+    expect(install).toContain("./octx826-rel-");
+    expect(install).toContain(`/opum-ai-context-${version}.tgz`);
+    // Never the bare one-segment shorthand form npm reads as github:<user>/<repo>.
+    expect(install).not.toMatch(/ octx826-rel-/);
   });
 
   test("a broken shim fails the leg with its non-zero exit", () => {
@@ -343,81 +359,109 @@ function isolatedNpmEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...env, ...extra };
 }
 
+function realNpmLeg(options: { relativePackedDir: boolean }): {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+} {
+  const work = mkdtempSync(join(tmpdir(), "octx826-real-"));
+  // B1: a one-segment relative --packed-dir must be a real directory directly under the repo root
+  // (the npm shorthand test fires only on a single slash with no leading ./ or /).
+  const relativeDir = options.relativePackedDir ? mkdtempSync(join(ROOT, "octx826-rel-")) : null;
+  try {
+    const version = repoVersion();
+    const host = `${process.platform}-${process.arch}`;
+    const packed = relativeDir ?? join(work, "packed");
+    const runnerTemp = join(work, "runner-temp");
+    const npmCache = join(work, "npm-cache");
+    mkdirSync(packed, { recursive: true });
+    mkdirSync(runnerTemp);
+    mkdirSync(npmCache);
+    const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+    const env = isolatedNpmEnv({
+      npm_config_cache: npmCache,
+      npm_config_audit: "false",
+      npm_config_fund: "false",
+      npm_config_update_notifier: "false",
+    });
+
+    // The real packed module launcher, packed exactly as the release job packs it.
+    const modulePack = spawnSync(npm, ["pack", "--ignore-scripts", "--pack-destination", packed, "."], {
+      cwd: ROOT,
+      encoding: "utf8",
+      env,
+      timeout: 120_000,
+    });
+    expect(modulePack.status).toBe(0);
+
+    // A host platform package whose binary answers --version the way the compiled module
+    // binary does under the alias marker (DEC-317 (a10)).
+    const platformDir = join(work, "platform", "package");
+    mkdirSync(join(platformDir, "bin"), { recursive: true });
+    writeFileSync(
+      join(platformDir, "package.json"),
+      `${JSON.stringify({ name: `@opum-ai/context-${host}`, version }, null, 2)}\n`,
+    );
+    const binary = join(platformDir, "bin", "opum-context");
+    writeFileSync(
+      binary,
+      "#!/usr/bin/env bash\n" +
+        "legacy=0\n" +
+        `for arg in "$@"; do\n` +
+        `  if [ "$arg" = "${LEGACY_ALIAS_MARKER}" ]; then legacy=1; fi\n` +
+        "done\n" +
+        `if [ "$legacy" = "1" ]; then echo "${version} (${MODULE_PACKAGE_NAME})"; else echo "${version}"; fi\n`,
+    );
+    chmodSync(binary, 0o755);
+    const platformPack = spawnSync(npm, ["pack", "--ignore-scripts", "--pack-destination", packed, "."], {
+      cwd: platformDir,
+      encoding: "utf8",
+      env,
+      timeout: 120_000,
+    });
+    expect(platformPack.status).toBe(0);
+
+    // The script looks for the platform tarball under its --platform label; on this POSIX host
+    // the module resolves the host platform package, so the host tarball carries the label name.
+    renameSync(
+      join(packed, `opum-ai-context-${host}-${version}.tgz`),
+      join(packed, `opum-ai-context-win32-x64-${version}.tgz`),
+    );
+
+    const packedArg = relativeDir === null ? packed : basename(relativeDir);
+    const result = spawnSync("bash", [SCRIPT, "--platform", "win32-x64", "--packed-dir", packedArg], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120_000,
+      env: { ...env, RUNNER_TEMP: runnerTemp, RUNNER_OS: "Linux" },
+    });
+    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+    if (relativeDir !== null) rmSync(relativeDir, { recursive: true, force: true });
+  }
+}
+
 describePosix("OCTX-826: the real npm global install and alias shim on this POSIX host", () => {
   test("clean leg: the packed alias, module and platform tarballs install in one command and the shim runs", () => {
-    const work = mkdtempSync(join(tmpdir(), "octx826-real-"));
-    try {
-      const version = repoVersion();
-      const host = `${process.platform}-${process.arch}`;
-      const packed = join(work, "packed");
-      const runnerTemp = join(work, "runner-temp");
-      const npmCache = join(work, "npm-cache");
-      mkdirSync(packed);
-      mkdirSync(runnerTemp);
-      mkdirSync(npmCache);
-      const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-      const env = isolatedNpmEnv({
-        npm_config_cache: npmCache,
-        npm_config_audit: "false",
-        npm_config_fund: "false",
-        npm_config_update_notifier: "false",
-      });
+    const version = repoVersion();
+    const r = realNpmLeg({ relativePackedDir: false });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(
+      `win32-alias-smoke: lore --version through the installed shim passed: ${version} (${MODULE_PACKAGE_NAME})`,
+    );
+  });
 
-      // The real packed module launcher, packed exactly as the release job packs it.
-      const modulePack = spawnSync(npm, ["pack", "--ignore-scripts", "--pack-destination", packed, "."], {
-        cwd: ROOT,
-        encoding: "utf8",
-        env,
-        timeout: 120_000,
-      });
-      expect(modulePack.status).toBe(0);
-
-      // A host platform package whose binary answers --version the way the compiled module
-      // binary does under the alias marker (DEC-317 (a10)).
-      const platformDir = join(work, "platform", "package");
-      mkdirSync(join(platformDir, "bin"), { recursive: true });
-      writeFileSync(
-        join(platformDir, "package.json"),
-        `${JSON.stringify({ name: `@opum-ai/context-${host}`, version }, null, 2)}\n`,
-      );
-      const binary = join(platformDir, "bin", "opum-context");
-      writeFileSync(
-        binary,
-        "#!/usr/bin/env bash\n" +
-          "legacy=0\n" +
-          `for arg in "$@"; do\n` +
-          `  if [ "$arg" = "${LEGACY_ALIAS_MARKER}" ]; then legacy=1; fi\n` +
-          "done\n" +
-          `if [ "$legacy" = "1" ]; then echo "${version} (${MODULE_PACKAGE_NAME})"; else echo "${version}"; fi\n`,
-      );
-      chmodSync(binary, 0o755);
-      const platformPack = spawnSync(npm, ["pack", "--ignore-scripts", "--pack-destination", packed, "."], {
-        cwd: platformDir,
-        encoding: "utf8",
-        env,
-        timeout: 120_000,
-      });
-      expect(platformPack.status).toBe(0);
-
-      // The script looks for the platform tarball under its --platform label; on this POSIX host
-      // the module resolves the host platform package, so the host tarball carries the label name.
-      renameSync(
-        join(packed, `opum-ai-context-${host}-${version}.tgz`),
-        join(packed, `opum-ai-context-win32-x64-${version}.tgz`),
-      );
-
-      const result = spawnSync("bash", [SCRIPT, "--platform", "win32-x64", "--packed-dir", packed], {
-        cwd: ROOT,
-        encoding: "utf8",
-        timeout: 120_000,
-        env: { ...env, RUNNER_TEMP: runnerTemp, RUNNER_OS: "Linux" },
-      });
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain(
-        `win32-alias-smoke: lore --version through the installed shim passed: ${version} (${MODULE_PACKAGE_NAME})`,
-      );
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-    }
+  test("B1: a one-segment relative --packed-dir is read as a local file, not a GitHub shorthand", () => {
+    // npm-package-arg runs the hosted-git check before the file fallback, so
+    // `artifacts/opum-ai-context-<X>.tgz` (one slash, no leading ./ or /) parses as
+    // `github:artifacts/opum-ai-context-<X>.tgz`: a remote fetch from an account anyone can claim.
+    // RED at 5fc1d7b (before the script normalises a relative dir); GREEN once it prefixes `./`.
+    const version = repoVersion();
+    const r = realNpmLeg({ relativePackedDir: true });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(
+      `win32-alias-smoke: lore --version through the installed shim passed: ${version} (${MODULE_PACKAGE_NAME})`,
+    );
   });
 });
