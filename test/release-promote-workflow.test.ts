@@ -286,8 +286,14 @@ esac
   const output = join(root, "out.txt");
   writeFileSync(output, "");
   const invokeScript = (script: string, env: Record<string, string>) => {
+    // Run the step from a FILE, never `bash -c <script>`: on the Windows runner an argument this
+    // long (the candidate step is 11,798 chars) is truncated around 8 KiB, and the truncated
+    // `node -e '...'` block surfaces as "line 77: unexpected EOF while looking for matching `'`".
+    // A step file has no command-line length limit on any OS, and GitHub's runner runs steps from
+    // a file too.
+    writeFileSync(join(root, "step.sh"), script);
     const result = Bun.spawnSync({
-      cmd: ["bash", "-e", "-c", script],
+      cmd: ["bash", "-e", "step.sh"],
       cwd: root,
       env: {
         ...process.env,
