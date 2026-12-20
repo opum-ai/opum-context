@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { STAGE_PLAN_IF } from "./candidate-workflow-scan";
+import { PUBLISH_IF, STAGE_PLAN_IF } from "./candidate-workflow-scan";
 
 // The structural scanner over .github/workflows/release.yml's DEC-331 (a7) credential job
 // (OCTX-870). It scans the PARSED document, never a substring of the raw file; the raw text is
@@ -323,11 +323,10 @@ export function credentialJobProblems(source: string): string[] {
   }
   if (job["runs-on"] !== "ubuntu-latest")
     problems.push(`the credential job runs-on is ${JSON.stringify(job["runs-on"])}, not exactly "ubuntu-latest"`);
-  // OCTX-883: the exact release-mode guard AND the explicit publish:true dispatch. A candidate
-  // dispatch must never reach this job.
-  const RELEASE_ONLY_IF =
-    "always() && needs.gate.result == 'success' && needs.stage-plan.result == 'success' && (needs.package.result == 'success' || needs.stage-candidate.result == 'success') && needs.gate.outputs.mode == 'release' && inputs.publish == true";
-  if (job.if !== RELEASE_ONLY_IF)
+  // OCTX-883 and OCTX-939: the exact release-mode guard AND the explicit publish:true dispatch. A
+  // candidate dispatch must never reach this job, and neither must a cancelled run: the guard
+  // starts with `!cancelled()` (false once cancelled), never `always()`.
+  if (job.if !== PUBLISH_IF)
     problems.push("the credential job does not carry exactly its release-mode and publish:true condition");
   if (JSON.stringify([job.needs].flat().sort()) !== '["gate","package","stage-candidate","stage-plan"]')
     problems.push(
@@ -587,8 +586,8 @@ export function credentialJobProblems(source: string): string[] {
     if (JSON.stringify([job.needs].flat()).includes(STAGE_PLAN_JOB) === false)
       problems.push("the credential job does not need stage-plan");
     if ([stagePlan.needs].flat().includes(CREDENTIAL_JOB)) problems.push("stage-plan depends on the credential job");
-    // OCTX-883 and OCTX-901: the exact release-mode guard, so a candidate dispatch never plans
-    // a stage, and a skipped producer does not skip the plan.
+    // OCTX-883, OCTX-901 and OCTX-939: the exact release-mode guard, so a candidate dispatch never
+    // plans a stage, a skipped producer does not skip the plan, and a cancelled run cannot plan one.
     if (stagePlan.if !== STAGE_PLAN_IF)
       problems.push("stage-plan does not carry exactly its release-mode and publish:true condition");
     if (canon(stagePlan.permissions) !== canon({ contents: "read", actions: "read" }))
