@@ -190,6 +190,9 @@ function workspace(fixtures: Fixtures = {}) {
   // projection fails here rather than being hidden by a fixture that already applied it.
   if (!Bun.which("jq")) throw new Error("jq is required to exercise the workflow's real --jq projections");
   const root = mkdtempSync(join(tmpdir(), "promote-"));
+  // Paths embedded in the bash stub use forward slashes: MSYS bash on Windows accepts C:/...
+  // everywhere, while a backslash path is easy for a quoting layer to mangle.
+  const sh = (name: string) => join(root, name).replaceAll("\\", "/");
   const bin = join(root, "bin");
   mkdirSync(bin);
   const put = (name: string, value: unknown) =>
@@ -208,7 +211,7 @@ function workspace(fixtures: Fixtures = {}) {
   writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "${log}"
+printf '%s\\n' "$*" >> "${sh("gh.log")}"
 if [ "$1" = "run" ] && [ "$2" = "download" ]; then
   shift 2
   name=""; dir=""
@@ -223,7 +226,7 @@ if [ "$1" = "run" ] && [ "$2" = "download" ]; then
   [ "\${DOWNLOAD_FAILS:-0}" = 1 ] && { echo "gh: download failed" >&2; exit 1; }
   if [ "$name" = "release-candidate-receipt" ] && [ -n "$dir" ]; then
     mkdir -p "$dir"
-    [ "\${DOWNLOAD_EMPTY:-0}" = 1 ] || cp "${join(root, "candidate-receipt.json")}" "$dir/candidate-receipt.json"
+    [ "\${DOWNLOAD_EMPTY:-0}" = 1 ] || cat "${sh("candidate-receipt.json")}" > "$dir/candidate-receipt.json"
     exit 0
   fi
   echo "gh: no such artifact" >&2
@@ -247,16 +250,16 @@ emit() {
 case "$url" in
   */actions/runs/*/jobs)
     [ "\${JOBS_FAILS:-0}" = 1 ] && { echo "gh: no jobs" >&2; exit 1; }
-    emit < "${join(root, "jobs.json")}" ;;
+    emit < "${sh("jobs.json")}" ;;
   */actions/runs/*/artifacts*)
     [ "\${ARTIFACTS_FAILS:-0}" = 1 ] && { echo "gh: no artifacts" >&2; exit 1; }
-    emit < "${join(root, "artifacts.json")}" ;;
+    emit < "${sh("artifacts.json")}" ;;
   */actions/runs/${CANDIDATE_RUN_ID})
     [ "\${CANDIDATE_RUN_FAILS:-0}" = 1 ] && { echo "gh: no candidate run" >&2; exit 1; }
-    emit < "${join(root, "candidate-run-fixture.json")}" ;;
+    emit < "${sh("candidate-run-fixture.json")}" ;;
   */actions/runs/*)
     [ "\${RUN_FAILS:-0}" = 1 ] && { echo "gh: no run" >&2; exit 1; }
-    emit < "${join(root, "run.json")}" ;;
+    emit < "${sh("run.json")}" ;;
   */compare/*)
     key="\${url#*/compare/}"
     if [ "$key" = "${M}...main" ]; then
@@ -271,10 +274,10 @@ case "$url" in
     printf '{"status":"%s"}\\n' "$status" | emit ;;
   */contents/package.json?ref=*)
     [ "\${PKG_FAILS:-0}" = 1 ] && { echo "gh: 404" >&2; exit 1; }
-    emit < "${join(root, "pkg.json")}" ;;
+    emit < "${sh("pkg.json")}" ;;
   */contents/receipts/lore/*)
     [ "\${RECEIPT_FAILS:-0}" = 1 ] && { echo "gh: 404" >&2; exit 1; }
-    emit < "${join(root, "fixture-receipt.json")}" ;;
+    emit < "${sh("fixture-receipt.json")}" ;;
   *) echo "gh: unexpected url $url" >&2; exit 1 ;;
 esac
 `,
@@ -460,7 +463,7 @@ describe("the executable refusals, proved both ways", () => {
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.run, runEnv());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.output).toContain(`release_sha=${M}`);
       expect(r.calls).toContain(`compare/${M}...main`);
       expect(r.calls).toContain("/jobs");
@@ -491,7 +494,7 @@ describe("the executable refusals, proved both ways", () => {
     const identical = workspace({ compare: "identical" });
     try {
       const r = identical.invoke(STEP.run, runEnv());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.output).toContain(`release_sha=${M}`);
     } finally {
       identical.cleanup();
@@ -674,7 +677,7 @@ describe("the executable refusals, proved both ways", () => {
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.candidate, env());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.output).toContain(`sha=${S}`);
       expect(r.output).toContain(`candidate_run_id=${CANDIDATE_RUN_ID}`);
       expect(r.output).toContain(`alias_integrity=${ALIAS_INTEGRITY}`);
@@ -689,7 +692,8 @@ describe("the executable refusals, proved both ways", () => {
     }
     const identical = workspace({ compareAncestor: "identical" });
     try {
-      expect(identical.invoke(STEP.candidate, env()).code).toBe(0);
+      const r = identical.invoke(STEP.candidate, env());
+      expect(r.code, r.out).toBe(0);
     } finally {
       identical.cleanup();
     }
@@ -907,7 +911,7 @@ describe("the executable refusals, proved both ways", () => {
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.version, env());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.output).toContain(`version=${VERSION}`);
       expect(r.output).toContain(`launcher_version=${VERSION}`);
       expect(r.output).not.toContain("-rc.");
@@ -955,7 +959,7 @@ describe("the executable refusals, proved both ways", () => {
     const ok = workspace();
     try {
       const r = ok.invoke(STEP.receipt, env());
-      expect(r.code).toBe(0);
+      expect(r.code, r.out).toBe(0);
       expect(r.calls).toContain(`receipts/lore/${VERSION}.json`);
       expect(r.out).toContain("alias integrity");
       expect(r.output.split("\n").find((line) => line.startsWith("alias_integrity="))).toBe(
