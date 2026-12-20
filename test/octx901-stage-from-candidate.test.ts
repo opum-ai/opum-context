@@ -923,6 +923,271 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+// OCTX-944: the three remaining candidate-route steps of release-verify.yml had never been executed
+// as whole steps (verdict-context122-94e1546.md). Each runs here with the real step text in bash
+// against a temp cwd and a stub `gh`, so a parse or wiring defect on the candidate route fails CI.
+
+const verifyStepByName = (needle: string) => {
+  const step = verifySteps().find((entry) => String(entry.name ?? "").includes(needle));
+  expect(step, `no verify step named like ${JSON.stringify(needle)}`).toBeDefined();
+  return step;
+};
+
+function stepBashEnv(dir: string, extra: Record<string, string> = {}): Record<string, string> {
+  const nodeBin = Bun.which("node");
+  expect(nodeBin).not.toBeNull();
+  const nodeDir = String(nodeBin).replace(/\/[^/]+$/, "");
+  return {
+    PATH: `${join(dir, "bin")}:${nodeDir}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+    HOME: dir,
+    GH_TOKEN: "stub",
+    ...extra,
+  };
+}
+
+/** Run release-verify's "must retain its receipt artifact" step WHOLE with a stub gh. */
+function runReceiptArtifactStep(opts: { artifacts?: string[]; fail?: boolean; runText?: string }) {
+  const dir = mkdtempSync(join(tmpdir(), "octx944-artifacts-"));
+  try {
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(
+      join(dir, "bin", "gh"),
+      `#!/usr/bin/env bash
+if [ "\${STUB_GH_FAIL:-}" = "1" ]; then echo "gh: the artifacts read failed" >&2; exit 1; fi
+printf '%s\\n' "\${STUB_ARTIFACTS:-}"
+`,
+      { mode: 0o755 },
+    );
+    const step = verifyStepByName("must retain its receipt artifact");
+    const result = spawnSync("bash", ["-e", "-c", opts.runText ?? String(step.run)], {
+      cwd: dir,
+      encoding: "utf8",
+      env: stepBashEnv(dir, {
+        GITHUB_REPOSITORY: REPOSITORY,
+        RUN_ID: "4242",
+        STUB_ARTIFACTS: (opts.artifacts ?? []).join("\n"),
+        STUB_GH_FAIL: opts.fail ? "1" : "",
+      }),
+    });
+    return { status: result.status, stdout: String(result.stdout), stderr: String(result.stderr) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(process.platform === "win32")(
+  "the receipt-artifact step, run WHOLE: present passes; absent and an unreadable read exit 2",
+  () => {
+    const step = verifyStepByName("must retain its receipt artifact");
+    expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}", RUN_ID: "${{ inputs.run_id }}" });
+
+    const present = runReceiptArtifactStep({ artifacts: ["npm-packages", "release-candidate-receipt"] });
+    expect(present.status, `${present.stdout}\n${present.stderr}`).toBe(0);
+
+    const absent = runReceiptArtifactStep({ artifacts: ["npm-packages"] });
+    expect(absent.status, `${absent.stdout}\n${absent.stderr}`).toBe(2);
+    expect(`${absent.stdout}\n${absent.stderr}`).toContain("has no release-candidate-receipt artifact");
+    expect(`${absent.stdout}\n${absent.stderr}`).toContain("4242");
+
+    const unreadable = runReceiptArtifactStep({ artifacts: [], fail: true });
+    expect(unreadable.status, `${unreadable.stdout}\n${unreadable.stderr}`).toBe(2);
+    expect(`${unreadable.stdout}\n${unreadable.stderr}`).toContain("could not read the artifacts of run 4242");
+
+    // Mutation control: neutralising the presence check lets the absent fixture exit 0.
+    const neutralised = runReceiptArtifactStep({
+      artifacts: ["npm-packages"],
+      runText: String(step.run).replace(
+        "if ! printf '%s\\n' \"$artifacts\" | /usr/bin/grep -qx 'release-candidate-receipt'; then",
+        "if false; then",
+      ),
+    });
+    expect(neutralised.status, `${neutralised.stdout}\n${neutralised.stderr}`).toBe(0);
+  },
+  30_000,
+);
+
+/** Run release-verify's "Download the retained candidate receipt" step WHOLE with a stub gh. */
+function runReceiptDownloadStep(opts: { download?: boolean; createdAt?: string; runText?: string }) {
+  const dir = mkdtempSync(join(tmpdir(), "octx944-download-"));
+  try {
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(
+      join(dir, "bin", "gh"),
+      `#!/usr/bin/env bash
+if [ "\${STUB_DOWNLOAD:-}" = "1" ]; then
+  mkdir -p candidate-receipt-dl
+  printf '{}' > candidate-receipt-dl/candidate-receipt.json
+  exit 0
+fi
+echo "gh run download: stub failure" >&2
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const step = verifyStepByName("Download the retained candidate receipt");
+    const result = spawnSync("bash", ["-e", "-c", opts.runText ?? String(step.run)], {
+      cwd: dir,
+      encoding: "utf8",
+      env: stepBashEnv(dir, {
+        GITHUB_REPOSITORY: REPOSITORY,
+        RUN_ID: "4242",
+        CREATED_AT: opts.createdAt ?? "",
+        RETENTION_DAYS: "45",
+        STUB_DOWNLOAD: opts.download ? "1" : "",
+      }),
+    });
+    return {
+      status: result.status,
+      stdout: String(result.stdout),
+      stderr: String(result.stderr),
+      downloaded: existsSync(join(dir, "candidate-receipt-dl", "candidate-receipt.json")),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(process.platform === "win32")(
+  "the receipt-download step, run WHOLE: a downloaded receipt passes; failure names expiry, other cause, or unknown age",
+  () => {
+    const step = verifyStepByName("Download the retained candidate receipt");
+    expect(step.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      RUN_ID: "${{ inputs.run_id }}",
+      CREATED_AT: "${{ steps.staging.outputs.created_at }}",
+      RETENTION_DAYS: "45",
+    });
+    const now = Date.now();
+    const daysAgo = (days: number) => new Date(now - days * 86_400_000).toISOString();
+
+    const ok = runReceiptDownloadStep({ download: true, createdAt: daysAgo(1) });
+    expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
+    expect(ok.downloaded).toBe(true);
+    expect(ok.stdout).toContain("candidate-receipt.json");
+
+    const expired = runReceiptDownloadStep({ download: false, createdAt: daysAgo(46) });
+    expect(expired.status, `${expired.stdout}\n${expired.stderr}`).toBe(2);
+    expect(expired.stdout).toContain("has EXPIRED");
+    expect(expired.stdout).toContain("46 day(s)");
+
+    const fresh = runReceiptDownloadStep({ download: false, createdAt: daysAgo(3) });
+    expect(fresh.status, `${fresh.stdout}\n${fresh.stderr}`).toBe(2);
+    expect(fresh.stdout).toContain("for a reason other than expiry");
+    expect(fresh.stdout).toContain("3 day(s)");
+
+    const unknown = runReceiptDownloadStep({ download: false, createdAt: "not-a-date" });
+    expect(unknown.status, `${unknown.stdout}\n${unknown.stderr}`).toBe(2);
+    expect(unknown.stdout).toContain("age could not be read");
+
+    // Mutation control: making the expiry branch unreachable moves the expired fixture to the
+    // other-cause message, so the message assertions above are the expiry branch's proof.
+    const noExpiryBranch = runReceiptDownloadStep({
+      download: false,
+      createdAt: daysAgo(46),
+      runText: String(step.run).replace('elif [ "$age_days" -ge "$RETENTION_DAYS" ]; then', "elif false; then"),
+    });
+    expect(noExpiryBranch.status, `${noExpiryBranch.stdout}\n${noExpiryBranch.stderr}`).toBe(2);
+    expect(noExpiryBranch.stdout).not.toContain("has EXPIRED");
+    expect(noExpiryBranch.stdout).toContain("for a reason other than expiry");
+  },
+  30_000,
+);
+
+const deriveStep = () => {
+  const step = (Bun.YAML.parse(verifyText()) as any).jobs.verify.steps.find((entry: any) => entry.id === "derive");
+  expect(step).toBeDefined();
+  return step;
+};
+
+/** Run release-verify's "Derive the staged set" step WHOLE in a temp cwd with a package.json fixture. */
+function runDeriveStep(opts: {
+  candidateRunId: string;
+  launcherRc?: string;
+  extraTarballs?: string[];
+  omitPlatform?: string;
+  runText?: string;
+}) {
+  const dir = mkdtempSync(join(tmpdir(), "octx944-derive-"));
+  try {
+    const pkg = {
+      name: "@opum-ai/context",
+      version: VERSION,
+      optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [`@opum-ai/context-${p}`, VERSION])),
+    };
+    writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+    mkdirSync(join(dir, "dist-npm"));
+    for (const platform of PLATFORMS) {
+      if (platform === opts.omitPlatform) continue;
+      writeFileSync(join(dir, "dist-npm", `opum-ai-context-${platform}-${VERSION}.tgz`), "");
+    }
+    for (const name of opts.extraTarballs ?? []) writeFileSync(join(dir, "dist-npm", name), "");
+    const output = join(dir, "github-output.txt");
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-e", "-c", opts.runText ?? String(deriveStep().run)], {
+      cwd: dir,
+      encoding: "utf8",
+      env: stepBashEnv(dir, {
+        LAUNCHER_RC: opts.launcherRc ?? "1",
+        CANDIDATE_RUN_ID: opts.candidateRunId,
+        GITHUB_OUTPUT: output,
+      }),
+    });
+    const stagedFile = join(dir, "staged-tarballs.txt");
+    return {
+      status: result.status,
+      stdout: String(result.stdout),
+      stderr: String(result.stderr),
+      output: readFileSync(output, "utf8"),
+      staged: existsSync(stagedFile) ? readFileSync(stagedFile, "utf8").trim().split("\n") : null,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(process.platform === "win32")(
+  "the derive step, run WHOLE: candidate branch derives six platforms only; ordinary branch adds launcher X-rc.N",
+  () => {
+    const step = deriveStep();
+    expect(step.env).toEqual({
+      LAUNCHER_RC: "${{ inputs.launcher_rc }}",
+      CANDIDATE_RUN_ID: "${{ inputs.candidate_run_id }}",
+    });
+
+    const platformTarballs = PLATFORMS.map((platform) => `./dist-npm/opum-ai-context-${platform}-${VERSION}.tgz`);
+    const candidate = runDeriveStep({ candidateRunId: "4242" });
+    expect(candidate.status, `${candidate.stdout}\n${candidate.stderr}`).toBe(0);
+    expect(candidate.staged).toEqual(platformTarballs);
+    expect(candidate.output).toBe(`launcher_version=${VERSION}\n`);
+    expect(candidate.stdout).toContain("6 platform package(s) staged at 1.0.0 from a stored candidate");
+
+    const ordinary = runDeriveStep({ candidateRunId: "", extraTarballs: [`opum-ai-context-${VERSION}-rc.1.tgz`] });
+    expect(ordinary.status, `${ordinary.stdout}\n${ordinary.stderr}`).toBe(0);
+    expect(ordinary.staged).toEqual([...platformTarballs, `./dist-npm/opum-ai-context-${VERSION}-rc.1.tgz`]);
+    expect(ordinary.output).toBe(`launcher_version=${VERSION}-rc.1\n`);
+    expect(ordinary.stdout).toContain("package(s) staged by this release");
+
+    // The candidate branch requires NO launcher tarball: a missing platform refuses by name.
+    const missing = runDeriveStep({ candidateRunId: "4242", omitPlatform: "win32-x64" });
+    expect(missing.status, `${missing.stdout}\n${missing.stderr}`).toBe(2);
+    expect(missing.stderr).toContain("opum-ai-context-win32-x64-1.0.0.tgz");
+    expect(missing.staged).toBeNull();
+
+    // Mutation control: forcing the candidate flag false makes the candidate fixture demand the
+    // launcher tarball (absent here), proving the passing case is what exercised that branch.
+    const forcedOrdinary = runDeriveStep({
+      candidateRunId: "4242",
+      runText: String(step.run).replace(
+        'const candidate = process.env.CANDIDATE_RUN_ID !== "";',
+        "const candidate = false;",
+      ),
+    });
+    expect(forcedOrdinary.status, `${forcedOrdinary.stdout}\n${forcedOrdinary.stderr}`).toBe(2);
+    expect(forcedOrdinary.stderr).toContain(`opum-ai-context-${VERSION}-rc.1.tgz`);
+  },
+  30_000,
+);
+
 test("the declaration check's job name is the PARSED release.yml's stage-candidate job", () => {
   const doc = Bun.YAML.parse(releaseText()) as any;
   expect(doc.jobs["stage-candidate"].name).toBe(CANDIDATE_STAGE_JOB_NAME);
