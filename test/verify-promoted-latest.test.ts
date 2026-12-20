@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { expectedCandidateTarballs } from "../scripts/candidate-receipt.mjs";
@@ -38,6 +38,14 @@ const made: string[] = [];
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
+// The two CLI tests that reach the stub `npm` on PATH are POSIX-only: the stub is an extensionless
+// `#!/usr/bin/env node` file, and on Windows a bare-name `npm` lookup resolves to the runner's
+// `npm.exe`/`npm.cmd` (Node also refuses to spawn a `.cmd` without shell:true), so the stub cannot
+// shadow it -- the same reason lcli632 and release-promote-phases gate with this shape. The
+// production CLI is dispatched only by release-promote.yml's finalize job (ubuntu-latest). The
+// pure verifyPromotedLatest tests run on every OS and carry the same GREEN/RED logic; the other
+// CLI tests (usage errors, unreadable receipt, exit 3) never reach npm and run on every OS.
+const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 
 const integrityFor = (index: number) => `sha512-${String.fromCharCode(65 + index).repeat(86)}==`;
 
@@ -114,19 +122,19 @@ function registryRun(
 }
 
 describe("verify-promoted-latest: argv, constants and the expected eight-package set", () => {
-  test("the anonymous registry argv pins --userconfig=/dev/null and both public registry flags", () => {
+  test(`the anonymous registry argv pins --userconfig=${devNull} and both public registry flags`, () => {
     expect(PUBLIC_REGISTRY).toBe("https://registry.npmjs.org/");
     expect(REGISTRY_PINS).toEqual([
       "--registry=https://registry.npmjs.org/",
       "--@opum-ai:registry=https://registry.npmjs.org/",
     ]);
-    expect(ANONYMOUS).toEqual(["--userconfig=/dev/null", ...REGISTRY_PINS]);
+    expect(ANONYMOUS).toEqual([`--userconfig=${devNull}`, ...REGISTRY_PINS]);
     expect(latestReadArgs("@opum-ai/lore")).toEqual([
       "view",
       "@opum-ai/lore",
       "dist-tags.latest",
       "--prefer-online",
-      "--userconfig=/dev/null",
+      `--userconfig=${devNull}`,
       "--registry=https://registry.npmjs.org/",
       "--@opum-ai:registry=https://registry.npmjs.org/",
     ]);
@@ -135,7 +143,7 @@ describe("verify-promoted-latest: argv, constants and the expected eight-package
       "@opum-ai/lore@1.0.0",
       "--json",
       "--prefer-online",
-      "--userconfig=/dev/null",
+      `--userconfig=${devNull}`,
       "--registry=https://registry.npmjs.org/",
       "--@opum-ai:registry=https://registry.npmjs.org/",
     ]);
@@ -395,6 +403,46 @@ describe("verify-promoted-latest: verifyPromotedLatest", () => {
     expect(result.problems.join("\n")).toMatch(/zero packages/);
     expect(registry.calls).toEqual([]);
   });
+
+  // OS-independent parity for the two POSIX-only CLI tests (describeOnPosix below): the same
+  // GREEN and RED facts, asserted in-process through the injected runner so Windows runs them.
+  test("parity with the POSIX-only CLI GREEN/RED cases: eight row outcomes and anonymous reads only", async () => {
+    const greenRegistry = registryRun();
+    const green = await verifyPromotedLatest({
+      expected: expectedRows(),
+      version: VERSION,
+      windowSeconds: 0,
+      run: greenRegistry.run,
+    });
+    expect(green.ok).toBe(true);
+    expect(green.rows).toHaveLength(8);
+    expect(green.rows.filter((row) => row.ok)).toHaveLength(8);
+    expect(green.readCount).toBe(16);
+    expect([...greenRegistry.calls].sort()).toEqual(
+      expectedRows()
+        .flatMap((row) => [latestReadArgs(row.name).join(" "), versionReadArgs(`${row.name}@${row.version}`).join(" ")])
+        .sort(),
+    );
+    for (const call of greenRegistry.calls) {
+      expect(call).toContain(`--prefer-online --userconfig=${devNull} `);
+      expect(call).not.toContain("unpublish");
+    }
+
+    const redRegistry = registryRun({ latest: { [ALIAS_PACKAGE]: "0.6.0" } });
+    const red = await verifyPromotedLatest({
+      expected: expectedRows(),
+      version: VERSION,
+      windowSeconds: 0,
+      run: redRegistry.run,
+    });
+    expect(red.ok).toBe(false);
+    expect(red.rows).toHaveLength(8);
+    const failed = red.rows.filter((row) => !row.ok);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.name).toBe(ALIAS_PACKAGE);
+    expect(failed[0]?.latest).toBe("0.6.0");
+    expect(red.problems).toEqual([`${ALIAS_PACKAGE}@${VERSION}: latest reads "0.6.0", expected ${VERSION}`]);
+  });
 });
 
 describe("verify-promoted-latest: receiptProblems", () => {
@@ -550,29 +598,31 @@ describe("verify-promoted-latest CLI: exit codes, one line per package, and fail
     "0",
   ];
 
-  test("GREEN: exit 0, one ok line per package (eight), sixteen anonymous reads", () => {
-    const ws = makeCliWorkspace();
-    const receiptPath = ws.writeReceipt("candidate-receipt.json", makeReceipt());
-    const r = cli(validArgs(receiptPath), envWith(ws.bin));
-    expect(r.code, r.out).toBe(0);
-    expect(r.stdout.match(/^ok {3}/gm) ?? []).toHaveLength(8);
-    expect(r.stdout).toContain(`verify-promoted-latest: all 8 package(s) at ${VERSION}`);
-    expect(ws.calls().trim().split("\n")).toHaveLength(16);
-    for (const row of expectedRows()) {
-      expect(ws.calls()).toContain(`view ${row.name} dist-tags.latest `);
-      expect(ws.calls()).toContain(`view ${row.name}@${VERSION} --json `);
-    }
-    expect(ws.calls()).not.toContain("unpublish");
-  });
+  describeOnPosix("with a stub npm on PATH (POSIX only; see describeOnPosix above)", () => {
+    test("GREEN: exit 0, one ok line per package (eight), sixteen anonymous reads", () => {
+      const ws = makeCliWorkspace();
+      const receiptPath = ws.writeReceipt("candidate-receipt.json", makeReceipt());
+      const r = cli(validArgs(receiptPath), envWith(ws.bin));
+      expect(r.code, r.out).toBe(0);
+      expect(r.stdout.match(/^ok {3}/gm) ?? []).toHaveLength(8);
+      expect(r.stdout).toContain(`verify-promoted-latest: all 8 package(s) at ${VERSION}`);
+      expect(ws.calls().trim().split("\n")).toHaveLength(16);
+      for (const row of expectedRows()) {
+        expect(ws.calls()).toContain(`view ${row.name} dist-tags.latest `);
+        expect(ws.calls()).toContain(`view ${row.name}@${VERSION} --json `);
+      }
+      expect(ws.calls()).not.toContain("unpublish");
+    });
 
-  test("RED: exit 1 with one FAIL line for the package and an error summary", () => {
-    const ws = makeCliWorkspace({ latest: { [ALIAS_PACKAGE]: "0.6.0\n" } });
-    const receiptPath = ws.writeReceipt("candidate-receipt.json", makeReceipt());
-    const r = cli(validArgs(receiptPath), envWith(ws.bin));
-    expect(r.code).toBe(1);
-    expect(r.stdout.match(/^(ok|FAIL)/gm) ?? []).toHaveLength(8);
-    expect(r.stdout).toContain(`FAIL ${ALIAS_PACKAGE}@${VERSION} latest="0.6.0"`);
-    expect(r.stderr).toContain("verify-promoted-latest refused");
+    test("RED: exit 1 with one FAIL line for the package and an error summary", () => {
+      const ws = makeCliWorkspace({ latest: { [ALIAS_PACKAGE]: "0.6.0\n" } });
+      const receiptPath = ws.writeReceipt("candidate-receipt.json", makeReceipt());
+      const r = cli(validArgs(receiptPath), envWith(ws.bin));
+      expect(r.code).toBe(1);
+      expect(r.stdout.match(/^(ok|FAIL)/gm) ?? []).toHaveLength(8);
+      expect(r.stdout).toContain(`FAIL ${ALIAS_PACKAGE}@${VERSION} latest="0.6.0"`);
+      expect(r.stderr).toContain("verify-promoted-latest refused");
+    });
   });
 
   test("usage errors exit 2 before any registry read", () => {
