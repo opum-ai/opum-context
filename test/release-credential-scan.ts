@@ -700,3 +700,103 @@ export function credentialJobProblems(source: string): string[] {
   }
   return problems;
 }
+
+/**
+ * OCTX-941 (from the OCTX-939 review N1/N5; extended by the #125 review B1/N1/N2): a structural
+ * guard over job-level `if:` guards on credential-bearing jobs and every job they transitively
+ * need. GitHub re-evaluates a job-level `if:` when a run is cancelled: `always()` stays true and
+ * a bare `cancelled()` is true, so either lets the job run on a cancelled run; `failure()` lets
+ * it run after an upstream failure. Only `!cancelled()` and `success()` are allowed on those
+ * jobs, matched case-insensitively (GitHub resolves function names case-insensitively).
+ *
+ * Credential-bearing means the job declares an `environment`, references `secrets`, or can hold a
+ * write-scoped GITHUB_TOKEN: any permission scope set to `write` (or `write-all`) at job level, or
+ * inherited from the workflow level when the job sets no `permissions:` block. A workflow with no
+ * top-level `permissions:` falls back to the repository default, which may be write, so a job that
+ * declares neither is credential-bearing too. A step-level `always()` (the evidence uploads in
+ * release.yml and ci.yml) is deliberately NOT refused: only a job-level `if:` is read.
+ */
+
+const STATUS_FUNCTION = /(!?\s*\b(?:always|failure|cancelled|success)\s*\(\s*\))/giu;
+
+/** Status functions in a guard that are not the allowed `!cancelled()` or `success()`, lowercased. */
+function disallowedStatusFunctions(guard: string): string[] {
+  const disallowed = new Set<string>();
+  for (const match of guard.matchAll(STATUS_FUNCTION)) {
+    const normalized = (match[1] ?? "").replace(/\s+/gu, "").toLowerCase();
+    if (normalized === "!cancelled()" || normalized === "success()") continue;
+    disallowed.add(normalized);
+  }
+  return [...disallowed];
+}
+
+function permissionsGrantWrite(permissions: unknown): boolean {
+  if (permissions === "write-all") return true;
+  if (permissions === null || typeof permissions !== "object" || Array.isArray(permissions)) return false;
+  return Object.values(permissions as Record<string, unknown>).some((value) => String(value).toLowerCase() === "write");
+}
+
+type ParsedWorkflow = { jobs: Record<string, any>; workflowNoPermissions: boolean; workflowGrantsWrite: boolean };
+
+function parseWorkflow(source: string): ParsedWorkflow | null {
+  const doc = Bun.YAML.parse(source) as Record<string, any> | null;
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return null;
+  return {
+    jobs: doc.jobs ?? {},
+    workflowNoPermissions: doc.permissions === undefined,
+    workflowGrantsWrite: permissionsGrantWrite(doc.permissions),
+  };
+}
+
+function isCredentialBearing(workflow: ParsedWorkflow, job: any): boolean {
+  if (job === null || typeof job !== "object") return false;
+  const mayHoldWriteToken =
+    job.permissions === undefined
+      ? workflow.workflowNoPermissions || workflow.workflowGrantsWrite
+      : permissionsGrantWrite(job.permissions);
+  return job.environment !== undefined || mayHoldWriteToken || /\bsecrets\b/i.test(JSON.stringify(job));
+}
+
+/** The jobs of a workflow that can hold a credential (environment, secrets reference, or a write-scoped token), sorted. */
+export function credentialJobsIn(source: string): string[] {
+  const workflow = parseWorkflow(source);
+  if (workflow === null) return [];
+  return Object.entries<any>(workflow.jobs)
+    .filter(([, job]) => isCredentialBearing(workflow, job))
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
+ * Returns one line per offending job, and `[]` for a clean workflow. `credentialJobsIn` exposes the
+ * classification so the real-tree test can pin it (a detection regression must fail, not read clean).
+ */
+export function jobLevelAlwaysProblems(source: string): string[] {
+  const workflow = parseWorkflow(source);
+  if (workflow === null) return ["the workflow is not a YAML mapping"];
+  const { jobs } = workflow;
+  const credentialJobs = credentialJobsIn(source);
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  const visit = (name: string, root: string): void => {
+    const job = jobs[name];
+    if (job === undefined || job === null || typeof job !== "object") return;
+    const key = `${root}\u0000${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const guard = typeof job.if === "string" ? job.if : "";
+    const disallowed = disallowedStatusFunctions(guard);
+    if (disallowed.length > 0) {
+      problems.push(
+        name === root
+          ? `job ${name} is credential-bearing and carries ${disallowed.join(", ")} in its job-level if: ${JSON.stringify(job.if)}`
+          : `job ${name} is needed by credential-bearing job ${root} and carries ${disallowed.join(", ")} in its job-level if: ${JSON.stringify(job.if)}`,
+      );
+    }
+    for (const need of [job.needs].flat()) {
+      if (typeof need === "string") visit(need, root);
+    }
+  };
+  for (const name of credentialJobs) visit(name, name);
+  return [...new Set(problems)];
+}

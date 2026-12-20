@@ -1664,6 +1664,10 @@ describe("release.yml stage-plan and publish guards stop a cancelled run (OCTX-9
   // A small recursive-descent evaluator for the GitHub expression subset the two guards use:
   // always(), cancelled(), !, &&, ||, parentheses, == and needs/inputs paths. Precedence matches
   // GitHub: `!` binds tighter than `==`, which binds tighter than `&&`, then `||`.
+  // Scope (OCTX-941 N3): the == below is strict JavaScript equality (===). GitHub compares strings
+  // case-insensitively and coerces types; every operand here is a boolean or an exact lowercase
+  // literal, so no row depends on that difference. Do not extend this evaluator to an expression
+  // where the difference matters.
   const evaluateGuard = (expression: string, state: GuardState): boolean => {
     const tokens = tokenize(expression);
     let pos = 0;
@@ -1762,6 +1766,10 @@ describe("release.yml stage-plan and publish guards stop a cancelled run (OCTX-9
     inputs: Record<string, boolean | string> = { publish: true },
   ): GuardState => ({ cancelled, needs: { ...allSucceededNeeds, ...overrides }, inputs });
 
+  // Rows whose `want` names only one job assert that job alone; the other job's value is what
+  // this row's state makes it, not an assertion. The two publish-only rows say so in their names:
+  // stage-plan is held at success in the needs map (or its own guard still passes) while publish
+  // is tested on its own.
   const cases: Array<{
     name: string;
     state: GuardState;
@@ -1798,12 +1806,12 @@ describe("release.yml stage-plan and publish guards stop a cancelled run (OCTX-9
       want: { "stage-plan": false, publish: false },
     },
     {
-      name: "not cancelled, but the producer failed and the other was skipped: publish refuses",
+      name: "publish tested on its own, stage-plan held at success in the needs map: the producer failed and the other was skipped, so publish refuses",
       state: state(false, { package: failed, "stage-candidate": skipped }),
       want: { publish: false },
     },
     {
-      name: "not cancelled, but stage-plan was cancelled: publish refuses",
+      name: "publish tested on its own, stage-plan's own guard still passes (its result was cancelled): publish refuses",
       state: state(false, { "stage-plan": cancelledNeed }),
       want: { publish: false },
     },
