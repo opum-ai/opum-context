@@ -5,13 +5,16 @@ description: >
   `npm install -g "@opum-ai/quest@<version>"` — then, when it is not, the
   launcher staged under npm's `release-candidate` tag IF that tag carries the
   declared version's base (X-rc.N for a declared X), and otherwise — only when a
-  caller passes `source-ref` — a build of opum-ai/opum-tasks at that ref. When
-  the declared version is on neither npm nor a matching staged candidate and a
-  source build cannot run on this runner (Windows, or no `source-ref`), setup-quest
-  installs the newest PUBLISHED quest (`latest`) instead and logs the substitution
-  (DEC-317 (a36)(3), OCTX-773). Whatever path installed it, the resulting `quest`
-  is asserted to report the expected version: the declared version on every path
-  except that substitution, which asserts the substituted version it logged.
+  caller passes `source-ref` AND this runner is not Windows — a build of
+  opum-ai/opum-tasks at that ref. On Windows only, when the declared version is
+  on neither npm nor a matching staged candidate, setup-quest installs the newest
+  PUBLISHED quest (`latest`) instead and logs the substitution (DEC-317 (a36)(3),
+  DEC-317 (a43), OCTX-773). On any other runner, a version that cannot be
+  installed and a caller that passed no `source-ref` fail early at the build step
+  instead of substituting (DEC-317 (a43)). Whatever path installed it, the
+  resulting `quest` is asserted to report the expected version: the declared
+  version on every path except that Windows substitution, which asserts the
+  substituted version it logged.
 inputs:
   version:
     description: The Quest version CLAUDE.md's managed block declares.
@@ -24,8 +27,10 @@ inputs:
       then needs hand-moving on a pair bump. A caller crossing an interim window
       passes a full commit SHA that carries the declared version; the assertion step
       fails loudly if the ref and the declared version disagree. With it unset and
-      the version unobtainable from npm, setup-quest installs the newest PUBLISHED
-      quest and logs the substitution (DEC-317 (a36)(3)) instead of building.
+      the version unobtainable from npm, a Windows runner attempts the
+      newest-published substitution (DEC-317 (a36)(3), narrowed to Windows by
+      DEC-317 (a43)); on any other runner, or when that substitution fails or is
+      unavailable, the job fails early at the build step instead of building.
     required: false
     default: ""
 
@@ -118,29 +123,33 @@ runs:
               exit 0
             fi
           fi
-          # DEC-317 (a36)(3) / OCTX-773: THE NEWEST PUBLISHED QUEST SUBSTITUTION.
+          # DEC-317 (a36)(3) / OCTX-773, narrowed by DEC-317 (a43): THE NEWEST PUBLISHED QUEST
+          # SUBSTITUTION, ON WINDOWS ONLY.
           #
           # When the declared version is on neither the exact npm path nor a matching staged
-          # release-candidate AND a source build cannot run here — Windows refuses the source
-          # fallback (its shim is an extensionless bash script a bare-name lookup cannot
-          # resolve), or the caller passed no source-ref — install the newest PUBLISHED quest
-          # (`latest`) instead, and log the substitution.
+          # release-candidate AND this runner is Windows — Windows refuses the source fallback
+          # (its shim is an extensionless bash script a bare-name lookup cannot resolve) —
+          # install the newest PUBLISHED quest (`latest`) instead, and log the substitution.
           #
-          # WHY ONLY THERE. Linux/macOS callers that passed a source-ref keep the exact
-          # declared version from the source build: lore's pair lock (LCLI-650) refuses any
-          # other quest version, and the ci.yml docs-gate, compile-smoke and tracker jobs
-          # drive lore 1.0.0 against the declared quest 1.0.0, so a substituted 0.15.1 would
-          # redden them with quest.version-pair-mismatch. The Windows release-gate-probe legs
-          # are the path this closes: their probe runs `lore agents --check --target codex`,
-          # which drives no quest adapter, so the newest published binary is enough for them.
-          # This is CI tooling only: the managed CLAUDE.md block is untouched.
-          if [ "$RUNNER_OS" = "Windows" ] || [ -z "$SOURCE_REF" ]; then
+          # WHY WINDOWS ONLY (DEC-317 (a43)). Linux/macOS callers that passed a source-ref keep the
+          # exact declared version from the source build: lore's pair lock (LCLI-650) refuses any
+          # other quest version, and the ci.yml docs-gate, compile-smoke and tracker jobs drive
+          # lore 1.0.0 against the declared quest 1.0.0, so a substituted 0.15.1 would redden them
+          # with quest.version-pair-mismatch. A Linux/macOS caller with no source-ref therefore
+          # fails early at the build step below rather than substituting. The Windows
+          # release-gate-probe legs are the path this closes: their probe runs `lore agents
+          # --check --target codex`, which drives no quest adapter, so the newest published binary
+          # is enough for them. This is CI tooling only: the managed CLAUDE.md block is untouched.
+          if [ "$RUNNER_OS" = "Windows" ]; then
             latest_err="$(mktemp)"
             latest=""
             if raw="$(npm view @opum-ai/quest version 2>"$latest_err")"; then
-              # Accept only a line that IS a version, for the same reason as the staged read
-              # above: a warning would otherwise be compared as if it were the value.
-              latest="$(printf '%s\n' "$raw" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' | tail -n 1 || true)"
+              # Accept only a line that IS an exact X.Y.Z release, for the same reason as the
+              # staged read above, and take the first line (head, like that read). A prerelease
+              # `latest` (e.g. 1.0.0-rc.1) is NOT substituted: quest --version prints the base
+              # through an rc launcher, so the assertion would fail with a confusing mismatch;
+              # it falls through to the source step, which fails closed (#112 N3).
+              latest="$(printf '%s\n' "$raw" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
             fi
             # Report the read including its stderr: silence here sends the job to the source
             # step, so it must not be indistinguishable from a failed read.
@@ -149,7 +158,7 @@ runs:
             if [ -n "$latest" ] && [ "$latest" != "$VERSION" ] && npm install -g --ignore-scripts "@opum-ai/quest@$latest"; then
               echo "method=npm-substituted" >> "$GITHUB_OUTPUT"
               echo "substituted=$latest" >> "$GITHUB_OUTPUT"
-              echo "::notice::quest ${VERSION} is not on npm and this runner cannot build it from source; installed the newest published quest ${latest} instead (DEC-317 (a36)(3) substitution, logged). The assertion step requires the installed binary to report ${latest}; the managed CLAUDE.md block is untouched."
+              echo "::notice::quest ${VERSION} is not on npm and this Windows runner cannot build it from source; installed the newest published quest ${latest} instead (DEC-317 (a36)(3)/(a43) substitution, logged). The assertion step requires the installed binary to report ${latest}; the managed CLAUDE.md block is untouched."
               exit 0
             fi
           fi
@@ -172,7 +181,7 @@ runs:
         # the declared version is neither on npm nor staged. Say that, rather
         # than letting `git cat-file -e '^{commit}'` fail with a message about a ref.
         if [ -z "$QUEST_SOURCE_REF" ]; then
-          echo "::error::quest ${DECLARED} is not installable from npm (neither the exact version, nor a staged release candidate carrying it as its base, nor the newest published quest as a DEC-317 (a36)(3) substitution), and this caller passed no source-ref to build it from. Wait until quest has released or staged that version, or pass source-ref (a full commit SHA that carries it) as an interim crossing."
+          echo "::error::quest ${DECLARED} is not installable from npm (neither the exact version, nor a staged release candidate carrying it as its base), no newest-published substitution was made (it is Windows-only under DEC-317 (a43), and on Windows it also requires an exact X.Y.Z latest different from the declared version), and this caller passed no source-ref to build it from. Wait until quest has released or staged that version, or pass source-ref (a full commit SHA that carries it) as an interim crossing."
           exit 1
         fi
         # The shim this writes is a bash script with no extension, which bash and a
@@ -240,9 +249,9 @@ runs:
         # something else. Nothing can do that today (the npm install failed, and
         # GITHUB_PATH prepends), so this is a belt on the braces, not a fix.
         resolved="$(command -v quest)"
-        # DEC-317 (a36)(3) / OCTX-773: a newest-published substitution was chosen by the npm
-        # step ONLY where the declared version was unobtainable and no source build could run
-        # (Windows, or no source-ref). It is accepted here ONLY against the version that step
+        # DEC-317 (a36)(3) / OCTX-773, narrowed by DEC-317 (a43): a newest-published substitution
+        # was chosen by the npm step ONLY on Windows where the declared version was unobtainable
+        # and no source build could run. It is accepted here ONLY against the version that step
         # recorded, and it is logged: the managed CLAUDE.md block is untouched, so nothing
         # else would say the running peer differs from the declaration.
         expected="$DECLARED"

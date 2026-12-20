@@ -32,9 +32,11 @@
 // at 4f078e6b (#309, TASK-126) "What a reader must do" steps 5-7. The order:
 //   1. v<version> peels to a commit, and --release-run is release.yml's
 //      successful run of exactly that commit -- or a run that concluded "failure" ONLY
-//      because its Windows release-gate-probe arms failed at setup-quest's Windows refusal
-//      while quest <version> was not yet on npm (DEC-204 (a4); evaluateWindowsProbeExcuse
-//      names the four conditions, and a refusal names the one that failed)
+//      because its Windows release-gate-probe arms failed at setup-quest's Windows source
+//      fallback refusal (the residual after the Windows-only newest-published substitution
+//      was unavailable or failed, DEC-317 (a36)(3)/(a43)) while quest <version> was not yet
+//      on npm (DEC-204 (a4); evaluateWindowsProbeExcuse names the four conditions, and a
+//      refusal names the one that failed)
 //   2. its npm-packages artifact holds the ten tarballs (six platforms at X,
 //      the launcher at X-rc.N, the launcher at X, and the two @opum-ai/lore
 //      aliases at X-rc.N and X: the eight it promotes plus the two aliases it
@@ -755,7 +757,7 @@ const SKIPPED_BY_CONSTRUCTION = new Set([
   // OCTX-883: present in release.yml but candidate-mode-only, so skipped on every release run.
   "candidate receipt (pack only)",
 ]);
-/** The whole line setup-quest's source fallback emits on a Windows runner (.github/actions/setup-quest/action.yml), RUNNER_OS filled in. */
+/** The whole line setup-quest's source fallback emits on a Windows runner (.github/actions/setup-quest/action.yml), RUNNER_OS filled in. On Windows it is now the residual after the newest-published substitution fails or is unavailable (DEC-317 (a36)(3), narrowed by (a43)). */
 const SETUP_QUEST_WINDOWS_REFUSAL =
   "##[error]setup-quest's source fallback does not support Windows runners (this runner is Windows): its shim is an extensionless bash script, which a bare-name lookup cannot resolve there. A Windows caller needs a different mechanism — see ADR-0023 and DEC-55.";
 /** The step-failure echo GitHub appends after any failing `run:` step; the one other ##[error] line a refused arm carries. */
@@ -776,7 +778,10 @@ export function errorAnnotations(log) {
 
 /**
  * DEC-204 (a4): may a Release run that concluded "failure" still be promoted? Only when ALL FOUR hold,
- * each evaluated and each named when it fails:
+ * each evaluated and each named when it fails. On Windows, setup-quest first substitutes the newest
+ * PUBLISHED quest when the declared version is unobtainable (DEC-317 (a36)(3), narrowed to Windows
+ * by (a43)); the refusal this excuse looks for is therefore the RESIDUAL source-fallback refusal,
+ * reached only when that substitution itself failed or was unavailable:
  *   1. every failed job is a Windows release-gate-probe arm (and at least one is);
  *   2. each such arm's ##[error] lines are EXACTLY the setup-quest Windows refusal, then at most one
  *      generic runner line (`Process completed with exit code N.`) AFTER it: a generic line first,
@@ -1710,7 +1715,7 @@ export async function main(
       }
       if (excuse?.excused)
         out(
-          `Run ${runId} concluded "failure" and is accepted under DEC-204 (a4): the only failed jobs are ${excuse.excusedJobs.map((name) => JSON.stringify(name)).join(" and ")}, each refused at setup-quest on Windows, and ${QUEST_PACKAGE}@${version} was not installable from npm when the run started.`,
+          `Run ${runId} concluded "failure" and is accepted under DEC-204 (a4): the only failed jobs are ${excuse.excusedJobs.map((name) => JSON.stringify(name)).join(" and ")}, each refused at setup-quest's Windows source fallback (the residual after the Windows newest-published substitution), and ${QUEST_PACKAGE}@${version} was not installable from npm when the run started.`,
         );
 
       // 2. Its npm-packages artifact, downloaded afresh: the bytes that were staged, and the X launcher.

@@ -510,6 +510,8 @@
 - 2026-12-15T21:20:56-06:00 3151d388480dad0ee6e4fa2e5472dfe012dfb394 fix(OCTX-903): promote-latest reads the real ten-name artifact and names the candidate shape (#90)
 - 2026-12-15T21:28:25-06:00 1587139da456628c7698c91e14b8a59e3190964c feat(OCTX-901): stage a stored candidate's six platforms under release-candidate (#87)
 - 2026-12-15T23:16:36-06:00 10f54b79f94bfbfb15a6c5642450f94f44c93487 fix(OCTX-908): promote-latest requires --without-alias and records the split (#94)
+- 2026-12-17T16:40:27-06:00 b9d020a0894eda9f2f59c71df35fac7f1919f2aa feat(OCTX-922): reserve the seven opum-context npm names at 0.0.0 (DEC-325) (#100)
+- 2026-12-18T08:41:41-06:00 4c8240bb57e010f4d8d6130d7956bfe536bff120 docs(OCTX-924): name the package-qualification toolchain in the stubs runbook (#104)
 
 ## docs/specs
 

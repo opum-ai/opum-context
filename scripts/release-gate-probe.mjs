@@ -55,7 +55,9 @@
 // NPM SHAPES. Measured 2026-12-19: npm 10.9.8 prints `npm view <pkg> version deprecated --json`
 // as a JSON string when only the version resolves (`"0.15.1"`) and as an object when deprecated
 // also resolves (`{"version":"0.0.0","deprecated":"..."}`); npm 12.2.1 prints a ONE-ELEMENT ARRAY
-// of either. The parser accepts both shapes and fails closed on zero or several answers.
+// of either. Measured on npm 12.2.1 as well (#111 N2): a nonexistent package's E404 FAILURE is the
+// plain error object `{"error":{"code":"E404",...}}` with exit 1 — NOT wrapped in that one-element
+// array. The parser accepts both shapes and fails closed on zero or several answers.
 //
 // NO SHELL, NO PLUGIN DETECTION. Binaries are spawned as argv arrays with no shell string, so a
 // path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy `LORE_AGENT_PLUGINS=off`, for the pre-rebrand binaries this probe also reads) keeps `agents --check` from invoking
@@ -157,10 +159,11 @@ function parseRegistryAnswer(value) {
  * `--json` success output shapes measured 2026-12-19: npm 10.9.8 prints `"1.2.3"` when only the
  * version resolves and `{"version":"0.0.0","deprecated":"..."}` when deprecated also resolves;
  * npm 12.2.1 prints a one-element array of either. On failure npm puts its structured error object
- * on stdout (`{ "error": { "code": "E404", ... } }`, exit 1). The E404 is read from npm's error
- * CODE in that object, never from prose in stderr: a message merely mentioning 404 or E404 is not
- * evidence the package is absent. Anything else -- another code, an empty or malformed answer, a
- * non-zero exit without a readable error object -- is `failed`.
+ * on stdout (`{ "error": { "code": "E404", ... } }`, exit 1); measured on npm 12.2.1 that object
+ * is plain, not wrapped in the one-element array its success shapes use (#111 N2). The E404 is
+ * read from npm's error CODE in that object, never from prose in stderr: a message merely
+ * mentioning 404 or E404 is not evidence the package is absent. Anything else -- another code, an
+ * empty or malformed answer, a non-zero exit without a readable error object -- is `failed`.
  *
  * A successful answer is `reservation` ONLY when it is version 0.0.0 AND carries the exact
  * DEC-325 (a1) launcher reservation deprecation message. Any other 0.0.0 (no deprecation, or a
