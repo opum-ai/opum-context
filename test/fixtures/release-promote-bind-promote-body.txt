@@ -1,0 +1,10 @@
+# OCTX-865: the credential job receives only the one verified tarball by artifact id, hashes it
+# again from the downloaded bytes, and binds it to the plan's digest AND the gate's launcher
+# integrity before any token is read. No repository code runs here.
+[ "${TARBALL_BASENAME:-}" = "opum-ai-context-${VERSION}.tgz" ] || { echo "::error::plan tarball_basename '${TARBALL_BASENAME:-}' is not the launcher tarball opum-ai-context-${VERSION}.tgz; refusing. Nothing was promoted."; exit 1; }
+file="staging-tarball/${TARBALL_BASENAME}"
+[ -f "$file" ] || { echo "::error::the downloaded tarball ${file} is missing; refusing. Nothing was promoted."; exit 1; }
+got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$file" | /usr/bin/openssl base64 -A)"
+[ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was promoted."; exit 1; }
+[ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was promoted."; exit 1; }
+echo "bound ${TARBALL_BASENAME} ${got} to the plan digest and the gate launcher_integrity"
