@@ -1,7 +1,7 @@
 /**
  * release-promote-workflow.test.ts — `.github/workflows/release-promote.yml`, the credential-free
  * gate in front of DEC-331's promotion (OCTX-838 / OCTX-864), rebound to the stored-candidate route
- * (DEC-317 (a38) and (a44), OCTX-931).
+ * (DEC-317 (a38) and (a44), OCTX-931), with S-vs-M narrowed to M == S by DEC-317 (a47) (OCTX-940).
  *
  * The gate's defining property is NEGATIVE: no environment, no id-token, no npm credential, no
  * checkout. That is exactly what a later "just add the token here" edit removes, so the surface is
@@ -267,7 +267,7 @@ case "$url" in
       status="\${COMPARE_STATUS:-ahead}"
     elif [ "$key" = "${S}...${M}" ]; then
       [ "\${COMPARE_ANCESTOR_FAILS:-0}" = 1 ] && { echo "gh: no compare" >&2; exit 1; }
-      status="\${COMPARE_ANCESTOR_STATUS:-ahead}"
+      status="\${COMPARE_ANCESTOR_STATUS:-identical}"
     else
       echo "gh: unexpected compare $key" >&2; exit 1
     fi
@@ -308,7 +308,7 @@ esac
         COMPARE_FAILS: fixtures.compareFails ? "1" : "0",
         COMPARE_STATUS: fixtures.compare ?? "ahead",
         COMPARE_ANCESTOR_FAILS: fixtures.compareAncestorFails ? "1" : "0",
-        COMPARE_ANCESTOR_STATUS: fixtures.compareAncestor ?? "ahead",
+        COMPARE_ANCESTOR_STATUS: fixtures.compareAncestor ?? "identical",
         PKG_FAILS: fixtures.pkgFails ? "1" : "0",
         RECEIPT_FAILS: fixtures.receiptFails ? "1" : "0",
         ...env,
@@ -355,7 +355,8 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
         .map((step) => step.name),
     ).toEqual([STEP.receipt]);
     expect(raw()).not.toMatch(/secrets\.GITHUB_TOKEN|NPM_STAGE_TOKEN/);
-    // OCTX-931 (a38)/(a44): S is the proven commit and the tag target, M the release run head.
+    // OCTX-931 (a38)/(a44), narrowed by (a47): S is the proven commit and the tag target, M the
+    // release run head (which MUST EQUAL S).
     expect(gate.outputs?.sha).toContain("steps.candidate.outputs.sha");
     expect(gate.outputs?.release_sha).toContain("steps.staging.outputs.release_sha");
     expect(gate.outputs?.version).toContain("steps.version.outputs.version");
@@ -671,7 +672,7 @@ describe("the executable refusals, proved both ways", () => {
     }
   }, 60_000);
 
-  test("candidate binding: the release receipt names the candidate run C and S; S must be an ancestor of M", () => {
+  test("candidate binding: the release receipt names the candidate run C and S; S must equal M (DEC-317 (a47))", () => {
     const env = () => ({
       RUN_ID,
       REPOSITORY: REPO,
@@ -680,7 +681,8 @@ describe("the executable refusals, proved both ways", () => {
       RELEASE_SHA: M,
       GH_TOKEN: "stub",
     });
-    const ok = workspace();
+    // The happy path is compare/S...M reporting `identical` (S == M, DEC-317 (a47)).
+    const ok = workspace({ compareAncestor: "identical" });
     try {
       const r = ok.invoke(STEP.candidate, env());
       expect(r.code, r.out).toBe(0);
@@ -695,13 +697,6 @@ describe("the executable refusals, proved both ways", () => {
       expect(r.calls).toContain("--jq .status");
     } finally {
       ok.cleanup();
-    }
-    const identical = workspace({ compareAncestor: "identical" });
-    try {
-      const r = identical.invoke(STEP.candidate, env());
-      expect(r.code, r.out).toBe(0);
-    } finally {
-      identical.cleanup();
     }
     const artifactRefusals: [Fixtures, string][] = [
       [{ artifactsFails: true }, "could not list the artifacts"],
@@ -853,12 +848,15 @@ describe("the executable refusals, proved both ways", () => {
         ws.cleanup();
       }
     }
-    for (const compareAncestor of ["behind", "diverged"]) {
+    // DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: `ahead` (M ahead of S, i.e. S a
+    // proper ancestor of M) is REFUSED by name as S != M, as are `behind` and `diverged`.
+    for (const compareAncestor of ["ahead", "behind", "diverged"]) {
       const ws = workspace({ compareAncestor });
       try {
         const r = ws.invoke(STEP.candidate, env());
-        expect(r.code).toBe(2);
-        expect(r.out).toContain("is NOT an ancestor of the release run head");
+        expect(r.code, compareAncestor).toBe(2);
+        expect(r.out).toContain("S != M");
+        expect(r.out).toContain("DEC-317 (a47)");
         expect(r.output).toBe("");
       } finally {
         ws.cleanup();
@@ -900,15 +898,21 @@ describe("the executable refusals, proved both ways", () => {
         ws.cleanup();
       }
     }
-    const compareFrom = "identical|ahead) ;;";
+    const compareFrom = "identical) ;;";
     const candidateScript = stepRun(STEP.candidate);
     expect(candidateScript).toContain(compareFrom);
-    const compareWs = workspace({ compareAncestor: "behind" });
-    try {
-      expect(compareWs.invoke(STEP.candidate, env()).code).toBe(2);
-      expect(compareWs.invokeScript(candidateScript.replace(compareFrom, "*) ;;"), env()).code).toBe(0);
-    } finally {
-      compareWs.cleanup();
+    // DEC-317 (a47): only `identical` (S == M) is accepted. Loosening the case to `*) ;;` would
+    // accept every refused status -- including `ahead`, the proper-ancestor status (a44) allowed.
+    for (const compareAncestor of ["ahead", "behind", "diverged"]) {
+      const compareWs = workspace({ compareAncestor });
+      try {
+        expect(compareWs.invoke(STEP.candidate, env()).code, compareAncestor).toBe(2);
+        expect(compareWs.invokeScript(candidateScript.replace(compareFrom, "*) ;;"), env()).code, compareAncestor).toBe(
+          0,
+        );
+      } finally {
+        compareWs.cleanup();
+      }
     }
   }, 60_000);
 
@@ -1026,17 +1030,21 @@ describe("the executable refusals, proved both ways", () => {
       ],
       [{ aliasIntegrity: undefined }, "no aliasIntegrity"],
       [{ aliasIntegrity: "no" }, "no aliasIntegrity"],
+      // DEC-317 (a45): aliasSubstitution is refused by name even when a valid aliasIntegrity is
+      // also present (receipt() supplies the valid two-key aliasIntegrity).
       [
         {
-          aliasIntegrity: undefined,
           aliasSubstitution: {
             verdict: "MATCH",
             finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
             mismatches: [],
           },
         },
-        "no aliasIntegrity",
+        "aliasSubstitution",
       ],
+      // DEC-317 (a49): aliasIntegrity accepts EXACTLY {filename, integrity}; any other key is
+      // refused by name.
+      [{ aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }, "sha256"],
       [{ aliasIntegrity: aliasBlock({ filename: `opum-ai-context-${VERSION}.tgz` }) }, "not the basename"],
       [{ aliasIntegrity: aliasBlock({ integrity: "abc" }) }, "not an npm sha512 integrity"],
       [{ aliasIntegrity: aliasBlock({ integrity: `sha256-${"a".repeat(64)}` }) }, "not an npm sha512 integrity"],
@@ -1056,6 +1064,38 @@ describe("the executable refusals, proved both ways", () => {
         ws.cleanup();
       }
     }
+    // DEC-317 (a45): the by-name aliasSubstitution refusal cites the ruling and fires even when a
+    // valid aliasIntegrity is present. DEC-317 (a49): an extra aliasIntegrity key is named and
+    // cites its ruling.
+    const a45 = workspace({
+      receipt: receipt({
+        aliasSubstitution: {
+          verdict: "MATCH",
+          finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
+          mismatches: [],
+        },
+      }),
+    });
+    try {
+      const r = a45.invoke(STEP.receipt, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("aliasSubstitution");
+      expect(r.out).toContain("DEC-317 (a45)");
+      expect(r.out).toContain("Nothing was promoted");
+      expect(r.output).toBe("");
+    } finally {
+      a45.cleanup();
+    }
+    const a49 = workspace({ receipt: receipt({ aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }) });
+    try {
+      const r = a49.invoke(STEP.receipt, env());
+      expect(r.code).toBe(2);
+      expect(r.out).toContain('"sha256"');
+      expect(r.out).toContain("DEC-317 (a49)");
+      expect(r.output).toBe("");
+    } finally {
+      a49.cleanup();
+    }
     const mutations: [string, Record<string, unknown>][] = [
       [
         "if (ridText === null || ridText !== process.env.CANDIDATE_RUN_ID) die(",
@@ -1064,6 +1104,17 @@ describe("the executable refusals, proved both ways", () => {
       ["if (doc.commit !== process.env.SHA) die(", { commit: "f".repeat(40) }],
       ["if (doc.launcherVersion !== version) die(", { launcherVersion: `${VERSION}-rc.3` }],
       ['if (doc.verdict !== "QUALIFIED") die(', { verdict: "NOT QUALIFIED" }],
+      [
+        "if (doc.aliasSubstitution !== undefined) die(",
+        {
+          aliasSubstitution: {
+            verdict: "MATCH",
+            finalTarball: { filename: `opum-ai-lore-${VERSION}.tgz`, sha256: "a".repeat(64) },
+            mismatches: [],
+          },
+        },
+      ],
+      ["if (unexpectedAliasKeys.length > 0) die(", { aliasIntegrity: aliasBlock({ sha256: "a".repeat(64) }) }],
       ["if (alias.filename !== expected) die(", { aliasIntegrity: aliasBlock({ filename: "wrong.tgz" }) }],
       [
         "if (alias.integrity !== process.env.CANDIDATE_ALIAS_INTEGRITY) die(",

@@ -470,14 +470,19 @@ release version X (six platforms, the `@opum-ai/context` launcher and the
 uploads `candidate-tarballs` and `candidate-receipt`, retained 45 days.
 
 To stage that candidate, dispatch **Release** from `main` with `publish: true`,
-`candidate_run_id: <the candidate run id>` and `launcher_rc: N`. The run takes
-the **verify path** instead of packing:
+`candidate_run_id: <the candidate run id>` and `launcher_rc: N`. Under DEC-317
+(a47), the staging run's head M **MUST EQUAL** the candidate commit S (S != M
+is refused by name), the order is: candidate at S, promote `main` to exactly S,
+then dispatch the stage from `main` with M = S, and nothing else lands on
+`main` in between; any change that must ship means a new candidate. The run
+takes the **verify path** instead of packing:
 
 - it downloads the candidate's stored tarballs and receipt, binds the run
   record (this repository's `release.yml`, `workflow_dispatch`, completed and
   successful, head SHA S, the receipt's ref and attempt), recomputes every
-  sha512 against the receipt, and proves S is inside this run's head M and M is
-  reachable from a fresh `origin/main`;
+  sha512 against the receipt, and proves the receipt's sha S equals this run's
+  head M (DEC-317 (a47): M MUST EQUAL S; S != M is refused by name) and that M
+  is reachable from a fresh `origin/main`;
 - it verifies every stored tarball against the candidate's signed build
   attestation (`gh attestation verify`, signer this repository's `release.yml`,
   source ref and SHA from the receipt, and the certificate's
@@ -594,10 +599,13 @@ The credential-free gate job is built (OCTX-864). A pending rebind, OCTX-931
 (DEC-317 (a38) and (a44)), moves it to the stored-candidate route: once that
 lands, the gate requires the release run to have staged a stored candidate,
 binds the opum-e2e receipt's `commit` to the candidate run head S and its
-`releaseRunId` to the candidate run, requires S an ancestor of M with M on
-main, proves the version X at S with `launcherVersion` X, and matches the
+`releaseRunId` to the candidate run, requires M == S (DEC-317 (a47), S != M
+refused by name) with M on main, proves the version X at S with
+`launcherVersion` X, and matches the
 receipt's `aliasIntegrity` (`{filename, integrity}`, npm sha512) to the
-candidate receipt's `@opum-ai/lore` tarball. The promote, alias and finalize
+candidate receipt's `@opum-ai/lore` tarball, refusing any receipt carrying
+`aliasSubstitution` or any `aliasIntegrity` key beyond `filename` and
+`integrity` by name (DEC-317 (a45), (a49)). The promote, alias and finalize
 jobs are the remaining P8c work (OCTX-865, OCTX-867). Until those land,
 `scripts/promote-latest.mjs` is the only promotion path G1 permits, and only
 with `--without-alias` (DEC-317 (a21)): without that flag it refuses, because

@@ -5,22 +5,25 @@ name: Release promote
 # from `main`. THIS FILE CURRENTLY CARRIES ONLY THE `gate` JOB; the three phase jobs land in OCTX-865
 # and OCTX-867. Nothing here stages, publishes, tags or moves a dist-tag.
 #
-# THE STORED-CANDIDATE ROUTE (DEC-317 (a38) and (a44), OCTX-931). 1.0.0 stages the qualified
-# candidate's exact bytes, never a repack: a candidate run (release.yml `mode: candidate` from a
-# named branch) packs and attests the eight X tarballs at candidate commit S, and a release run
-# (release.yml with `candidate_run_id` set, dispatched from `main` at head M) stages those stored
-# bytes. This gate therefore binds:
+# THE STORED-CANDIDATE ROUTE (DEC-317 (a38), and (a47) superseding (a44)'s proper-ancestor
+# allowance; OCTX-931, OCTX-940). 1.0.0 stages the qualified candidate's exact bytes, never a
+# repack: a candidate run (release.yml `mode: candidate` from a named branch) packs and attests
+# the eight X tarballs at candidate commit S, and a release run (release.yml with
+# `candidate_run_id` set, dispatched from `main` at head M) stages those stored bytes. This gate
+# therefore binds:
 #   - the opum-e2e receipt's `commit` to the candidate run's head S (not the release run head M);
 #   - its `releaseRunId` to the candidate run C, which the release run's own
 #     `release-candidate-receipt` artifact names: that artifact is the candidate run's
 #     candidate-receipt.json, re-uploaded by stage-candidate after verify-candidate refused any
 #     receipt whose run_id differed from the release dispatch's candidate_run_id input;
-#   - S to the candidate run record's head_sha, S as an ancestor of M (S may be a proper ancestor),
-#     and M reachable from origin/main;
+#   - S to the candidate run record's head_sha, M == S (DEC-317 (a47): the release run head M MUST
+#     EQUAL the candidate commit S; S != M is refused by name), and M reachable from origin/main;
 #   - the version X at S, and the receipt's `launcherVersion` = X (no X-rc.N launcher exists on
 #     this route: release.yml packs none when candidate_run_id is set);
 #   - the X alias tarball: the receipt's `aliasIntegrity` must equal the candidate receipt's
 #     `@opum-ai/lore` row (filename and npm sha512 integrity), replacing the rc-alias substitution.
+#     DEC-317 (a45) refuses any receipt carrying `aliasSubstitution` by name, and DEC-317 (a49)
+#     accepts EXACTLY {filename, integrity} in `aliasIntegrity`, refusing any other key by name.
 # The tag goes at S (gate outputs.sha); npm provenance stays at M (gate outputs.release_sha).
 #
 # DISPATCHED FROM `main`, NOT A TAG. The npm-release environment is restricted to `main`, so a job
@@ -72,7 +75,8 @@ jobs:
     outputs:
       # The PROVEN release commit, candidate S: the tag goes at S and every later job checks it out.
       sha: ${{ steps.candidate.outputs.sha }}
-      # The Release run head M: the staged packages' npm provenance documents M (DEC-317 (a44)).
+      # The Release run head M: under DEC-317 (a47) M MUST EQUAL the candidate commit S, and the
+      # staged packages' npm provenance documents M.
       release_sha: ${{ steps.staging.outputs.release_sha }}
       # X, proved against package.json at S; launcher_version is X (no rc launcher on this route).
       version: ${{ steps.version.outputs.version }}
@@ -207,8 +211,10 @@ jobs:
       # candidate-receipt.json from the run its candidate_run_id named, re-uploads it unchanged, and
       # verify-candidate refuses unless receipt.run_id equals that input. So the receipt in this
       # artifact names the candidate run the release dispatch staged. The gate then reads that
-      # candidate run's record and requires its head_sha to equal the receipt's sha (S), and S to
-      # be an ancestor of the release run head (M). DEC-317 (a44): S may be a proper ancestor of M.
+      # candidate run's record and requires its head_sha to equal the receipt's sha (S), and the
+      # release run head M to EQUAL S. DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance:
+      # S != M is refused by name, and between a module's candidate and its stage its main gets no
+      # promotion except the one that brings main to S itself.
       - name: Read the release run's staged candidate receipt and bind the candidate run
         id: candidate
         env:
@@ -315,25 +321,26 @@ jobs:
             if (run.run_attempt !== Number(process.env.CANDIDATE_RUN_ATTEMPT)) die(`the candidate run attempt ${shown(run.run_attempt)} is not the candidate receipt run_attempt ${shown(process.env.CANDIDATE_RUN_ATTEMPT)}. Nothing was promoted.`);
             console.log(`candidate run ${process.env.CANDIDATE_RUN_ID}: release.yml, workflow_dispatch, completed/success, head ${process.env.CANDIDATE_SHA} on ${branch}`);
           '
-          # DEC-317 (a44): S may be a proper ancestor of M. compare/<S>...<M> is "ahead" when M is
-          # ahead of S (S is an ancestor of M) and "identical" when they are the same commit;
-          # "behind" or "diverged" means S is not in the history of the release run head.
+          # DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: the release run head M MUST
+          # EQUAL the candidate commit S. compare/<S>...<M> is "identical" only when they are the
+          # same commit; "ahead" (M ahead of S, i.e. S a proper ancestor of M), "behind" and
+          # "diverged" all mean S != M and are refused by name.
           compare_rc=0
           compare_status="$(gh api "repos/${REPOSITORY}/compare/${candidate_sha}...${RELEASE_SHA}" --jq .status 2>&1)" || compare_rc=$?
           if [ "$compare_rc" -ne 0 ]; then
-            printf '::error::could not ask whether the candidate sha %s is an ancestor of the release run head %s: repos/%s/compare/%s...%s exited %s. A compare that cannot be read proves nothing, so this refuses rather than assuming. Its answer is above. Nothing was promoted.\n' "$candidate_sha" "$RELEASE_SHA" "$REPOSITORY" "$candidate_sha" "$RELEASE_SHA" "$compare_rc"
+            printf '::error::could not ask whether the candidate sha %s equals the release run head %s (M == S required): repos/%s/compare/%s...%s exited %s. A compare that cannot be read proves nothing, so this refuses rather than assuming. Its answer is above. Nothing was promoted.\n' "$candidate_sha" "$RELEASE_SHA" "$REPOSITORY" "$candidate_sha" "$RELEASE_SHA" "$compare_rc"
             printf '%s\n' "$compare_status"
             exit 2
           fi
           case "$compare_status" in
-            identical|ahead) ;;
+            identical) ;;
             *)
               shown_status="$(printf '%q' "$compare_status")"
               shown_status="${shown_status//%/%25}"
-              printf '::error::the candidate sha %s is NOT an ancestor of the release run head %s: compare/%s...%s reports %s. S may be a proper ancestor of M or M itself, and nothing else can be the release this gate promotes. Nothing was promoted.\n' "$candidate_sha" "$RELEASE_SHA" "$candidate_sha" "$RELEASE_SHA" "$shown_status"
+              printf '::error::S != M: the candidate sha %s is NOT the release run head %s: compare/%s...%s reports %s. DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S, and any change that must ship means a new candidate. Nothing was promoted.\n' "$candidate_sha" "$RELEASE_SHA" "$candidate_sha" "$RELEASE_SHA" "$shown_status"
               exit 2 ;;
           esac
-          printf 'the release run %s staged candidate run %s: candidate receipt sha S=%s, candidate run head S, S is an ancestor of the release run head M=%s\n' "$RUN_ID" "$candidate_run_id" "$candidate_sha" "$RELEASE_SHA"
+          printf 'the release run %s staged candidate run %s: candidate receipt sha S=%s, candidate run head S, the release run head M=%s equals S (DEC-317 (a47))\n' "$RUN_ID" "$candidate_run_id" "$candidate_sha" "$RELEASE_SHA"
           {
             printf 'candidate_run_id=%s\n' "$candidate_run_id"
             printf 'sha=%s\n' "$candidate_sha"
@@ -374,6 +381,9 @@ jobs:
       #   commit = candidate S; releaseRunId = the candidate run C; launcherVersion = X;
       #   aliasIntegrity = { filename: opum-ai-lore-<X>.tgz, integrity: sha512-<base64> }, matched
       #   against the candidate receipt's own @opum-ai/lore row above (no rc alias exists here).
+      #   DEC-317 (a45) refuses any receipt carrying `aliasSubstitution` by name (even alongside a
+      #   valid aliasIntegrity); DEC-317 (a49) accepts EXACTLY {filename, integrity} in
+      #   aliasIntegrity and refuses any other key by name.
       # A MISMATCH means the tarball about to become irreversible was never the one tested, which
       # is exactly what this gate exists to refuse. The receipt is read as DATA; no code from that
       # repository is checked out or executed. N2: the parser runs under `env -u GH_TOKEN`, so only
@@ -422,8 +432,11 @@ jobs:
             if (ridText === null || ridText !== process.env.CANDIDATE_RUN_ID) die(`receipt releaseRunId is ${shown(rid)}, not the candidate run ${shown(process.env.CANDIDATE_RUN_ID)} the release run staged; a receipt for another run did not qualify these bytes. Nothing was promoted.`);
             if (doc.launcherVersion !== version) die(`receipt launcherVersion is ${shown(doc.launcherVersion)}, not ${shown(version)}; on the stored-candidate route no X-rc.N launcher exists and the receipt names X. Nothing was promoted.`);
             if (doc.verdict !== "QUALIFIED") die(`receipt verdict is ${shown(doc.verdict)}, not "QUALIFIED"; only the qualifying verdict from the e2e suite may move this release, and no override is honoured here. Nothing was promoted.`);
+            if (doc.aliasSubstitution !== undefined) die(`receipt carries aliasSubstitution, which DEC-317 (a45) refuses by name: the stored-candidate route binds the X alias tarball only through aliasIntegrity {filename, integrity}, and a receipt carrying both is refused. Nothing was promoted.`);
             const alias = doc.aliasIntegrity;
             if (!isObject(alias)) die(`receipt has no aliasIntegrity object naming the X alias tarball and its npm integrity (the OE2E-204 stored-candidate contract); the rc-alias substitution does not exist on this route. Nothing was promoted.`);
+            const unexpectedAliasKeys = Object.keys(alias).filter((key) => key !== "filename" && key !== "integrity").sort();
+            if (unexpectedAliasKeys.length > 0) die(`receipt aliasIntegrity carries key(s) ${unexpectedAliasKeys.map((key) => shown(key)).join(", ")}, which DEC-317 (a49) refuses by name: both modules accept EXACTLY {filename, integrity} in aliasIntegrity and refuse any other key. Nothing was promoted.`);
             const expected = `opum-ai-lore-${version}.tgz`;
             if (alias.filename !== expected) die(`aliasIntegrity.filename is ${shown(alias.filename)}, not the basename ${shown(expected)}; the receipt must name the X alias tarball this candidate packed. Nothing was promoted.`);
             if (typeof alias.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(alias.integrity)) die(`aliasIntegrity.integrity is ${shown(alias.integrity)}, not an npm sha512 integrity; nothing binds the X alias tarball bytes. Nothing was promoted.`);

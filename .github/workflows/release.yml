@@ -36,7 +36,8 @@ name: Release
 #
 # OCTX-901 (DEC-317 Q11 item 4 and (a17)) adds that consumer half. A release-mode dispatch with
 # `candidate_run_id` set skips the packer and runs `stage-candidate`, a credential-free verify
-# path that binds the candidate run record, the receipt, the signed attestation, S-inside-M and
+# path that binds the candidate run record, the receipt, the signed attestation, M == S (DEC-317
+# (a47): the release run head M MUST EQUAL the candidate commit S; S != M refused by name) and
 # M-on-fresh-main, checks the seven Context names have a plain latest, and stages the SIX
 # platform packages at X under release-candidate. The launcher X and alias X stay in the
 # artifact, exactly as packed, for P8c's publish at latest. The one DEC-331 credential job
@@ -1366,10 +1367,11 @@ jobs:
   # candidate's OWN stored bytes. This job is the verify path and holds NO environment, secret or
   # id-token (the read-only `github.token` reaches the Actions API, and the registry reads are
   # public). It downloads the candidate run's artifacts, binds the run record, the receipt's
-  # integrity set, the signed attestation's runInvocationURI, S-inside-M and M-on-fresh-main,
-  # checks that all seven @opum-ai/context names already have a plain latest, refuses an
-  # already-published X, and stages ONLY the six platform packages at X. The launcher X and alias
-  # X stay in the artifact, exactly as packed, for P8c's latest publish. No packer runs here.
+  # integrity set, the signed attestation's runInvocationURI, M == S (DEC-317 (a47): S != M
+  # refused by name) and M-on-fresh-main, checks that all seven @opum-ai/context names already
+  # have a plain latest, refuses an already-published X, and stages ONLY the six platform
+  # packages at X. The launcher X and alias X stay in the artifact, exactly as packed, for P8c's
+  # latest publish. No packer runs here.
   stage-candidate:
     name: stage from a stored candidate (verify; no credential)
     needs: [gate, setup]
@@ -1391,7 +1393,7 @@ jobs:
         with:
           ref: ${{ needs.gate.outputs.proven_sha }}
           persist-credentials: false
-          # Full history: the candidate's commit S is checked against this run's head M with
+          # Full history: the staging head M is checked against a fresh origin/main with
           # `git merge-base --is-ancestor`, which a shallow clone cannot answer.
           fetch-depth: 0
       - name: Prove the checked-out commit is the staging head M
@@ -1445,7 +1447,6 @@ jobs:
             --version "$VERSION" \
             --platforms "$PLATFORMS" \
             --sha "$PROVEN" \
-            --reachable-from "$PROVEN" \
             --head-reachable-from origin/main \
             --out dist-npm | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Verify every stored tarball against the candidate's signed attestation (#80 N2)
