@@ -347,8 +347,9 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
     expect([inputs.run_id?.type, inputs.run_id?.required]).toEqual(["string", true]);
     expect([inputs.launcher_rc?.type, inputs.launcher_rc?.required]).toEqual(["number", true]);
     expect(workflow.permissions).toEqual({ contents: "read" });
-    // OCTX-865 added the credential-free plan job and the fail-closed promote/alias jobs.
-    expect(Object.keys(workflow.jobs)).toEqual(["gate", "plan", "promote", "alias"]);
+    // OCTX-865 added the credential-free plan job and the promote/alias jobs; OCTX-867 added
+    // finalize (latest verification, attestations, GitHub Release).
+    expect(Object.keys(workflow.jobs)).toEqual(["gate", "plan", "promote", "alias", "finalize"]);
     const gate = workflow.jobs.gate ?? {};
     expect(gate.environment).toBeUndefined();
     expect(gate.if).toBeUndefined();
@@ -379,13 +380,17 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
     expect(gate.outputs?.launcher_integrity).toContain("steps.candidate.outputs.launcher_integrity");
   });
 
-  test("N3 + OCTX-865 (3): no continue-on-error, no ${{ inside run:, no gate-side if:, and no phase-job if: uses always()/!cancelled()/failure()", () => {
+  test("N3 + OCTX-865 (3) + OCTX-867: no continue-on-error, no ${{ inside run:, no gate-side if:, and phase/candidate status functions only where pinned", () => {
     const workflow = doc();
     const phaseIfs: Record<string, string> = {
       plan: "inputs.phase == 'promote' || inputs.phase == 'alias'",
       promote: "inputs.phase == 'promote'",
       alias: "inputs.phase == 'alias'",
+      finalize: "inputs.phase == 'finalize'",
     };
+    // OCTX-867: the finalize job's ONLY step-level status function is the on-failure restore
+    // notice, narrowly pinned by name. Any other step's status function is refused.
+    const FINALIZE_FAILURE_NOTICE = "Print the restore instructions on failure (never unpublish)";
     const statusFunction = /!?\s*\b(?:always|failure|cancelled)\s*\(\s*\)/i;
     for (const [jobId, job] of Object.entries(workflow.jobs)) {
       expect(`${jobId}.continue-on-error=${String(job["continue-on-error"])}`).toBe(
@@ -404,14 +409,18 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
         if (jobId === "gate") {
           expect(`${jobId}/${step.name}/if=${String(step.if)}`).toBe(`${jobId}/${step.name}/if=undefined`);
         } else if (step.if !== undefined) {
-          // OCTX-865 (3): no phase-job status function at step level either; the only step guards
-          // are the pinned stage_needed and promote-record conditions.
-          expect(statusFunction.test(String(step.if)), `${jobId}/${step.name} status function`).toBe(false);
-          expect([
-            "needs.plan.outputs.stage_needed == 'true'",
-            "steps.decide.outputs.stage_needed == 'true'",
-            "inputs.phase == 'promote'",
-          ]).toContain(String(step.if));
+          if (jobId === "finalize" && step.name === FINALIZE_FAILURE_NOTICE) {
+            expect(`${jobId}/${step.name}/if=${String(step.if)}`).toBe(`${jobId}/${step.name}/if=failure()`);
+          } else {
+            // OCTX-865 (3): no phase-job status function at step level either; the only step guards
+            // are the pinned stage_needed and promote-record conditions.
+            expect(statusFunction.test(String(step.if)), `${jobId}/${step.name} status function`).toBe(false);
+            expect([
+              "needs.plan.outputs.stage_needed == 'true'",
+              "steps.decide.outputs.stage_needed == 'true'",
+              "inputs.phase == 'promote'",
+            ]).toContain(String(step.if));
+          }
         }
         if (typeof step.run === "string") {
           expect(`${jobId}/${step.name}:${step.run.includes("${{")}`).toBe(`${jobId}/${step.name}:false`);
@@ -468,6 +477,337 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
       CANDIDATE_ALIAS_INTEGRITY: I("steps.candidate.outputs.alias_integrity"),
     });
   });
+});
+
+describe("finalize (OCTX-867): structure, credential surface, G3 over all eight at X, and the peel gate", () => {
+  const PROVENANCE_PATH = join(ROOT, "scripts/release-provenance.mjs");
+  const FINALIZE_STEP_NAMES = [
+    "Prove the checked-out commit is the candidate sha S and equals the release head M",
+    "Download the release run's candidate receipt",
+    "Verify latest and served dist.integrity on all eight packages",
+    "Verify the promoted release's attestations (DEC-331 G3)",
+    "Create the release tag at the candidate sha S (idempotent, never force)",
+    "Assert the release tag peels to the candidate sha S (second gate)",
+    "Cut the GitHub Release",
+    "Print the restore instructions on failure (never unpublish)",
+  ];
+  const FINALIZE_SPARSE =
+    "/package.json\n/scripts/release-provenance.mjs\n/scripts/verify-promoted-latest.mjs\n/scripts/github-release.mjs\n/scripts/pair-receipt.mjs\n/scripts/is-main.mjs\n";
+  const finalizeJob = () => doc().jobs.finalize ?? {};
+  const finalizeSteps = () => finalizeJob().steps ?? [];
+  const stepNamed = (name: string) => {
+    const matches = finalizeSteps().filter((step) => step.name === name);
+    expect(matches, name).toHaveLength(1);
+    return matches[0] as Step;
+  };
+
+  test("GREEN: the finalize job holds github.token with contents: write + actions: read only and sparse-checks-out S", () => {
+    const job = doc().jobs.finalize ?? {};
+    expect(job.name).toBe("finalize (latest verification, attestations, GitHub Release)");
+    expect(job.if).toBe("inputs.phase == 'finalize'");
+    expect(job.needs).toEqual(["gate"]);
+    expect(job["runs-on"]).toBe("ubuntu-latest");
+    expect((job as Job & { "timeout-minutes"?: number })["timeout-minutes"]).toBe(30);
+    expect((job as Job & { concurrency?: unknown }).concurrency).toEqual({
+      group: "release-promote-credential",
+      "cancel-in-progress": false,
+    });
+    expect(job.permissions).toEqual({ contents: "write", actions: "read" });
+    expect(job.environment).toBeUndefined();
+    expect(job.env).toBeUndefined();
+    const text = JSON.stringify(job);
+    expect(text).not.toMatch(/\bsecrets\b/i);
+    expect(text).not.toContain("id-token");
+    expect(text).not.toMatch(/NODE_AUTH_TOKEN|NPM_STAGE_TOKEN/);
+    expect(text).toContain(I("github.token"));
+    // Ten steps: checkout, setup-node, and eight pinned run steps.
+    expect(
+      finalizeSteps()
+        .map((step) => step.name ?? step.uses)
+        .filter(Boolean),
+    ).toEqual([
+      "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+      FINALIZE_STEP_NAMES[0],
+      "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+      ...FINALIZE_STEP_NAMES.slice(1),
+    ]);
+    const usesSteps = finalizeSteps().filter((step) => step.uses !== undefined);
+    expect(usesSteps.map((step) => step.uses)).toEqual([
+      "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+      "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+    ]);
+    const checkout = usesSteps[0] as Step;
+    expect(checkout.with).toEqual({
+      ref: I("needs.gate.outputs.sha"),
+      "persist-credentials": false,
+      "sparse-checkout-cone-mode": false,
+      "sparse-checkout": FINALIZE_SPARSE,
+    });
+    const setup = usesSteps[1] as Step;
+    expect(setup.with).toEqual({ "node-version": 24 });
+    expect("registry-url" in (setup.with ?? {})).toBe(false);
+    for (const step of finalizeSteps()) {
+      expect(step["continue-on-error"]).toBeUndefined();
+      if (typeof step.run === "string") {
+        expect(`${step.name ?? "(unnamed)"}:${step.run.includes("${{")}`).toBe(`${step.name ?? "(unnamed)"}:false`);
+      }
+    }
+    // Only the on-failure notice carries a step-level if:, pinned to failure().
+    const notice = stepNamed(FINALIZE_STEP_NAMES[7]!);
+    expect(notice.if).toBe("failure()");
+    for (const step of finalizeSteps()) {
+      if (step.name === FINALIZE_STEP_NAMES[7]) continue;
+      expect(step.if).toBeUndefined();
+    }
+    // The failure notice points at the promote dispatch's promotion-record artifact and never
+    // unpublishes; finalize executes no dist-tag move and no unpublish anywhere.
+    const noticeRun = notice.run ?? "";
+    for (const needle of [
+      "promotion-record",
+      "promotion-record.json",
+      "packages[].restore",
+      "30-day retention",
+      "gh run download <promote-run-id> --name promotion-record",
+      "nothing is ever unpublished",
+    ]) {
+      expect(noticeRun, needle).toContain(needle);
+    }
+    for (const step of finalizeSteps()) {
+      for (const line of (step.run ?? "").split("\n")) {
+        const trimmed = line.trim();
+        expect(trimmed, step.name ?? "(unnamed)").not.toMatch(/(^|[\s;|&(`])npm\s+unpublish\b/i);
+        if (!trimmed.startsWith("echo ") && !trimmed.startsWith("printf ")) {
+          expect(trimmed, step.name ?? "(unnamed)").not.toContain("dist-tag add");
+        }
+      }
+    }
+    // The tag is created at S via the API (never force) and the peel is asserted independently.
+    const tag = stepNamed(FINALIZE_STEP_NAMES[4]!);
+    expect(tag.env?.SHA).toBe(I("needs.gate.outputs.sha"));
+    expect(tag.run ?? "").toContain("git/ref/tags/v${process.env.VERSION}");
+    expect(tag.run ?? "").toContain("type=commit");
+    expect(tag.run ?? "").not.toMatch(/\bgit\s+(tag|push)\b/);
+    const peel = stepNamed(FINALIZE_STEP_NAMES[5]!);
+    expect(peel.run ?? "").toContain("git/ref/tags/v${process.env.VERSION}");
+    expect(peel.run ?? "").toContain("commit !== sha");
+    const release = stepNamed(FINALIZE_STEP_NAMES[6]!);
+    expect(release.run).toBe('set -euo pipefail\nnode scripts/github-release.mjs --version "$VERSION" --create\n');
+    // The latest verification step is fed the gate's S, X and the dispatch launcher_rc.
+    const latest = stepNamed(FINALIZE_STEP_NAMES[2]!);
+    expect(latest.env).toEqual({
+      VERSION: I("needs.gate.outputs.version"),
+      REPOSITORY: I("github.repository"),
+      SHA: I("needs.gate.outputs.sha"),
+      LAUNCHER_RC: I("inputs.launcher_rc"),
+      WAIT_SECONDS: I("vars.PROVENANCE_WAIT_SECONDS || 180"),
+    });
+    expect(latest.run ?? "").toContain("node scripts/verify-promoted-latest.mjs");
+    // The script it runs is built-ins only and exists beside release-provenance.mjs.
+    const verifier = readFileSync(join(ROOT, "scripts", "verify-promoted-latest.mjs"), "utf8");
+    expect(verifier).not.toMatch(/from\s+["']\.\//);
+  });
+
+  // ── AC1: the G3 step's INVOCATION is pinned, and no flag may leave a refusal off ────────────
+  const EXPECTED_CONTROL = "@opum-ai/lore@0.6.0";
+  const EXPECTED_RUN =
+    'node scripts/release-provenance.mjs --post --promoted --require-attestations --control "$CONTROL" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"';
+  const RUN_ANCHOR = "        run: node scripts/release-provenance.mjs --post --promoted";
+  const g3StepOf = (workflow: Workflow): Step => {
+    const matches = (workflow.jobs.finalize?.steps ?? []).filter(
+      (step) => step.name === "Verify the promoted release's attestations (DEC-331 G3)",
+    );
+    expect(matches).toHaveLength(1);
+    return matches[0] as Step;
+  };
+  const scriptControl = () => {
+    const match = /const CONTROL_SPEC = "([^"]+)";/.exec(readFileSync(PROVENANCE_PATH, "utf8"));
+    expect(match).not.toBeNull();
+    return match?.[1];
+  };
+  type CheckName =
+    | "exactRun"
+    | "hasPost"
+    | "hasPromoted"
+    | "hasRequireAttestations"
+    | "hasControlFlag"
+    | "hasExpectRepoFlag"
+    | "hasExpectCommitFlag"
+    | "noPackage"
+    | "noAcknowledge"
+    | "noCandidate"
+    | "noLauncherRc"
+    | "noPublishResult"
+    | "noContinueOnError"
+    | "noStepIf"
+    | "envKeysExact"
+    | "expectRepoValue"
+    | "expectCommitValue"
+    | "controlValue"
+    | "waitValue"
+    | "noGithubSha"
+    | "noNpmToken";
+  const g3Checks = (step: Step): Record<CheckName, boolean> => {
+    const run = step.run ?? "";
+    const stepText = JSON.stringify(step);
+    return {
+      exactRun: run === EXPECTED_RUN,
+      hasPost: run.includes("--post "),
+      hasPromoted: run.includes(" --promoted"),
+      hasRequireAttestations: run.includes(" --require-attestations"),
+      hasControlFlag: run.includes(' --control "$CONTROL"'),
+      hasExpectRepoFlag: run.includes(' --expect-repo "$EXPECT_REPO"'),
+      hasExpectCommitFlag: run.includes(' --expect-commit "$PROVEN_SHA"'),
+      noPackage: !stepText.includes("--package"),
+      noAcknowledge: !stepText.includes("--acknowledge"),
+      noCandidate: !stepText.includes("--candidate"),
+      noLauncherRc: !stepText.includes("--launcher-rc"),
+      noPublishResult: !stepText.includes("--publish-result"),
+      noContinueOnError: step["continue-on-error"] === undefined,
+      noStepIf: step.if === undefined,
+      envKeysExact:
+        JSON.stringify(Object.keys(step.env ?? {}).sort()) ===
+        JSON.stringify(["CONTROL", "EXPECT_REPO", "PROVENANCE_WAIT_SECONDS", "PROVEN_SHA"].sort()),
+      expectRepoValue: step.env?.EXPECT_REPO === I("github.repository"),
+      expectCommitValue: step.env?.PROVEN_SHA === I("needs.gate.outputs.sha"),
+      controlValue: step.env?.CONTROL === EXPECTED_CONTROL && scriptControl() === EXPECTED_CONTROL,
+      waitValue: step.env?.PROVENANCE_WAIT_SECONDS === I("vars.PROVENANCE_WAIT_SECONDS || 180"),
+      noGithubSha: !stepText.includes("github.sha") && !/\bHEAD\b/.test(stepText),
+      noNpmToken: !/NODE_AUTH_TOKEN|NPM_STAGE_TOKEN|secrets\./.test(stepText),
+    };
+  };
+  const allGreen: Record<CheckName, boolean> = {
+    exactRun: true,
+    hasPost: true,
+    hasPromoted: true,
+    hasRequireAttestations: true,
+    hasControlFlag: true,
+    hasExpectRepoFlag: true,
+    hasExpectCommitFlag: true,
+    noPackage: true,
+    noAcknowledge: true,
+    noCandidate: true,
+    noLauncherRc: true,
+    noPublishResult: true,
+    noContinueOnError: true,
+    noStepIf: true,
+    envKeysExact: true,
+    expectRepoValue: true,
+    expectCommitValue: true,
+    controlValue: true,
+    waitValue: true,
+    noGithubSha: true,
+    noNpmToken: true,
+  };
+
+  test("GREEN: the real workflow passes every G3 invocation check (expected repo + expected commit, all four refusals engaged)", () => {
+    expect(g3Checks(g3StepOf(doc()))).toEqual(allGreen);
+  });
+
+  const mutations: [string, (text: string) => string, CheckName[]][] = [
+    [
+      "--post dropped",
+      (text) => text.replace(EXPECTED_RUN, EXPECTED_RUN.replace("--post ", "")),
+      ["exactRun", "hasPost"],
+    ],
+    [
+      "--promoted dropped",
+      (text) => text.replace(EXPECTED_RUN, EXPECTED_RUN.replace(" --promoted", "")),
+      ["exactRun", "hasPromoted"],
+    ],
+    [
+      "--require-attestations dropped",
+      (text) => text.replace(EXPECTED_RUN, EXPECTED_RUN.replace(" --require-attestations", "")),
+      ["exactRun", "hasRequireAttestations"],
+    ],
+    [
+      "--control dropped",
+      (text) => text.replace(EXPECTED_RUN, EXPECTED_RUN.replace(' --control "$CONTROL"', "")),
+      ["exactRun", "hasControlFlag"],
+    ],
+    [
+      "--expect-repo dropped",
+      (text) => text.replace(EXPECTED_RUN, EXPECTED_RUN.replace(' --expect-repo "$EXPECT_REPO"', "")),
+      ["exactRun", "hasExpectRepoFlag"],
+    ],
+    [
+      "--expect-commit dropped",
+      (text) => text.replace(EXPECTED_RUN, EXPECTED_RUN.replace(' --expect-commit "$PROVEN_SHA"', "")),
+      ["exactRun", "hasExpectCommitFlag"],
+    ],
+    [
+      "--package narrows the set",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --package @opum-ai/context`),
+      ["exactRun", "noPackage"],
+    ],
+    [
+      "--acknowledge waives the gate",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --acknowledge OCTX-866`),
+      ["exactRun", "noAcknowledge"],
+    ],
+    [
+      "--candidate narrows the set",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --candidate`),
+      ["exactRun", "noCandidate"],
+    ],
+    [
+      "--launcher-rc given",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --launcher-rc 1`),
+      ["exactRun", "noLauncherRc"],
+    ],
+    [
+      "--publish-result given",
+      (text) => text.replace(RUN_ANCHOR, `${RUN_ANCHOR} --publish-result success`),
+      ["exactRun", "noPublishResult"],
+    ],
+    [
+      "continue-on-error stops the step failing",
+      (text) => text.replace(RUN_ANCHOR, `        continue-on-error: true\n${RUN_ANCHOR}`),
+      ["noContinueOnError"],
+    ],
+    [
+      "a step-level if: skips the step",
+      (text) => text.replace(RUN_ANCHOR, `        if: false\n${RUN_ANCHOR}`),
+      ["noStepIf"],
+    ],
+    [
+      "CONTROL env is not the script's control",
+      (text) => text.replace(`CONTROL: "${EXPECTED_CONTROL}"`, 'CONTROL: "@opum-ai/lore@0.6.1"'),
+      ["controlValue"],
+    ],
+    [
+      "EXPECT_REPO is not github.repository",
+      (text) =>
+        text.replace(
+          `EXPECT_REPO: ${I("github.repository")}`,
+          `EXPECT_REPO: ${I("github.event.repository.full_name")}`,
+        ),
+      ["expectRepoValue"],
+    ],
+    [
+      "PROVEN_SHA is github.sha",
+      (text) => text.replace(`PROVEN_SHA: ${I("needs.gate.outputs.sha")}`, `PROVEN_SHA: ${I("github.sha")}`),
+      ["expectCommitValue", "noGithubSha"],
+    ],
+    [
+      "PROVENANCE_WAIT_SECONDS env changed",
+      (text) =>
+        text.replace(
+          `PROVENANCE_WAIT_SECONDS: ${I("vars.PROVENANCE_WAIT_SECONDS || 180")}`,
+          "PROVENANCE_WAIT_SECONDS: 30",
+        ),
+      ["waitValue"],
+    ],
+  ];
+  for (const [label, mutate, expectedFailed] of mutations) {
+    test(`RED: ${label} is detected`, () => {
+      const original = raw();
+      const mutated = mutate(original);
+      expect(mutated).not.toBe(original);
+      const checks = g3Checks(g3StepOf(yaml.load(mutated, { schema: yaml.JSON_SCHEMA }) as Workflow));
+      const failed = (Object.keys(checks) as CheckName[]).filter((name) => !checks[name]).sort();
+      expect(failed).toEqual([...expectedFailed].sort());
+    });
+  }
 });
 
 const runEnv = () => ({ RUN_ID, REPOSITORY: REPO, GH_TOKEN: "stub" });

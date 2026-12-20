@@ -27,6 +27,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { expectedCandidateTarballs } from "../scripts/candidate-receipt.mjs";
+import { ALIAS_NAME } from "../scripts/lore-alias-package.mjs";
 
 const SCRIPT = join(import.meta.dir, "..", "scripts", "release-provenance.mjs");
 /** The release package set, read from the real manifest exactly as the script reads it. */
@@ -3290,6 +3292,245 @@ describe("release-provenance --pre refuses a redirected attestation read (B1)", 
       });
     } finally {
       versionDocFailure = null;
+    }
+  });
+});
+
+describe("release-provenance --promoted (OCTX-867): the post-promotion G3 read over all eight at X", () => {
+  const PROMOTED_PACKAGES = [...PLATFORM_NAMES, LAUNCHER, ALIAS_NAME];
+  const PROMOTED_GREEN_VERSION = "5.0.0";
+  const PROMOTED_NO_ATTESTATION_VERSION = "5.1.0";
+  const PROMOTED_WRONG_PREDICATE_VERSION = "5.1.1";
+  const PROMOTED_WRONG_REPO_VERSION = "5.1.2";
+  const PROMOTED_WRONG_COMMIT_VERSION = "5.1.3";
+  const PROMOTED_NOT_PUBLISHED_VERSION = "5.2.0";
+  const promotedArgs = (version: string, extra: string[] = []): string[] => [
+    "--post",
+    "--version",
+    version,
+    "--promoted",
+    "--require-attestations",
+    "--control",
+    CONTROL_SPEC,
+    "--expect-repo",
+    REPO,
+    "--expect-commit",
+    LIVE_SHA,
+    "--wait-seconds",
+    "0",
+    ...extra,
+  ];
+  const setPromotedPins = (version: string, override: Record<string, Pin | undefined> = {}) => {
+    const pins: Record<string, Pin | undefined> = {};
+    for (const name of PROMOTED_PACKAGES) pins[name] = { commit: LIVE_SHA, repo: REPO };
+    for (const [name, pin] of Object.entries(override)) pins[name] = pin;
+    STAGED_PINS[version] = pins;
+  };
+  setPromotedPins(PROMOTED_GREEN_VERSION);
+  setPromotedPins(PROMOTED_NO_ATTESTATION_VERSION, { [ALIAS_NAME]: undefined });
+  setPromotedPins(PROMOTED_WRONG_PREDICATE_VERSION, {
+    [ALIAS_NAME]: {
+      commit: LIVE_SHA,
+      repo: REPO,
+      entryPredicateType: "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+    },
+  });
+  setPromotedPins(PROMOTED_WRONG_REPO_VERSION, { [PLATFORM]: { commit: LIVE_SHA, repo: WRONG_SOURCE_REPO } });
+  setPromotedPins(PROMOTED_WRONG_COMMIT_VERSION, { [ALIAS_NAME]: { commit: OTHER_LIVE_SHA, repo: REPO } });
+  setPromotedPins(PROMOTED_NOT_PUBLISHED_VERSION, { [ALIAS_NAME]: undefined });
+  NEVER_PUBLISHED.add(`${ALIAS_NAME}@${PROMOTED_NOT_PUBLISHED_VERSION}`);
+
+  test("PROMOTED_ALIAS_PACKAGE is the alias package the validator and candidate receipt name", () => {
+    const source = readFileSync(SCRIPT, "utf8");
+    const match = /const PROMOTED_ALIAS_PACKAGE = "([^"]+)";/.exec(source);
+    expect(match).not.toBeNull();
+    const promotedAlias = match?.[1] ?? "";
+    expect(promotedAlias).toBe(ALIAS_NAME);
+    expect(promotedAlias).toBe("@opum-ai/lore");
+    const tarballs = expectedCandidateTarballs({
+      version: PROMOTED_GREEN_VERSION,
+      platforms: PLATFORM_NAMES.map((name) => name.replace("@opum-ai/context-", "")),
+    });
+    expect(tarballs).toHaveLength(8);
+    expect(tarballs.map((entry) => entry.name).sort()).toEqual([...PLATFORM_NAMES, LAUNCHER, ALIAS_NAME].sort());
+    expect(tarballs.map((entry) => entry.name)).toContain(promotedAlias);
+  });
+
+  test("GREEN: all eight at X plus the control are requested and pass; no -rc.N anywhere, promoted note not ordinary", async () => {
+    attestationRequests.length = 0;
+    const { code, out } = await runGate(promotedArgs(PROMOTED_GREEN_VERSION));
+    expect(code, out).toBe(0);
+    expect(out).not.toContain("::error::");
+    expect(out).toContain("control-ok");
+    const expected = [...PROMOTED_PACKAGES.map((name) => `${name}@${PROMOTED_GREEN_VERSION}`), CONTROL_SPEC].sort();
+    expect([...new Set(attestationRequests)].sort()).toEqual(expected);
+    expect(attestationRequests).toHaveLength(expected.length);
+    expect(attestationRequests.some((spec) => spec.includes("-rc."))).toBe(false);
+    for (const name of PROMOTED_PACKAGES) {
+      expect(outcomeOf(out, `${name}@${PROMOTED_GREEN_VERSION}`), name).toBe("ok");
+    }
+    // The promoted note replaces the ordinary --post launcher-at-X note, and the publish-result
+    // log line (which has no meaning on this route) is not printed.
+    expect(out).toContain("On the promoted route ALL EIGHT packages are checked at X");
+    expect(out).toContain("DEC-317 (a47)");
+    expect(out).not.toContain(`${LAUNCHER}@${PROMOTED_GREEN_VERSION} is NOT checked here`);
+    expect(out).not.toContain("needs.publish.result was");
+  });
+
+  test("RED (1/4): no attestation on one promoted package fails under --promoted", async () => {
+    const { code, out } = await runGate(promotedArgs(PROMOTED_NO_ATTESTATION_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("did not DEMONSTRATE a provenance attestation");
+    expect(out).toContain(`${ALIAS_NAME}@${PROMOTED_NO_ATTESTATION_VERSION} (absent)`);
+    expect(out).toContain("re-dispatch THIS finalize run");
+  });
+
+  test("RED (2/4): a predicateType other than https://slsa.dev/provenance/v1 fails under --promoted", async () => {
+    const { code, out } = await runGate(promotedArgs(PROMOTED_WRONG_PREDICATE_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("none has predicateType https://slsa.dev/provenance/v1");
+    expect(outcomeOf(out, `${ALIAS_NAME}@${PROMOTED_WRONG_PREDICATE_VERSION}`)).not.toBe("ok");
+  });
+
+  test("RED (3/4): a source repository other than the releasing one fails under --promoted", async () => {
+    const { code, out } = await runGate(promotedArgs(PROMOTED_WRONG_REPO_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("did not BIND the expected source");
+    expect(out).toContain("names source repository");
+    expect(out).toContain(WRONG_SOURCE_REPO);
+    expect(outcomeOf(out, `${PLATFORM}@${PROMOTED_WRONG_REPO_VERSION}`)).toBe("mismatch");
+  });
+
+  test("RED (4/4): a source commit other than the proven SHA fails under --promoted", async () => {
+    const { code, out } = await runGate(promotedArgs(PROMOTED_WRONG_COMMIT_VERSION));
+    expect(code).toBe(1);
+    expect(out).toContain("did not BIND the expected source");
+    expect(out).toContain("pins source commit");
+    expect(out).toContain(OTHER_LIVE_SHA);
+    expect(outcomeOf(out, `${ALIAS_NAME}@${PROMOTED_WRONG_COMMIT_VERSION}`)).toBe("mismatch");
+  });
+
+  test("--promoted needs --require-attestations, before any request", async () => {
+    attestationRequests.length = 0;
+    const before = requestCount;
+    const { code, out } = await runGate(["--post", "--version", PROMOTED_GREEN_VERSION, "--promoted"]);
+    expect(code).toBe(2);
+    expect(out).toContain("--promoted needs --require-attestations");
+    expect(attestationRequests).toHaveLength(0);
+    expect(requestCount).toBe(before);
+  });
+
+  test("--promoted applies only to --post", async () => {
+    const before = requestCount;
+    const { code, out } = await runGate(["--pre", "--promoted"]);
+    expect(code).toBe(2);
+    expect(out).toContain("--promoted applies only to --post");
+    expect(requestCount).toBe(before);
+  });
+
+  test("--promoted and --candidate are mutually exclusive, before any request", async () => {
+    attestationRequests.length = 0;
+    const before = requestCount;
+    const { code, out } = await runGate([...promotedArgs(PROMOTED_GREEN_VERSION), "--candidate"]);
+    expect(code).toBe(2);
+    expect(out).toContain("--promoted and --candidate are mutually exclusive");
+    expect(attestationRequests).toHaveLength(0);
+    expect(requestCount).toBe(before);
+  });
+
+  for (const [label, extra, expected] of [
+    ["--launcher-rc", ["--launcher-rc", "1"], "--launcher-rc cannot be used with --promoted"],
+    ["--publish-result", ["--publish-result", "success"], "--publish-result cannot be used with --promoted"],
+    ["--package", ["--package", LAUNCHER], "--package cannot be used with --require-attestations"],
+    ["--acknowledge", ["--acknowledge", "OCTX-1"], "--acknowledge cannot be used with --require-attestations"],
+  ] as const) {
+    test(`--promoted refuses ${label}, before any request`, async () => {
+      attestationRequests.length = 0;
+      const before = requestCount;
+      const { code, out } = await runGate([...promotedArgs(PROMOTED_GREEN_VERSION), ...extra]);
+      expect(code).toBe(2);
+      expect(out).toContain(expected);
+      expect(attestationRequests).toHaveLength(0);
+      expect(requestCount).toBe(before);
+    });
+  }
+
+  test("--promoted given twice is refused", async () => {
+    const { code, out } = await runGate([...promotedArgs(PROMOTED_GREEN_VERSION), "--promoted"]);
+    expect(code).toBe(2);
+    expect(out).toContain("--promoted was given twice");
+  });
+
+  test("--promoted inherits the G3 startup refusals (no --control, no expectations)", async () => {
+    for (const [args, expected] of [
+      [
+        [
+          "--post",
+          "--version",
+          PROMOTED_GREEN_VERSION,
+          "--promoted",
+          "--require-attestations",
+          "--expect-repo",
+          REPO,
+          "--expect-commit",
+          LIVE_SHA,
+        ],
+        "--require-attestations needs --control",
+      ],
+      [
+        [
+          "--post",
+          "--version",
+          PROMOTED_GREEN_VERSION,
+          "--promoted",
+          "--require-attestations",
+          "--control",
+          CONTROL_SPEC,
+        ],
+        "--require-attestations needs BOTH --expect-repo",
+      ],
+    ] as const) {
+      const { code, out } = await runGate([...args]);
+      expect(code).toBe(2);
+      expect(out).toContain(expected);
+    }
+  });
+
+  test("plain --post requirements stay unchanged: no --launcher-rc / --publish-result is still refused without --promoted", async () => {
+    for (const [args, expected] of [
+      [["--post", "--publish-result", "success", "--version", SET_VERSION], "--post needs --launcher-rc N"],
+      [["--post", "--launcher-rc", "1", "--version", SET_VERSION], "--post needs --publish-result"],
+    ] as const) {
+      const { code, out } = await runGate([...args]);
+      expect(code).toBe(2);
+      expect(out).toContain(expected);
+    }
+  });
+
+  test("not-published under --promoted says the registry does not list a package promote/alias reported complete, never a failed publish job", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lore-provenance-promoted-summary-"));
+    const summaryPath = join(dir, "summary.md");
+    writeFileSync(summaryPath, "");
+    try {
+      const { code, out } = await runGate(promotedArgs(PROMOTED_NOT_PUBLISHED_VERSION), {
+        GITHUB_STEP_SUMMARY: summaryPath,
+      });
+      expect(code).toBe(1);
+      const summary = readFileSync(summaryPath, "utf8");
+      // The not-published warning leads with the promoted-route cause, never release.yml's
+      // failed-publish-job wording.
+      expect(out).toContain("registry does not list a package promote/alias reported complete");
+      expect(out).not.toContain("publish job did not succeed");
+      expect(out).not.toContain("PARTIAL PUBLISH");
+      // Under --require-attestations the summary's verdict is the unattested failure (the
+      // not-published branch is unreachable there); it must still not print the bogus cause.
+      expect(summary).toContain("did not demonstrate a provenance attestation");
+      expect(summary).toContain("On the promoted route ALL EIGHT packages are checked at X");
+      expect(summary).not.toContain("publish job did not succeed");
+      expect(summary).not.toContain("PARTIAL PUBLISH");
+      expect(out).toContain(`${ALIAS_NAME}@${PROMOTED_NOT_PUBLISHED_VERSION} (not-published)`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

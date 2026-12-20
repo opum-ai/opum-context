@@ -5,7 +5,7 @@ tags:
   - release
   - npm
   - ci
-summary: How to stage a DEC-331 release, have it approved, verify it, and (once it lands) promote it from CI.
+summary: How to stage a DEC-331 release, have it approved, verify it, and promote it from CI.
 timestamp: 2026-12-09T23:41:32.000Z
 ---
 
@@ -23,8 +23,8 @@ Under **DEC-331** nothing in the release path publishes a new version directly.
 A CI run **stages** the packages on npm; the operator approves them on
 npmjs.com with 2FA; a separate, post-approval run **verifies** what the registry
 serves and reads the attestations. Promotion to `latest` is ruled to move into
-CI as well (DEC-331 (a2), OCTX-838) and is **not available yet** — see
-[Promotion](#promotion-not-yet-available).
+CI as well (DEC-331 (a2), OCTX-838) and is built as `release-promote.yml`
+(OCTX-865 promote/alias, OCTX-867 finalize) — see [Promotion](#promotion).
 
 The packages, in the order a release handles them:
 
@@ -37,7 +37,7 @@ The packages, in the order a release handles them:
 The first seven are staged by the release run. The eighth is staged by the
 post-approval verify workflow, after the module's bytes have been verified. The
 **X** launcher and the **X** alias are carried in the build artifact and are
-never staged by either run: they are what a promotion will publish.
+never staged by either run: they are what promotion publishes.
 
 ## Operator setup (once per repository, ordered)
 
@@ -85,8 +85,8 @@ following exactly: a later item depends on the earlier ones.
 
 ## The operator path until G1 (held)
 
-Until the DEC-331 (a2) CI promotion lands, the operator-machine scripts remain
-the only promotion tools, and this section is what they cite:
+Until the DEC-331 (a2) CI promotion is enabled for G1, the operator-machine
+scripts remain the promotion tools, and this section is what they cite:
 `scripts/publish-release.sh`'s printed closing checklist cites "runbook section 3,
 items 7 and 8" and `scripts/promote-latest.mjs` cites "section 3, item 8", which is
 why the heading below keeps the runbook's pre-rewrite section number. The section
@@ -106,11 +106,11 @@ goes when those scripts are retired after G1.
    ```
 
    **`--without-alias` is required while `release-promote.yml` (P8c, OCTX-838)
-   cannot promote yet (its credential jobs refuse fail-closed until OCTX-867
-   lands; DEC-317 (a21)).** `scripts/promote-latest.mjs` does not promote the
-   `@opum-ai/lore` alias, so without the flag it refuses; a run with it records
-   the split in its run summary (the alias is not promoted and the six platforms
-   plus the launcher are promoted without it).
+   is not yet the enabled promotion path for G1 (DEC-317 (a21)).**
+   `scripts/promote-latest.mjs` does not promote the `@opum-ai/lore` alias, so
+   without the flag it refuses; a run with it records the split in its run
+   summary (the alias is not promoted and the six platforms plus the launcher
+   are promoted without it).
 
    **The six platform packages move by dist-tag. The launcher is published
    (constitution Article 3 clause 5 as amended by ODOC-302).** `@opum-ai/lore`
@@ -511,8 +511,9 @@ print the full 40-hex S. The run takes the **verify path** instead of packing:
 It stages **the six platform packages at X**, exactly the bytes the candidate
 recorded, under `release-candidate`; nothing is re-packed or re-versioned. The
 launcher X and alias X are left in the artifact, exactly as packed, for
-release-promote's promote/alias jobs to publish at `latest` once OCTX-867
-lifts their fail-closed refusal (OCTX-865; P8c). The run summary names the
+release-promote's promote/alias jobs to publish at `latest` (OCTX-865), after
+which its `finalize` job verifies latest and attestations, creates the tag at S
+and cuts the GitHub Release (OCTX-867; P8c). The run summary names the
 candidate run id and every staged integrity.
 
 After the operator approves the six staged versions, `release-verify.yml` (with
@@ -524,7 +525,8 @@ receipt and exposes `tag_sha=S`, the candidate's own commit. It refuses a
 receipt whose S does not equal the staging run's head M by name (`S != M`,
 DEC-317 (a47)): a verify run whose staging run was dispatched at any head other
 than S stops at the receipt step. **The tag itself is created by
-release-promote's finalize (OCTX-867); this path never tags M.**
+release-promote's finalize (OCTX-867) at the candidate's own S and asserted to
+peel to S; this path never tags M.**
 
 A staging run whose head predates the commit that added
 `scripts/check-candidate-declaration.mjs` carries no declaration check;
@@ -606,73 +608,121 @@ workflow holding a credential, which is why its gate is `needs: verify`. The
 operator approves the staged alias on npmjs.com with 2FA, the same way as the
 module's packages.
 
-### Promotion (not yet available)
+### Promotion
 
-Promotion to `latest` is ruled by **DEC-331 (a2)** to move into CI as a
-`release-promote.yml`: a credential-free gate job, the six platforms moved by
-`npm dist-tag add`, the launcher X staged with `--tag latest`, and the alias X
-staged with `--tag latest` only after a consumer-side read confirms
-`@opum-ai/context@X` resolves; a `finalize` job with `contents: write` and no
-npm credential; and **no automatic rollback**. DEC-317 (a56, 2026-12-20)
-places OCTX-865 (promote + alias) and OCTX-867 in 1.0.0 scope as an explicit
-exception to (a52) for those tasks only.
+Promotion to `latest` is ruled by **DEC-331 (a2)** to move into CI as
+`release-promote.yml`. DEC-317 (a56, 2026-12-20) places OCTX-865 (promote +
+alias) and OCTX-867 in 1.0.0 scope as an explicit exception to (a52) for those
+tasks only.
 
-The credential-free gate job is built (OCTX-864) and rebound by OCTX-931 to
+The workflow has three approval windows, each dispatched by hand from `main`
+with `phase`, `version`, `run_id` (the Release run id) and `launcher_rc`:
+
+- **`promote`** (OCTX-865): moves the six platform dist-tags to X and stages the
+  launcher X at `latest` with `npm stage publish --provenance --access public
+  --ignore-scripts --tag latest`.
+- **`alias`** (OCTX-865): stages `@opum-ai/lore@X` at `latest` the same way only
+  after a consumer-side read confirms `@opum-ai/context@X` resolves (version X,
+  the candidate receipt's `dist.integrity`, `latest == X`), and refuses unless
+  the tarball it stages hashes (sha512) to `needs.gate.outputs.alias_integrity`
+  — the candidate receipt's `@opum-ai/lore` row; the AC's `alias_sha256`
+  predates the stored-candidate route (DEC-317 (a49)).
+- **`finalize`** (OCTX-867): runs after the operator approves the staged
+  launcher and alias on npmjs.com with a second 2FA. Dispatch it with:
+
+  ```
+  gh workflow run release-promote.yml --repo opum-ai/opum-context --ref main -f phase=finalize -f version=<version> -f run_id=<release-run-id> -f launcher_rc=<N>
+  ```
+
+The credential-free `gate` job is built (OCTX-864) and rebound by OCTX-931 to
 the stored-candidate route (DEC-317 (a38); (a47) supersedes (a44)'s
 proper-ancestor allowance): the gate requires the release run to have staged a
 stored candidate, binds the opum-e2e receipt's `commit` to the candidate run
-head S and its
-`releaseRunId` to the candidate run, requires M == S (DEC-317 (a47), S != M
-refused by name) with M on main, proves the version X at S with
-`launcherVersion` X, and matches the
-receipt's `aliasIntegrity` (`{filename, integrity}`, npm sha512) to the
-candidate receipt's `@opum-ai/lore` tarball, refusing any receipt carrying
-`aliasSubstitution` or any `aliasIntegrity` key beyond `filename` and
-`integrity` by name (DEC-317 (a45), (a49)). OCTX-865 adds two additive gate
-outputs the plan job binds to: `candidate_run_id` and `launcher_integrity`.
+head S and its `releaseRunId` to the candidate run, requires M == S (DEC-317
+(a47), S != M refused by name) with M on main, proves the version X at S with
+`launcherVersion` X, and matches the receipt's `aliasIntegrity`
+(`{filename, integrity}`, npm sha512) to the candidate receipt's
+`@opum-ai/lore` tarball, refusing any receipt carrying `aliasSubstitution` or
+any `aliasIntegrity` key beyond `filename` and `integrity` by name (DEC-317
+(a45), (a49)). OCTX-865 adds two additive gate outputs the plan job binds to:
+`candidate_run_id` and `launcher_integrity`.
 
-The credential-free `plan` job and the two credential jobs `promote` and
-`alias` are built (OCTX-865) but **refuse fail-closed**: the FIRST step of both
-`promote` and `alias` is a pinned refusal that re-checks every gate output and
-`inputs.phase`, then exits non-zero before any checkout, download or setup.
-Nothing is promoted or staged through release-promote.yml until OCTX-867
-removes that step in the same change that adds `finalize`. The `finalize` job
-is the remaining P8c work (OCTX-867). Until then, `scripts/promote-latest.mjs`
-is the only promotion path G1 permits, and only with `--without-alias`
-(DEC-317 (a21)): without that flag it refuses, because it does not promote the
-alias `@opum-ai/lore`; a run with the flag records the split in its run
-summary. It reads the real ten names of the release artifact (the eight it
-promotes and the two aliases it admits but does not promote); do not invent a
-manual promotion procedure here.
+`promote` and `alias` open with a **re-check guard at step 0** that re-checks
+`inputs.phase` and every gate output (grammar and M == S) before any checkout,
+download or setup; nothing precedes it. OCTX-867 removed OCTX-865 AC0's blanket
+closure refusal in the same change that added `finalize`'s G3 read and tag peel
+assertion, so no commit on `dev` carries a credential route without them.
 
-What exists behind that fail-closed step (for OCTX-867 and review): `plan`
-holds no environment, no id-token and no npm token (`contents: read`,
-`actions: read`), checks out the gate's S with `persist-credentials: false`,
-proves `HEAD == S` and `M == S`, downloads the release run's `npm-packages` and
-`release-candidate-receipt` artifacts, re-verifies the stored candidate and
-dispatch identity against the candidate receipt, performs every registry read,
-records every package's prior `latest` (the six platforms, the launcher and
-the alias) BEFORE the first move into the `promotion-record` artifact, decides
+The credential-free `plan` job holds no environment, no id-token and no npm
+token (`contents: read`, `actions: read`), checks out the gate's S with
+`persist-credentials: false`, proves `HEAD == S` and `M == S`, downloads the
+release run's `npm-packages` and `release-candidate-receipt` artifacts,
+re-verifies the stored candidate and dispatch identity against the candidate
+receipt, performs every registry read, records every package's prior `latest`
+(the six platforms, the launcher and the alias) BEFORE the first move into the
+`promotion-record` artifact (promote phase only, 30-day retention), decides
 whether a stage is needed, and uploads ONLY the one verified tarball
-`promotion-tarball` (artifact id and digest). `promote` and `alias` hold
-`environment: npm-release`, `id-token: write` and `secrets.NPM_STAGE_TOKEN` (in
-the token steps only; step env exactly `{NODE_AUTH_TOKEN}`), run no checkout
-and no repository code, receive the tarball by artifact id, re-hash it against
-the plan digest and the gate integrity, and run inline pinned npm with both
+`promotion-tarball` (artifact id and digest).
+
+`promote` and `alias` hold `environment: npm-release`, `id-token: write` and
+`secrets.NPM_STAGE_TOKEN` (in the token steps only; step env exactly
+`{NODE_AUTH_TOKEN}`), run no checkout and no repository code, receive the
+tarball by artifact id, re-hash it against the plan digest and the gate
+integrity, and run inline pinned npm with both
 `--registry=https://registry.npmjs.org/` and
 `--@opum-ai:registry=https://registry.npmjs.org/`. `promote` re-checks each
 platform's registry `dist.integrity` against the candidate receipt before any
 `npm dist-tag add`, moves the six platform dist-tags to X, and stages the
-launcher X at `latest` with a fresh `npm stage publish --provenance --access
-public --ignore-scripts --tag latest` (no X-rc.N exists on this route). `alias`
-stages `@opum-ai/lore@X` the same way only after a consumer-side read confirms
-`@opum-ai/context@X` resolves, and refuses unless the tarball it stages hashes
-(sha512) to `needs.gate.outputs.alias_integrity` — the candidate receipt's
-`@opum-ai/lore` row; the AC's `alias_sha256` predates the stored-candidate
-route (DEC-317 (a49)). A failure in either job prints the exact
+launcher X at `latest` (no X-rc.N exists on this route). `alias` stages
+`@opum-ai/lore@X` the same way only after the consumer-side read passes. A
+failure in either job prints the exact
 `npm dist-tag add "<name>@<priorLatest>" latest --registry=https://registry.npmjs.org/
 --@opum-ai:registry=https://registry.npmjs.org/` restore lines for a human: no
 automatic rollback runs and nothing is ever unpublished.
+
+`finalize` holds `github.token` with `contents: write` and `actions: read`
+only: no `environment`, no `id-token`, no npm token and no `secrets.*`. It
+sparse-checks-out the gate's S with `persist-credentials: false` and setup-node
+24 with no `registry-url`, downloads the release run's
+`release-candidate-receipt` artifact (45-day retention), and then:
+
+1. verifies `dist-tags.latest == X` and the served `dist.integrity` against the
+   candidate receipt on **all eight** packages (`@opum-ai/context`, the six
+   `@opum-ai/context-<platform>` packages, and `@opum-ai/lore`) with
+   `scripts/verify-promoted-latest.mjs`, using anonymous `npm view` reads
+   (`--userconfig=/dev/null` and both public registry pins) with a bounded
+   retry window (`vars.PROVENANCE_WAIT_SECONDS`, default 180);
+2. runs the G3 attestation read over all eight at X with
+   `scripts/release-provenance.mjs --post --promoted --require-attestations
+   --control "$CONTROL" --expect-repo "$EXPECT_REPO" --expect-commit
+   "$PROVEN_SHA"`, where `EXPECT_REPO` is `github.repository` and `PROVEN_SHA`
+   is `needs.gate.outputs.sha` (never `github.sha` or `HEAD`). `--promoted`
+   requires `--require-attestations`, so `--control @opum-ai/lore@0.6.0` and
+   both source expectations are mandatory and `--package`/`--acknowledge` are
+   refused; the four refusals are no attestation, a predicateType other than
+   `https://slsa.dev/provenance/v1`, a source repository other than the
+   releasing one, and a source commit other than S;
+3. creates the annotated tag `v<version>` at S idempotently through the GitHub
+   API (an existing tag peeling to S is accepted; a tag peeling elsewhere is
+   refused, never forced), then re-reads the ref and independently asserts the
+   peel ends on commit S as a second gate;
+4. cuts the GitHub Release with
+   `node scripts/github-release.mjs --version <version> --create`, which never
+   creates a tag and reads `CHANGELOG.md` at the commit the tag peels to;
+5. on any failure, prints the restore instructions pointing at the `promote`
+   dispatch's `promotion-record` artifact (`promotion-record.json`,
+   `packages[].restore`, 30-day retention; find it with `gh run list --workflow
+   release-promote.yml`, then `gh run download <promote-run-id> --name
+   promotion-record`). Finalize itself moves no npm dist-tag, restores nothing
+   automatically, and nothing is ever unpublished.
+
+`scripts/promote-latest.mjs` is still present and untouched: it is the
+operator-machine promotion path G1 permits until the CI route is enabled, and
+only with `--without-alias` (DEC-317 (a21)) because it does not promote the
+alias `@opum-ai/lore`; a run with the flag records the split in its run
+summary. It reads the real ten names of the release artifact (the eight it
+promotes and the two aliases it admits but does not promote); do not invent a
+manual promotion procedure here.
 
 ## Failure and recovery
 
@@ -715,9 +765,12 @@ Known history, recorded here so it is not mistaken for tampering:
   local object store may still hold it; verify against the registry, not a
   clone.
 
-Under DEC-331 the **X** launcher is not published by the release path at all;
-the promotion ruled by DEC-331 (a2) is what will stage it with `--provenance`
-when it lands. Until then there is no X launcher from this path to attest.
+Under DEC-331 the **X** launcher and the **X** alias are not published by
+release.yml's release path at all: release.yml stages only the X platforms and
+the X-rc.N launcher, and release-verify.yml stages the X-rc.N alias.
+`release-promote.yml`'s promote and alias jobs (OCTX-865) stage the X launcher
+and X alias with `--provenance` at the candidate commit, and finalize's G3 read
+with `--promoted` (OCTX-867) reads all eight attestations at X.
 
 ## Dry-run rehearsal (historical, verified)
 
@@ -755,16 +808,21 @@ intent. Read this list when cutting a release.
   new X; a bad launcher version is superseded by a new X (a new rc cannot help,
   because every rc pins X). Deprecate rather than unpublish when a version must
   be retired loudly.
-- **Promotion rollback** (for when DEC-331 (a2) lands): dist-tags only, never
-  unpublish, and **never automatic**. The promotion run records and prints the
-  restore lines for a human; nothing in CI reverses a move by itself. The
-  operator-machine script that performs this today, `scripts/promote-latest.mjs`
-  `--rollback`, refuses unsafe records and is idempotent; it is untouched until
-  G1 passes, then retired.
+- **Promotion rollback**: dist-tags only, never unpublish, and **never
+  automatic**. `promote` and `alias` record every package's prior `latest` in
+  the `promotion-record` artifact of the promote-phase dispatch (30-day
+  retention; `promotion-record.json`, `packages[].restore`) and print the
+  restore lines on failure; `finalize` moves no dist-tag and on failure points
+  at that artifact. Nothing in CI reverses a move by itself: run the recorded
+  `npm dist-tag add "<name>@<priorLatest>" latest --registry=https://registry.npmjs.org/
+  --@opum-ai:registry=https://registry.npmjs.org/` lines by hand. The
+  operator-machine script that performs this on the `--without-alias` path,
+  `scripts/promote-latest.mjs --rollback`, refuses unsafe records and is
+  idempotent; it is untouched until G1 passes, then retired.
 - **A GitHub Release that a promotion cut**: rolling `latest` back does not
   touch the GitHub Release. Delete nothing; mark the prior release latest again
-  by hand (`gh release edit v<prior> -R opum-ai/opum-context --latest`), and the
-  same-version promotion will re-mark `v<version>` when it succeeds.
+  by hand (`gh release edit v<prior> -R opum-ai/opum-context --latest`), and a
+  re-run of finalize re-marks `v<version>` when it succeeds.
 - **The pair**: this repository's release pairs with quest-cli at one version.
   If a later step fails after the peer's `latest` moved, retry this repository
   at the same version rather than moving both back.

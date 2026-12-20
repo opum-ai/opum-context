@@ -221,6 +221,16 @@
  *           attested, so waiting re-learned it). Here it is exactly the lag case the window exists
  *           for, and each package's wait stays bounded by --wait-seconds.
  *
+ *           --promoted IS THE POST-PROMOTION G3 READ (OCTX-867). It applies only to --post, is
+ *           mutually exclusive with --candidate, and REQUIRES --require-attestations, so --control
+ *           and both --expect-repo/--expect-commit remain mandatory and --package/--acknowledge
+ *           stay refused. It checks ALL EIGHT packages at X -- the six platform packages, the
+ *           launcher and @opum-ai/lore -- because on the stored-candidate route promote and alias
+ *           staged the launcher and alias at X with provenance minted at the dispatch GITHUB_SHA,
+ *           which equals S under DEC-317 (a47) and the (a48)/(a47) guard that refuses a stage
+ *           dispatch unless main == S. No X-rc.N exists on this route, so --launcher-rc and
+ *           --publish-result are refused and their ordinary --post requirement is exempted.
+ *
  * THE BASELINE, AND WHY --pre WOULD OTHERWISE BE USELESS
  *
  * Every attested version at or below KNOWN_DANGLING_THROUGH already dangles, permanently. A
@@ -318,6 +328,8 @@ const CONTROL_SOURCE_REPO = "opum-ai/lore-cli";
 const CONTROL_SOURCE_COMMIT = "59ba30e497f8e98aa6c6be022d9363fd718fb4ee";
 /** A valid-shaped commit the control never pinned, so the negative arm can never match by luck. */
 const NEGATIVE_CONTROL_COMMIT = "0".repeat(40);
+/** The @opum-ai/lore alias package, promoted at X with the launcher on the stored-candidate route (OCTX-867). */
+const PROMOTED_ALIAS_PACKAGE = "@opum-ai/lore";
 
 /**
  * Per-request ceiling. A hung connection would otherwise hold a CI runner for the full job
@@ -1565,12 +1577,20 @@ function releasePackages(options, manifest) {
  * launcher and alias are carried, exactly as packed, for P8c's publish at latest, so this gate
  * reads the platforms alone; the launcher's own attestation is P8c's to verify after it publishes.
  *
- * @param {{launcherRc: string, packages: string[], candidate?: boolean}} options
+ * OCTX-867: with `promoted`, the stored-candidate route has already staged the launcher and alias
+ * at X as well, so the gate reads ALL EIGHT packages at X: the six platform packages, the
+ * launcher and the @opum-ai/lore alias. There is no X-rc.N on that route.
+ *
+ * @param {{launcherRc: string, packages: string[], candidate?: boolean, promoted?: boolean}} options
  * @param {{name: string, optionalDependencies?: Record<string, string>}} manifest
  * @param {string} version X
  * @returns {{name: string, version: string}[]}
  */
 function postReleaseSpecs(options, manifest, version) {
+  if (options.promoted) {
+    const platforms = Object.keys(manifest.optionalDependencies ?? {});
+    return [manifest.name, ...platforms, PROMOTED_ALIAS_PACKAGE].map((name) => ({ name, version }));
+  }
   const rcVersion = `${version}-rc.${options.launcherRc}`;
   const names = releasePackages(options, manifest);
   if (options.candidate) {
@@ -1668,15 +1688,22 @@ async function runPost(options, manifest) {
     `--post checking the provenance this release just produced: ${specs.length} package(s): ${specs.map((s) => `${s.name}@${s.version}`).join(", ")}`,
   );
   // Printed on every run, so an operator reading a not-published warning can see the input that
-  // chose its lead cause without going back to the workflow run (LCLI-635).
-  console.log(
-    `       needs.publish.result was '${options.publishResult}', which decides the lead cause of the not-published warning below, if any (LCLI-635)`,
-  );
+  // chose its lead cause without going back to the workflow run (LCLI-635). On the promoted
+  // route there is no release.yml publish job input: the promote/alias stages are the writers.
+  if (!options.promoted) {
+    console.log(
+      `       needs.publish.result was '${options.publishResult}', which decides the lead cause of the not-published warning below, if any (LCLI-635)`,
+    );
+  }
   // Said on every run, in the log and the job summary, so the absence of a launcher@X row is
   // never read as that launcher having been checked and found clean (OPAG-127 wording).
-  const notes = [
-    `${launcherFinal} is NOT checked here, because this run does not publish it: the Release run stages the launcher as ${rcVersion}, and scripts/promote-latest.mjs will publish ${launcherFinal} later with --tag latest, outside the CI OIDC path, so it will carry no provenance. It will be provenance-missing, byte-bound to the qualified rc: before that publish, promote-latest.mjs will require the equivalence gate to find it identical to the qualified ${rcVersion} once ${rcVersion} is substituted for ${version}, and its sha256 to equal finalTarball.sha256 in the pass-1 qualification receipt, which does not exist yet when this check runs. That binding is not a substitute for provenance, which attests where and from what the bytes were built (workflow, commit, runner). Restoring provenance on that final publish is opum-agent's OPAG-127, for both CLIs.`,
-  ];
+  const notes = options.promoted
+    ? [
+        `On the promoted route ALL EIGHT packages are checked at X here: the six platform packages, the launcher ${manifest.name}, and the alias ${PROMOTED_ALIAS_PACKAGE}. No X-rc.N exists on this route: the promote and alias jobs staged the launcher and alias at X with --provenance at the dispatch GITHUB_SHA, which equals the candidate commit S under DEC-317 (a47) and the (a48)/(a47) guard that refuses a stage dispatch unless main == S. Every package's SLSA statement must bind ${options.expectRepo}@${options.expectCommit} (DEC-331 (a5)).`,
+      ]
+    : [
+        `${launcherFinal} is NOT checked here, because this run does not publish it: the Release run stages the launcher as ${rcVersion}, and scripts/promote-latest.mjs will publish ${launcherFinal} later with --tag latest, outside the CI OIDC path, so it will carry no provenance. It will be provenance-missing, byte-bound to the qualified rc: before that publish, promote-latest.mjs will require the equivalence gate to find it identical to the qualified ${rcVersion} once ${rcVersion} is substituted for ${version}, and its sha256 to equal finalTarball.sha256 in the pass-1 qualification receipt, which does not exist yet when this check runs. That binding is not a substitute for provenance, which attests where and from what the bytes were built (workflow, commit, runner). Restoring provenance on that final publish is opum-agent's OPAG-127, for both CLIs.`,
+      ];
   for (const note of notes) console.log(`       ${note}`);
 
   // THE POSITIVE CONTROL, READ FIRST (DEC-331, G3). It proves the attestation reader works in THIS
@@ -1769,7 +1796,7 @@ async function runPost(options, manifest) {
 /**
  * @param {{results: any[], scannedVersions: number, notes: string[], control?: {spec: string, found: boolean, detail: string} | null}} checked
  * @param {string} mode
- * @param {{acknowledge: string, publishResult: string, requireAttestations?: boolean, expectRepo?: string, expectCommit?: string}} options
+ * @param {{acknowledge: string, publishResult: string, requireAttestations?: boolean, promoted?: boolean, expectRepo?: string, expectCommit?: string}} options
  */
 function report(checked, mode, options) {
   const { results, scannedVersions } = checked;
@@ -1880,9 +1907,15 @@ function report(checked, mode, options) {
     // expected. Every version this release staged was staged with `--provenance`, so a missing
     // attestation here means the OIDC exchange failed and npm silently fell back to the stage
     // token -- or the check could not read the registry, which is not a pass either.
-    console.log(
-      `::error::${unattested.length} package version(s) of this release did not DEMONSTRATE a provenance attestation: ${unattested.map((r) => `${r.spec} (${r.outcome})`).join(", ")}. Every version here was staged with 'npm stage publish --provenance' (DEC-331), so under G3 this fails the run rather than being the LCLI-482 gap it was under trusted publishing: npm attempts the OIDC exchange first and silently falls back to the configured stage token when it fails, which stages the version WITHOUT provenance and exits 0. One exception is honest but still red: a version the registry does not list yet may be the read API lagging a publish that did succeed (LCLI-460), so re-dispatch THIS verify run once propagation completes. Until then, 'latest' must not move: scripts/promote-latest.mjs is what would move it.`,
-    );
+    if (options.promoted) {
+      console.log(
+        `::error::${unattested.length} package version(s) of this release did not DEMONSTRATE a provenance attestation: ${unattested.map((r) => `${r.spec} (${r.outcome})`).join(", ")}. Every version here was staged with provenance (DEC-331), so under G3 this fails the run: the stage fallback can stage a version WITHOUT provenance and exit 0. One exception is honest but still red: a version the registry does not list yet may be the read API lagging a promote/alias stage that did complete (LCLI-460), so re-dispatch THIS finalize run once propagation completes. Until then finalize must not create the tag or cut the release.`,
+      );
+    } else {
+      console.log(
+        `::error::${unattested.length} package version(s) of this release did not DEMONSTRATE a provenance attestation: ${unattested.map((r) => `${r.spec} (${r.outcome})`).join(", ")}. Every version here was staged with 'npm stage publish --provenance' (DEC-331), so under G3 this fails the run rather than being the LCLI-482 gap it was under trusted publishing: npm attempts the OIDC exchange first and silently falls back to the configured stage token when it fails, which stages the version WITHOUT provenance and exits 0. One exception is honest but still red: a version the registry does not list yet may be the read API lagging a publish that did succeed (LCLI-460), so re-dispatch THIS verify run once propagation completes. Until then, 'latest' must not move: scripts/promote-latest.mjs is what would move it.`,
+      );
+    }
   } else if (absent.length > 0) {
     console.log(
       `::warning::${absent.length} package(s) in this ${mode} check have NO provenance attestation: ${absent.map((r) => r.spec).join(", ")}. This is expected and is not a gate failure — OIDC trusted publishing is broken for this repository (LCLI-482, still OPEN), so releases go out through the manual scripts/publish-release.sh path, which cannot mint an attestation. It is recorded on every release run rather than passed over silently: these versions ship without verifiable provenance, and that is a standing gap, not a resolved one.`,
@@ -1898,9 +1931,11 @@ function report(checked, mode, options) {
     // registry, and what has not caught up is the read API (LCLI-460).
     const specs = notPublished.map((r) => r.spec).join(", ");
     const publishSucceeded = options.publishResult === "success";
-    const cause = publishSucceeded
-      ? `The cause is the registry read API lagging a publish that did succeed (LCLI-460). needs.publish.result: success is what settles that: the publish job finished green, so every one of these versions is on the registry — published by this run, or found there with matching bytes by its own skip check — and no PARTIAL PUBLISH can leave a version a green publish job put there. The publish job's read-back step reports the same lag when a package is not yet visible inside its window, and re-reading the registry later is what clears this: re-running the publish job cannot, because its skip check either finds each package and does nothing, or hits the same lag and fails on the publish conflict.`
-      : `The likely cause is a PARTIAL PUBLISH — the publish job did not succeed (needs.publish.result: ${options.publishResult}), and a publish that stops partway leaves exactly this. release.yml publishes the platform packages first and the launcher X-rc.N last, so a job that dies partway leaves the launcher unpublished. The one other explanation is the registry read API lagging a publish that did succeed (LCLI-460): a job can still go red after its last package went out, because the read-back step reports a lagging package and exits 0 but a content mismatch there fails it, so the publish job's log is where the two are told apart. The sanctioned resume is "Re-run failed jobs" on the same run.`;
+    const cause = options.promoted
+      ? "The registry does not list a package promote/alias reported complete: on this route the promote and alias jobs are the writers and no release.yml publish job result applies here. The registry read API can lag a completed promote/alias stage (LCLI-460); re-dispatch THIS finalize run once propagation completes."
+      : publishSucceeded
+        ? `The cause is the registry read API lagging a publish that did succeed (LCLI-460). needs.publish.result: success is what settles that: the publish job finished green, so every one of these versions is on the registry — published by this run, or found there with matching bytes by its own skip check — and no PARTIAL PUBLISH can leave a version a green publish job put there. The publish job's read-back step reports the same lag when a package is not yet visible inside its window, and re-reading the registry later is what clears this: re-running the publish job cannot, because its skip check either finds each package and does nothing, or hits the same lag and fails on the publish conflict.`
+        : `The likely cause is a PARTIAL PUBLISH — the publish job did not succeed (needs.publish.result: ${options.publishResult}), and a publish that stops partway leaves exactly this. release.yml publishes the platform packages first and the launcher X-rc.N last, so a job that dies partway leaves the launcher unpublished. The one other explanation is the registry read API lagging a publish that did succeed (LCLI-460): a job can still go red after its last package went out, because the read-back step reports a lagging package and exits 0 but a content mismatch there fails it, so the publish job's log is where the two are told apart. The sanctioned resume is "Re-run failed jobs" on the same run.`;
     console.log(
       `::warning::${notPublished.length} package version(s) this ${mode} check expected are NOT ON THE REGISTRY: ${specs}. This is not a missing attestation, and LCLI-482 does not explain it: each package's packument answered and does not list that version. ${cause} No propagation window was spent waiting on these: there is no attestation to wait for on a version the registry does not list. ${requiresAttestations ? "Under --require-attestations (DEC-331, G3) this FAILS the run: a version the registry does not list demonstrates no attestation." : "This check does not fail the run."}`,
     );
@@ -1938,6 +1973,7 @@ function report(checked, mode, options) {
     // The same discriminator the warning above leads with, so the summary cannot contradict the
     // log line an operator read first (LCLI-635).
     publishResult: options.publishResult,
+    promoted: Boolean(options.promoted),
     notes: checked.notes,
     // DEC-331 (G3), both of which can be the reason this run is red.
     control: checked.control ?? null,
@@ -1975,9 +2011,11 @@ function writeStepSummary(mode, rows, state) {
                   ? `**WAIVED for this dispatch** against "${state.acknowledge}" — ${state.waived.length} dangling finding(s) are still dangling.`
                   : state.notPublished.length > 0
                     ? `Passed, but ${state.notPublished.length} package version(s) this release should have published are **NOT ON THE REGISTRY** — ${
-                        state.publishResult === "success"
-                          ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
-                          : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
+                        state.promoted
+                          ? "the registry does not list a package promote/alias reported complete (the promote and alias jobs are the writers on this route, so no release.yml publish job result applies); this may be the registry read API lagging (LCLI-460)"
+                          : state.publishResult === "success"
+                            ? "the publish job succeeded, so this is the registry read API lagging (LCLI-460)"
+                            : `the publish job did not succeed (needs.publish.result: ${state.publishResult}), so this is most likely a partial publish`
                       }; see the job log. That is not a missing attestation${state.absent.length > 0 ? `; separately, ${state.absent.length} published package(s) ship no provenance at all (LCLI-482, open)` : ""}.`
                     : state.absent.length > 0
                       ? `Passed, with ${state.absent.length} package(s) shipping no provenance at all (LCLI-482, open).`
@@ -2006,7 +2044,7 @@ function writeStepSummary(mode, rows, state) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, expectRepo: string, expectCommit: string, packages: string[], requireAttestations: boolean, candidate: boolean, control: {name: string, version: string} | null }} */
+  /** @type {{ mode: string, limit: number, waitSeconds: number, version: string, launcherRc: string, publishResult: string, acknowledge: string, expectedRepo: string, expectRepo: string, expectCommit: string, packages: string[], requireAttestations: boolean, candidate: boolean, promoted: boolean, control: {name: string, version: string} | null }} */
   const options = {
     mode: "",
     limit: 10,
@@ -2021,6 +2059,7 @@ function parseArgs(argv) {
     packages: [],
     requireAttestations: false,
     candidate: false,
+    promoted: false,
     control: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -2110,6 +2149,12 @@ function parseArgs(argv) {
       // DEC-317 (a17): the release staged the six platform packages only; the launcher and
       // alias are carried for P8c and are not part of this post-approval gate.
       options.candidate = true;
+    } else if (arg === "--promoted") {
+      // OCTX-867: the post-promotion G3 read over all eight packages at X (six platforms, the
+      // launcher and @opum-ai/lore). Post-only, mutually exclusive with --candidate, and requires
+      // --require-attestations so --control and both source expectations stay mandatory.
+      if (options.promoted) throw new Error("--promoted was given twice");
+      options.promoted = true;
     } else if (arg === "--package") {
       const name = argv[++i] ?? "";
       if (!name) throw new Error("--package needs a value");
@@ -2139,10 +2184,28 @@ function parseArgs(argv) {
     }
   }
   if (!options.mode) throw new Error("one of --pre or --post is required");
+  if (options.promoted && options.mode !== "post") {
+    throw new Error("--promoted applies only to --post: it is the post-promotion G3 read over all eight packages at X");
+  }
+  if (options.promoted && options.candidate) {
+    throw new Error("--promoted and --candidate are mutually exclusive");
+  }
+  if (options.promoted && !options.requireAttestations) {
+    throw new Error(
+      "--promoted needs --require-attestations: the promoted eight-package set is checked only through the G3 gate with --control and both source expectations",
+    );
+  }
+  if (options.promoted && options.launcherRc) {
+    throw new Error(
+      "--launcher-rc cannot be used with --promoted: the promoted route stages the launcher and alias at X, with no X-rc.N",
+    );
+  }
   // Required, not defaulted, for --post: the launcher this run published is X-rc.N, and a
   // silent default of 1 would check the wrong rc on every re-stage (LCLI-625). --pre scans
   // published history and has no use for it, so passing it there is a mistake worth naming.
-  if (options.mode === "post" && !options.launcherRc) {
+  // --promoted exempts both --post requirements: that route has no X-rc.N and no release.yml
+  // publish job result, and its own flags are refused with it above and below.
+  if (options.mode === "post" && !options.launcherRc && !options.promoted) {
     throw new Error("--post needs --launcher-rc N: the launcher a Release run publishes is X-rc.N, never X");
   }
   if (options.mode === "pre" && options.launcherRc) {
@@ -2158,7 +2221,12 @@ function parseArgs(argv) {
   // two candidates prescribe opposite actions (re-read the registry / re-run the publish job).
   // Guessing wrong names a cause that is not true and sends the operator to a resume that cannot
   // help. --pre has no not-published branch at all, so passing it there is a mistake worth naming.
-  if (options.mode === "post" && !options.publishResult) {
+  if (options.promoted && options.publishResult) {
+    throw new Error(
+      "--publish-result cannot be used with --promoted: the promote and alias jobs are the writers on this route, not release.yml's publish job",
+    );
+  }
+  if (options.mode === "post" && !options.publishResult && !options.promoted) {
     throw new Error(
       "--post needs --publish-result success|failure|cancelled|skipped: needs.publish.result decides which cause the not-published warning leads with",
     );
@@ -2238,7 +2306,7 @@ async function main() {
     // argument is caller-controlled text (LCLI-636).
     console.error(`::error::${workflowCommandData(describeError(error))}`);
     console.error(
-      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post --launcher-rc N --publish-result R [--wait-seconds N] [--version V] [--candidate] [--require-attestations --control @opum-ai/lore@0.6.0 --expect-repo OWNER/REPO --expect-commit 40HEX]) [--package NAME]... [--acknowledge REF]",
+      "usage: node scripts/release-provenance.mjs (--pre [--limit N] | --post (--launcher-rc N --publish-result R | --promoted --require-attestations) [--wait-seconds N] [--version V] [--candidate] [--require-attestations --control @opum-ai/lore@0.6.0 --expect-repo OWNER/REPO --expect-commit 40HEX]) [--package NAME]... [--acknowledge REF]",
     );
     process.exit(2);
   }

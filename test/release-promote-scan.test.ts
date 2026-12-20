@@ -8,6 +8,18 @@ import {
   ALIAS_WRITE_NAME,
   ALIAS_WRITE_RUN,
   committedNpmrcPaths,
+  FINALIZE_DOWNLOAD_NAME,
+  FINALIZE_G3_ENV,
+  FINALIZE_G3_NAME,
+  FINALIZE_G3_RUN,
+  FINALIZE_JOB_KEYS,
+  FINALIZE_LATEST_NAME,
+  FINALIZE_NOTICE_NAME,
+  FINALIZE_PEEL_NAME,
+  FINALIZE_PROVE_NAME,
+  FINALIZE_RELEASE_NAME,
+  FINALIZE_SPARSE_CHECKOUT,
+  FINALIZE_TAG_NAME,
   INSTALL_NAME,
   npmRegistryProblems,
   PROMOTE_BIND_NAME,
@@ -15,25 +27,27 @@ import {
   PROMOTE_NOTICE_NAME,
   PROMOTE_WRITE_NAME,
   PROMOTE_WRITE_RUN,
-  REFUSAL_NAME_PROMOTE,
-  REFUSAL_RUN_ALIAS,
-  REFUSAL_RUN_PROMOTE,
+  RECHECK_NAME_ALIAS,
+  RECHECK_NAME_PROMOTE,
+  RECHECK_RUN_ALIAS,
+  RECHECK_RUN_PROMOTE,
   releasePromoteProblems,
   TOKEN_NAME,
   tokenHelperScriptProblems,
 } from "./release-promote-scan";
 
 /**
- * OCTX-865's structural guard list (AC3, AC4): the real .github/workflows/release-promote.yml
- * scans clean, and EVERY rule has a red mutation of the real workflow text whose reported problem
- * is asserted. The positive control (the real file, zero problems) runs beside them, so a scanner
- * that silently stopped reading the file would fail the green test.
+ * OCTX-865's structural guard list (AC3, AC4), extended by OCTX-867 AC0/AC1: the real
+ * .github/workflows/release-promote.yml scans clean, and EVERY rule has a red mutation of the
+ * real workflow text whose reported problem is asserted. The positive control (the real file,
+ * zero problems) runs beside them, so a scanner that silently stopped reading the file would fail
+ * the green test.
  */
 
 const ROOT = join(import.meta.dir, "..");
 const WORKFLOW_PATH = join(ROOT, ".github", "workflows", "release-promote.yml");
 const source = () => readFileSync(WORKFLOW_PATH, "utf8");
-const JOB_ORDER = ["gate", "plan", "promote", "alias"];
+const JOB_ORDER = ["gate", "plan", "promote", "alias", "finalize"];
 
 function jobRange(text: string, job: string): [number, number] {
   const marker = `\n  ${job}:\n`;
@@ -93,8 +107,8 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
   test("positive control: the real workflow yields zero problems, and the pins are enforced on real text", () => {
     const problems = releasePromoteProblems(source());
     expect(problems, problems.join("\n")).toEqual([]);
-    // Semantic floor on the byte-pinned refusal: it re-checks inputs.phase and every gate output
-    // on this route before refusing non-zero (build requirement (2), AC0).
+    // Semantic floor on the byte-pinned re-check guard: it re-checks inputs.phase and every gate
+    // output on this route, and OCTX-865 AC0's blanket closure refusal is gone (OCTX-867 AC0).
     for (const needle of [
       "PHASE",
       "CANDIDATE_RUN_ID",
@@ -104,11 +118,15 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
       "LAUNCHER_VERSION",
       "ALIAS_INTEGRITY",
       "LAUNCHER_INTEGRITY",
-      "exit 1",
-      "OCTX-867",
     ]) {
-      expect(REFUSAL_RUN_PROMOTE, needle).toContain(needle);
-      expect(REFUSAL_RUN_ALIAS, needle).toContain(needle);
+      expect(RECHECK_RUN_PROMOTE, needle).toContain(needle);
+      expect(RECHECK_RUN_ALIAS, needle).toContain(needle);
+    }
+    for (const banned of ["CLOSED", "fail-closed", "OCTX-867", "exit 1"]) {
+      expect(RECHECK_RUN_PROMOTE, banned).not.toContain(banned);
+      expect(RECHECK_RUN_ALIAS, banned).not.toContain(banned);
+      expect(RECHECK_NAME_PROMOTE, banned).not.toContain(banned);
+      expect(RECHECK_NAME_ALIAS, banned).not.toContain(banned);
     }
     // AC4: the token step refuses BASH_ENV, ENV and NODE_OPTIONS at runtime; AC4 checks .npmrc and
     // the setup-node-only userconfig/globalconfig; both registry flags are on every npm call.
@@ -129,6 +147,34 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
     expect(Object.keys(doc.jobs.alias.env).sort()).toEqual(Object.keys(ALIAS_JOB_ENV).sort());
     expect(doc.jobs.promote.steps.map((step: any) => step.name ?? step.uses)).toHaveLength(8);
     expect(doc.jobs.alias.steps.map((step: any) => step.name ?? step.uses)).toHaveLength(8);
+    // OCTX-867: finalize exists, with the G3 read over all eight at X and the tag peel assertion.
+    expect(Object.keys(doc.jobs)).toEqual(["gate", "plan", "promote", "alias", "finalize"]);
+    expect(Object.keys(doc.jobs.finalize).sort()).toEqual([...FINALIZE_JOB_KEYS].sort());
+    expect(doc.jobs.finalize.if).toBe("inputs.phase == 'finalize'");
+    expect(doc.jobs.finalize.permissions).toEqual({ contents: "write", actions: "read" });
+    expect(doc.jobs.finalize.environment).toBeUndefined();
+    expect(doc.jobs.finalize.steps.map((step: any) => step.name ?? step.uses)).toEqual([
+      "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+      FINALIZE_PROVE_NAME,
+      "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+      FINALIZE_DOWNLOAD_NAME,
+      FINALIZE_LATEST_NAME,
+      FINALIZE_G3_NAME,
+      FINALIZE_TAG_NAME,
+      FINALIZE_PEEL_NAME,
+      FINALIZE_RELEASE_NAME,
+      FINALIZE_NOTICE_NAME,
+    ]);
+    expect(doc.jobs.finalize.steps[5].run).toBe(FINALIZE_G3_RUN);
+    expect(doc.jobs.finalize.steps[5].env).toEqual(FINALIZE_G3_ENV);
+    expect(doc.jobs.finalize.steps[0].with["sparse-checkout"]).toBe(FINALIZE_SPARSE_CHECKOUT);
+    expect(doc.jobs.finalize.steps[9].if).toBe("failure()");
+    expect(JSON.stringify(doc.jobs.finalize)).toContain("promotion-record");
+    // AC0 invariant on the real file: the promote/alias routes carry no closure refusal, and the
+    // finalize job that licenses them carries the G3 read and the peel assertion.
+    expect(doc.jobs.promote.steps[0].run).not.toContain("CLOSED");
+    expect(doc.jobs.alias.steps[0].run).not.toContain("CLOSED");
+    expect(JSON.stringify(doc.jobs.finalize)).toContain("git/ref/tags/v${process.env.VERSION}");
   });
 
   test("each guard refuses a minimal mutation of the real workflow text", () => {
@@ -544,9 +590,9 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
         /step 6 run text is not byte for byte/,
       ],
     ];
-    // AC0 red mutation: moving the refusal off index 0 is refused by the workflow scanner.
+    // AC0 red mutation: moving the re-check guard off index 0 is refused by the workflow scanner.
     const moved = inJob(source(), "promote", (region) => {
-      const first = region.indexOf(`      - name: ${REFUSAL_NAME_PROMOTE}\n`);
+      const first = region.indexOf(`      - name: ${RECHECK_NAME_PROMOTE}\n`);
       const second = region.indexOf("      - uses: actions/download-artifact@");
       const third = region.indexOf("\n      - uses: actions/setup-node@", second);
       if (first < 0 || second < 0 || third < 0 || second < first) throw new Error("could not locate promote steps 0/1");
@@ -560,8 +606,242 @@ describe("release-promote.yml scans clean and every AC3/AC4 guard has a red muta
       expect(problems.length, `${label} reported no problem`).toBeGreaterThan(0);
       expect(problems.join("\n"), label).toMatch(expected);
     }
-    // AC0 red mutation: moving the refusal off index 0 is refused by the workflow scanner.
-    expect(releasePromoteProblems(moved).join("\n")).toMatch(/refusal is not step 0|step 0 .* not exactly/);
+    // AC0 red mutation: moving the re-check guard off index 0 is refused by the workflow scanner.
+    expect(releasePromoteProblems(moved).join("\n")).toMatch(/re-check step 0 is missing|step 0 .* not exactly/);
+  }, 60_000);
+
+  test("OCTX-867 AC0/AC1: the finalize job, the re-check guard and every mandatory G3 flag have a red mutation", () => {
+    const cases: Array<[string, string, RegExp]> = [
+      // ── AC0: the blanket refusal stays gone; the route invariant holds both ways ────────────
+      [
+        "promote step 0 re-gains the closed refusal",
+        inStep(source(), "promote", RECHECK_NAME_PROMOTE, (region) =>
+          region.replace(
+            "        run: |\n",
+            "        run: |\n          printf '::error::the promote credential job is CLOSED (fail-closed, OCTX-865 AC0)\\n'\n          exit 1\n",
+          ),
+        ),
+        /removed closure refusal text|step 0 run text is not byte for byte/,
+      ],
+      [
+        "alias step 0 re-gains the closed refusal",
+        inStep(source(), "alias", RECHECK_NAME_ALIAS, (region) =>
+          region.replace(
+            "        run: |\n",
+            "        run: |\n          printf '::error::the alias credential job is CLOSED (fail-closed, OCTX-865 AC0)\\n'\n          exit 1\n",
+          ),
+        ),
+        /removed closure refusal text|step 0 run text is not byte for byte/,
+      ],
+      ["finalize job removed", inJob(source(), "finalize", () => ""), /there is no finalize job|job names are/],
+      // ── AC1: the G3 read with both expectations and all refusal-engaging flags ──────────────
+      [
+        "G3 drops --post",
+        replaceWhole(FINALIZE_G3_RUN, FINALIZE_G3_RUN.replace("--post ", "")),
+        /step 5 run text is not byte for byte|does not carry the pinned G3 read/,
+      ],
+      [
+        "G3 drops --promoted",
+        replaceWhole(FINALIZE_G3_RUN, FINALIZE_G3_RUN.replace(" --promoted", "")),
+        /step 5 run text is not byte for byte|does not carry the pinned G3 read/,
+      ],
+      [
+        "G3 drops --require-attestations",
+        replaceWhole(FINALIZE_G3_RUN, FINALIZE_G3_RUN.replace(" --require-attestations", "")),
+        /step 5 run text is not byte for byte|does not carry the pinned G3 read/,
+      ],
+      [
+        "G3 drops --control",
+        replaceWhole(FINALIZE_G3_RUN, FINALIZE_G3_RUN.replace(' --control "$CONTROL"', "")),
+        /step 5 run text is not byte for byte|does not carry the pinned G3 read/,
+      ],
+      [
+        "G3 drops --expect-repo",
+        replaceWhole(FINALIZE_G3_RUN, FINALIZE_G3_RUN.replace(' --expect-repo "$EXPECT_REPO"', "")),
+        /step 5 run text is not byte for byte|does not carry the pinned G3 read/,
+      ],
+      [
+        "G3 drops --expect-commit",
+        replaceWhole(FINALIZE_G3_RUN, FINALIZE_G3_RUN.replace(' --expect-commit "$PROVEN_SHA"', "")),
+        /step 5 run text is not byte for byte|does not carry the pinned G3 read/,
+      ],
+      ...[
+        "--package @opum-ai/context",
+        "--acknowledge OCTX-866",
+        "--candidate",
+        "--launcher-rc 1",
+        "--publish-result success",
+      ].map((flag): [string, string, RegExp] => [
+        `G3 gains ${flag.split(" ")[0]}`,
+        replaceWhole(FINALIZE_G3_RUN, `${FINALIZE_G3_RUN} ${flag}`),
+        /forbidden flag|step 5 run text is not byte for byte/,
+      ]),
+      [
+        "G3 expected commit is github.sha",
+        replaceInStep(
+          "finalize",
+          FINALIZE_G3_NAME,
+          "PROVEN_SHA: ${{ needs.gate.outputs.sha }}",
+          "PROVEN_SHA: ${{ github.sha }}",
+        ),
+        /step 5 env is not exactly|github\.sha/,
+      ],
+      [
+        "G3 expected repository is not github.repository",
+        replaceInStep(
+          "finalize",
+          FINALIZE_G3_NAME,
+          "EXPECT_REPO: ${{ github.repository }}",
+          "EXPECT_REPO: opum-ai/other",
+        ),
+        /step 5 env is not exactly/,
+      ],
+      // ── finalize credential surface and wiring ─────────────────────────────────────────────
+      [
+        "finalize gains an environment",
+        replaceInJob(
+          "finalize",
+          "    timeout-minutes: 30\n",
+          "    timeout-minutes: 30\n    environment: npm-release\n",
+        ),
+        /finalize job carries environment|finalize job keys are not exactly/,
+      ],
+      [
+        "finalize gains id-token",
+        replaceInJob(
+          "finalize",
+          "    permissions:\n      contents: write\n      actions: read\n",
+          "    permissions:\n      contents: write\n      actions: read\n      id-token: write\n",
+        ),
+        /finalize job permissions are not exactly|finalize job names id-token/,
+      ],
+      [
+        "finalize reads a secret",
+        replaceInJob(
+          "finalize",
+          "          GH_TOKEN: ${{ github.token }}\n          RUN_ID: ${{ inputs.run_id }}\n",
+          "          GH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}\n          RUN_ID: ${{ inputs.run_id }}\n",
+        ),
+        /finalize job reads a secret|finalize job names an npm token variable|env is not exactly/,
+      ],
+      [
+        "finalize checkout persists credentials",
+        replaceInJob(
+          "finalize",
+          "          persist-credentials: false\n          sparse-checkout-cone-mode: false\n",
+          "          persist-credentials: true\n          sparse-checkout-cone-mode: false\n",
+        ),
+        /finalize step 0 with: is not exactly|persists/,
+      ],
+      [
+        "finalize checkout not at S",
+        replaceInJob(
+          "finalize",
+          "          ref: ${{ needs.gate.outputs.sha }}\n          persist-credentials: false\n",
+          "          ref: ${{ github.sha }}\n          persist-credentials: false\n",
+        ),
+        /finalize step 0 with: is not exactly/,
+      ],
+      [
+        "finalize sparse checkout drops verify-promoted-latest",
+        replaceInJob("finalize", "            /scripts/verify-promoted-latest.mjs\n", ""),
+        /finalize step 0 with: is not exactly|omits \/scripts\/verify-promoted-latest\.mjs/,
+      ],
+      [
+        "finalize setup-node gains registry-url",
+        replaceInJob(
+          "finalize",
+          "        with:\n          node-version: 24\n      - name: Download the release run's candidate receipt\n",
+          "        with:\n          node-version: 24\n          registry-url: https://registry.npmjs.org\n      - name: Download the release run's candidate receipt\n",
+        ),
+        /finalize step 2 with: is not exactly|registry-url/,
+      ],
+      [
+        "finalize tag step drops the annotated type=commit",
+        replaceInStep("finalize", FINALIZE_TAG_NAME, '"-f", "type=commit",', '"-f", "type=tree",'),
+        /tag step lacks type=commit/,
+      ],
+      [
+        "finalize tag step may force the ref",
+        replaceInStep(
+          "finalize",
+          FINALIZE_TAG_NAME,
+          "          const refName =",
+          "          const force = true;\n          const refName =",
+        ),
+        /finalize tag step may force a ref/,
+      ],
+      [
+        "finalize tag step runs a local git tag",
+        replaceInStep(
+          "finalize",
+          FINALIZE_TAG_NAME,
+          "          const refName =",
+          "          git tag v1.0.0\n          const refName =",
+        ),
+        /local git tag\/push/,
+      ],
+      [
+        "finalize peel assertion neutralised",
+        replaceInStep("finalize", FINALIZE_PEEL_NAME, "if (commit !== sha) fail(", "if (false) fail("),
+        /peel assertion lacks commit !== sha/,
+      ],
+      [
+        "finalize peel assertion does not re-read the tag ref",
+        replaceInStep(
+          "finalize",
+          FINALIZE_PEEL_NAME,
+          "const answer = read(`git/ref/tags/v${process.env.VERSION}`);",
+          "const answer = read(`git/refs/heads/main`);",
+        ),
+        /peel assertion lacks git\/ref\/tags|does not carry the tag peel assertion/,
+      ],
+      [
+        "finalize runs npm unpublish",
+        replaceInStep(
+          "finalize",
+          FINALIZE_NOTICE_NAME,
+          "          echo \"::notice::This dispatch's run_id",
+          '          npm unpublish "@opum-ai/lore@${VERSION}" --force\n          echo "::notice::This dispatch\'s run_id',
+        ),
+        /runs npm unpublish/,
+      ],
+      [
+        "finalize executes a dist-tag add",
+        replaceInStep(
+          "finalize",
+          FINALIZE_NOTICE_NAME,
+          "          echo \"::notice::This dispatch's run_id",
+          '          npm dist-tag add "@opum-ai/lore@0.6.0" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/\n          echo "::notice::This dispatch\'s run_id',
+        ),
+        /executed dist-tag move/,
+      ],
+      [
+        "finalize step carries a status function",
+        replaceInStep(
+          "finalize",
+          FINALIZE_RELEASE_NAME,
+          "        shell: bash\n",
+          "        shell: bash\n        if: always()\n",
+        ),
+        /finalize step 8 carries an unexpected if|finalize step 8 keys/,
+      ],
+      [
+        "finalize job if uses always()",
+        replaceInJob(
+          "finalize",
+          "    if: inputs.phase == 'finalize'\n",
+          "    if: always() && inputs.phase == 'finalize'\n",
+        ),
+        /disallowed status function always\(\)|not exactly "inputs\.phase == 'finalize'"/,
+      ],
+    ];
+    for (const [label, mutated, expected] of cases) {
+      expect(mutated, `${label} did not change the workflow`).not.toBe(source());
+      const problems = releasePromoteProblems(mutated);
+      expect(problems.length, `${label} reported no problem`).toBeGreaterThan(0);
+      expect(problems.join("\n"), label).toMatch(expected);
+    }
   }, 60_000);
 
   test("each guard check is itself a real check (mutate the CHECK): helper-script, registry and .npmrc predicates", () => {

@@ -20,11 +20,15 @@ import {
 // pinned prelude and inline pinned bash appear in it. Every registry read, the prior-latest
 // record and the tarball binding happen in the credential-free `plan` job.
 //
-// AC0 is the first guard: promote and alias each open with the pinned fail-closed refusal at step
-// 0 (exiting non-zero whatever the trigger) until OCTX-867's finalize peel lands, and nothing
-// may precede it -- not a download, not setup-node, not a checkout. AC3/AC4 are the guard list
-// scanned below; every rule is proved red by a minimal mutation of the real workflow text in
-// test/release-promote-scan.test.ts, beside the green (real-file) case.
+// AC0 is the first guard: promote and alias each open with a pinned re-check guard at step 0
+// (inputs.phase and every gate output re-checked by grammar), and nothing may precede it -- not
+// a download, not setup-node, not a checkout. OCTX-867 removed OCTX-865 AC0's blanket refusal in
+// the same change that added `finalize`'s G3 read and tag peel assertion: the scanner requires
+// promote/alias step 0 to carry the re-check WITHOUT any closure refusal AND requires finalize to
+// carry the G3 read (--post --promoted over all eight at X with both source expectations) and the
+// independent tag peel assertion. AC3/AC4 are the guard list scanned below; every rule is proved
+// red by a minimal mutation of the real workflow text in test/release-promote-scan.test.ts,
+// beside the green (real-file) case.
 //
 // The forbidden variable names are refused at workflow, job and step level. The pinned prelude
 // refuses BASH_ENV, ENV and NODE_OPTIONS AT RUNTIME with patterns that spell none of the literal
@@ -34,9 +38,9 @@ const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures",
 
 export const CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
 export const UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
-/** The exact fail-closed refusal step 0 of each credential job. */
-export const REFUSAL_RUN_PROMOTE = fixture("release-promote-refusal-promote-run.txt");
-export const REFUSAL_RUN_ALIAS = fixture("release-promote-refusal-alias-run.txt");
+/** The exact re-check guard step 0 of each credential job. */
+export const RECHECK_RUN_PROMOTE = fixture("release-promote-recheck-promote-run.txt");
+export const RECHECK_RUN_ALIAS = fixture("release-promote-recheck-alias-run.txt");
 /** The download-digest binding step (prelude + pinned body; no token in this step). */
 export const PROMOTE_BIND_RUN = `${PRELUDE}\n${fixture("release-promote-bind-promote-body.txt")}`;
 export const ALIAS_BIND_RUN = `${PRELUDE}\n${fixture("release-promote-bind-alias-body.txt")}`;
@@ -46,10 +50,10 @@ export const ALIAS_WRITE_RUN = `${TOKEN_RUN}${fixture("release-promote-alias-wri
 export const PROMOTE_NOTICE_RUN = fixture("release-promote-notice-promote-run.txt");
 export const ALIAS_NOTICE_RUN = fixture("release-promote-notice-alias-run.txt");
 
-export const REFUSAL_NAME_PROMOTE =
-  "Refuse -- the promote credential job is closed until OCTX-867 finalize peel lands (fail-closed, OCTX-865 AC0)";
-export const REFUSAL_NAME_ALIAS =
-  "Refuse -- the alias credential job is closed until OCTX-867 finalize peel lands (fail-closed, OCTX-865 AC0)";
+export const RECHECK_NAME_PROMOTE =
+  "Re-check -- the promote credential job re-checks inputs.phase and the gate outputs before any other step (OCTX-865 AC0 guard)";
+export const RECHECK_NAME_ALIAS =
+  "Re-check -- the alias credential job re-checks inputs.phase and the gate outputs before any other step (OCTX-865 AC0 guard)";
 export const INSTALL_NAME = "Install the exact npm pin that carries `npm stage` (DEC-331, G2)";
 export const TOKEN_NAME = "Require the npm-release environment's stage-only token (DEC-331)";
 export const PROMOTE_BIND_NAME = "Bind the downloaded tarball to the plan's digest and the launcher integrity";
@@ -57,13 +61,122 @@ export const ALIAS_BIND_NAME = "Bind the downloaded tarball to the plan's digest
 export const PROMOTE_WRITE_NAME = "Move the six platform dist-tags to X and stage the launcher X at latest";
 export const ALIAS_WRITE_NAME = "Stage the @opum-ai/lore alias X at latest after the consumer-side read";
 export const PROMOTE_NOTICE_NAME = "Print the alias dispatch";
-export const ALIAS_NOTICE_NAME = "Print the finalize next step (OCTX-867, not yet built)";
+export const ALIAS_NOTICE_NAME = "Print the finalize dispatch";
 
 const TOKEN_EXPR = "${{ secrets.NPM_STAGE_TOKEN }}";
 const STAGE_IF = "needs.plan.outputs.stage_needed == 'true'";
 export const PLAN_IF = "inputs.phase == 'promote' || inputs.phase == 'alias'";
 export const PROMOTE_IF = "inputs.phase == 'promote'";
 export const ALIAS_IF = "inputs.phase == 'alias'";
+export const FINALIZE_IF = "inputs.phase == 'finalize'";
+
+export const FINALIZE_PACKAGE_NAMES = [
+  "@opum-ai/context-darwin-arm64",
+  "@opum-ai/context-darwin-x64",
+  "@opum-ai/context-linux-arm64",
+  "@opum-ai/context-linux-x64",
+  "@opum-ai/context-win32-arm64",
+  "@opum-ai/context-win32-x64",
+  "@opum-ai/context",
+  "@opum-ai/lore",
+];
+export const FINALIZE_SPARSE_CHECKOUT = `${[
+  "/package.json",
+  "/scripts/release-provenance.mjs",
+  "/scripts/verify-promoted-latest.mjs",
+  "/scripts/github-release.mjs",
+  "/scripts/pair-receipt.mjs",
+  "/scripts/is-main.mjs",
+].join("\n")}\n`;
+export const FINALIZE_PROVE_NAME = "Prove the checked-out commit is the candidate sha S and equals the release head M";
+export const FINALIZE_DOWNLOAD_NAME = "Download the release run's candidate receipt";
+export const FINALIZE_LATEST_NAME = "Verify latest and served dist.integrity on all eight packages";
+export const FINALIZE_G3_NAME = "Verify the promoted release's attestations (DEC-331 G3)";
+export const FINALIZE_TAG_NAME = "Create the release tag at the candidate sha S (idempotent, never force)";
+export const FINALIZE_PEEL_NAME = "Assert the release tag peels to the candidate sha S (second gate)";
+export const FINALIZE_RELEASE_NAME = "Cut the GitHub Release";
+export const FINALIZE_NOTICE_NAME = "Print the restore instructions on failure (never unpublish)";
+export const FINALIZE_G3_RUN =
+  'node scripts/release-provenance.mjs --post --promoted --require-attestations --control "$CONTROL" --wait-seconds "$PROVENANCE_WAIT_SECONDS" --expect-repo "$EXPECT_REPO" --expect-commit "$PROVEN_SHA"';
+export const FINALIZE_G3_ENV: Record<string, string> = {
+  CONTROL: "@opum-ai/lore@0.6.0",
+  PROVENANCE_WAIT_SECONDS: "${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}",
+  EXPECT_REPO: "${{ github.repository }}",
+  PROVEN_SHA: "${{ needs.gate.outputs.sha }}",
+};
+export const FINALIZE_PROVE_RUN = [
+  "set -euo pipefail",
+  'got="$(git rev-parse HEAD)"',
+  '[ "$got" = "$PROVEN" ] || { echo "::error::the finalize checkout is ${got}, not the gate\'s candidate sha S ${PROVEN}; refusing"; exit 1; }',
+  '[ "$PROVEN" = "$RELEASE_SHA" ] || { echo "::error::the gate\'s sha ${PROVEN} is not the release head M ${RELEASE_SHA} (DEC-317 (a47): M MUST EQUAL S); refusing"; exit 1; }',
+  "",
+].join("\n");
+export const FINALIZE_DOWNLOAD_RUN = [
+  "set -euo pipefail",
+  "rm -rf release-candidate-receipt",
+  'if ! gh run download "$RUN_ID" --repo "$REPOSITORY" --name release-candidate-receipt --dir release-candidate-receipt; then',
+  '  echo "::error::could not download the release-candidate-receipt artifact of release run ${RUN_ID}; release.yml uploads it with retention-days 45, and without it the candidate receipt cannot be bound. Refusing. Nothing was finalized."',
+  "  exit 2",
+  "fi",
+  '[ -f release-candidate-receipt/candidate-receipt.json ] || { echo "::error::the release-candidate-receipt artifact carries no candidate-receipt.json; refusing. Nothing was finalized."; exit 2; }',
+  "",
+].join("\n");
+export const FINALIZE_LATEST_RUN = [
+  "set -euo pipefail",
+  "node scripts/verify-promoted-latest.mjs \\",
+  "  --receipt release-candidate-receipt/candidate-receipt.json \\",
+  '  --version "$VERSION" \\',
+  '  --repository "$REPOSITORY" \\',
+  '  --expect-sha "$SHA" \\',
+  '  --launcher-rc "$LAUNCHER_RC" \\',
+  '  --wait-seconds "$WAIT_SECONDS"',
+  "",
+].join("\n");
+export const FINALIZE_RELEASE_RUN = [
+  "set -euo pipefail",
+  'node scripts/github-release.mjs --version "$VERSION" --create',
+  "",
+].join("\n");
+export const FINALIZE_PROVE_ENV: Record<string, string> = {
+  PROVEN: "${{ needs.gate.outputs.sha }}",
+  RELEASE_SHA: "${{ needs.gate.outputs.release_sha }}",
+};
+export const FINALIZE_DOWNLOAD_ENV: Record<string, string> = {
+  GH_TOKEN: "${{ github.token }}",
+  RUN_ID: "${{ inputs.run_id }}",
+  REPOSITORY: "${{ github.repository }}",
+};
+export const FINALIZE_LATEST_ENV: Record<string, string> = {
+  VERSION: "${{ needs.gate.outputs.version }}",
+  REPOSITORY: "${{ github.repository }}",
+  SHA: "${{ needs.gate.outputs.sha }}",
+  LAUNCHER_RC: "${{ inputs.launcher_rc }}",
+  WAIT_SECONDS: "${{ vars.PROVENANCE_WAIT_SECONDS || 180 }}",
+};
+export const FINALIZE_TAG_ENV: Record<string, string> = {
+  GH_TOKEN: "${{ github.token }}",
+  REPOSITORY: "${{ github.repository }}",
+  VERSION: "${{ needs.gate.outputs.version }}",
+  SHA: "${{ needs.gate.outputs.sha }}",
+};
+export const FINALIZE_RELEASE_ENV: Record<string, string> = {
+  GH_TOKEN: "${{ github.token }}",
+  VERSION: "${{ needs.gate.outputs.version }}",
+};
+export const FINALIZE_NOTICE_ENV: Record<string, string> = {
+  VERSION: "${{ needs.gate.outputs.version }}",
+  REPOSITORY: "${{ github.repository }}",
+};
+export const FINALIZE_JOB_KEYS = [
+  "name",
+  "if",
+  "needs",
+  "runs-on",
+  "timeout-minutes",
+  "concurrency",
+  "permissions",
+  "steps",
+];
 
 const GATE_OUTPUTS_ENV: Record<string, string> = {
   SHA: "${{ needs.gate.outputs.sha }}",
@@ -92,7 +205,7 @@ export const ALIAS_JOB_ENV: Record<string, string> = {
   PRIOR_LATEST: "${{ needs.plan.outputs.prior_latest_lines }}",
 };
 
-export const JOB_NAMES = ["gate", "plan", "promote", "alias"];
+export const JOB_NAMES = ["gate", "plan", "promote", "alias", "finalize"];
 export const CREDENTIAL_JOB_KEYS = [
   "name",
   "if",
@@ -292,6 +405,7 @@ function checkUsesStep(
   label: string,
   step: Step | undefined,
   want: { uses: string; with: Record<string, unknown>; if?: string },
+  allowCheckout = false,
 ): void {
   const expectedKeys = ["uses", "with", ...(want.if !== undefined ? ["if"] : [])];
   if (step === undefined) {
@@ -309,7 +423,7 @@ function checkUsesStep(
     problems.push(`${label} if: is ${JSON.stringify(step.if)}, not exactly ${JSON.stringify(want.if)}`);
   }
   if (canon(step.with) !== canon(want.with)) problems.push(`${label} with: is not exactly its pinned keys and values`);
-  if (/^actions\/checkout@/.test(String(step.uses ?? ""))) problems.push(`${label} is a checkout`);
+  if (!allowCheckout && /^actions\/checkout@/.test(String(step.uses ?? ""))) problems.push(`${label} is a checkout`);
   if (step.env !== undefined) problems.push(`${label} carries env on a uses step`);
   if (!/@[0-9a-f]{40}( |$)/.test(String(step.uses ?? "")))
     problems.push(`${label} uses an action not pinned to a 40-hex SHA`);
@@ -465,8 +579,8 @@ export function releasePromoteProblems(source: string): string[] {
     {
       if: string;
       env: Record<string, string>;
-      refusalName: string;
-      refusalRun: string;
+      recheckName: string;
+      recheckRun: string;
       bindName: string;
       bindRun: string;
       writeName: string;
@@ -479,8 +593,8 @@ export function releasePromoteProblems(source: string): string[] {
     promote: {
       if: PROMOTE_IF,
       env: PROMOTE_JOB_ENV,
-      refusalName: REFUSAL_NAME_PROMOTE,
-      refusalRun: REFUSAL_RUN_PROMOTE,
+      recheckName: RECHECK_NAME_PROMOTE,
+      recheckRun: RECHECK_RUN_PROMOTE,
       bindName: PROMOTE_BIND_NAME,
       bindRun: PROMOTE_BIND_RUN,
       writeName: PROMOTE_WRITE_NAME,
@@ -492,14 +606,15 @@ export function releasePromoteProblems(source: string): string[] {
     alias: {
       if: ALIAS_IF,
       env: ALIAS_JOB_ENV,
-      refusalName: REFUSAL_NAME_ALIAS,
-      refusalRun: REFUSAL_RUN_ALIAS,
+      recheckName: RECHECK_NAME_ALIAS,
+      recheckRun: RECHECK_RUN_ALIAS,
       bindName: ALIAS_BIND_NAME,
       bindRun: ALIAS_BIND_RUN,
       writeName: ALIAS_WRITE_NAME,
       writeRun: ALIAS_WRITE_RUN,
       noticeName: ALIAS_NOTICE_NAME,
       noticeRun: ALIAS_NOTICE_RUN,
+      noticeEnv: { RUN_ID: "${{ inputs.run_id }}", LAUNCHER_RC: "${{ inputs.launcher_rc }}" },
     },
   };
 
@@ -566,14 +681,25 @@ export function releasePromoteProblems(source: string): string[] {
     const steps: Step[] = Array.isArray(job.steps) ? job.steps : [];
     if (steps.length !== 8)
       problems.push(`the ${jobName} credential job has ${steps.length} steps, expected exactly 8`);
-    // AC0: the fail-closed refusal is step 0 and nothing precedes it.
-    if (steps[0] === undefined || steps[0].uses !== undefined || runOf(steps[0]) !== want.refusalRun) {
-      problems.push(`the ${jobName} credential job's fail-closed refusal is not step 0`);
+    // AC0 (OCTX-867): the re-check guard is step 0, nothing precedes it, and the OCTX-865
+    // blanket closure refusal is gone (no CLOSED/fail-closed/OCTX-867/`exit 1` remains).
+    if (steps[0] === undefined || steps[0].uses !== undefined || runOf(steps[0]) !== want.recheckRun) {
+      problems.push(`the ${jobName} credential job's re-check step 0 is missing or not the pinned guard`);
+    }
+    for (const banned of ["CLOSED", "fail-closed", "OCTX-867", "exit 1"]) {
+      if (
+        want.recheckRun.includes(banned) ||
+        String(want.recheckName).includes(banned) ||
+        runOf(steps[0]).includes(banned) ||
+        String(steps[0]?.name ?? "").includes(banned)
+      ) {
+        problems.push(`the ${jobName} credential step 0 still carries the removed closure refusal text (${banned})`);
+      }
     }
     checkRunStep(problems, `${jobName} credential step 0`, steps[0], {
-      name: want.refusalName,
+      name: want.recheckName,
       shell: "bash",
-      run: want.refusalRun,
+      run: want.recheckRun,
       env: { PHASE: "${{ inputs.phase }}" },
     });
     checkUsesStep(problems, `${jobName} credential step 1`, steps[1], {
@@ -718,6 +844,269 @@ export function releasePromoteProblems(source: string): string[] {
     for (const platform of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]) {
       if (!promoteJson.includes(`@opum-ai/context-${platform}`)) {
         problems.push(`the promote job does not name the platform @opum-ai/context-${platform}`);
+      }
+    }
+  }
+
+  // OCTX-867: the finalize job. It holds github.token with contents: write + actions: read only
+  // (no environment, no id-token, no npm token), sparse-checks-out S, verifies latest and served
+  // integrity on all eight, runs the G3 read with --promoted and both source expectations, creates
+  // the tag vX at S idempotently, asserts the peel independently, cuts the GitHub Release, and on
+  // failure points at the promote dispatch's promotion-record artifact (never unpublishes).
+  const finalize = jobs.finalize;
+  if (!isObject(finalize)) {
+    problems.push("there is no finalize job");
+  } else {
+    if (!sameKeys(keysOf(finalize), FINALIZE_JOB_KEYS)) {
+      problems.push(
+        `the finalize job keys are [${keysOf(finalize).join(", ")}], not exactly [${[...FINALIZE_JOB_KEYS].sort().join(", ")}]`,
+      );
+    }
+    for (const forbidden of [
+      "environment",
+      "env",
+      "container",
+      "services",
+      "outputs",
+      "defaults",
+      "continue-on-error",
+    ]) {
+      if (finalize[forbidden] !== undefined) problems.push(`the finalize job carries ${forbidden}`);
+    }
+    if (finalize.if !== FINALIZE_IF) {
+      problems.push(
+        `the finalize job if: is ${JSON.stringify(finalize.if)}, not exactly ${JSON.stringify(FINALIZE_IF)}`,
+      );
+    }
+    problems.push(...statusFunctionProblems("job finalize", finalize.if));
+    if (JSON.stringify([finalize.needs].flat()) !== JSON.stringify(["gate"])) {
+      problems.push("the finalize job does not need exactly [gate]");
+    }
+    if (canon(finalize.concurrency) !== canon({ group: "release-promote-credential", "cancel-in-progress": false })) {
+      problems.push(
+        "the finalize job concurrency is not exactly group release-promote-credential, cancel-in-progress false",
+      );
+    }
+    if (canon(finalize.permissions) !== canon({ contents: "write", actions: "read" })) {
+      problems.push("the finalize job permissions are not exactly contents: write and actions: read");
+    }
+    if (typeof finalize["timeout-minutes"] !== "number" || finalize["timeout-minutes"] <= 0) {
+      problems.push("the finalize job has no positive timeout-minutes");
+    }
+    if (/\bsecrets\b/i.test(JSON.stringify(finalize))) problems.push("the finalize job reads a secret");
+    if (/id-token/i.test(JSON.stringify(finalize))) problems.push("the finalize job names id-token");
+    if (/NODE_AUTH_TOKEN|NPM_STAGE_TOKEN/i.test(JSON.stringify(finalize))) {
+      problems.push("the finalize job names an npm token variable");
+    }
+    if (!JSON.stringify(finalize).includes("${{ github.token }}")) {
+      problems.push("the finalize job does not hold github.token for its gh steps");
+    }
+    const finalizeSteps: Step[] = Array.isArray(finalize.steps) ? finalize.steps : [];
+    if (finalizeSteps.length !== 10) {
+      problems.push(`the finalize job has ${finalizeSteps.length} steps, expected exactly 10`);
+    }
+    checkUsesStep(
+      problems,
+      "finalize step 0",
+      finalizeSteps[0],
+      {
+        uses: CHECKOUT,
+        with: {
+          ref: "${{ needs.gate.outputs.sha }}",
+          "persist-credentials": false,
+          "sparse-checkout-cone-mode": false,
+          "sparse-checkout": FINALIZE_SPARSE_CHECKOUT,
+        },
+      },
+      true,
+    );
+    const sparse = String(finalizeSteps[0]?.with?.["sparse-checkout"] ?? "");
+    for (const path of FINALIZE_SPARSE_CHECKOUT.split("\n").filter(Boolean)) {
+      if (!path.startsWith("/"))
+        problems.push(`the finalize sparse-checkout path ${path} is not anchored with a leading /`);
+    }
+    for (const required of [
+      "/package.json",
+      "/scripts/release-provenance.mjs",
+      "/scripts/verify-promoted-latest.mjs",
+      "/scripts/github-release.mjs",
+    ]) {
+      if (!sparse.includes(required)) problems.push(`the finalize sparse-checkout omits ${required}`);
+    }
+    checkRunStep(problems, "finalize step 1", finalizeSteps[1], {
+      name: FINALIZE_PROVE_NAME,
+      shell: "bash",
+      run: FINALIZE_PROVE_RUN,
+      env: FINALIZE_PROVE_ENV,
+    });
+    checkUsesStep(
+      problems,
+      "finalize step 2",
+      finalizeSteps[2],
+      { uses: SETUP_NODE, with: { "node-version": 24 } },
+      true,
+    );
+    if (finalizeSteps[2]?.with !== undefined && "registry-url" in finalizeSteps[2].with) {
+      problems.push("the finalize setup-node carries registry-url, which would write an npm credential into .npmrc");
+    }
+    checkRunStep(problems, "finalize step 3", finalizeSteps[3], {
+      name: FINALIZE_DOWNLOAD_NAME,
+      shell: "bash",
+      run: FINALIZE_DOWNLOAD_RUN,
+      env: FINALIZE_DOWNLOAD_ENV,
+    });
+    checkRunStep(problems, "finalize step 4", finalizeSteps[4], {
+      name: FINALIZE_LATEST_NAME,
+      shell: "bash",
+      run: FINALIZE_LATEST_RUN,
+      env: FINALIZE_LATEST_ENV,
+    });
+    checkRunStep(problems, "finalize step 5", finalizeSteps[5], {
+      name: FINALIZE_G3_NAME,
+      shell: "bash",
+      run: FINALIZE_G3_RUN,
+      env: FINALIZE_G3_ENV,
+    });
+    const g3 = finalizeSteps[5];
+    if (g3 !== undefined) {
+      const g3Text = JSON.stringify(g3);
+      for (const forbidden of ["--package", "--acknowledge", "--candidate", "--launcher-rc", "--publish-result"]) {
+        if (String(g3.run ?? "").includes(forbidden) || g3Text.includes(forbidden)) {
+          problems.push(`the finalize G3 step carries the forbidden flag ${forbidden}`);
+        }
+      }
+      if (/github\.sha|\bHEAD\b/.test(g3Text)) {
+        problems.push("the finalize G3 step names github.sha or HEAD instead of the gate's proven S");
+      }
+    }
+    checkRunStep(problems, "finalize step 8", finalizeSteps[8], {
+      name: FINALIZE_RELEASE_NAME,
+      shell: "bash",
+      run: FINALIZE_RELEASE_RUN,
+      env: FINALIZE_RELEASE_ENV,
+    });
+    // Steps 6 (tag creation) and 7 (independent peel assertion) carry inline node scripts pinned
+    // by their names, envs and required semantics.
+    for (const [index, name, env] of [
+      [6, FINALIZE_TAG_NAME, FINALIZE_TAG_ENV],
+      [7, FINALIZE_PEEL_NAME, FINALIZE_TAG_ENV],
+    ] as const) {
+      const step = finalizeSteps[index];
+      if (step === undefined) {
+        problems.push(`finalize step ${index} is missing`);
+        continue;
+      }
+      if (!sameKeys(keysOf(step), ["name", "shell", "env", "run"])) {
+        problems.push(
+          `finalize step ${index} keys are [${keysOf(step).join(", ")}], not exactly [env, name, run, shell]`,
+        );
+      }
+      if (step.name !== name)
+        problems.push(`finalize step ${index} name is ${JSON.stringify(step.name)}, not ${JSON.stringify(name)}`);
+      if (step.shell !== "bash")
+        problems.push(`finalize step ${index} shell is ${JSON.stringify(step.shell)}, not "bash"`);
+      if (canon(step.env) !== canon(env))
+        problems.push(`finalize step ${index} env is not exactly its pinned keys and values`);
+      if (step.if !== undefined) problems.push(`finalize step ${index} carries an if: ${JSON.stringify(step.if)}`);
+    }
+    const tagRun = runOf(finalizeSteps[6]);
+    for (const needle of [
+      "refs/tags/v${process.env.VERSION}",
+      "git/ref/tags/v${process.env.VERSION}",
+      "git/tags/${current.sha}",
+      'api("git/tags", [',
+      "message=Release v${process.env.VERSION}",
+      "object=${sha}",
+      "type=commit",
+      'api("git/refs", ["-f", `ref=${refName}`, "-f", `sha=${tagObject.sha}`])',
+      "--method",
+      "POST",
+      "depth >= 8",
+      "refusing rather than forcing the tag",
+    ]) {
+      if (!tagRun.includes(needle)) problems.push(`the finalize tag step lacks ${needle}`);
+    }
+    if (/\bgit\s+tag\b/.test(tagRun) || /\bgit\s+push\b/.test(tagRun)) {
+      problems.push("the finalize tag step runs a local git tag/push instead of the API");
+    }
+    if (/\bforce\b\s*[:=]\s*(true|1)/.test(tagRun) || tagRun.includes('"force"')) {
+      problems.push("the finalize tag step may force a ref");
+    }
+    const peelRun = runOf(finalizeSteps[7]);
+    for (const needle of [
+      "git/ref/tags/v${process.env.VERSION}",
+      "git/tags/${object.sha}",
+      'object.type === "commit"',
+      "commit !== sha",
+      "peels to commit",
+      "depth >= 8",
+      "Nothing was released.",
+      'execFileSync("gh", ["api"',
+    ]) {
+      if (!peelRun.includes(needle)) problems.push(`the finalize peel assertion lacks ${needle}`);
+    }
+    if (peelRun.includes(`${FINALIZE_RELEASE_RUN.trim()}`) && peelRun.includes("github-release.mjs")) {
+      problems.push("the finalize peel assertion is not independent of the release step");
+    }
+    const notice = finalizeSteps[9];
+    if (notice === undefined) {
+      problems.push("finalize step 9 is missing");
+    } else {
+      if (!sameKeys(keysOf(notice), ["name", "if", "shell", "env", "run"])) {
+        problems.push(
+          `finalize step 9 keys are [${keysOf(notice).join(", ")}], not exactly [env, if, name, run, shell]`,
+        );
+      }
+      if (notice.name !== FINALIZE_NOTICE_NAME) {
+        problems.push(
+          `finalize step 9 name is ${JSON.stringify(notice.name)}, not ${JSON.stringify(FINALIZE_NOTICE_NAME)}`,
+        );
+      }
+      if (notice.if !== "failure()")
+        problems.push(`finalize step 9 if: is ${JSON.stringify(notice.if)}, not exactly "failure()"`);
+      if (notice.shell !== "bash")
+        problems.push(`finalize step 9 shell is ${JSON.stringify(notice.shell)}, not "bash"`);
+      if (canon(notice.env) !== canon(FINALIZE_NOTICE_ENV)) {
+        problems.push("finalize step 9 env is not exactly its pinned keys and values");
+      }
+      const noticeRun = runOf(notice);
+      for (const needle of [
+        "promotion-record",
+        "promotion-record.json",
+        "packages[].restore",
+        "30-day retention",
+        "gh run list --workflow release-promote.yml",
+        "gh run download <promote-run-id> --name promotion-record",
+        "moves no npm dist-tag",
+        "nothing is ever unpublished",
+      ]) {
+        if (!noticeRun.includes(needle)) problems.push(`the finalize failure notice lacks ${needle}`);
+      }
+    }
+    for (const [index, step] of finalizeSteps.entries()) {
+      if (step === undefined) continue;
+      if (index !== 9 && step.if !== undefined) {
+        problems.push(`finalize step ${index} carries an unexpected if: ${JSON.stringify(step.if)}`);
+      }
+      for (const line of runOf(step).split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("#") || trimmed.startsWith("echo ") || trimmed.startsWith("printf ")) continue;
+        if (/(^|[\s;|&(`])npm\s+unpublish\b/i.test(trimmed)) {
+          problems.push(`finalize step ${index} runs npm unpublish; nothing is ever unpublished`);
+        }
+        if (trimmed.includes("dist-tag add")) {
+          problems.push(`finalize step ${index} carries an executed dist-tag move: ${trimmed}`);
+        }
+      }
+    }
+    // AC0 (OCTX-867): the finalize job IS the G3 read plus the peel assertion that lets the
+    // promote/alias credential routes exist at all. A workflow missing either goes red here.
+    if (isObject(jobs.finalize) && isObject(jobs.promote) && isObject(jobs.alias)) {
+      if (!finalizeSteps.some((step) => runOf(step) === FINALIZE_G3_RUN)) {
+        problems.push("the finalize job does not carry the pinned G3 read");
+      }
+      if (!finalizeSteps.some((step) => runOf(step).includes("git/ref/tags/v${process.env.VERSION}"))) {
+        problems.push("the finalize job does not carry the tag peel assertion");
       }
     }
   }

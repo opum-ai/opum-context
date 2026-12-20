@@ -1,2 +1,3 @@
 set -euo pipefail
-echo "::notice::The alias ${VERSION} is STAGED, not live. After the operator approves it on npmjs.com with a second 2FA, the finalize phase (OCTX-867) is the next step; this workflow cuts no GitHub Release until OCTX-867 lands."
+echo "::notice::The alias ${VERSION} is STAGED, not live. After the operator approves it on npmjs.com with a second 2FA, run:"
+echo "gh workflow run release-promote.yml --repo ${GITHUB_REPOSITORY} --ref main -f phase=finalize -f version=${VERSION} -f run_id=${RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
