@@ -57,7 +57,11 @@ function probeStepText(): string {
   return (matches[0]?.run ?? "").replace(/\$\{\{\s*github\.run_id\s*\}\}/g, "4242");
 }
 
+// The E404 failure shape measured in the PR #111 review on npm 12.2.1 with a nonexistent package:
+// a plain error object on stdout with exit 1 — NOT wrapped in the one-element array npm 12 uses for
+// its success shapes (RESERVATION_ARRAY below). (#111 N2)
 const E404_JSON = '{\n  "error": {\n    "code": "E404",\n    "summary": "Not Found"\n  }\n}\n';
+const REAL_WITH_RESERVATION_NOTICE = '[{"version":"1.0.0","deprecated":"not released yet; install @opum-ai/lore"}]\n';
 
 // OCTX-933 (DEC-317 (a36)(2)): the DEC-325 (a1) reservation answer in both npm shapes measured
 // 2026-12-19 — npm 10.9.8 prints the object, npm 12.2.1 wraps it in a one-element array.
@@ -127,7 +131,7 @@ describe("OCTX-913: npm view classification reads npm's error CODE, not prose", 
     if (result.kind === "failed") expect(result.message).toMatch(message);
   });
 
-  test("a non-zero exit carrying npm's structured E404 code is the absent signal", () => {
+  test("a non-zero exit carrying npm's structured E404 code is the absent signal (npm 12.2.1 shape measured: plain error object, exit 1, not an array)", () => {
     const result = classifyRegistryView({ status: 1, stdout: E404_JSON, stderr: "npm error code E404\n" });
     expect(result).toEqual({ kind: "e404" });
   });
@@ -416,6 +420,11 @@ describe("OCTX-933: the deprecated 0.0.0 reservation stub is no previous release
       expect: { kind: "previous", version: "0.0.0" },
     },
     {
+      name: "a real release 1.0.0 carrying the reservation notice is the previous release, NEVER a reservation",
+      input: { npmStatus: 0, npmStdout: REAL_WITH_RESERVATION_NOTICE, npmStderr: "", ...NO_TAGS },
+      expect: { kind: "previous", version: "1.0.0" },
+    },
+    {
       name: "E404 + no release tag is first-publish (e404)",
       input: { npmStatus: 1, npmStdout: E404_JSON, npmStderr: "npm error code E404\n", ...NO_TAGS },
       expect: { kind: "first-publish", reason: "e404" },
@@ -605,6 +614,45 @@ describe("OCTX-933: the deprecated 0.0.0 reservation stub is no previous release
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("MUTANT (#111 N3): dropping the version half of the reservation condition flips exactly the 1.0.0-with-notice row", async () => {
+    const source = readFileSync(PROBE_SCRIPT, "utf8");
+    const marker = "answer.version === RESERVATION_VERSION && answer.deprecated === RESERVATION_DEPRECATION";
+    expect(source).toContain(marker);
+    const mutatedSource = source.replace(marker, "answer.deprecated === RESERVATION_DEPRECATION");
+    expect(mutatedSource).not.toBe(source);
+
+    // PREDICTED: only the real release 1.0.0 carrying the exact reservation notice flips to
+    // first-publish reservation; the two 0.0.0 reservation rows already reserve, and every row
+    // without the exact notice is unchanged.
+    const predictedFlipped = [
+      "a real release 1.0.0 carrying the reservation notice is the previous release, NEVER a reservation",
+    ];
+
+    const dir = mkdtempSync(join(tmpdir(), "octx933-mutant-version-"));
+    try {
+      const script = join(dir, "release-gate-probe.mjs");
+      writeFileSync(script, mutatedSource);
+      writeFileSync(join(dir, "is-main.mjs"), readFileSync(IS_MAIN_SCRIPT));
+      const mutated = (await import(pathToFileURL(script).href)) as typeof import("../scripts/release-gate-probe.mjs");
+
+      const flipped: string[] = [];
+      for (const row of SELF_TEST_ROWS) {
+        const actual = mutated.decidePreviousRelease(row.input);
+        if (JSON.stringify(actual) !== JSON.stringify(row.expect)) {
+          flipped.push(row.name);
+          if (row.expect.kind !== "previous")
+            throw new Error(`${row.name}: unexpected flip to ${JSON.stringify(actual)}`);
+          expect(row.expect.version).toBe("1.0.0");
+          expect(actual).toEqual({ kind: "first-publish", reason: "reservation" });
+        }
+      }
+      expect(flipped).toEqual(predictedFlipped);
+      for (const row of SELF_TEST_ROWS) expect(decidePreviousRelease(row.input), row.name).toEqual(row.expect);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test("OCTX-913: the workflow carries the same tag pattern, asks npm for JSON and reads tags by pattern", () => {
@@ -618,6 +666,12 @@ test("OCTX-913: the workflow carries the same tag pattern, asks npm for JSON and
   expect(run).toContain("::warning::release gate probe: FIRST PUBLISH");
   expect(run).toContain("first-publish-reservation");
   expect(run).toContain("GITHUB_STEP_SUMMARY");
+});
+
+test("OCTX-934 (#111 N4): the probe's chmod guards skip Windows binaries by BINARY_NAME, not a dead literal", () => {
+  const run = probeStepText();
+  expect(run.match(/if \[ "\$BINARY_NAME" != "opum-context\.exe" \]; then/g)).toHaveLength(2);
+  expect(run).not.toContain('if [ "" != "opum-context.exe" ]; then');
 });
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
@@ -796,9 +850,14 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.out).toContain("::warning::release gate probe: FIRST PUBLISH of @opum-ai/context");
     expect(r.out).toContain("no previous release to be the control");
     expect(r.out).toContain("DEC-317 (a23)");
+    // #111 N1: the E404 cause is named as E404 and never mislabelled as the reservation.
+    expect(r.out).toContain("npm view reports E404");
+    expect(r.out).not.toContain("reservation");
     expect(r.summary).toMatch(/^- release gate probe: FIRST PUBLISH of @opum-ai\/context/m);
     expect(r.summary).toContain("no previous-release control");
     expect(r.summary).toContain("DEC-317 (a23)");
+    expect(r.summary).toContain("npm view reports E404 and no release tag exists");
+    expect(r.summary).not.toContain("reservation");
     expect(r.npmLog).toContain("view @opum-ai/context version deprecated --json");
     expect(r.npmLog).not.toContain("install");
     expect(r.freshLog).toContain("agents --target codex");

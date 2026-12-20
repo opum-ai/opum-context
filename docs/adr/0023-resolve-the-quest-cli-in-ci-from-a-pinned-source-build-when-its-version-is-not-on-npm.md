@@ -39,6 +39,21 @@ dispatch time and quest cannot stage first. The 2026-10-22 amendment above descr
 state between the two releases; this one supersedes it for as long as the pins are present.
 LCLI-781 removes both once quest 0.15.0 is on npm.
 
+**Amendment — 2026-12-20 (DEC-317 (a36)(3), DEC-317 (a43); OCTX-773, OCTX-934).** On
+Windows, when the declared quest version is on neither npm nor a matching staged
+release-candidate, `setup-quest` installs the newest PUBLISHED quest (an exact X.Y.Z
+`latest`) and logs the substitution (DEC-317 (a36)(3)). DEC-317 (a43) narrows that
+substitution to Windows only: on Linux and macOS a caller that passes no `source-ref`
+with an unobtainable version still fails early, exactly as the 2026-10-22 amendment
+says, and the substitution is not attempted there. The 2026-10-22 sentence "with it
+unset and the version unobtainable, the job fails" therefore holds on every runner
+except Windows, where the substitution runs first and the source step refuses as the
+residual when the substitution itself fails or is unavailable (the empty-ref error when
+no source-ref was passed; the extensionless-shim refusal otherwise). The
+declared-version assertion accepts a substituted version only when the npm step
+recorded `method=npm-substituted` and the version it substituted; every other path is
+still held to the declared version.
+
 ## Context
 
 `lore` and `quest` carry one version number (constitution Article 3 clause 1),

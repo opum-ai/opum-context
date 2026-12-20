@@ -133,10 +133,12 @@ goes when those scripts are retired after G1.
    `release.yml` job runs is in that job's own checkout.
 
    **One exception: a failed run whose only failures are the Windows probe arms
-   (DEC-204 (a4), LCLI-744).** While quest `X` is not on npm, setup-quest refuses
-   its source fallback on Windows, so both Windows `release gate probe` arms fail
-   before the probe runs. Step 1 accepts such a `failure` only when every failed
-   job is a Windows probe arm, each arm's `##[error]` lines are exactly that
+   (DEC-204 (a4), LCLI-744).** When quest `X` is not on npm, setup-quest on Windows
+   now first substitutes the newest PUBLISHED quest and logs it (DEC-317 (a36)(3),
+   narrowed to Windows by DEC-317 (a43)); both Windows `release gate probe` arms
+   therefore fail only when that substitution itself fails and the source fallback
+   refuses the extensionless shim. Step 1 accepts such a `failure` only when every
+   failed job is a Windows probe arm, each arm's `##[error]` lines are exactly that
    refusal and then at most one generic `Process completed with exit code N.`
    line, `@opum-ai/quest@X` had no npm publish time at or before the run's
    `created_at` (an absent `time` key counts), and every other job succeeded. The
@@ -148,8 +150,9 @@ goes when those scripts are retired after G1.
    only when exactly one
    job is the `publish` job and it is skipped, which shows the run published
    nothing. Anything else
-   refuses and names the condition that failed. The real fix, setup-quest on
-   Windows, retires this exception.
+   refuses and names the condition that failed. This exception now covers only the
+   residual substitution failure; the Windows substitution itself is the normal
+   path.
 
    Before anything moves, dry run included, it checks each of these in order
    and refuses on the first that fails:
@@ -585,12 +588,23 @@ Promotion to `latest` is ruled by **DEC-331 (a2)** to move into CI as a
 `npm dist-tag add`, the launcher X staged with `--tag latest`, and the alias X
 staged with `--tag latest` only after a consumer-side read confirms
 `@opum-ai/context@X` resolves; a `finalize` job with `contents: write` and no
-npm credential; and **no automatic rollback**. The gate carries the
-`aliasSubstitution` comparison from the opum-cli-e2e receipt.
+npm credential; and **no automatic rollback**.
 
-It is **not built yet**: OCTX-838 carries the re-scoped plan, and it cannot land
-until opum-cli-e2e ships `aliasSubstitution` in a real receipt (producer first).
-Until it lands, `scripts/promote-latest.mjs` is the only promotion path G1 permits, and only with `--without-alias` (DEC-317 (a21)): without that flag it refuses, because it does not promote the alias `@opum-ai/lore`; a run with the flag records the split in its run summary. It reads the real ten names of the release artifact (the eight it promotes and the two aliases it admits but does not promote); do not invent a manual promotion procedure here.
+The credential-free gate job is built (OCTX-864). A pending rebind, OCTX-931
+(DEC-317 (a38) and (a44)), moves it to the stored-candidate route: once that
+lands, the gate requires the release run to have staged a stored candidate,
+binds the opum-e2e receipt's `commit` to the candidate run head S and its
+`releaseRunId` to the candidate run, requires S an ancestor of M with M on
+main, proves the version X at S with `launcherVersion` X, and matches the
+receipt's `aliasIntegrity` (`{filename, integrity}`, npm sha512) to the
+candidate receipt's `@opum-ai/lore` tarball. The promote, alias and finalize
+jobs are the remaining P8c work (OCTX-865, OCTX-867). Until those land,
+`scripts/promote-latest.mjs` is the only promotion path G1 permits, and only
+with `--without-alias` (DEC-317 (a21)): without that flag it refuses, because
+it does not promote the alias `@opum-ai/lore`; a run with the flag records the
+split in its run summary. It reads the real ten names of the release artifact
+(the eight it promotes and the two aliases it admits but does not promote); do
+not invent a manual promotion procedure here.
 
 ## Failure and recovery
 
