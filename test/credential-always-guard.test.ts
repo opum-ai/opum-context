@@ -229,7 +229,9 @@ const NON_CREDENTIAL_ALWAYS = workflow(`  helper:
 const EXPECTED_CREDENTIAL_JOBS: Record<string, string[]> = {
   "ci.yml": [],
   "main-fast-forward-guard.yml": [],
-  "release-promote.yml": ["gate"],
+  // OCTX-865: promote and alias hold environment npm-release, id-token: write and
+  // secrets.NPM_STAGE_TOKEN; plan is credential-free (contents/actions read, no secret, no env).
+  "release-promote.yml": ["alias", "gate", "promote"],
   "release-verify.yml": ["stage-alias"],
   "release.yml": ["candidate-receipt", "provenance-pre", "publish"],
   "upstream-backlog-watch.yml": ["watch"],

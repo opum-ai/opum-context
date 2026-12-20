@@ -1,0 +1,95 @@
+# OCTX-865 promote (DEC-331 (a2), DEC-317 (a38)/(a47)): this token step is byte-pinned in
+# test/release-promote-scan.ts. The job checks out no code and runs no repository code. It
+# re-hashes the one downloaded tarball BEFORE any npm call, re-checks every platform's registry
+# dist.integrity against the candidate receipt integrity BEFORE the first dist-tag move, moves
+# the six platform dist-tags to X, stages the launcher X at latest with a fresh publish (no
+# X-rc.N exists on the stored-candidate route), and on ANY failure prints the exact restore lines
+# for a human. It NEVER runs a restore and NEVER unpublishes: DEC-331 (a2) has no automatic
+# rollback.
+restore_lines() {
+  while IFS=$'\t' read -r name prior; do
+    [ -n "$name" ] || continue
+    printf 'npm dist-tag add "%s@%s" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/\n' "$name" "$prior"
+  done <<< "${PRIOR_LATEST:-}"
+}
+trap 'status=$?; if [ "$status" -ne 0 ]; then echo "::warning::the promote phase failed; nothing was restored automatically (no automatic rollback, nothing is ever unpublished). Restore any moved dist-tag by hand:"; restore_lines; fi' EXIT
+prior_count=0
+while IFS=$'\t' read -r name prior; do
+  [ -n "$name" ] || continue
+  case "$name" in
+    @opum-ai/context-darwin-arm64|@opum-ai/context-darwin-x64|@opum-ai/context-linux-arm64|@opum-ai/context-linux-x64|@opum-ai/context-win32-arm64|@opum-ai/context-win32-x64|@opum-ai/context|@opum-ai/lore) ;;
+    *) echo "::error::plan prior_latest_lines names ${name}, not one of the eight promotion packages; refusing. Nothing was promoted."; exit 1 ;;
+  esac
+  [[ "$prior" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::the recorded prior latest for ${name} is '${prior}', not a plain X.Y.Z release; refusing. Nothing was promoted."; exit 1; }
+  prior_count=$((prior_count + 1))
+done <<< "${PRIOR_LATEST:-}"
+[ "$prior_count" -eq 8 ] || { echo "::error::plan prior_latest_lines carries ${prior_count} entries, not the eight packages' prior latest; refusing. Nothing was promoted."; exit 1; }
+case "${STAGE_NEEDED:-}" in
+  true|false) ;;
+  *) echo "::error::plan stage_needed is '${STAGE_NEEDED:-}', not true or false; refusing. Nothing was promoted."; exit 1 ;;
+esac
+npm() {
+  /usr/bin/env -i PATH="$PATH" HOME="$HOME" \
+    NODE_AUTH_TOKEN="$NODE_AUTH_TOKEN" \
+    NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \
+    ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN="$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+    GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+    GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
+    GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+    GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+    GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+    GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \
+    GITHUB_REPOSITORY_OWNER_ID="$GITHUB_REPOSITORY_OWNER_ID" \
+    GITHUB_REF="$GITHUB_REF" \
+    GITHUB_SHA="$GITHUB_SHA" \
+    RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+    GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+    GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+    "$npm_bin" "$@" </dev/null
+}
+if [ "$STAGE_NEEDED" = "true" ]; then
+  tarball="staging-tarball/${TARBALL_BASENAME}"
+  [ -f "$tarball" ] || { echo "::error::the downloaded tarball ${tarball} is missing; refusing. Nothing was staged."; exit 1; }
+  got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
+  [ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was staged."; exit 1; }
+  [ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
+fi
+platform_names="darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64"
+set -- ${PLATFORM_INTEGRITIES:-}
+[ "$#" -eq 6 ] || { echo "::error::plan platform_integrities carries $# entries, not the six platforms; refusing. Nothing was promoted."; exit 1; }
+for pair in "$@"; do
+  case "$pair" in
+    @opum-ai/context-darwin-arm64=sha512-*|@opum-ai/context-darwin-x64=sha512-*|@opum-ai/context-linux-arm64=sha512-*|@opum-ai/context-linux-x64=sha512-*|@opum-ai/context-win32-arm64=sha512-*|@opum-ai/context-win32-x64=sha512-*) ;;
+    *) echo "::error::plan platform_integrities carries an unexpected entry '${pair}'; refusing. Nothing was promoted."; exit 1 ;;
+  esac
+  integrity="${pair#*=}"
+  [[ "$integrity" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "::error::plan platform integrity for ${pair%%=*} is not a sha512 npm integrity; refusing. Nothing was promoted."; exit 1; }
+done
+for platform in $platform_names; do
+  name="@opum-ai/context-${platform}"
+  want=""
+  for pair in "$@"; do
+    case "$pair" in "$name="*) want="${pair#"$name="}" ;; esac
+  done
+  [ -n "$want" ] || { echo "::error::plan platform_integrities carries no entry for ${name}; refusing. Nothing was promoted."; exit 1; }
+  got="$(npm view "${name}@${VERSION}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::could not read the registry dist.integrity of ${name}@${VERSION}; refusing before any dist-tag move. Nothing was promoted."; exit 1; }
+  got="${got//[[:space:]]/}"
+  [ "$got" = "$want" ] || { echo "::error::${name}@${VERSION} registry dist.integrity '${got}' is not the candidate receipt integrity '${want}'; refusing before any dist-tag move. Nothing was promoted."; exit 1; }
+done
+for platform in $platform_names; do
+  name="@opum-ai/context-${platform}"
+  echo "::group::${name}@${VERSION}"
+  npm dist-tag add "${name}@${VERSION}" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+  echo "::endgroup::"
+done
+if [ "$STAGE_NEEDED" = "true" ]; then
+  tarball="staging-tarball/${TARBALL_BASENAME}"
+  got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
+  [ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
+  echo "::group::@opum-ai/context@${VERSION}"
+  npm stage publish "$tarball" --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+  echo "::endgroup::"
+else
+  echo "::notice::STAGE_NEEDED is false; the launcher ${VERSION} is already live at latest, no stage attempted."
+fi

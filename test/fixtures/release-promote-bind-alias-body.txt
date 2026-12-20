@@ -1,0 +1,11 @@
+# OCTX-865: the credential job receives only the one verified tarball by artifact id, hashes it
+# again from the downloaded bytes, and binds it to the plan's digest AND the gate's alias
+# integrity (the candidate receipt's @opum-ai/lore sha512 row; AC1's "alias_sha256" predates the
+# stored-candidate route) before any token is read. No repository code runs here.
+[ "${TARBALL_BASENAME:-}" = "opum-ai-lore-${VERSION}.tgz" ] || { echo "::error::plan tarball_basename '${TARBALL_BASENAME:-}' is not the alias tarball opum-ai-lore-${VERSION}.tgz; refusing. Nothing was staged."; exit 1; }
+file="staging-tarball/${TARBALL_BASENAME}"
+[ -f "$file" ] || { echo "::error::the downloaded tarball ${file} is missing; refusing. Nothing was staged."; exit 1; }
+got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$file" | /usr/bin/openssl base64 -A)"
+[ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was staged."; exit 1; }
+[ "$got" = "${ALIAS_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's alias_integrity ${ALIAS_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
+echo "bound ${TARBALL_BASENAME} ${got} to the plan digest and the gate alias_integrity"

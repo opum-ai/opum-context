@@ -676,6 +676,37 @@ const PUBLISH_SITE_ALLOWLIST: PublishSite[] = [
     path: ".github/workflows/release-promote.yml",
     text: 'const NAME = "publish (npm stage, DEC-331)";',
   },
+  // OCTX-865: promote's G2 presence check and refusal (INSTALL_RUN, pinned byte for byte in
+  // test/release-promote-scan.ts), and its one fresh `npm stage publish ... --tag latest` for the
+  // launcher X.
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: "if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then",
+  },
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: "echo \"::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged.\"",
+  },
+  // RUNS: promote stages the launcher X at latest (the fresh publish; no X-rc.N on this route).
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: 'npm stage publish "$tarball" --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/',
+  },
+  // OCTX-865: alias's G2 presence check and refusal (INSTALL_RUN), and its one fresh
+  // `npm stage publish ... --tag latest` for the @opum-ai/lore alias X after the consumer read.
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: "if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then",
+  },
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: "echo \"::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged.\"",
+  },
+  // RUNS: alias stages the @opum-ai/lore alias X at latest.
+  {
+    path: ".github/workflows/release-promote.yml",
+    text: 'npm stage publish "$tarball" --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/',
+  },
   // release-verify.yml sorts before release.yml (git ls-files is by path bytes: "-" < ".").
   {
     path: ".github/workflows/release-verify.yml",

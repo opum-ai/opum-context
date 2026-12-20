@@ -2,8 +2,35 @@ name: Release promote
 
 # DEC-331 (a2), OTSK-614's opum-context counterpart (OCTX-838/OCTX-864/OCTX-931): promotion moves
 # `latest` from CI, in three approval windows -- promote, alias, finalize -- each dispatched by hand
-# from `main`. THIS FILE CURRENTLY CARRIES ONLY THE `gate` JOB; the three phase jobs land in OCTX-865
-# and OCTX-867. Nothing here stages, publishes, tags or moves a dist-tag.
+# from `main`. This file carries the credential-free `gate` and `plan` jobs and the two credential
+# jobs `promote` and `alias` (OCTX-865); `finalize` lands in OCTX-867. DEC-317 (a56, 2026-12-20)
+# places OCTX-865 (promote + alias) and OCTX-867 in 1.0.0 scope as an explicit exception to (a52)
+# for those tasks only.
+#
+# FAIL-CLOSED (OCTX-865 AC0): while OCTX-867's finalize peel assertion is not yet on the route,
+# the FIRST step of `promote` and of `alias` is a pinned refusal that exits non-zero before any
+# other step (no checkout, download or setup precedes it). It re-checks every gate output and
+# inputs.phase, then refuses whatever the trigger. OCTX-867 removes that step in the same change
+# that adds `finalize`. Until then no npm dist-tag add or npm stage publish can run here.
+#
+# WHAT HOLDS THE NPM CREDENTIAL (DEC-331 (a7) shape, AC3/AC4): `plan` is credential-free -- no
+# environment, no id-token, no npm token -- and checks out the gate's proven candidate sha S,
+# downloads the release run's candidate receipt and stored tarballs, verifies the receipt and the
+# dispatch identity, runs every registry read, records every prior `latest` BEFORE the first move,
+# decides whether a stage is needed and uploads ONLY the one verified tarball `promotion-tarball`
+# (artifact id and digest) plus, for promote, the promotion-record artifact. `promote` and `alias`
+# hold environment npm-release, id-token: write and secrets.NPM_STAGE_TOKEN, run NO checkout and
+# NO repository code, receive the tarball by artifact id, re-hash it against the plan digest and
+# the gate integrity, and run inline pinned npm only. No automatic rollback exists: a failure
+# prints the exact `npm dist-tag add "<name>@<priorLatest>" latest ...` restore lines for a human
+# and nothing is ever unpublished (OCTX-838 index 4).
+#
+# THE ALIAS BINDING (OCTX-865 AC1): the alias tarball staged MUST hash (sha512) to
+# needs.gate.outputs.alias_integrity, the gate's candidate-receipt-bound @opum-ai/lore integrity.
+# AC1's "alias_sha256" predates the stored-candidate route; the real binding is that npm sha512
+# integrity (DEC-317 (a49)); aliasSubstitution is refused by the gate (a45) and does not exist
+# here. The alias X is staged only after a consumer-side read confirms @opum-ai/context@X
+# resolves (version X, the receipt dist.integrity, latest == X).
 #
 # THE STORED-CANDIDATE ROUTE (DEC-317 (a38), and (a47) superseding (a44)'s proper-ancestor
 # allowance; OCTX-931, OCTX-940). 1.0.0 stages the qualified candidate's exact bytes, never a
@@ -84,6 +111,11 @@ jobs:
       # The X alias tarball's candidate-receipt-bound npm integrity; OCTX-865 refuses a staged tarball
       # that differs.
       alias_integrity: ${{ steps.receipt.outputs.alias_integrity }}
+      # Additive outputs (OCTX-865, consumed by the credential-free `plan` job): the candidate run
+      # the release run staged, and the launcher X integrity from the candidate receipt's
+      # @opum-ai/context row. The gate's own refusals above are unchanged.
+      candidate_run_id: ${{ steps.candidate.outputs.candidate_run_id }}
+      launcher_integrity: ${{ steps.candidate.outputs.launcher_integrity }}
     steps:
       # A wrong-ref dispatch must fail on its cause, not on an environment-protection error after
       # the whole gate has run. The tag is created by `finalize`, so there is no tag to dispatch at.
@@ -264,7 +296,7 @@ jobs:
             const filenameOf = (name) => `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
             const seen = new Set();
             let platforms = 0;
-            let launcher = 0;
+            let launcher = null;
             let alias = null;
             for (const entry of doc.tarballs) {
               if (!isObject(entry)) die(`a candidate receipt tarball row is ${shown(entry)}, not an object. Nothing was promoted.`);
@@ -277,23 +309,25 @@ jobs:
               if (typeof entry.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) die(`the candidate receipt integrity for ${name} is ${shown(entry.integrity)}, not a sha512 npm integrity. Nothing was promoted.`);
               if (typeof entry.attestation_id !== "string" || !/^[0-9A-Za-z-]{1,100}$/.test(entry.attestation_id)) die(`the candidate receipt attestation_id for ${name} is ${shown(entry.attestation_id)}, not a readable attestation id. Nothing was promoted.`);
               if (name === "@opum-ai/lore") alias = entry;
-              else if (name === "@opum-ai/context") launcher += 1;
+              else if (name === "@opum-ai/context") launcher = entry;
               else if (/^@opum-ai\/context-[a-z0-9]+-[a-z0-9]+$/.test(name)) platforms += 1;
               else die(`the candidate receipt lists package ${shown(name)}, which is not a platform package, the launcher or the alias. Nothing was promoted.`);
             }
-            if (platforms !== 6 || launcher !== 1 || alias === null) die(`the candidate receipt does not carry the candidate contract eight tarballs: ${platforms} platform package(s), ${launcher} @opum-ai/context launcher row(s) and ${alias === null ? 0 : 1} @opum-ai/lore alias row(s); expected six, one and one. Nothing was promoted.`);
+            if (platforms !== 6 || launcher === null || alias === null) die(`the candidate receipt does not carry the candidate contract eight tarballs: ${platforms} platform package(s), ${launcher === null ? 0 : 1} @opum-ai/context launcher row(s) and ${alias === null ? 0 : 1} @opum-ai/lore alias row(s); expected six, one and one. Nothing was promoted.`);
             console.log(`candidate_run_id=${doc.run_id}`);
             console.log(`candidate_ref=${doc.ref}`);
             console.log(`candidate_run_attempt=${doc.run_attempt}`);
             console.log(`sha=${doc.sha}`);
             console.log(`alias_integrity=${alias.integrity}`);
+            console.log(`launcher_integrity=${launcher.integrity}`);
           ')"
           candidate_run_id="$(printf '%s\n' "$out" | sed -n 's/^candidate_run_id=//p')"
           candidate_ref="$(printf '%s\n' "$out" | sed -n 's/^candidate_ref=//p')"
           candidate_run_attempt="$(printf '%s\n' "$out" | sed -n 's/^candidate_run_attempt=//p')"
           candidate_sha="$(printf '%s\n' "$out" | sed -n 's/^sha=//p')"
           alias_integrity="$(printf '%s\n' "$out" | sed -n 's/^alias_integrity=//p')"
-          if [ -z "$candidate_run_id" ] || [ -z "$candidate_ref" ] || [ -z "$candidate_run_attempt" ] || [ -z "$candidate_sha" ] || [ -z "$alias_integrity" ]; then
+          launcher_integrity="$(printf '%s\n' "$out" | sed -n 's/^launcher_integrity=//p')"
+          if [ -z "$candidate_run_id" ] || [ -z "$candidate_ref" ] || [ -z "$candidate_run_attempt" ] || [ -z "$candidate_sha" ] || [ -z "$alias_integrity" ] || [ -z "$launcher_integrity" ]; then
             printf '::error::the candidate receipt proof produced no complete binding for run %s. Nothing was promoted.\n' "$RUN_ID"
             exit 2
           fi
@@ -348,6 +382,7 @@ jobs:
             printf 'candidate_run_id=%s\n' "$candidate_run_id"
             printf 'sha=%s\n' "$candidate_sha"
             printf 'alias_integrity=%s\n' "$alias_integrity"
+            printf 'launcher_integrity=%s\n' "$launcher_integrity"
           } >> "$GITHUB_OUTPUT"
       # The version is read from the candidate commit S, through the contents API, so the gate
       # checks out no code at all. X is the staged release; on the stored-candidate route there is
@@ -455,3 +490,1366 @@ jobs:
             exit 2
           fi
           printf 'alias_integrity=%s\n' "$alias_integrity" >> "$GITHUB_OUTPUT"
+
+  # OCTX-865: the credential-free plan job (DEC-331 (a7) shape). It runs at the gate's proven
+  # candidate sha S, verifies the stored candidate and the dispatch identity against the candidate
+  # receipt, performs every registry read and the prior-latest record BEFORE any move, and uploads
+  # only the one verified tarball the credential job stages. It holds no environment, no id-token
+  # and no npm token.
+  plan:
+    name: plan (candidate receipt, registry plan -- no credential)
+    if: inputs.phase == 'promote' || inputs.phase == 'alias'
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      stage_needed: ${{ steps.decide.outputs.stage_needed }}
+      tarball_basename: ${{ steps.bind.outputs.tarball_basename }}
+      tarball_sha512: ${{ steps.bind.outputs.tarball_sha512 }}
+      tarball_artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      platform_integrities: ${{ steps.decide.outputs.platform_integrities }}
+      prior_latest_lines: ${{ steps.decide.outputs.prior_latest_lines }}
+    steps:
+      # The plan proves HEAD == S directly after the checkout; every repository script runs from S.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Prove the checked-out commit is the candidate sha S and equals the release head M
+        shell: bash
+        env:
+          PROVEN: ${{ needs.gate.outputs.sha }}
+          RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          got="$(git rev-parse HEAD)"
+          [ "$got" = "$PROVEN" ] || { echo "::error::the plan checkout is ${got}, not the gate's candidate sha S ${PROVEN}; refusing"; exit 1; }
+          [ "$PROVEN" = "$RELEASE_SHA" ] || { echo "::error::the gate's sha ${PROVEN} is not the release head M ${RELEASE_SHA} (DEC-317 (a47): M MUST EQUAL S); refusing"; exit 1; }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Download the stored candidate tarballs (the release run's npm-packages artifact)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf candidate
+          if ! gh run download "$RUN_ID" --repo "$REPOSITORY" --name npm-packages --dir candidate; then
+            echo "::error::could not download the npm-packages artifact of release run ${RUN_ID}; release.yml uploads it with retention-days 30, and past that no re-run recovers the candidate's bytes. Refusing. Nothing was promoted."
+            exit 2
+          fi
+      - name: Download the release run's retained candidate receipt artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf release-candidate-receipt
+          if ! gh run download "$RUN_ID" --repo "$REPOSITORY" --name release-candidate-receipt --dir release-candidate-receipt; then
+            echo "::error::could not download the release-candidate-receipt artifact of release run ${RUN_ID}; release.yml uploads it with retention-days 45, and without it the candidate receipt cannot be bound. Refusing. Nothing was promoted."
+            exit 2
+          fi
+          [ -f release-candidate-receipt/candidate-receipt.json ] || { echo "::error::the release-candidate-receipt artifact carries no candidate-receipt.json; refusing. Nothing was promoted."; exit 2; }
+      - name: Verify the stored candidate and the dispatch identity against the candidate receipt and the gate
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          LAUNCHER_VERSION: ${{ needs.gate.outputs.launcher_version }}
+          REPOSITORY: ${{ github.repository }}
+          CANDIDATE_RUN_ID: ${{ needs.gate.outputs.candidate_run_id }}
+          GATE_SHA: ${{ needs.gate.outputs.sha }}
+          RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
+          ALIAS_INTEGRITY: ${{ needs.gate.outputs.alias_integrity }}
+          LAUNCHER_INTEGRITY: ${{ needs.gate.outputs.launcher_integrity }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          node scripts/release-promote-plan.mjs verify \
+            --receipt release-candidate-receipt/candidate-receipt.json \
+            --dir candidate \
+            --repository "$REPOSITORY" \
+            --version "$VERSION" \
+            --launcher-version "$LAUNCHER_VERSION" \
+            --candidate-run-id "$CANDIDATE_RUN_ID" \
+            --gate-sha "$GATE_SHA" \
+            --release-sha "$RELEASE_SHA" \
+            --launcher-rc "$LAUNCHER_RC" \
+            --alias-integrity "$ALIAS_INTEGRITY" \
+            --launcher-integrity "$LAUNCHER_INTEGRITY"
+      - name: Plan the promotion -- registry checks, prior latest record, stage decision
+        id: decide
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          LAUNCHER_VERSION: ${{ needs.gate.outputs.launcher_version }}
+          ALIAS_INTEGRITY: ${{ needs.gate.outputs.alias_integrity }}
+          LAUNCHER_INTEGRITY: ${{ needs.gate.outputs.launcher_integrity }}
+        run: |
+          set -euo pipefail
+          node scripts/release-promote-plan.mjs plan \
+            --phase "$PHASE" \
+            --version "$VERSION" \
+            --launcher-version "$LAUNCHER_VERSION" \
+            --receipt release-candidate-receipt/candidate-receipt.json \
+            --alias-integrity "$ALIAS_INTEGRITY" \
+            --launcher-integrity "$LAUNCHER_INTEGRITY" \
+            --record promotion-record.json
+      - name: Bind the tarball the credential job stages to the candidate receipt and the gate integrity
+        id: bind
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          ALIAS_INTEGRITY: ${{ needs.gate.outputs.alias_integrity }}
+          LAUNCHER_INTEGRITY: ${{ needs.gate.outputs.launcher_integrity }}
+        run: |
+          set -euo pipefail
+          node scripts/release-promote-plan.mjs bind \
+            --phase "$PHASE" \
+            --version "$VERSION" \
+            --receipt release-candidate-receipt/candidate-receipt.json \
+            --dir candidate \
+            --alias-integrity "$ALIAS_INTEGRITY" \
+            --launcher-integrity "$LAUNCHER_INTEGRITY"
+      - name: Upload only the tarball the credential job stages
+        id: upload
+        if: steps.decide.outputs.stage_needed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promotion-tarball
+          path: ${{ steps.bind.outputs.tarball_path }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the promotion record for a repair
+        if: inputs.phase == 'promote'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promotion-record
+          path: promotion-record.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # OCTX-865 promote (DEC-331 (a2), DEC-317 (a38)/(a47)): moves the six platform dist-tags to X and stages the launcher X at latest. It runs no checkout and no repository code, receives only the verified launcher tarball by artifact id, and prints dist-tag restore lines on any failure -- never an automatic rollback.
+  promote:
+    name: promote (platforms dist-tag, launcher X stage)
+    if: inputs.phase == 'promote'
+    needs: [gate, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # LCLI-268, DEC-331 shape: the npm-release environment is the out-of-file gate holding the
+    # stage-only token; only promote and alias hold it, and neither checks out any repository code.
+    environment: npm-release
+    # Job-scoped and non-cancellable: the credential jobs are the only registry mutators in this
+    # workflow, so two dispatches that could move a dist-tag or stage a tarball queue rather than
+    # interleave, and cancellation is disabled so a half-finished sequence is never interrupted
+    # between a platform dist-tag move and the launcher/alias stage. Job-level (not workflow-level)
+    # so the credential-free gate/plan jobs are not serialized behind a registry write.
+    concurrency:
+      group: release-promote-credential
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
+      VERSION: ${{ needs.gate.outputs.version }}
+      LAUNCHER_VERSION: ${{ needs.gate.outputs.launcher_version }}
+      ALIAS_INTEGRITY: ${{ needs.gate.outputs.alias_integrity }}
+      CANDIDATE_RUN_ID: ${{ needs.gate.outputs.candidate_run_id }}
+      LAUNCHER_INTEGRITY: ${{ needs.gate.outputs.launcher_integrity }}
+      STAGE_NEEDED: ${{ needs.plan.outputs.stage_needed }}
+      TARBALL_BASENAME: ${{ needs.plan.outputs.tarball_basename }}
+      TARBALL_SHA512: ${{ needs.plan.outputs.tarball_sha512 }}
+      PRIOR_LATEST: ${{ needs.plan.outputs.prior_latest_lines }}
+      PLATFORM_INTEGRITIES: ${{ needs.plan.outputs.platform_integrities }}
+    steps:
+      # AC0: the fail-closed refusal is STEP 0 and re-checks every gate output and inputs.phase
+      # before refusing non-zero. No checkout, download or setup may precede it; OCTX-867 removes
+      # it in the same change that adds the finalize peel assertion.
+      - name: Refuse -- the promote credential job is closed until OCTX-867 finalize peel lands (fail-closed, OCTX-865 AC0)
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+          shown() { local q; q="$(printf '%q' "$1")"; printf '%s' "${q//%/%25}"; }
+          fail() { printf '::error::%s\n' "$1"; exit 2; }
+          [ "${PHASE:-}" = "promote" ] || fail "the promote credential job is for phase=promote only; got $(shown "${PHASE:-}"). Nothing was promoted."
+          [[ "${CANDIDATE_RUN_ID:-}" =~ ^[1-9][0-9]{0,17}$ ]] || fail "gate candidate_run_id $(shown "${CANDIDATE_RUN_ID:-}") is not a plain positive integer. Nothing was promoted."
+          [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was promoted."
+          [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was promoted."
+          [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was promoted."
+          [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was promoted."
+          [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was promoted."
+          [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was promoted."
+          [[ "${ALIAS_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate alias_integrity $(shown "${ALIAS_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was promoted."
+          [[ "${LAUNCHER_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate launcher_integrity $(shown "${LAUNCHER_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was promoted."
+          printf '::error::the promote credential job is CLOSED (fail-closed, OCTX-865 AC0): this refusal is step 0 and runs before every other step until OCTX-867 finalize peel assertion lands. Nothing was promoted.\n'
+          exit 1
+      # The one artifact this job receives: the tarball the credential-free plan job verified and
+      # uploaded, by artifact id. No checkout.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.stage_needed == 'true'
+        with:
+          artifact-ids: ${{ needs.plan.outputs.tarball_artifact_id }}
+          path: staging-tarball
+          merge-multiple: true
+      # registry-url makes setup-node write $RUNNER_TEMP/.npmrc with the three pinned lines the
+      # prelude asserts byte for byte; package-manager-cache: false adds no cache to this path.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.24.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Install the exact npm pin that carries `npm stage` (DEC-331, G2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm() { /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$npm_bin" "$@" </dev/null; }
+          # The pinned node is the official node-v24.24.0-linux-x64 distribution: its .tar.gz
+          # archive (node-v24.24.0-linux-x64.tar.gz) has sha256
+          # dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 (nodejs.org's
+          # SHASUMS256.txt for v24.24.0). The prelude above checks bin/node's sha256; this comment
+          # retains the archive identity the pin was derived from.
+          # (1) npm 12.2.3 IS INSTALLED FROM A VERIFIED TARBALL. `npm pack` fetches it, the file's
+          # sha512 is compared to the registry's pinned dist.integrity BEFORE it is installed, and
+          # only that verified file is installed, with --ignore-scripts.
+          [ -x /usr/bin/openssl ] || { echo "::error::/usr/bin/openssl is missing; refusing. Nothing was staged."; exit 1; }
+          npm_pin_dir="$(/usr/bin/mktemp -d)"
+          npm pack npm@12.2.3 --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ --pack-destination "$npm_pin_dir" >/dev/null
+          npm_pin_tgz="$npm_pin_dir/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::npm pack did not produce ${npm_pin_tgz}; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$npm_pin_tgz" | /usr/bin/openssl base64 -A)"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the npm@12.2.3 tarball hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm install -g "$npm_pin_tgz" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          # Keep the verified tarball for the stage step's tree proof; the pin directory goes away.
+          /bin/cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"
+          /bin/rm -rf "$npm_pin_dir"
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
+            exit 1
+          fi
+          echo "the exact npm pin at ${npm_bin} carries 'npm stage' (presence, never a version comparison)"
+      - name: Bind the downloaded tarball to the plan's digest and the launcher integrity
+        if: needs.plan.outputs.stage_needed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # OCTX-865: the credential job receives only the one verified tarball by artifact id, hashes it
+          # again from the downloaded bytes, and binds it to the plan's digest AND the gate's launcher
+          # integrity before any token is read. No repository code runs here.
+          [ "${TARBALL_BASENAME:-}" = "opum-ai-context-${VERSION}.tgz" ] || { echo "::error::plan tarball_basename '${TARBALL_BASENAME:-}' is not the launcher tarball opum-ai-context-${VERSION}.tgz; refusing. Nothing was promoted."; exit 1; }
+          file="staging-tarball/${TARBALL_BASENAME}"
+          [ -f "$file" ] || { echo "::error::the downloaded tarball ${file} is missing; refusing. Nothing was promoted."; exit 1; }
+          got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$file" | /usr/bin/openssl base64 -A)"
+          [ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was promoted."; exit 1; }
+          [ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was promoted."; exit 1; }
+          echo "bound ${TARBALL_BASENAME} ${got} to the plan digest and the gate launcher_integrity"
+      - name: Require the npm-release environment's stage-only token (DEC-331)
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | /usr/bin/tr -d '[:space:]')"
+          case "$token" in
+            ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
+              echo "::error::the npm-release environment's NPM_STAGE_TOKEN secret is empty, a placeholder, or literally 'undefined'. This job authenticates with that stage-only granular token and with nothing else (DEC-331); set it on the npm-release environment (DEC-325). Nothing was staged."
+              exit 2 ;;
+          esac
+          echo "the npm-release stage-only token is present (${#token} characters; its value is never printed)"
+      - name: Move the six platform dist-tags to X and stage the launcher X at latest
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | /usr/bin/tr -d '[:space:]')"
+          case "$token" in
+            ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
+              echo "::error::the npm-release environment's NPM_STAGE_TOKEN secret is empty, a placeholder, or literally 'undefined'. This job authenticates with that stage-only granular token and with nothing else (DEC-331); set it on the npm-release environment (DEC-325). Nothing was staged."
+              exit 2 ;;
+          esac
+          echo "the npm-release stage-only token is present (${#token} characters; its value is never printed)"
+          # OCTX-865 promote (DEC-331 (a2), DEC-317 (a38)/(a47)): this token step is byte-pinned in
+          # test/release-promote-scan.ts. The job checks out no code and runs no repository code. It
+          # re-hashes the one downloaded tarball BEFORE any npm call, re-checks every platform's registry
+          # dist.integrity against the candidate receipt integrity BEFORE the first dist-tag move, moves
+          # the six platform dist-tags to X, stages the launcher X at latest with a fresh publish (no
+          # X-rc.N exists on the stored-candidate route), and on ANY failure prints the exact restore lines
+          # for a human. It NEVER runs a restore and NEVER unpublishes: DEC-331 (a2) has no automatic
+          # rollback.
+          restore_lines() {
+            while IFS=$'\t' read -r name prior; do
+              [ -n "$name" ] || continue
+              printf 'npm dist-tag add "%s@%s" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/\n' "$name" "$prior"
+            done <<< "${PRIOR_LATEST:-}"
+          }
+          trap 'status=$?; if [ "$status" -ne 0 ]; then echo "::warning::the promote phase failed; nothing was restored automatically (no automatic rollback, nothing is ever unpublished). Restore any moved dist-tag by hand:"; restore_lines; fi' EXIT
+          prior_count=0
+          while IFS=$'\t' read -r name prior; do
+            [ -n "$name" ] || continue
+            case "$name" in
+              @opum-ai/context-darwin-arm64|@opum-ai/context-darwin-x64|@opum-ai/context-linux-arm64|@opum-ai/context-linux-x64|@opum-ai/context-win32-arm64|@opum-ai/context-win32-x64|@opum-ai/context|@opum-ai/lore) ;;
+              *) echo "::error::plan prior_latest_lines names ${name}, not one of the eight promotion packages; refusing. Nothing was promoted."; exit 1 ;;
+            esac
+            [[ "$prior" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::the recorded prior latest for ${name} is '${prior}', not a plain X.Y.Z release; refusing. Nothing was promoted."; exit 1; }
+            prior_count=$((prior_count + 1))
+          done <<< "${PRIOR_LATEST:-}"
+          [ "$prior_count" -eq 8 ] || { echo "::error::plan prior_latest_lines carries ${prior_count} entries, not the eight packages' prior latest; refusing. Nothing was promoted."; exit 1; }
+          case "${STAGE_NEEDED:-}" in
+            true|false) ;;
+            *) echo "::error::plan stage_needed is '${STAGE_NEEDED:-}', not true or false; refusing. Nothing was promoted."; exit 1 ;;
+          esac
+          npm() {
+            /usr/bin/env -i PATH="$PATH" HOME="$HOME" \
+              NODE_AUTH_TOKEN="$NODE_AUTH_TOKEN" \
+              NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \
+              ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN="$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+              GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
+              GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+              GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+              GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+              GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \
+              GITHUB_REPOSITORY_OWNER_ID="$GITHUB_REPOSITORY_OWNER_ID" \
+              GITHUB_REF="$GITHUB_REF" \
+              GITHUB_SHA="$GITHUB_SHA" \
+              RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              "$npm_bin" "$@" </dev/null
+          }
+          if [ "$STAGE_NEEDED" = "true" ]; then
+            tarball="staging-tarball/${TARBALL_BASENAME}"
+            [ -f "$tarball" ] || { echo "::error::the downloaded tarball ${tarball} is missing; refusing. Nothing was staged."; exit 1; }
+            got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
+            [ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was staged."; exit 1; }
+            [ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
+          fi
+          platform_names="darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64"
+          set -- ${PLATFORM_INTEGRITIES:-}
+          [ "$#" -eq 6 ] || { echo "::error::plan platform_integrities carries $# entries, not the six platforms; refusing. Nothing was promoted."; exit 1; }
+          for pair in "$@"; do
+            case "$pair" in
+              @opum-ai/context-darwin-arm64=sha512-*|@opum-ai/context-darwin-x64=sha512-*|@opum-ai/context-linux-arm64=sha512-*|@opum-ai/context-linux-x64=sha512-*|@opum-ai/context-win32-arm64=sha512-*|@opum-ai/context-win32-x64=sha512-*) ;;
+              *) echo "::error::plan platform_integrities carries an unexpected entry '${pair}'; refusing. Nothing was promoted."; exit 1 ;;
+            esac
+            integrity="${pair#*=}"
+            [[ "$integrity" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "::error::plan platform integrity for ${pair%%=*} is not a sha512 npm integrity; refusing. Nothing was promoted."; exit 1; }
+          done
+          for platform in $platform_names; do
+            name="@opum-ai/context-${platform}"
+            want=""
+            for pair in "$@"; do
+              case "$pair" in "$name="*) want="${pair#"$name="}" ;; esac
+            done
+            [ -n "$want" ] || { echo "::error::plan platform_integrities carries no entry for ${name}; refusing. Nothing was promoted."; exit 1; }
+            got="$(npm view "${name}@${VERSION}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::could not read the registry dist.integrity of ${name}@${VERSION}; refusing before any dist-tag move. Nothing was promoted."; exit 1; }
+            got="${got//[[:space:]]/}"
+            [ "$got" = "$want" ] || { echo "::error::${name}@${VERSION} registry dist.integrity '${got}' is not the candidate receipt integrity '${want}'; refusing before any dist-tag move. Nothing was promoted."; exit 1; }
+          done
+          for platform in $platform_names; do
+            name="@opum-ai/context-${platform}"
+            echo "::group::${name}@${VERSION}"
+            npm dist-tag add "${name}@${VERSION}" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+            echo "::endgroup::"
+          done
+          if [ "$STAGE_NEEDED" = "true" ]; then
+            tarball="staging-tarball/${TARBALL_BASENAME}"
+            got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
+            [ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
+            echo "::group::@opum-ai/context@${VERSION}"
+            npm stage publish "$tarball" --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+            echo "::endgroup::"
+          else
+            echo "::notice::STAGE_NEEDED is false; the launcher ${VERSION} is already live at latest, no stage attempted."
+          fi
+      - name: Print the alias dispatch
+        shell: bash
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          echo "::notice::The launcher ${VERSION} is STAGED, not live. The operator approves it on npmjs.com (Staged Packages) with 2FA. After that, run:"
+          echo "gh workflow run release-promote.yml --repo ${GITHUB_REPOSITORY} --ref main -f phase=alias -f version=${VERSION} -f run_id=${RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
+
+  # OCTX-865 alias (DEC-331 (a1)(2), (a2)): stages @opum-ai/lore X at latest only after the consumer-side read confirms @opum-ai/context@X resolves and the alias tarball hashes to needs.gate.outputs.alias_integrity. It runs no checkout and no repository code.
+  alias:
+    name: alias (post-approval, npm-release, alias X stage)
+    if: inputs.phase == 'alias'
+    needs: [gate, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # LCLI-268, DEC-331 shape: the npm-release environment is the out-of-file gate holding the
+    # stage-only token; only promote and alias hold it, and neither checks out any repository code.
+    environment: npm-release
+    # Job-scoped and non-cancellable: the credential jobs are the only registry mutators in this
+    # workflow, so two dispatches that could move a dist-tag or stage a tarball queue rather than
+    # interleave, and cancellation is disabled so a half-finished sequence is never interrupted
+    # between a platform dist-tag move and the launcher/alias stage. Job-level (not workflow-level)
+    # so the credential-free gate/plan jobs are not serialized behind a registry write.
+    concurrency:
+      group: release-promote-credential
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
+      VERSION: ${{ needs.gate.outputs.version }}
+      LAUNCHER_VERSION: ${{ needs.gate.outputs.launcher_version }}
+      ALIAS_INTEGRITY: ${{ needs.gate.outputs.alias_integrity }}
+      CANDIDATE_RUN_ID: ${{ needs.gate.outputs.candidate_run_id }}
+      LAUNCHER_INTEGRITY: ${{ needs.gate.outputs.launcher_integrity }}
+      STAGE_NEEDED: ${{ needs.plan.outputs.stage_needed }}
+      TARBALL_BASENAME: ${{ needs.plan.outputs.tarball_basename }}
+      TARBALL_SHA512: ${{ needs.plan.outputs.tarball_sha512 }}
+      PRIOR_LATEST: ${{ needs.plan.outputs.prior_latest_lines }}
+    steps:
+      # AC0: the fail-closed refusal is STEP 0 and re-checks every gate output and inputs.phase
+      # before refusing non-zero. No checkout, download or setup may precede it; OCTX-867 removes
+      # it in the same change that adds the finalize peel assertion.
+      - name: Refuse -- the alias credential job is closed until OCTX-867 finalize peel lands (fail-closed, OCTX-865 AC0)
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+          shown() { local q; q="$(printf '%q' "$1")"; printf '%s' "${q//%/%25}"; }
+          fail() { printf '::error::%s\n' "$1"; exit 2; }
+          [ "${PHASE:-}" = "alias" ] || fail "the alias credential job is for phase=alias only; got $(shown "${PHASE:-}"). Nothing was staged."
+          [[ "${CANDIDATE_RUN_ID:-}" =~ ^[1-9][0-9]{0,17}$ ]] || fail "gate candidate_run_id $(shown "${CANDIDATE_RUN_ID:-}") is not a plain positive integer. Nothing was staged."
+          [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate sha $(shown "${SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
+          [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not 40 lowercase hex characters. Nothing was staged."
+          [ "${RELEASE_SHA:-}" = "${SHA:-}" ] || fail "gate release_sha $(shown "${RELEASE_SHA:-}") is not the gate sha $(shown "${SHA:-}") (DEC-317 (a47): M MUST EQUAL S). Nothing was staged."
+          [[ "${VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate version $(shown "${VERSION:-}") is not an X.Y.Z release. Nothing was staged."
+          [[ "${LAUNCHER_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not an X.Y.Z release. Nothing was staged."
+          [ "${LAUNCHER_VERSION:-}" = "${VERSION:-}" ] || fail "gate launcher_version $(shown "${LAUNCHER_VERSION:-}") is not the gate version $(shown "${VERSION:-}"); the stored-candidate route has no X-rc.N launcher. Nothing was staged."
+          [[ "${ALIAS_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate alias_integrity $(shown "${ALIAS_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was staged."
+          [[ "${LAUNCHER_INTEGRITY:-}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "gate launcher_integrity $(shown "${LAUNCHER_INTEGRITY:-}") is not a sha512 npm integrity. Nothing was staged."
+          printf '::error::the alias credential job is CLOSED (fail-closed, OCTX-865 AC0): this refusal is step 0 and runs before every other step until OCTX-867 finalize peel assertion lands. Nothing was staged.\n'
+          exit 1
+      # The one artifact this job receives: the tarball the credential-free plan job verified and
+      # uploaded, by artifact id. No checkout.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.stage_needed == 'true'
+        with:
+          artifact-ids: ${{ needs.plan.outputs.tarball_artifact_id }}
+          path: staging-tarball
+          merge-multiple: true
+      # registry-url makes setup-node write $RUNNER_TEMP/.npmrc with the three pinned lines the
+      # prelude asserts byte for byte; package-manager-cache: false adds no cache to this path.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.24.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Install the exact npm pin that carries `npm stage` (DEC-331, G2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm() { /usr/bin/env -i PATH="$PATH" HOME="$HOME" "$npm_bin" "$@" </dev/null; }
+          # The pinned node is the official node-v24.24.0-linux-x64 distribution: its .tar.gz
+          # archive (node-v24.24.0-linux-x64.tar.gz) has sha256
+          # dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 (nodejs.org's
+          # SHASUMS256.txt for v24.24.0). The prelude above checks bin/node's sha256; this comment
+          # retains the archive identity the pin was derived from.
+          # (1) npm 12.2.3 IS INSTALLED FROM A VERIFIED TARBALL. `npm pack` fetches it, the file's
+          # sha512 is compared to the registry's pinned dist.integrity BEFORE it is installed, and
+          # only that verified file is installed, with --ignore-scripts.
+          [ -x /usr/bin/openssl ] || { echo "::error::/usr/bin/openssl is missing; refusing. Nothing was staged."; exit 1; }
+          npm_pin_dir="$(/usr/bin/mktemp -d)"
+          npm pack npm@12.2.3 --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ --pack-destination "$npm_pin_dir" >/dev/null
+          npm_pin_tgz="$npm_pin_dir/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::npm pack did not produce ${npm_pin_tgz}; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$npm_pin_tgz" | /usr/bin/openssl base64 -A)"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the npm@12.2.3 tarball hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm install -g "$npm_pin_tgz" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          # Keep the verified tarball for the stage step's tree proof; the pin directory goes away.
+          /bin/cp "$npm_pin_tgz" "$RUNNER_TEMP/npm-12.2.3.tgz"
+          /bin/rm -rf "$npm_pin_dir"
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          if ! npm stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "::error::this npm has no 'npm stage' command: 'npm stage publish --help' exited non-zero. DEC-331 stages with 'npm stage publish', which needs npm 12.2.3 or later, and the exact pin above did not deliver it. Nothing was staged."
+            exit 1
+          fi
+          echo "the exact npm pin at ${npm_bin} carries 'npm stage' (presence, never a version comparison)"
+      - name: Bind the downloaded tarball to the plan's digest and the alias integrity
+        if: needs.plan.outputs.stage_needed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # OCTX-865: the credential job receives only the one verified tarball by artifact id, hashes it
+          # again from the downloaded bytes, and binds it to the plan's digest AND the gate's alias
+          # integrity (the candidate receipt's @opum-ai/lore sha512 row; AC1's "alias_sha256" predates the
+          # stored-candidate route) before any token is read. No repository code runs here.
+          [ "${TARBALL_BASENAME:-}" = "opum-ai-lore-${VERSION}.tgz" ] || { echo "::error::plan tarball_basename '${TARBALL_BASENAME:-}' is not the alias tarball opum-ai-lore-${VERSION}.tgz; refusing. Nothing was staged."; exit 1; }
+          file="staging-tarball/${TARBALL_BASENAME}"
+          [ -f "$file" ] || { echo "::error::the downloaded tarball ${file} is missing; refusing. Nothing was staged."; exit 1; }
+          got="sha512-$(/usr/bin/openssl dgst -sha512 -binary "$file" | /usr/bin/openssl base64 -A)"
+          [ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was staged."; exit 1; }
+          [ "$got" = "${ALIAS_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's alias_integrity ${ALIAS_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
+          echo "bound ${TARBALL_BASENAME} ${got} to the plan digest and the gate alias_integrity"
+      - name: Require the npm-release environment's stage-only token (DEC-331)
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | /usr/bin/tr -d '[:space:]')"
+          case "$token" in
+            ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
+              echo "::error::the npm-release environment's NPM_STAGE_TOKEN secret is empty, a placeholder, or literally 'undefined'. This job authenticates with that stage-only granular token and with nothing else (DEC-331); set it on the npm-release environment (DEC-325). Nothing was staged."
+              exit 2 ;;
+          esac
+          echo "the npm-release stage-only token is present (${#token} characters; its value is never printed)"
+      - name: Stage the @opum-ai/lore alias X at latest after the consumer-side read
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) PRELUDE, byte-identical in every run step of this job. Resolve the
+          # toolchain under the runner toolcache, refuse every variable that could run code or
+          # redirect a credential, and refuse a foreign npm config. It runs before this step
+          # reads any token. (The refuse list is built from variable NAMES read from `env`, so
+          # the literal dangerous names do not appear in this job's text at all.)
+          npm_bin="$(command -v npm)"
+          node_bin="$(command -v node)"
+          # The pinned toolcache paths the ONE permitted node invocation uses: <node>/bin/node and
+          # <node>/lib/node_modules/npm, whose bundled pacote and tar are required by absolute path.
+          node_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$node_bin")")"
+          npm_root="$node_root/lib/node_modules/npm"
+          toolcache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
+          case "$npm_bin" in "$toolcache"/node/*) ;; *) echo "::error::npm does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          case "$node_bin" in "$toolcache"/node/*) ;; *) echo "::error::node does not resolve into the runner toolcache's node; refusing. Nothing was staged."; exit 1 ;; esac
+          while IFS= read -r name; do
+            case "$name" in
+              BA*_ENV|E""NV|NODE*_OPTIONS|LD_*|DYLD_*|*_PROXY|*_proxy|SSL_CERT_*|NODE_EXTRA_CA_CERTS|NODE_TLS_*|GIT_*)
+                echo "::error::$name is set in the credential job; refusing. Nothing was staged."
+                exit 1 ;;
+              npm_config_*|NPM_CONFIG_*)
+                case "$name" in
+                  NPM_CONFIG_USERCONFIG) ;;
+                  *) echo "::error::$name is set in the credential job; refusing. Nothing was staged."; exit 1 ;;
+                esac ;;
+            esac
+          done < <(compgen -e)
+          test ! -e .npmrc && test ! -L .npmrc || { echo "::error::a .npmrc exists in the working directory; refusing. Nothing was staged."; exit 1; }
+          test ! -e "$HOME/.npmrc" && test ! -L "$HOME/.npmrc" || { echo "::error::a .npmrc exists in the home directory; refusing. Nothing was staged."; exit 1; }
+          [ "${NPM_CONFIG_USERCONFIG:-}" = "$RUNNER_TEMP/.npmrc" ] || { echo "::error::the npm userconfig is not setup-node's file; refusing. Nothing was staged."; exit 1; }
+          test -f "$RUNNER_TEMP/.npmrc" || { echo "::error::setup-node's npm userconfig is missing; refusing. Nothing was staged."; exit 1; }
+          expected="$(printf '%s\n%s\n%s' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' 'registry=https://registry.npmjs.org/' 'always-auth=false')"
+          [ "$(<"$RUNNER_TEMP/.npmrc")" = "$expected" ] || { echo "::error::the npm userconfig is not exactly setup-node's content; refusing. Nothing was staged."; exit 1; }
+          globalconfig="$(/usr/bin/dirname "$(/usr/bin/dirname "$npm_bin")")/etc/npmrc"
+          [ ! -e "$globalconfig" ] || { echo "::error::an npm globalconfig is in effect ($globalconfig); refusing. Nothing was staged."; exit 1; }
+          # The npm that will run MUST be the pinned toolcache npm's own CLI, not an earlier PATH
+          # entry; and the node that runs it is the pinned toolcache node. Both are checked before
+          # this step reads a token or runs any npm command.
+          npm_resolved="$(/usr/bin/readlink -f "$npm_bin")"
+          if [ "$npm_resolved" != "$(/usr/bin/readlink -f "$npm_root/bin/npm-cli.js")" ]; then
+            echo "::error::$npm_bin does not resolve to ${npm_root}/bin/npm-cli.js; refusing. Nothing was staged."
+            exit 1
+          fi
+          node_sha="$(/usr/bin/shasum -a 256 "$node_bin" | /usr/bin/awk '{print $1}')"
+          if [ "$node_sha" != "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ]; then
+            echo "::error::the toolcache node binary ${node_bin} hashes to ${node_sha}, not the pinned 33a44002...; refusing. Nothing was staged."
+            exit 1
+          fi
+          # (1b) THE NPM TREE THAT RUNS IS THE VERIFIED TARBALL'S CONTENT. `npm install -g` wrote
+          # $npm_root from the verified tarball; extracting that same tarball with /usr/bin/tar and
+          # comparing it against the installed tree proves the two are the same content. The comparison
+          # is `/usr/bin/diff -r --no-dereference` with NO exclusions, and its output must be EXACTLY one line:
+          # `Only in $npm_root/node_modules: .bin`. npm's POSIX global install is <prefix>/lib/node_modules/npm,
+          # and it creates that one directory with one relative symlink per bundled bin. Measured 2026-12-10
+          # by the leader (opum-core; runner npm 10.9.8/10.9.9, isolated `--prefix`):
+          # `npm install -g npm-12.2.3.tgz --ignore-scripts` adds node_modules/.bin and NOTHING else -- no
+          # lockfile -- with exactly nine links: arborist, cssesc, installed-package-contents, node-gyp,
+          # node-which, nopt, pacote, qrcode-terminal, semver. A plain `/usr/bin/diff -r` therefore false-refuses
+          # every real run. The one accepted difference is bounded: (a) the verified tarball contains no
+          # .bin entry at all; (b) the installed tree's only .bin is $npm_root/node_modules/.bin; (c) every
+          # entry there is a symlink whose realpath sits under $npm_root/node_modules/; and (d) the entry
+          # names are exactly the measured nine. Any other difference refuses fail-closed.
+          npm_pin_tgz="$RUNNER_TEMP/npm-12.2.3.tgz"
+          [ -f "$npm_pin_tgz" ] || { echo "::error::the verified npm-12.2.3.tgz is missing from the runner temp directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_extract="$(/usr/bin/mktemp -d)"
+          trap '/bin/rm -rf "$npm_pin_extract"' EXIT
+          /bin/cp "$npm_pin_tgz" "$npm_pin_extract/npm-12.2.3.tgz" || { echo "::error::could not copy the verified npm-12.2.3.tgz into a fresh directory; refusing. Nothing was staged."; exit 1; }
+          npm_pin_got="sha512-$(/usr/bin/shasum -a 512 "$npm_pin_extract/npm-12.2.3.tgz" | /usr/bin/awk '{print $1}' | /usr/bin/xxd -r -p | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          if [ "$npm_pin_got" != "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ]; then
+            echo "::error::the copied npm-12.2.3.tgz hashes to ${npm_pin_got}, not the pinned registry dist.integrity; refusing. Nothing was staged."
+            exit 1
+          fi
+          /usr/bin/tar -xzf "$npm_pin_extract/npm-12.2.3.tgz" -C "$npm_pin_extract" || { echo "::error::could not extract the verified npm-12.2.3.tgz; refusing. Nothing was staged."; exit 1; }
+          npm_tgz_bin_dirs="$(/usr/bin/find "$npm_pin_extract/package" -name .bin -print)"
+          if [ -n "$npm_tgz_bin_dirs" ]; then
+            echo "::error::the verified npm-12.2.3.tgz contains a .bin entry; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_tree_rc=0
+          npm_tree_out="$(/usr/bin/diff -r --no-dereference "$npm_pin_extract/package" "$npm_root")" || npm_tree_rc=$?
+          if [ "$npm_tree_rc" -ne 1 ] || [ "$npm_tree_out" != "Only in $npm_root/node_modules: .bin" ]; then
+            printf '%s\n' "$npm_tree_out" > "$RUNNER_TEMP/npm-tree.diff"
+            /usr/bin/head -50 "$RUNNER_TEMP/npm-tree.diff"
+            echo "::error::the npm tree at ${npm_root} is not the verified npm-12.2.3.tgz's package/ contents; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_dirs="$(/usr/bin/find "$npm_root" -name .bin -print)"
+          if [ "$npm_bin_dirs" != "$npm_root/node_modules/.bin" ]; then
+            echo "::error::the installed npm tree's .bin entries are not exactly ${npm_root}/node_modules/.bin; refusing. Nothing was staged."
+            exit 1
+          fi
+          if [ -n "$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 ! -type l -print)" ]; then
+            echo "::error::the installed npm tree's node_modules/.bin contains a non-symlink; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_bin_names="$(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print | /usr/bin/sed 's#.*/##' | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+          if [ "$npm_bin_names" != "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ]; then
+            echo "::error::the installed npm tree's node_modules/.bin entries are [${npm_bin_names}], not the exact nine npm 12.2.3 symlinks; refusing. Nothing was staged."
+            exit 1
+          fi
+          npm_root_real="$(/usr/bin/readlink -f "$npm_root")"
+          while IFS= read -r npm_bin_link; do
+            npm_bin_target="$(/usr/bin/readlink -f "$npm_bin_link")" || { echo "::error::a ${npm_root}/node_modules/.bin entry does not resolve; refusing. Nothing was staged."; exit 1; }
+            case "$npm_bin_target" in
+              "$npm_root_real/node_modules"/*) ;;
+              *) echo "::error::a ${npm_root}/node_modules/.bin entry resolves outside ${npm_root}/node_modules (${npm_bin_target}); refusing. Nothing was staged."; exit 1 ;;
+            esac
+          done < <(/usr/bin/find "$npm_root/node_modules/.bin" -mindepth 1 -maxdepth 1 -print)
+          /bin/rm -rf "$npm_pin_extract"
+          token="$(printf '%s' "${NODE_AUTH_TOKEN:-}" | /usr/bin/tr -d '[:space:]')"
+          case "$token" in
+            ""|undefined|null|XXXXX-XXXXX-XXXXX-XXXXX)
+              echo "::error::the npm-release environment's NPM_STAGE_TOKEN secret is empty, a placeholder, or literally 'undefined'. This job authenticates with that stage-only granular token and with nothing else (DEC-331); set it on the npm-release environment (DEC-325). Nothing was staged."
+              exit 2 ;;
+          esac
+          echo "the npm-release stage-only token is present (${#token} characters; its value is never printed)"
+          # OCTX-865 alias (DEC-331 (a1)(2), (a2)): this token step is byte-pinned in
+          # test/release-promote-scan.ts. The job checks out no code and runs no repository code. It
+          # refuses unless the alias tarball it would stage hashes (sha512) to needs.gate.outputs.alias_integrity
+          # -- the candidate receipt's @opum-ai/lore npm integrity; AC1's "alias_sha256" predates the
+          # stored-candidate route. It then performs a consumer-side read confirming @opum-ai/context@X
+          # resolves (version X, the receipt's dist.integrity, latest == X) and never stages the alias
+          # when that read fails. On ANY failure it prints the exact restore line for a human; it NEVER
+          # restores automatically and NEVER unpublishes.
+          restore_lines() {
+            while IFS=$'\t' read -r name prior; do
+              [ -n "$name" ] || continue
+              printf 'npm dist-tag add "%s@%s" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/\n' "$name" "$prior"
+            done <<< "${PRIOR_LATEST:-}"
+          }
+          trap 'status=$?; if [ "$status" -ne 0 ]; then echo "::warning::the alias phase failed; nothing was restored automatically (no automatic rollback, nothing is ever unpublished). Restore any moved dist-tag by hand:"; restore_lines; fi' EXIT
+          prior_count=0
+          while IFS=$'\t' read -r name prior; do
+            [ -n "$name" ] || continue
+            [ "$name" = "@opum-ai/lore" ] || { echo "::error::plan prior_latest_lines names ${name}, not the alias @opum-ai/lore; refusing. Nothing was staged."; exit 1; }
+            [[ "$prior" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::the recorded prior latest for ${name} is '${prior}', not a plain X.Y.Z release; refusing. Nothing was staged."; exit 1; }
+            prior_count=$((prior_count + 1))
+          done <<< "${PRIOR_LATEST:-}"
+          [ "$prior_count" -eq 1 ] || { echo "::error::plan prior_latest_lines carries ${prior_count} entries, not the alias's one; refusing. Nothing was staged."; exit 1; }
+          case "${STAGE_NEEDED:-}" in
+            true|false) ;;
+            *) echo "::error::plan stage_needed is '${STAGE_NEEDED:-}', not true or false; refusing. Nothing was staged."; exit 1 ;;
+          esac
+          npm() {
+            /usr/bin/env -i PATH="$PATH" HOME="$HOME" \
+              NODE_AUTH_TOKEN="$NODE_AUTH_TOKEN" \
+              NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \
+              ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN="$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+              GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
+              GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+              GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+              GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+              GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \
+              GITHUB_REPOSITORY_OWNER_ID="$GITHUB_REPOSITORY_OWNER_ID" \
+              GITHUB_REF="$GITHUB_REF" \
+              GITHUB_SHA="$GITHUB_SHA" \
+              RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              "$npm_bin" "$@" </dev/null
+          }
+          if [ "$STAGE_NEEDED" = "true" ]; then
+            tarball="staging-tarball/${TARBALL_BASENAME}"
+            [ -f "$tarball" ] || { echo "::error::the downloaded tarball ${tarball} is missing; refusing. Nothing was staged."; exit 1; }
+            got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
+            [ "$got" = "${ALIAS_INTEGRITY:-}" ] || { echo "::error::the alias tarball ${TARBALL_BASENAME} hashes to ${got}, not the gate's alias_integrity ${ALIAS_INTEGRITY:-} (the candidate receipt @opum-ai/lore row); refusing. Nothing was staged."; exit 1; }
+            [ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the alias tarball ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was staged."; exit 1; }
+            launcher_version="$(npm view "@opum-ai/context@${VERSION}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::the consumer-side read of @opum-ai/context@${VERSION} failed; refusing to stage the alias. Nothing was staged."; exit 1; }
+            launcher_version="${launcher_version//[[:space:]]/}"
+            [ "$launcher_version" = "$VERSION" ] || { echo "::error::@opum-ai/context@${VERSION} does not resolve for a consumer (the registry version read returned '${launcher_version}'); refusing to stage the alias. Nothing was staged."; exit 1; }
+            launcher_integrity="$(npm view "@opum-ai/context@${VERSION}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::the consumer-side read of @opum-ai/context@${VERSION} dist.integrity failed; refusing to stage the alias. Nothing was staged."; exit 1; }
+            launcher_integrity="${launcher_integrity//[[:space:]]/}"
+            [ "$launcher_integrity" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::@opum-ai/context@${VERSION} serves '${launcher_integrity}', not the candidate receipt's ${LAUNCHER_INTEGRITY:-}; refusing to stage the alias. Nothing was staged."; exit 1; }
+            launcher_latest="$(npm view "@opum-ai/context" dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::the consumer-side read of @opum-ai/context dist-tags.latest failed; refusing to stage the alias. Nothing was staged."; exit 1; }
+            launcher_latest="${launcher_latest//[[:space:]]/}"
+            [ "$launcher_latest" = "$VERSION" ] || { echo "::error::@opum-ai/context latest is '${launcher_latest}', not ${VERSION}; the launcher X does not resolve for a consumer; refusing to stage the alias. Nothing was staged."; exit 1; }
+            echo "::group::@opum-ai/lore@${VERSION}"
+            npm stage publish "$tarball" --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+            echo "::endgroup::"
+          else
+            echo "::notice::STAGE_NEEDED is false; the alias ${VERSION} is already live at latest, no stage attempted."
+          fi
+      - name: Print the finalize next step (OCTX-867, not yet built)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::notice::The alias ${VERSION} is STAGED, not live. After the operator approves it on npmjs.com with a second 2FA, the finalize phase (OCTX-867) is the next step; this workflow cuts no GitHub Release until OCTX-867 lands."

@@ -51,16 +51,21 @@ interface Step {
   name?: string;
   run?: string;
   uses?: string;
+  with?: Record<string, unknown>;
   env?: Record<string, string>;
   if?: unknown;
   "continue-on-error"?: unknown;
 }
 interface Job {
+  name?: string;
   environment?: string;
   if?: unknown;
   "continue-on-error"?: unknown;
   permissions?: Record<string, string>;
   outputs?: Record<string, string>;
+  needs?: string | string[];
+  "runs-on"?: unknown;
+  env?: Record<string, string>;
   steps?: Step[];
 }
 interface Workflow {
@@ -329,7 +334,7 @@ esac
 }
 
 describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
-  test("one gate job, credential-free, with one secret in one step and no checkout", () => {
+  test("the gate job is credential-free, with one secret in one step and no checkout (the job list is pinned)", () => {
     const workflow = doc();
     expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
     const inputs = workflow.on.workflow_dispatch?.inputs ?? {};
@@ -342,19 +347,26 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
     expect([inputs.run_id?.type, inputs.run_id?.required]).toEqual(["string", true]);
     expect([inputs.launcher_rc?.type, inputs.launcher_rc?.required]).toEqual(["number", true]);
     expect(workflow.permissions).toEqual({ contents: "read" });
-    expect(Object.keys(workflow.jobs)).toEqual(["gate"]);
+    // OCTX-865 added the credential-free plan job and the fail-closed promote/alias jobs.
+    expect(Object.keys(workflow.jobs)).toEqual(["gate", "plan", "promote", "alias"]);
     const gate = workflow.jobs.gate ?? {};
     expect(gate.environment).toBeUndefined();
+    expect(gate.if).toBeUndefined();
     expect(gate.permissions).toEqual({ contents: "read", actions: "read" });
     expect(steps().filter((step) => step.uses !== undefined)).toHaveLength(0);
     expect(steps()[0]?.name).toBe(STEP.ref);
-    expect(raw().match(/secrets\.[A-Za-z0-9_]+/g)).toEqual(["secrets.E2E_RECEIPT_READ_TOKEN"]);
+    // OCTX-865 build requirement (1): the three whole-file assertions are rescoped to the gate job,
+    // not deleted. Gate carries exactly one secret reference, in one step; no npm token and no
+    // secrets.GITHUB_TOKEN anywhere in the gate; the receipt token appears once in the whole file.
+    const gateText = JSON.stringify(gate);
+    expect(gateText.match(/secrets\.[A-Za-z0-9_]+/g)).toEqual(["secrets.E2E_RECEIPT_READ_TOKEN"]);
     expect(
       steps()
         .filter((step) => JSON.stringify(step).includes("secrets."))
         .map((step) => step.name),
     ).toEqual([STEP.receipt]);
-    expect(raw()).not.toMatch(/secrets\.GITHUB_TOKEN|NPM_STAGE_TOKEN/);
+    expect(gateText).not.toMatch(/secrets\.GITHUB_TOKEN|NPM_STAGE_TOKEN/);
+    expect(raw().match(/secrets\.E2E_RECEIPT_READ_TOKEN/g)).toEqual(["secrets.E2E_RECEIPT_READ_TOKEN"]);
     // OCTX-931 (a38)/(a44), narrowed by (a47): S is the proven commit and the tag target, M the
     // release run head (which MUST EQUAL S).
     expect(gate.outputs?.sha).toContain("steps.candidate.outputs.sha");
@@ -362,22 +374,47 @@ describe("shape and credential surface (DEC-331 a1(1), a3; N3)", () => {
     expect(gate.outputs?.version).toContain("steps.version.outputs.version");
     expect(gate.outputs?.launcher_version).toContain("steps.version.outputs.launcher_version");
     expect(gate.outputs?.alias_integrity).toContain("steps.receipt.outputs.alias_integrity");
+    // OCTX-865 additive gate outputs the credential-free plan job binds the dispatch to.
+    expect(gate.outputs?.candidate_run_id).toContain("steps.candidate.outputs.candidate_run_id");
+    expect(gate.outputs?.launcher_integrity).toContain("steps.candidate.outputs.launcher_integrity");
   });
 
-  test("N3: no continue-on-error, no job-level or step-level if:, and no ${{ inside any run: text", () => {
+  test("N3 + OCTX-865 (3): no continue-on-error, no ${{ inside run:, no gate-side if:, and no phase-job if: uses always()/!cancelled()/failure()", () => {
     const workflow = doc();
+    const phaseIfs: Record<string, string> = {
+      plan: "inputs.phase == 'promote' || inputs.phase == 'alias'",
+      promote: "inputs.phase == 'promote'",
+      alias: "inputs.phase == 'alias'",
+    };
+    const statusFunction = /!?\s*\b(?:always|failure|cancelled)\s*\(\s*\)/i;
     for (const [jobId, job] of Object.entries(workflow.jobs)) {
       expect(`${jobId}.continue-on-error=${String(job["continue-on-error"])}`).toBe(
         `${jobId}.continue-on-error=undefined`,
       );
-      expect(`${jobId}.if=${String(job.if)}`).toBe(`${jobId}.if=undefined`);
+      if (jobId === "gate") {
+        expect(`${jobId}.if=${String(job.if)}`).toBe(`${jobId}.if=undefined`);
+      } else {
+        expect(job.if, `${jobId} phase guard`).toBe(phaseIfs[jobId]);
+        expect(statusFunction.test(String(job.if)), `${jobId} status function`).toBe(false);
+      }
       for (const step of job.steps ?? []) {
         expect(`${jobId}/${step.name}/continue-on-error=${String(step["continue-on-error"])}`).toBe(
           `${jobId}/${step.name}/continue-on-error=undefined`,
         );
-        expect(`${jobId}/${step.name}/if=${String(step.if)}`).toBe(`${jobId}/${step.name}/if=undefined`);
+        if (jobId === "gate") {
+          expect(`${jobId}/${step.name}/if=${String(step.if)}`).toBe(`${jobId}/${step.name}/if=undefined`);
+        } else if (step.if !== undefined) {
+          // OCTX-865 (3): no phase-job status function at step level either; the only step guards
+          // are the pinned stage_needed and promote-record conditions.
+          expect(statusFunction.test(String(step.if)), `${jobId}/${step.name} status function`).toBe(false);
+          expect([
+            "needs.plan.outputs.stage_needed == 'true'",
+            "steps.decide.outputs.stage_needed == 'true'",
+            "inputs.phase == 'promote'",
+          ]).toContain(String(step.if));
+        }
         if (typeof step.run === "string") {
-          expect(`${step.name}:${step.run.includes("${{")}`).toBe(`${step.name}:false`);
+          expect(`${jobId}/${step.name}:${step.run.includes("${{")}`).toBe(`${jobId}/${step.name}:false`);
         }
       }
     }
@@ -690,6 +727,7 @@ describe("the executable refusals, proved both ways", () => {
       expect(r.output).toContain(`sha=${S}`);
       expect(r.output).toContain(`candidate_run_id=${CANDIDATE_RUN_ID}`);
       expect(r.output).toContain(`alias_integrity=${ALIAS_INTEGRITY}`);
+      expect(r.output).toContain(`launcher_integrity=${integrityFor("@opum-ai/context")}`);
       expect(r.calls).toContain(`/actions/runs/${RUN_ID}/artifacts?per_page=100`);
       expect(r.calls).toContain(`run download ${RUN_ID} --repo ${REPO} --name release-candidate-receipt`);
       expect(r.calls).toContain(`/actions/runs/${CANDIDATE_RUN_ID}`);
