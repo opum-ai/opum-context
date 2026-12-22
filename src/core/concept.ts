@@ -83,7 +83,7 @@ import { posix } from "node:path";
 import type { Document, DumpOptions, LoadOptions, Node } from "js-yaml";
 import * as yaml from "js-yaml";
 import { deriveMessage, LoreError, singleLine, type WarningCollector } from "../errors";
-import type { BundleState } from "./okf-version";
+import { type BundleState, type OkfVersion, okfCapabilities } from "./okf-version";
 import { defaultProfile, type Profile, profileForBundle } from "./profile";
 import { validateFrontmatter } from "./schema";
 
@@ -127,6 +127,13 @@ export interface Concept {
    * *after* the first key are still not preserved (the documented ADR-0011 limitation).
    */
   leadingComments?: string;
+  /**
+   * The file's original raw halves — `head` through the closing fence line, `body` after it, with
+   * `head + body === raw` — kept only when the bundle's `frontmatterWrites` capability is
+   * `"edited-keys"` (OKF 0.3), so an edit can change only the keys it touches and leave every other
+   * byte alone. Absent for 0.1 and 0.2.
+   */
+  readonly raw?: RawConcept;
 }
 
 /** The frontmatter fence delimiter. */
@@ -193,6 +200,106 @@ const YAML_DUMP_OPTIONS: DumpOptions = Object.freeze({
   transform: quoteLeadingZeroStrings,
 });
 
+/** The YAML load/dump pair selected by a bundle's `yamlSchema` capability. */
+export interface FrontmatterCodec {
+  load(text: string): unknown;
+  dump(mapping: Record<string, unknown>): string;
+}
+
+const CORE_LOAD_OPTIONS: LoadOptions = Object.freeze({ schema: yaml.CORE_SCHEMA });
+const CORE_DUMP_OPTIONS: DumpOptions = Object.freeze({
+  ...YAML_DUMP_OPTIONS,
+  schema: yaml.CORE_SCHEMA,
+  transform: quoteLookalikes,
+});
+
+const CODECS: Readonly<Record<"json" | "core", FrontmatterCodec>> = Object.freeze({
+  json: {
+    load: parseYamlFrontmatter,
+    dump: (mapping) => yaml.dump(mapping, YAML_DUMP_OPTIONS),
+  },
+  core: {
+    load: parseCoreYamlFrontmatter,
+    dump: (mapping) => yaml.dump(mapping, CORE_DUMP_OPTIONS),
+  },
+});
+
+/** The codec for one OKF version, chosen only through its `yamlSchema` capability. */
+export function frontmatterCodec(version: OkfVersion): FrontmatterCodec {
+  return CODECS[okfCapabilities(version).yamlSchema];
+}
+
+/** A file's original raw halves: `head` through the closing fence, `body` after it. */
+export interface RawConcept {
+  readonly head: string;
+  readonly body: string;
+}
+
+/**
+ * The one line-end and BOM rule shared by the exact-fence reader and {@link splitRawConcept}: any
+ * number of leading BOMs is accepted, and a line ends in LF, CRLF or a lone CR.
+ */
+const BOM_RUN_SOURCE = "\\uFEFF*";
+const LINE_END_SOURCE = "(?:\\r\\n|\\r|\\n)";
+const LEADING_BOMS = new RegExp(`^${BOM_RUN_SOURCE}`);
+const LINE_ENDINGS = new RegExp(LINE_END_SOURCE, "g");
+const OPENING_FENCE = new RegExp(`^${BOM_RUN_SOURCE}---${LINE_END_SOURCE}`);
+const CLOSING_FENCE = new RegExp(`(?:^|${LINE_END_SOURCE})---(?=${LINE_END_SOURCE}|$)`);
+
+/** Where a closing fence line starts and ends within the text searched after an opening fence. */
+interface ClosingFence {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The exact opening and closing fence positions within one file text. */
+type ExactFences =
+  | { readonly found: false }
+  | { readonly found: true; readonly openEnd: number; readonly close: ClosingFence | null };
+
+/**
+ * Find the next line that is exactly `---` (LF-, CRLF- or CR-terminated, or the last line with no
+ * terminator) in text that begins right after an opening fence line. A line such as `--- ` or
+ * `---x` is not a closing fence and the search goes on.
+ */
+function findClosingFence(rest: string): ClosingFence | null {
+  const match = CLOSING_FENCE.exec(rest);
+  if (match === null) return null;
+  const start = match.index + match[0].length - 3;
+  let end = start + 3;
+  if (rest.startsWith("\r\n", end)) {
+    end += 2;
+  } else if (rest.charAt(end) === "\r" || rest.charAt(end) === "\n") {
+    end += 1;
+  }
+  return { start, end };
+}
+
+/**
+ * Locate the exact opening fence and, when present, its closing fence. Both {@link splitRawConcept}
+ * and the exact-fence reader in {@link splitFrontmatter} share this one function, so they always
+ * find the same fence lines and accept the same BOMs and line endings.
+ */
+function findExactFences(text: string): ExactFences {
+  const open = OPENING_FENCE.exec(text);
+  if (open === null) return { found: false };
+  const openEnd = open[0].length;
+  return { found: true, openEnd, close: findClosingFence(text.slice(openEnd)) };
+}
+
+/**
+ * Split a file's original text into its raw halves without normalizing anything: `head` runs
+ * through the closing `---` line (including any leading BOMs, which stay in the head, and any line
+ * terminators), and `body` is everything after it. A file that does not open with an exact fence
+ * line, or has no exact closing fence line, has no frontmatter: `{ head: "", body: raw }`.
+ */
+export function splitRawConcept(raw: string): RawConcept {
+  const fences = findExactFences(raw);
+  if (!fences.found || fences.close === null) return { head: "", body: raw };
+  const end = fences.openEnd + fences.close.end;
+  return { head: raw.slice(0, end), body: raw.slice(end) };
+}
+
 /**
  * A bare `YYYY-MM-DD` calendar date. Under the `JSON_SCHEMA` lore dumps with it is an ordinary
  * string and would be written plain, but a YAML 1.1 consumer (and `lore validate`'s own
@@ -225,6 +332,50 @@ function quoteLeadingZeroStrings(documents: Document[]): void {
   }
 }
 
+/** Strings a YAML 1.1 reader would take as booleans, though YAML 1.2 core keeps them strings. */
+const YAML11_BOOLEAN_LOOKALIKE = /^(?:yes|no|on|off|y|n)$/i;
+
+/** YAML 1.1 integers and floats, including underscores, 0b/0x/octal and base-60 forms. */
+const YAML11_NUMBER_LOOKALIKE =
+  /^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?0x[0-9a-fA-F_]+|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?|[-+]?\.[0-9_]+(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
+
+/** YAML 1.1 full timestamps: a date and time, separated by T/t or whitespace, with optional zone. */
+const YAML11_FULL_TIMESTAMP_LOOKALIKE =
+  /^\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?))?$/;
+
+/** YAML 1.1's merge-key (`<<`) and value (`=`) scalars. */
+const YAML11_SPECIAL_LOOKALIKE = /^(?:<<|=)$/;
+
+/** Whether a YAML 1.1 reader would resolve `value` as a non-string. */
+function isYaml11Lookalike(value: string): boolean {
+  return (
+    YAML11_BOOLEAN_LOOKALIKE.test(value) ||
+    YAML11_NUMBER_LOOKALIKE.test(value) ||
+    YAML11_FULL_TIMESTAMP_LOOKALIKE.test(value) ||
+    YAML11_SPECIAL_LOOKALIKE.test(value)
+  );
+}
+
+/** Quote every lookalike string the core dump would otherwise leave plain. */
+function quoteLookalikes(documents: Document[]): void {
+  quoteLeadingZeroStrings(documents);
+  const stack: Node[] = documents.flatMap((document) => (document.contents ? [document.contents] : []));
+  while (stack.length > 0) {
+    const node = stack.pop() as Node;
+    if (node.kind === "scalar") {
+      if (node.tag === "tag:yaml.org,2002:str" && isYaml11Lookalike(node.value)) {
+        node.style.doubleQuoted = true;
+      }
+    } else if (node.kind === "sequence") {
+      stack.push(...node.items);
+    } else if (node.kind === "mapping") {
+      for (const item of node.items) {
+        stack.push(item.key, item.value);
+      }
+    }
+  }
+}
+
 /**
  * `assertBoundedYamlExpansion` runs on every parsed document at the single choke point
  * every read path (`parseConcept`/`tryParseConcept`/
@@ -236,6 +387,13 @@ function quoteLeadingZeroStrings(documents: Document[]): void {
  */
 function parseYamlFrontmatter(input: string): unknown {
   const parsed = yaml.load(input, YAML_LOAD_OPTIONS);
+  assertBoundedYamlExpansion(parsed);
+  return parsed;
+}
+
+/** YAML 1.2 core-schema load, keeping the same bounded-expansion guard as {@link parseYamlFrontmatter}. */
+function parseCoreYamlFrontmatter(input: string): unknown {
+  const parsed = yaml.load(input, CORE_LOAD_OPTIONS);
   assertBoundedYamlExpansion(parsed);
   return parsed;
 }
@@ -345,11 +503,12 @@ export interface ParseConceptOptions {
  * @param raw  the file's raw text (the `---`-fenced frontmatter plus body).
  */
 export function parseConcept(path: string, raw: string, options: ParseConceptOptions = {}): Concept {
-  const split = splitFrontmatter(path, normalizeInput(raw));
+  const version = options.bundleState?.okfVersion ?? options.profile?.okfVersion;
+  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
   if (!split.present) {
     throw absentFrontmatterError(path, split.reason);
   }
-  return conceptFromSplit(path, split, options);
+  return conceptFromSplit(path, split, options, raw, version);
 }
 
 /**
@@ -367,8 +526,19 @@ export function parseConcept(path: string, raw: string, options: ParseConceptOpt
  * caller never parses the same bytes twice.
  */
 export function tryParseConcept(path: string, raw: string, options: ParseConceptOptions = {}): Concept | null {
-  const split = splitFrontmatter(path, normalizeInput(raw));
-  return split.present ? conceptFromSplit(path, split, options) : null;
+  const version = options.bundleState?.okfVersion ?? options.profile?.okfVersion;
+  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
+  if (!split.present) return null;
+  if (version !== undefined && okfCapabilities(version).typelessFile === "skip" && !hasVisibleType(split.frontmatter)) {
+    return null;
+  }
+  return conceptFromSplit(path, split, options, raw, version);
+}
+
+/** Whether frontmatter carries a `type` that is a string with visible text. */
+function hasVisibleType(frontmatter: Record<string, unknown>): boolean {
+  const type = frontmatter.type;
+  return typeof type === "string" && type.trim() !== "";
 }
 
 /**
@@ -391,8 +561,8 @@ export function tryParseConcept(path: string, raw: string, options: ParseConcept
  *
  * @throws LoreError `validation` — {@link splitFrontmatter}'s own contract — for unparseable YAML.
  */
-export function tryReadFrontmatter(path: string, raw: string): Record<string, unknown> | null {
-  const split = splitFrontmatter(path, normalizeInput(raw));
+export function tryReadFrontmatter(path: string, raw: string, version?: OkfVersion): Record<string, unknown> | null {
+  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
   return split.present ? split.frontmatter : null;
 }
 
@@ -405,7 +575,13 @@ export function tryReadFrontmatter(path: string, raw: string): Record<string, un
  * carries stray whitespace; it throws a `validation` {@link LoreError} on a
  * malformed mapping.
  */
-function conceptFromSplit(path: string, split: PresentSplit, options: ParseConceptOptions): Concept {
+function conceptFromSplit(
+  path: string,
+  split: PresentSplit,
+  options: ParseConceptOptions,
+  originalRaw: string,
+  version: OkfVersion | undefined,
+): Concept {
   const type = validateFrontmatter(split.frontmatter, {
     warnings: options.warnings,
     path,
@@ -414,7 +590,11 @@ function conceptFromSplit(path: string, split: PresentSplit, options: ParseConce
   });
   const concept: Concept = { id: idFromPath(path), path, type, frontmatter: split.frontmatter, body: split.body };
   // Set only when present, so a comment-free concept keeps exactly its pre-LCLI-601 shape.
-  return split.leadingComments === "" ? concept : { ...concept, leadingComments: split.leadingComments };
+  const withComments = split.leadingComments === "" ? concept : { ...concept, leadingComments: split.leadingComments };
+  if (version !== undefined && okfCapabilities(version).frontmatterWrites === "edited-keys") {
+    return { ...withComments, raw: splitRawConcept(originalRaw) };
+  }
+  return withComments;
 }
 
 /**
@@ -438,7 +618,7 @@ export function serializeConcept(concept: Concept, options: SerializeConceptOpti
   const comments = concept.leadingComments ?? "";
   assertCommentBlock(concept.path, comments);
   const ordered = canonicalize(concept.frontmatter, profile.canonicalKeyOrder);
-  return `${FENCE}${comments}${yaml.dump(ordered, YAML_DUMP_OPTIONS)}${FENCE}${concept.body}`;
+  return `${FENCE}${comments}${frontmatterCodec(profile.okfVersion).dump(ordered)}${FENCE}${concept.body}`;
 }
 
 /**
@@ -572,6 +752,19 @@ export function normalizeInput(raw: string): string {
     .replace(/^\s+/, "");
 }
 
+/**
+ * Normalize for the selected version: exact-fence bundles strip leading BOMs and convert line
+ * endings only, keeping any leading whitespace so a blank line before `---` is not frontmatter;
+ * older bundles keep {@link normalizeInput}'s leading-whitespace strip. No version is today's
+ * behaviour.
+ */
+function normalizeForVersion(raw: string, version: OkfVersion | undefined): string {
+  if (version !== undefined && okfCapabilities(version).exactFences) {
+    return raw.replace(LEADING_BOMS, "").replace(LINE_ENDINGS, "\n");
+  }
+  return normalizeInput(raw);
+}
+
 /** A frontmatter split that yielded a usable mapping. */
 interface PresentSplit {
   readonly present: true;
@@ -603,28 +796,49 @@ type FrontmatterSplit = PresentSplit | { readonly present: false; readonly reaso
  * while {@link tryParseConcept} skips the file. This is what keeps a stray
  * thematic-break doc from aborting a whole {@link loadBundle}.
  */
-function splitFrontmatter(path: string, raw: string): FrontmatterSplit {
-  const opening = /^---[ \t]*\n/.exec(raw);
-  if (opening === null) return { present: false, reason: "missing" };
-  const openEnd = opening[0].length;
-  const closeStart = raw.indexOf("\n---", openEnd);
-  const cleanClose = closeStart < 0 || raw.charAt(closeStart + 4) === "" || raw.charAt(closeStart + 4) === "\n";
-  if (!cleanClose) {
-    throw new LoreError(
-      "validation",
-      `frontmatter in ${path} has a malformed closing fence (extra characters after the closing ---)`,
-      "close the frontmatter with a line containing exactly `---` and nothing else",
-      { path },
-    );
+function splitFrontmatter(path: string, raw: string, version?: OkfVersion): FrontmatterSplit {
+  const exact = version !== undefined && okfCapabilities(version).exactFences;
+  let yamlText: string;
+  let bodyStart: number;
+  if (exact) {
+    const fences = findExactFences(raw);
+    if (!fences.found) return { present: false, reason: "missing" };
+    const openEnd = fences.openEnd;
+    const close = fences.close;
+    if (close === null) {
+      throw new LoreError(
+        "validation",
+        `frontmatter in ${path} has no closing --- line`,
+        "close the frontmatter with a line containing exactly `---` and nothing else",
+        { path },
+      );
+    }
+    yamlText = raw.slice(openEnd, openEnd + close.start);
+    bodyStart = openEnd + close.end;
+  } else {
+    const opening = /^---[ \t]*\n/.exec(raw);
+    if (opening === null) return { present: false, reason: "missing" };
+    const openEnd = opening[0].length;
+    const closeStart = raw.indexOf("\n---", openEnd);
+    const cleanClose = closeStart < 0 || raw.charAt(closeStart + 4) === "" || raw.charAt(closeStart + 4) === "\n";
+    if (!cleanClose) {
+      throw new LoreError(
+        "validation",
+        `frontmatter in ${path} has a malformed closing fence (extra characters after the closing ---)`,
+        "close the frontmatter with a line containing exactly `---` and nothing else",
+        { path },
+      );
+    }
+    yamlText = closeStart < 0 ? raw.slice(openEnd) : raw.slice(openEnd, closeStart);
+    bodyStart = closeStart < 0 ? raw.length : closeStart + (raw.charAt(closeStart + 4) === "\n" ? 5 : 4);
   }
 
-  const yamlText = closeStart < 0 ? raw.slice(openEnd) : raw.slice(openEnd, closeStart);
   if (yamlText.replace(/^[ \t]*#.*$/gm, "").trim() === "") {
     return { present: false, reason: "missing" };
   }
   let data: unknown;
   try {
-    data = parseYamlFrontmatter(yamlText);
+    data = version === undefined ? CODECS.json.load(yamlText) : frontmatterCodec(version).load(yamlText);
   } catch (cause) {
     throw new LoreError(
       "validation",
@@ -643,7 +857,6 @@ function splitFrontmatter(path: string, raw: string): FrontmatterSplit {
     // "no usable frontmatter mapping" outcome.
     return { present: false, reason: "missing" };
   }
-  const bodyStart = closeStart < 0 ? raw.length : closeStart + (raw.charAt(closeStart + 4) === "\n" ? 5 : 4);
   return {
     present: true,
     frontmatter: data as Record<string, unknown>,
