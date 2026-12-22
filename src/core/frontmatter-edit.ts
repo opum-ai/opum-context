@@ -21,6 +21,8 @@ type ScalarNode = {
   value: string;
   inFlow: boolean;
   decorated: boolean;
+  /** The tag as written (`!!null`), or "" when the scalar has none. */
+  tag: string;
 };
 type SequenceNode = { kind: "sequence"; start: number; items: YNode[] };
 type MappingNode = { kind: "mapping"; start: number; flow: boolean; pairs: Array<{ key: YNode; value: YNode }> };
@@ -205,6 +207,7 @@ function parseTree(file: string, text: string): YNode | null {
         value: omitted ? "" : yaml.getScalarValue(text, event),
         inFlow,
         decorated: event.anchorStart !== -1 || event.tagStart !== -1,
+        tag: event.tagStart === -1 ? "" : text.slice(event.tagStart, event.tagEnd),
       };
     }
     if (event.type === yaml.EVENT_ALIAS) return { kind: "alias", start: event.anchorStart - 1 };
@@ -229,6 +232,47 @@ function parseTree(file: string, text: string): YNode | null {
     throw new Error(`unexpected YAML event ${event.type}`);
   };
   return parseNode(false);
+}
+/**
+ * Whether a scalar is YAML core's null: tagged as null, or a plain, untagged `null`, `~` or nothing.
+ * An anchor changes no value; any other tag (`!!str null`) makes the scalar something else.
+ */
+function isNullScalar(node: ScalarNode): boolean {
+  if (node.tag !== "") return node.tag === "!!null" || node.tag === "!<tag:yaml.org,2002:null>";
+  return node.style === PLAIN && /^(?:|~|null|Null|NULL)$/.test(node.value);
+}
+/**
+ * The scalar text written for every top-level `key` (matched case-insensitively) in a raw
+ * frontmatter head: a scalar value as its authored token, a sequence's scalar items in order.
+ * A null is no value and is left out (OKF §11.2 rule 1); the quoted text "null" is kept.
+ * `undefined` when the key is absent or the head cannot be read; `[]` when the value holds no
+ * scalar (for example a mapping). Used to compare a number or date by the text in the file rather
+ * than by a converted value.
+ */
+export function rawFrontmatterScalars(head: string, key: string): readonly string[] | undefined {
+  try {
+    const { text } = splitHead("<frontmatter>", head);
+    const root = parseTree("<frontmatter>", text);
+    if (root === null || root.kind !== "mapping") return undefined;
+    const pairs = root.pairs.filter(
+      (pair) => isPlainOrQuoted(pair.key) && pair.key.value.toLowerCase() === key.toLowerCase(),
+    );
+    if (pairs.length === 0) return undefined;
+    const texts: string[] = [];
+    for (const pair of pairs) {
+      const value = pair.value;
+      if (isPlainOrQuoted(value)) {
+        if (value.start >= 0 && !isNullScalar(value)) texts.push(value.value);
+      } else if (value.kind === "sequence") {
+        for (const item of value.items) {
+          if (isPlainOrQuoted(item) && item.start >= 0 && !isNullScalar(item)) texts.push(item.value);
+        }
+      }
+    }
+    return texts;
+  } catch {
+    return undefined;
+  }
 }
 function maxValueEnd(node: YNode): number {
   if (node.kind === "scalar") return node.valueEnd;

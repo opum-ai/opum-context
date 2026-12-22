@@ -65,7 +65,7 @@
  */
 
 import { type Dirent, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, posix, relative, sep } from "node:path";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
@@ -78,14 +78,15 @@ import {
   type BundleStateResolution,
   DEFAULT_OKF_VERSION,
   KNOWN_OKF_VERSIONS,
+  LEGACY_OKF_VERSION,
   type OkfVersion,
   okfCapabilities,
   resolveBundleState,
 } from "./okf-version";
 import { compareCodeUnits } from "./order";
-import { defaultProfile, type Profile, profileForBundle } from "./profile";
+import { defaultProfile, loadProfile, type Profile, profileForBundle } from "./profile";
 import { readRelations } from "./relations";
-import { RESERVED_STEMS } from "./scaffold";
+import { DOCS_DIR, RESERVED_STEMS } from "./scaffold";
 
 // Bun.gc(true) is synchronous. Large projection loads retain bounded cleanup
 // points without pausing once per small group of authored concepts.
@@ -527,6 +528,23 @@ function isWithin(root: string, target: string): boolean {
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+/**
+ * {@link loadBundleState} for a command that must not refuse a bundle over its root index: one that
+ * cannot be read as a version declaration (broken YAML, an unquoted `okf_version`, an unreadable
+ * file) is the legacy path. For commands that never read the declaration before, and for `replace`,
+ * which may be asked to fix that very text.
+ */
+export function loadBundleStateOrLegacy(root: string, warnings?: WarningCollector): BundleState {
+  try {
+    return loadBundleState(root, warnings);
+  } catch (error) {
+    if (!(error instanceof LoreError)) {
+      throw error;
+    }
+    return { okfVersion: LEGACY_OKF_VERSION, source: "legacy-missing" };
+  }
+}
+
 /** Convert negotiation diagnostics to lore's warning/error channels and return usable state. */
 function requireUsableBundleState(
   resolution: BundleStateResolution,
@@ -547,6 +565,51 @@ function requireUsableBundleState(
     );
   }
   return resolution.state;
+}
+
+/**
+ * The bundle-root index frontmatter when the walk did not load it as a concept (OKF 0.3). Never
+ * reads a symlink: a symlinked root index could leave the bundle, and {@link walkMarkdown} skips
+ * symlinks for the same reason. A missing or unreadable index is simply absent.
+ */
+export function readRootIndexFrontmatter(root: string, version: OkfVersion): Record<string, unknown> | null {
+  const bundleRoot = join(root, DOCS_DIR);
+  const path = join(bundleRoot, "index.md");
+  let contained: boolean;
+  try {
+    if (lstatSync(path).isSymbolicLink()) return null;
+    const realRoot = realpathSync(bundleRoot);
+    const realPath = realpathSync(path);
+    const rel = relative(realRoot, realPath);
+    contained = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  } catch {
+    return null;
+  }
+  if (!contained) return null;
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  return tryReadFrontmatter("index.md", raw, version);
+}
+
+/**
+ * The profile a new file written into the repository at `root` takes its form from: a bundle
+ * declaring OKF 0.3 gets a profile made for its version (as `lore new` does), while 0.1, 0.2 and
+ * versionless bundles keep the caller's `fallback` profile so their written bytes do not move.
+ */
+export function profileForWrittenFile(root: string, fallback: Profile): Profile {
+  try {
+    if (!lstatSync(join(root, DOCS_DIR, "index.md")).isFile()) return fallback;
+  } catch {
+    return fallback;
+  }
+  const state = loadBundleStateOrLegacy(join(root, DOCS_DIR));
+  return okfCapabilities(state.okfVersion).summaryKey === "description"
+    ? profileForBundle(loadProfile({ root }), state)
+    : fallback;
 }
 
 // ── Filesystem walk ────────────────────────────────────────────────────────────

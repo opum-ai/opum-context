@@ -4,8 +4,11 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join, posix } from "node:path";
 import { dataPath } from "../adapters/data-directory";
+import { profileForWrittenFile } from "../core/bundle";
 import { inStartedName } from "../core/command-name";
 import { idFromPath, serializeConcept } from "../core/concept";
+import { okfCapabilities } from "../core/okf-version";
+import { defaultProfile, type Profile } from "../core/profile";
 import { typeDirectory } from "../core/schema";
 import { slugify } from "../core/template";
 import { assertNoPendingCutover } from "../cutover-state";
@@ -141,7 +144,7 @@ export function previewKnowledgeAdoption(
   requestedMigration?: string,
 ): KnowledgeAdoptionPreview {
   const manifest = readManifest(root, manifestPath);
-  const plan = planFor(manifest, requestedMigration);
+  const plan = planFor(manifest, requestedMigration, profileForWrittenFile(root, defaultProfile()));
   return { plan, approval: receipt(plan, root) };
 }
 
@@ -166,7 +169,7 @@ export function applyKnowledgeAdoption(
   requestedMigration?: string,
 ): Ledger {
   const manifest = readManifest(root, manifestPath);
-  const plan = planFor(manifest, requestedMigration);
+  const plan = planFor(manifest, requestedMigration, profileForWrittenFile(root, defaultProfile()));
   const file = ledgerPath(root, plan.migration);
   let ledger = readLedger(file);
   const approval = receipt(
@@ -342,13 +345,13 @@ function readManifest(root: string, path: string): SourceManifest {
   }
   return m;
 }
-function planFor(manifest: SourceManifest, requested?: string) {
+function planFor(manifest: SourceManifest, requested: string | undefined, profile: Profile) {
   const manifestDigest = hash(canonical(manifest));
   const migration = requested ?? manifest.migration ?? hash(`lore-backlog-adoption-migration/1\0${manifestDigest}`);
-  const records = manifest.records.map((source) => buildPlanned(manifest, source, migration));
+  const records = manifest.records.map((source) => buildPlanned(manifest, source, migration, profile));
   return { migration, manifestDigest, source: manifest.repository, records };
 }
-function buildPlanned(manifest: SourceManifest, source: SourceRecord, migration: string): Planned {
+function buildPlanned(manifest: SourceManifest, source: SourceRecord, migration: string, profile: Profile): Planned {
   const map: Record<SourceType, string> = {
     decision: "ADR",
     specification: "Spec",
@@ -362,10 +365,11 @@ function buildPlanned(manifest: SourceManifest, source: SourceRecord, migration:
   const slug = slugify(source.title ?? source.id);
   const path = `docs/${typeDirectory(type)}/${slug}.md`;
   const id = idFromPath(path.slice(5));
+  const summaryKey = okfCapabilities(profile.okfVersion).summaryKey;
   const frontmatter = {
     type,
     title: source.title ?? source.id,
-    summary: `Adopted Backlog ${source.type} record ${source.id}.`,
+    [summaryKey]: `Adopted Backlog ${source.type} record ${source.id}.`,
     lore_adoption: {
       migration,
       source_repository: manifest.repository.id,
@@ -376,13 +380,16 @@ function buildPlanned(manifest: SourceManifest, source: SourceRecord, migration:
       source_digest: source.digest,
     },
   };
-  const content = serializeConcept({
-    id,
-    path: path.slice(5),
-    type,
-    frontmatter,
-    body: `# ${source.title ?? source.id}\n\n${source.content ?? ""}\n`,
-  });
+  const content = serializeConcept(
+    {
+      id,
+      path: path.slice(5),
+      type,
+      frontmatter,
+      body: `# ${source.title ?? source.id}\n\n${source.content ?? ""}\n`,
+    },
+    { profile },
+  );
   return { source, type, id, path, content, contentDigest: hash(content) };
 }
 function receipt(plan: ReturnType<typeof planFor>, root: string, ownedPaths: ReadonlySet<string> = new Set()) {

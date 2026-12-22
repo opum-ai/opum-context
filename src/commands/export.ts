@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { resolveHeadSha } from "../adapters/git";
 import { listTasksWithSource } from "../adapters/tracker";
-import { loadBundle } from "../core/bundle";
+import { loadBundle, readRootIndexFrontmatter } from "../core/bundle";
 import { inStartedName } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildProjection, PROJECTION_SCHEMA_VERSION } from "../core/projection";
@@ -54,6 +54,7 @@ export async function runExport(options: ExportOptions): Promise<number> {
     generatedAt:
       options.generatedAt !== undefined ? options.generatedAt : sourceDateEpoch(process.env.SOURCE_DATE_EPOCH),
     profile,
+    rootIndex: readRootIndexFrontmatter(options.root, graph.state.okfVersion),
   });
   if (options.output.mode === "json") {
     const data = { projectionSchemaVersion: schemaVersion, records: projection.records };
