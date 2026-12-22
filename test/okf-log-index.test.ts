@@ -496,7 +496,8 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
   });
 
   /** The entry lines of a dated log, in file order. */
-  const entryLines = (text: string): string[] => text.split("\n").filter((line) => line.startsWith("- "));
+  // A git checkout on Windows (`core.autocrlf=true`) hands back CRLF, and the log keeps it.
+  const entryLines = (text: string): string[] => text.split(/\r?\n/).filter((line) => line.startsWith("- "));
 
   test("C1: the folder a line records is kept, whichever clone wrote it", () => {
     const base = { hash: "aaa1111", timestamp: "2026-06-20T10:00:00Z", subject: "Move ADR" };
@@ -968,8 +969,9 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
           expect(full.stats.leftAlone).toBeUndefined();
           expect(generateLog(all, { ...DATED, existing: full.bytes })).toBe(full.bytes);
           if (forms[1] === "dated") {
-            expect(full.bytes).toBe(expected);
-            expect(unseen.bytes).toBe(expected);
+            const inTheSameEol = existing.includes("\r\n") ? expected.replaceAll("\n", "\r\n") : expected;
+            expect(full.bytes).toBe(inTheSameEol);
+            expect(unseen.bytes).toBe(inTheSameEol);
           } else {
             // A union of two old logs can put a line under another folder's heading, which then names it.
             expect(withoutFolders(full.bytes)).toEqual(withoutFolders(expected));
@@ -1232,6 +1234,28 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
     const again = generateLogWithStats(COMMITS, { ...DATED, existing: converted.bytes });
     expect(again.bytes).toBe(expected);
     expect(again.stats).toEqual({ added: 0, carriedForward: 0, dropped: 0, droppedSamples: [] });
+  });
+
+  test("a log with mixed line endings keeps every entry and comes out with one kind", () => {
+    const mixed = (text: string, odd: number): string =>
+      text
+        .split("\n")
+        .map((line, index, all) => (index === all.length - 1 ? line : `${line}${index % 2 === odd ? "\r\n" : "\n"}`))
+        .join("");
+    const expected = DATED_OUTPUT.replace(/\n/g, "\r\n");
+    for (const odd of [0, 1]) {
+      for (const old of [generateLog(COMMITS), DATED_OUTPUT]) {
+        const existing = mixed(old, odd);
+        expect(existing).toMatch(/[^\r]\n/);
+        expect(existing).toContain("\r\n");
+        const first = generateLogWithStats(COMMITS, { ...DATED, existing });
+        expect(first.stats.leftAlone).toBeUndefined();
+        expect(first.bytes).toBe(expected);
+        // Git may no longer know the commits: the lines themselves have to be enough.
+        expect(generateLog([], { ...DATED, existing: first.bytes })).toBe(expected);
+        expect(generateLog(COMMITS, { ...DATED, existing: first.bytes })).toBe(expected);
+      }
+    }
   });
 
   test("converting a 40-commit old log keeps every entry, is byte-stable, and one more commit adds one line", () => {
