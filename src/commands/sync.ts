@@ -351,7 +351,11 @@ export async function runSync(options: SyncOptions): Promise<number> {
     warnings.flush({ color: options.output.color, stderr: options.stderr });
   }
 
+  let backend: TrackerBackend | undefined;
   if (!parsed.dryRun) {
+    // Resolve the backend BEFORE any write (OCTX-961): a malformed config is knowable up front,
+    // and resolving it after the docs writes left the run half-applied behind exit 6.
+    backend = resolveSelectedBackend(options.root, options.backend);
     // Swept as a whole BEFORE any write starts (LORE-93 AC#5): ensureDir's own per-call guard
     // below is reactive — in this loop, it would only refuse once it REACHES a bad target, by
     // which point earlier targets in the same `writes` map may already be on disk. A single
@@ -386,11 +390,10 @@ export async function runSync(options: SyncOptions): Promise<number> {
   }
 
   let backlogCommit: BacklogCommitResult = { committed: false, files: [] };
-  if (!parsed.dryRun) {
+  if (!parsed.dryRun && backend !== undefined) {
     // Backend-owned catch-all sweep (LCLI-333.1): under `backlog` this is the unchanged
     // ADR-0012 `backlog/` sweep; under any other backend it is a no-op that never invokes git
     // (and never even constructs the spawn seam).
-    const backend = resolveSelectedBackend(options.root, options.backend);
     if (backend === "backlog") {
       backlogCommit = await sweepTrackerStorage(backend, {
         root: options.root,
@@ -483,6 +486,7 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
     if (digestOf(raw) !== write.beforeDigest) return false;
     pending.push({ write, abs, relPath, before: raw === undefined ? undefined : readFileIfPresent(abs, relPath) });
   }
+  const backend = resolveSelectedBackend(root);
   const rollbackWrites: AtomicRollbackWrite[] = [];
   for (const { write, abs, relPath, before } of pending) {
     ensureDir(root, dirname(relPath));
@@ -490,7 +494,6 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
   }
   writeManyAtomicOrRollback(rollbackWrites);
 
-  const backend = resolveSelectedBackend(root);
   await sweepTrackerStorage(backend, backend === "backlog" ? { root, gitSpawn: bunGitSpawn(root) } : { root });
   return true;
 }

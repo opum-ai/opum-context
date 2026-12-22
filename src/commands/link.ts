@@ -261,42 +261,16 @@ export async function runLink(options: LinkOptions): Promise<number> {
   const label = backRefLabel(concept.id);
 
   // Validate every task exists BEFORE any write — a missing id fails the whole command loud,
-  // rather than leaving the doc half-linked. Reads are independent so they run concurrently, but
-  // bounded to TASK_DETAILS_CONCURRENCY in flight at once (`mapWithConcurrency`, LORE-233) rather
-  // than firing the entire task-id list as one `Promise.allSettled(...map(...))` burst — a large
-  // id list would otherwise spawn that many `backlog task view` subprocesses simultaneously
-  // (process/file-descriptor exhaustion). Each outcome is written into `detailResults` by its
-  // ORIGINAL index (never push order, which would follow completion order under the pool), so a
-  // rejection never races ahead of an earlier id's not-found: the FIRST invalid id in argument
-  // order — not-found or a genuine read failure — is still what gets reported, decided by the same
-  // in-order scan below after every read has settled, byte-for-byte the same contract
-  // `Promise.allSettled` gave. `verifiedViewTask` (LORE-177) also rejects a detail whose own `id`
-  // doesn't match the requested `taskId` — surfaced here as a rejected settle, reported identically
-  // to a genuine read failure.
-  const detailResults: PromiseSettledResult<BacklogTaskDetail | null>[] = new Array(taskIds.length);
-  await mapWithConcurrency(
-    taskIds.map((taskId, index) => ({ taskId, index })),
-    TASK_DETAILS_CONCURRENCY,
-    async ({ taskId, index }) => {
-      try {
-        detailResults[index] = { status: "fulfilled", value: await verifiedViewTask(adapter, taskId) };
-      } catch (reason) {
-        detailResults[index] = { status: "rejected", reason };
-      }
-    },
-  );
-  for (let i = 0; i < taskIds.length; i++) {
-    const taskId = taskIds[i] as string;
-    const result = detailResults[i] as PromiseSettledResult<BacklogTaskDetail | null>;
-    if (result.status === "rejected") {
-      throw result.reason instanceof Error ? result.reason : new Error(String(result.reason));
-    }
-    if (result.value === null) {
-      throw new LoreError("not_found", `task "${taskId}" does not exist`, "check the task id and try again", {
-        taskId,
-      });
-    }
-  }
+  // rather than leaving the doc half-linked. `preflightBackRefs` reads every task through
+  // `verifiedViewTask` with bounded concurrency, scans in argument order for the first rejection
+  // or missing task, and runs the adapter's pre-write check when an edit is needed. With
+  // `--no-back-ref` no edit is ever needed, so the adapter write-readiness check is skipped.
+  await preflightBackRefs(adapter, taskIds, {
+    missing: "refuse",
+    needsEdit: noBackRef
+      ? () => false
+      : (detail) => !hasLabel(detail, label) || !containsCaseInsensitive(detail.documentation, docPath),
+  });
 
   const existingTasks = toRefList(concept.frontmatter.tasks);
   const tasks: LinkedTask[] = taskIds.map((taskId) => {
@@ -304,20 +278,6 @@ export async function runLink(options: LinkOptions): Promise<number> {
     return { task: taskId, status: alreadyLinked ? "already-linked" : "added", backRef: "skipped" };
   });
   const nextTasks = [...existingTasks, ...tasks.filter((t) => t.status === "added").map((t) => t.task.toLowerCase())];
-
-  // Refuse before the doc-side write when a back-reference edit will be needed and the tracker
-  // cannot accept one (LCLI-582): a missing Quest actor fails every edit identically, so writing
-  // `tasks:` first left the link half-applied behind an exit 6. Decided from the validation
-  // snapshot above, so a run that needs no edit (label and --doc already present) still succeeds
-  // without an actor exactly as before. The per-task loop re-reads fresh, so a task that changes in
-  // between can still reach the old late failure; that race is the residue, not the common case.
-  if (!noBackRef) {
-    const needsEdit = detailResults.some((result) => {
-      const detail = result.status === "fulfilled" ? result.value : null;
-      return detail !== null && (!hasLabel(detail, label) || !containsCaseInsensitive(detail.documentation, docPath));
-    });
-    if (needsEdit) adapter.assertWriteReady?.();
-  }
 
   const changed = writeTasksIfChanged(docsRoot, concept, existingTasks, nextTasks, profile);
   if (changed) {
@@ -438,6 +398,16 @@ export async function runUnlink(options: LinkOptions): Promise<number> {
   const docPath = concept !== undefined ? repoRelativePath(concept.path) : `${DOCS_DIR}/${id}.md`;
   const label = backRefLabel(concept?.id ?? id);
 
+  // Read every task and check the tracker before the page is written (OCTX-961): a missing,
+  // broken, legacy-only or both-present tracker refuses here with nothing written. A task that
+  // genuinely no longer exists (`null`) is tolerated and has no back-reference to remove.
+  if (!noBackRef) {
+    await preflightBackRefs(adapter, taskIds, {
+      missing: "allow",
+      needsEdit: (detail) => backRefRemovalNeeded(detail, label, docPath),
+    });
+  }
+
   let tasks: UnlinkedTask[];
   let changed = false;
   if (concept !== undefined) {
@@ -450,12 +420,6 @@ export async function runUnlink(options: LinkOptions): Promise<number> {
     // for an entry the filter then leaves in `tasks:` (`straße` stored, `STRASSE` unlinked).
     const removedKeys = new Set(tasks.filter((t) => t.status === "removed").map((t) => referenceKey(t.task)));
     const nextTasks = existingTasks.filter((t) => !removedKeys.has(referenceKey(t)));
-    // Refuse before writing when the tracker cannot accept the back-reference removal that follows
-    // (LCLI-582, runLink's check). unlink reads no task up front, so it cannot tell whether an edit
-    // will be needed: it refuses whenever it would change the doc and back-refs are on. A concept
-    // listing a task whose label is already gone therefore now needs an actor too; before, it
-    // succeeded. `--no-back-ref` skips the check entirely.
-    if (!noBackRef && removedKeys.size > 0) adapter.assertWriteReady?.();
     // Write the doc-side removal FIRST — mirrors runLink's order. The doc write needs no Backlog
     // round-trip and never depends on any back-reference edit's outcome, so committing it before
     // the per-task Backlog edits means a failure on the Backlog side can never strand it (the
@@ -545,7 +509,6 @@ async function removeBackRefs(
       // it may not match the originally-stored casing exactly. Safe because `assertNoLabelCaseCollision`
       // already ran up front and ruled out any other concept whose id (and so doc path) could
       // case-collide, so a case-insensitive match here can't strip a different concept's real entry.
-      const hadDoc = containsCaseInsensitive(detail.documentation, docPath);
       const remainingDocs = removeDoc(detail.documentation, docPath);
       // With no label to remove, an edit whose remaining `--doc` list is empty would carry no field
       // flag at all (`--doc` cannot clear, contract §2.4): it could not remove the doc entry, yet it
@@ -554,7 +517,7 @@ async function removeBackRefs(
       // label, and it is already gone; the doc entry lingers exactly as it does after an unlink
       // that removes the label (the accepted ADR-0009 tradeoff). So this is `already-absent`, with
       // no write.
-      if (!hadLabel && (!hadDoc || remainingDocs.length === 0)) {
+      if (!backRefRemovalNeeded(detail, label, docPath)) {
         // Neither the label nor a removable doc entry is present, so there is no Backlog edit to make — but
         // the task's file can still be dirty and uncommitted on disk if a PRIOR `lore unlink` run
         // already applied this exact removal and then its own `commitBacklogFiles` call failed (e.g.
@@ -746,6 +709,34 @@ export interface MovedBackRef {
   readonly error?: string;
 }
 
+/** Whether a task still needs a back-reference move, is already current, or never had one. */
+export type MoveState = "never-linked" | "current" | "move";
+
+/**
+ * Classify a task's back-reference against a concept's old and new ids/paths. `never-linked` is a
+ * task carrying neither the old nor the new label/doc; `current` is one already fully migrated to
+ * the new label/doc with no stale old label/doc left; every other shape needs `move`.
+ */
+export function moveState(
+  detail: BacklogTaskDetail,
+  oldLabel: string,
+  newLabel: string,
+  oldDocPath: string,
+  newDocPath: string,
+): MoveState {
+  const hasExactNewLabel = detail.labels.includes(newLabel);
+  const staleLabel = detail.labels.find((l) => l.toLowerCase() === oldLabel.toLowerCase() && l !== newLabel);
+  const hasOldDoc = detail.documentation.includes(oldDocPath);
+  const hasNewDoc = detail.documentation.includes(newDocPath);
+  if (!hasExactNewLabel && staleLabel === undefined && !hasOldDoc && !hasNewDoc) {
+    return "never-linked";
+  }
+  if (hasExactNewLabel && staleLabel === undefined && hasNewDoc && !hasOldDoc) {
+    return "current";
+  }
+  return "move";
+}
+
 /**
  * Move every `taskId`'s back-reference from a concept's old id/path to its new one — the
  * Backlog-side half of `lore rename` keeping ADR-0009 §2's coupling intact across a move, called
@@ -799,18 +790,15 @@ export async function moveBackRefs(
       // remove" — this handles a case-only rename (fixes the stored label's casing) and a normal
       // rename that already separately carries the new label (still removes the stale old one)
       // identically and correctly.
-      const hasExactNewLabel = detail.labels.includes(newLabel);
-      const staleLabel = detail.labels.find((l) => l.toLowerCase() === oldLabel.toLowerCase() && l !== newLabel);
-      const hasOldDoc = detail.documentation.includes(oldDocPath);
-      const hasNewDoc = detail.documentation.includes(newDocPath);
-      if (!hasExactNewLabel && staleLabel === undefined && !hasOldDoc && !hasNewDoc) {
+      const state = moveState(detail, oldLabel, newLabel, oldDocPath, newDocPath);
+      if (state === "never-linked") {
         // No trace of this concept's back-reference at all, old or new — the task was never given
         // one (e.g. linked with `--no-back-ref`) or had it stripped by hand. There is nothing to
         // *move*; unlike `runLink`, moving never introduces a back-reference that wasn't already
         // present under the old id, so this is left alone rather than newly adding one.
         return "already-current" as const;
       }
-      if (hasExactNewLabel && staleLabel === undefined && hasNewDoc && !hasOldDoc) {
+      if (state === "current") {
         // Already fully migrated to the new label/doc, so there is no Backlog edit to make — but the
         // task's file can still be dirty and uncommitted on disk if a PRIOR `lore rename` run already
         // applied this exact move and then its own `commitBacklogFiles` call failed (e.g. a rejected
@@ -824,6 +812,8 @@ export async function moveBackRefs(
         }
         return "already-current" as const; // already fully migrated — nothing to move
       }
+      const hasExactNewLabel = detail.labels.includes(newLabel);
+      const staleLabel = detail.labels.find((l) => l.toLowerCase() === oldLabel.toLowerCase() && l !== newLabel);
       const docs = detail.documentation.filter((d) => d !== oldDocPath);
       if (!docs.includes(newDocPath)) {
         docs.push(newDocPath);
@@ -899,6 +889,58 @@ export async function verifiedViewTask(adapter: BacklogAdapter, taskId: string):
     );
   }
   return detail;
+}
+
+/** Options for {@link preflightBackRefs}. */
+export interface PreflightBackRefsOptions {
+  /** `"refuse"` rejects a missing task; `"allow"` tolerates it (unlink/rename). */
+  readonly missing: "refuse" | "allow";
+  /** Whether a resolved task needs a back-reference edit. Missing tasks have no detail to ask. */
+  readonly needsEdit: (detail: BacklogTaskDetail) => boolean;
+}
+
+/**
+ * Read every task through {@link verifiedViewTask} (bounded concurrency, identity-verified) before
+ * any page write, throw the first rejection or — under `"refuse"` — the first missing task in
+ * argument order, then run the adapter's pre-write check when any found task needs an edit.
+ */
+export async function preflightBackRefs(
+  adapter: BacklogAdapter,
+  taskIds: readonly string[],
+  options: PreflightBackRefsOptions,
+): Promise<void> {
+  const results: PromiseSettledResult<BacklogTaskDetail | null>[] = new Array(taskIds.length);
+  await mapWithConcurrency(
+    taskIds.map((taskId, index) => ({ taskId, index })),
+    TASK_DETAILS_CONCURRENCY,
+    async ({ taskId, index }) => {
+      try {
+        results[index] = { status: "fulfilled", value: await verifiedViewTask(adapter, taskId) };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    },
+  );
+  const details: BacklogTaskDetail[] = [];
+  for (let i = 0; i < taskIds.length; i++) {
+    const taskId = taskIds[i] as string;
+    const result = results[i] as PromiseSettledResult<BacklogTaskDetail | null>;
+    if (result.status === "rejected") {
+      throw result.reason instanceof Error ? result.reason : new Error(String(result.reason));
+    }
+    if (result.value === null) {
+      if (options.missing === "refuse") {
+        throw new LoreError("not_found", `task "${taskId}" does not exist`, "check the task id and try again", {
+          taskId,
+        });
+      }
+      continue;
+    }
+    details.push(result.value);
+  }
+  if (details.some(options.needsEdit)) {
+    adapter.assertWriteReady?.();
+  }
 }
 
 /** The `git`-authored commit message for `lore link`'s `backlog/` writes (its `doc:` label additions). */
@@ -1106,7 +1148,7 @@ function repoRelativePath(conceptPath: string): string {
  * so two concepts differing only by case are distinct nodes; lowercasing here would collapse them
  * onto the same label and let unlinking one strip the other's real back-reference.
  */
-function backRefLabel(conceptId: string): string {
+export function backRefLabel(conceptId: string): string {
   return `doc:${conceptId}`;
 }
 
@@ -1131,6 +1173,18 @@ function containsCaseInsensitive(list: readonly string[], value: string): boolea
 /** Whether a task's labels already carry `label`, matched case-insensitively (Backlog's own label de-dup). */
 function hasLabel(detail: BacklogTaskDetail, label: string): boolean {
   return containsCaseInsensitive(detail.labels, label);
+}
+
+/**
+ * Whether removing `label`/`docPath` from `detail` would still need a tracker edit. False when the
+ * label is absent and either the doc entry is absent or removing it would leave an empty list
+ * (which `--doc` cannot send) — the `already-absent` no-write case.
+ */
+function backRefRemovalNeeded(detail: BacklogTaskDetail, label: string, docPath: string): boolean {
+  const hadLabel = hasLabel(detail, label);
+  const hadDoc = containsCaseInsensitive(detail.documentation, docPath);
+  const remainingDocs = removeDoc(detail.documentation, docPath);
+  return hadLabel || (hadDoc && remainingDocs.length > 0);
 }
 
 /**

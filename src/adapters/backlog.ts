@@ -34,6 +34,7 @@ import { z } from "zod";
 import { readModuleEnv } from "../core/env";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
+import { realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
 import type { TrackerAdapter } from "./tracker";
 
@@ -956,6 +957,17 @@ export function createBacklogAdapter(spawn: BacklogSpawn, root = process.cwd()):
     sourceAdapterVersion: BACKLOG_SOURCE_ADAPTER_VERSION,
     statusFlowHints: BACKLOG_STATUS_FLOW_HINTS,
     probe: ensureProbed,
+
+    assertWriteReady(): void {
+      if (!realGitPreflight(root).isRepository()) {
+        throw new LoreError(
+          "drift",
+          `cannot edit backlog tasks in ${root}: it is not inside a git work tree, so lore could not commit the change`,
+          "run this command from inside the repository's git work tree, or run `git init` there first",
+          { root },
+        );
+      }
+    },
 
     statusFlow: async () => readStatusFlow(root),
 

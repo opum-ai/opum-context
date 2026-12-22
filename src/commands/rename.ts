@@ -69,10 +69,13 @@ import { assertNoSymlinkInAnyPath, ensureDir, moveFile, writeFileOverwriting } f
 import {
   assertNoCommaInId,
   assertNoLabelCaseCollision,
+  backRefLabel,
   dedupeTaskIds,
   defaultAdapter,
   type MovedBackRef,
   moveBackRefs,
+  moveState,
+  preflightBackRefs,
 } from "./link";
 
 /** The reserved index file name, regenerated from the post-rename graph rather than spliced as a link. */
@@ -226,15 +229,30 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // The Backlog back-ref move's own preconditions, checked up front (before any write) — but only
   // when the move will actually be attempted: a linked concept (an unlinked rename never touches
   // Backlog) that isn't a `--dry-run` (which previews the file-level plan only and never attempts
-  // the Backlog-side move either — see below). Mirrors link.ts's `!noBackRef` scoping.
+  // the Backlog-side move either — see below). A tracker explicitly set to `none` skips both the
+  // back-reference move and its checks; the page still renames and says so below. Mirrors
+  // link.ts's `!noBackRef` scoping.
   const oldConcept = graph.concepts.get(oldId) as Concept;
   const linkedTasks = dedupeTaskIds(toRefList(oldConcept.frontmatter.tasks));
-  if (linkedTasks.length > 0 && !parsed.dryRun) {
+  if (linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
     assertNoCommaInId(newId, "rename to");
     assertNoLabelCaseCollision(graph, newId, oldId, "rename to");
   }
 
   const writes = mergeIndexWrites(plan, graph, docsRoot, profile);
+
+  let adapter: BacklogAdapter | undefined;
+  if (plan.rename !== null && linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
+    const oldDocPath = `${DOCS_DIR}/${plan.rename.from}`;
+    const newDocPath = `${DOCS_DIR}/${plan.rename.to}`;
+    const oldLabel = backRefLabel(oldId);
+    const newLabel = backRefLabel(newId);
+    adapter = options.adapter ?? defaultAdapter(options.root);
+    await preflightBackRefs(adapter, linkedTasks, {
+      missing: "allow",
+      needsEdit: (detail) => moveState(detail, oldLabel, newLabel, oldDocPath, newDocPath) === "move",
+    });
+  }
 
   if (!parsed.dryRun) {
     commitWrites(writes, plan, docsRoot, options.root);
@@ -263,10 +281,10 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // `move: true` — but the check is kept (mirrors `assertTargetFree`'s identical guard) so this
   // stays correct by construction rather than by the caller's current behavior, should a future
   // change ever make `move` conditional in this function.
-  if (plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0) {
-    const adapter = options.adapter ?? defaultAdapter(options.root);
+  if (plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0 && backend !== "none") {
+    const moveAdapter = adapter ?? options.adapter ?? defaultAdapter(options.root);
     const moved = await moveBackRefs(
-      adapter,
+      moveAdapter,
       linkedTasks,
       oldId,
       newId,
@@ -295,6 +313,20 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // (previously it threw here, dropping the report). Load advisories were already flushed right
   // after loadBundle (LORE-82), not repeated here (flush is non-draining — a second call would
   // re-print the same warnings).
+  const stderr = options.stderr ?? process.stderr;
+  if (plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0 && backend === "none") {
+    const tasks = linkedTasks.join(" ");
+    stderr.write(
+      `the page was renamed, but the tracker backend is "none", so these tasks still name the old id: ${tasks}. Once a tracker is connected, run: lore unlink ${oldId} ${tasks} --allow-missing, then: lore link ${newId} ${tasks}\n`,
+    );
+  }
+  const failedTasks = backRefs.filter((b) => b.backRef === "failed").map((b) => b.task);
+  if (failedTasks.length > 0) {
+    const tasks = failedTasks.join(" ");
+    stderr.write(
+      `the page was renamed, but some tasks still name the old id. Do not run rename again. Run: lore unlink ${oldId} ${tasks} --allow-missing, then: lore link ${newId} ${tasks}\n`,
+    );
+  }
   const report = buildReport(plan, writes, backRefs, backlogCommit, parsed.dryRun);
   emit(reportRenderable(report), options.output, options.stdout);
   return backRefs.some((b) => b.backRef === "failed") || backlogCommit.error !== undefined ? EXIT_CODES.drift : EXIT_OK;

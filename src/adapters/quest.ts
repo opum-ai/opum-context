@@ -666,6 +666,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     },
     async viewTask(id) {
       const taskId = safe(id);
+      await ensure();
       try {
         const read = detail(await data(["task", "view", taskId, "--json"], "task view --json", "task.view"));
         // A revision is reported only when `editTask` will actually SEND it back as
@@ -714,6 +715,24 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     // its own (LCLI-582). It throws exactly the error the first write would, with the same code.
     assertWriteReady() {
       resolveActor(options);
+      let kind: QuestDataDirectoryKind;
+      try {
+        kind = resolveQuestDataDirectory(root);
+      } catch (cause) {
+        throw questDataDirectoryUnreadable(root, cause);
+      }
+      if (kind === "both")
+        throw new LoreError(
+          "drift",
+          "the tracker has both .quest/ and .opum/tasks/, so it refuses every write; nothing was written",
+          notInitializedHint("both", binary),
+        );
+      if (kind === "legacy")
+        throw new LoreError(
+          "drift",
+          "This workspace still uses the legacy .quest/ directory, and this command writes",
+          notInitializedHint("legacy", binary),
+        );
     },
     async editTask(id, patch) {
       const args = ["task", "edit", safe(id), ...actorFlags(resolveActor(options))];
