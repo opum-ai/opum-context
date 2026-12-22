@@ -42,22 +42,24 @@ function firstLine(text: string): string {
   return line ? line.trim().slice(0, DETAIL_CAP) : "";
 }
 
-/** A short, readable failure: lore's own words when it gave any. */
+/** A short, readable failure: opum-context's own words when it gave any. */
 export function failure(run: Run, verb: string): string {
   if (run.truncated) {
-    return `${verb}: lore's output was cut off at the engine's 4 MiB cap, so this answer is incomplete; narrow the query`;
+    return `${verb}: opum-context's output was cut off at the engine's 4 MiB cap, so this answer is incomplete; narrow the query`;
   }
   if (run.timedOutMs !== undefined) {
     const seconds = Math.round(run.timedOutMs / 1000);
 
-    return `${verb}: lore did not answer within ${seconds} seconds and was killed; run it in the terminal to see why`;
+    return `${verb}: opum-context did not answer within ${seconds} seconds and was killed; run it in the terminal to see why`;
   }
   const detail = firstLine(run.stderr) || firstLine(run.stdout);
   if (run.code === -1) {
-    return `${verb}: ${detail || "lore could not run (is it on PATH?)"}`;
+    return `${verb}: ${detail || "opum-context could not run (is it on PATH?)"}`;
   }
 
-  return detail ? `${verb} failed (lore exited ${run.code}): ${detail}` : `${verb} failed (lore exited ${run.code})`;
+  return detail
+    ? `${verb} failed (opum-context exited ${run.code}): ${detail}`
+    : `${verb} failed (opum-context exited ${run.code})`;
 }
 
 /** lore's {schemaVersion, kind, data} envelope, or a readable failure. */
@@ -73,10 +75,10 @@ function envelope(run: Run, want: string, verb: string): { data: unknown } | { e
   try {
     parsed = JSON.parse(run.stdout) as Envelope;
   } catch {
-    return { error: `${verb}: could not parse lore's JSON output` };
+    return { error: `${verb}: could not parse opum-context's JSON output` };
   }
   if (parsed.kind !== want) {
-    return { error: `${verb}: expected ${want}, lore answered ${String(parsed.kind)}` };
+    return { error: `${verb}: expected ${want}, opum-context answered ${String(parsed.kind)}` };
   }
 
   return { data: parsed.data };

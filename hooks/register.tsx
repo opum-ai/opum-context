@@ -110,7 +110,7 @@ function ensureClock($: EngineInterface): void {
 // ── The full-screen toggle (LCLI-666) ─────────────────────────────────────────
 
 /** Where the surface seated the pane, as the `Pane` render props carry it. */
-type Placement = "dock" | "inline";
+type Placement = "dock" | "inline" | "full" | "widget";
 
 /** The `$.store` key holding the remembered full-or-normal choice (a `PaneMode`). */
 const MODE_KEY = "pane-mode";
@@ -364,11 +364,29 @@ async function timedOutMs($: EngineInterface, startedAt: number): Promise<number
   return elapsed >= TIMEOUT_MS ? TIMEOUT_MS : null;
 }
 
-/** Runs `lore <argv>` in the repository root; a command that cannot start resolves code -1. */
-async function runLore($: EngineInterface, root: string | null, argv: readonly string[]): Promise<Run> {
+// ── The command to run (OCTX-958) ─────────────────────────────────────────────
+
+/** The CLI names the pane tries, the new package's command first and the legacy alias second. */
+const COMMANDS = ["opum-context", "lore"] as const;
+type Command = (typeof COMMANDS)[number];
+
+/** The sentence the pane shows when neither command can be started. */
+const NOT_INSTALLED =
+  "Opum Context is not installed: neither `opum-context` nor `lore` is on PATH. Install it with `npm i -g @opum-ai/context`, then open this pane again.";
+
+/** The command found in this session; a miss is not remembered, and `session.end` clears a hit. */
+let found: Promise<Command | null> | null = null;
+
+/** Runs `<command> <argv>` in the repository root; a command that cannot start resolves code -1. */
+async function runCommand(
+  $: EngineInterface,
+  root: string | null,
+  command: Command,
+  argv: readonly string[],
+): Promise<Run> {
   const startedAt = await $.clock.now();
   try {
-    const result = await $.process.run(["lore", ...argv], {
+    const result = await $.process.run([command, ...argv], {
       ...(root ? { cwd: root } : {}),
       timeoutMs: TIMEOUT_MS,
     });
@@ -391,6 +409,48 @@ async function runLore($: EngineInterface, root: string | null, argv: readonly s
       ...(timed === null ? {} : { timedOutMs: timed }),
     };
   }
+}
+
+/** Which CLI this machine has: the new command first, then the legacy alias. */
+async function findCommand($: EngineInterface): Promise<Command | null> {
+  for (const command of COMMANDS) {
+    const run = await runCommand($, null, command, ["--version"]);
+    // A non-zero exit still means the command exists; only a spawn that never started
+    // (code -1 without a timeout) is absent, so a failing command never falls through.
+    if (run.code !== -1 || run.timedOutMs !== undefined) {
+      return command;
+    }
+  }
+
+  return null;
+}
+
+/** Resolve the command once per session while a hit is remembered; a miss retries next time. */
+function contextCommand($: EngineInterface): Promise<Command | null> {
+  if (found) {
+    return found;
+  }
+  let mine: Promise<Command | null>;
+  mine = findCommand($).then((command) => {
+    if (command === null && found === mine) {
+      found = null;
+    }
+
+    return command;
+  });
+  found = mine;
+
+  return mine;
+}
+
+/** Runs the resolved CLI `<argv>` in the repository root; when neither command exists the pane says what to install. */
+async function runLore($: EngineInterface, root: string | null, argv: readonly string[]): Promise<Run> {
+  const command = await contextCommand($);
+  if (command === null) {
+    return { code: -1, stdout: "", stderr: NOT_INSTALLED };
+  }
+
+  return runCommand($, root, command, argv);
 }
 
 /** The git toplevel of the session's cwd, or null outside a repository. */
@@ -1002,7 +1062,7 @@ async function submitAction($: EngineInterface): Promise<void> {
   const sync = await runLore($, current.root, ["sync", "--json"]);
   await update($, edits, (e) => ({ ...e, isWriting: false }));
   if (sync.code !== 0) {
-    await setView($, { error: `${verb}, but ${failure(sync, "lore sync")}` });
+    await setView($, { error: `${verb}, but ${failure(sync, "opum-context sync")}` });
 
     return;
   }
@@ -1010,7 +1070,7 @@ async function submitAction($: EngineInterface): Promise<void> {
     current.action === "rename"
       ? (current.actionValue.trim().split(/\s+/)[0] ?? current.selectedId)
       : current.selectedId;
-  await setView($, { action: null, actionValue: "", notice: `${verb}; lore sync ran.`, error: null });
+  await setView($, { action: null, actionValue: "", notice: `${verb}; opum-context sync ran.`, error: null });
   await openConcept($, nextId);
   await refresh($);
   await countUncommitted($);
@@ -1317,6 +1377,7 @@ export const register: Register = (on, _options) => {
     refreshTimer?.cancel();
     refreshTimer = null;
     tickInFlight = false;
+    found = null;
     // Both in-flight guards are cleared (LCLI-707 (b), LCLI-709): the generation is bumped FIRST so
     // a refresh still unwinding from THIS session cannot clear the successor session's flags.
     sessionGeneration += 1;
@@ -1730,7 +1791,7 @@ export const register: Register = (on, _options) => {
               />
               <Text> </Text>
               <Button key="body-cancel" label="Cancel" onPress={() => void cancelBodyEdit($)} />
-              <Text dimColor> Save writes the file, then `lore validate`; a rejection keeps the file.</Text>
+              <Text dimColor> Save writes the file, then `opum-context validate`; a rejection keeps the file.</Text>
             </Box>
           </Box>
         ) : null}
@@ -1845,7 +1906,7 @@ export const register: Register = (on, _options) => {
             label="Ask Claude to land them"
             onPress={() =>
               void $.prompt.fill({
-                text: "Land the uncommitted documentation changes in this repository through a branch and pull request, following the opum-sdlc skill. Run `lore check` as the definition of done.",
+                text: "Land the uncommitted documentation changes in this repository through a branch and pull request, following the opum-sdlc skill. Run `opum-context check` as the definition of done.",
                 mode: "replace",
               })
             }
@@ -2053,7 +2114,7 @@ export const register: Register = (on, _options) => {
             />
           </Box>
           <Text dimColor wrap="truncate">
-            Runs `lore new` in this repository; the result opens in Read.
+            Runs `opum-context new` in this repository; the result opens in Read.
           </Text>
         </Box>
       );

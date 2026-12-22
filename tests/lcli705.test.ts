@@ -358,6 +358,9 @@ test("a refresh that outlives session.end cannot clear the successor session's g
     if (e.argv[0] === "git") {
       return ok("/repo\n");
     }
+    if (e.argv[1] === "--version") {
+      return ok("1.0.0");
+    }
     await gates.held(armed);
 
     return loreBody(e.argv[1] ?? "");

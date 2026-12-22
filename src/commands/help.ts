@@ -19,13 +19,8 @@
  * separately-maintained `USAGE` literal to drift.
  */
 
-import {
-  buildManifest,
-  findManifestCommand,
-  type Manifest,
-  type ManifestCommand,
-  type ManifestFlag,
-} from "../core/manifest";
+import { inStartedName } from "../core/command-name";
+import { buildManifest, type Manifest, type ManifestCommand, type ManifestFlag } from "../core/manifest";
 import { EXIT_OK, LoreError, type Writer } from "../errors";
 import { VERSION } from "../meta";
 import { emit, type OutputContext, type Renderable } from "../output";
@@ -53,13 +48,13 @@ export function runHelp(options: HelpOptions): number {
   const legacy = options.legacy ?? false;
   const manifest = buildManifest(legacy);
   if (name !== undefined) {
-    const command = findManifestCommand(name, legacy);
+    const command = manifest.commands.find((c) => c.name === name);
     if (command === undefined) {
       const validNames = manifest.commands.map((c) => c.name).join(", ");
       throw new LoreError(
         "not_found",
         `unknown command "${name}"`,
-        `valid commands: ${validNames}; run \`lore help\` to list them`,
+        inStartedName(`valid commands: ${validNames}; run \`opum-context help\` to list them`),
         { command: name },
       );
     }
@@ -74,7 +69,7 @@ export function runHelp(options: HelpOptions): number {
 function parseHelpArgs(args: readonly string[]): string | undefined {
   const { positionals } = parseCommandArgs(args, "help");
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore help [<command>]`");
+    throw usage(`unexpected argument "${positionals[1]}"`, inStartedName("run `opum-context help [<command>]`"));
   }
   return positionals[0];
 }
@@ -101,33 +96,33 @@ function commandHelpRenderable(manifest: Manifest, command: ManifestCommand): Re
 export function renderTopLevelHelp(manifest: Manifest = buildManifest()): string {
   const nameWidth = Math.max(...manifest.commands.map((c) => c.name.length));
   const commands = manifest.commands
-    .map((c) => `  ${c.name.padEnd(nameWidth)}  ${c.summary}${c.args ? ` (lore ${c.name} ${c.args})` : ""}`)
+    .map((c) => `  ${c.name.padEnd(nameWidth)}  ${c.summary}${c.args ? ` (opum-context ${c.name} ${c.args})` : ""}`)
     .join("\n");
   const optWidth = Math.max(...manifest.globalFlags.map((f) => globalFlagLabel(f).length));
   const options = manifest.globalFlags.map((f) => `  ${globalFlagLabel(f).padEnd(optWidth)}  ${f.summary}`).join("\n");
-  return `lore ${VERSION} — OKF-native documentation CLI
+  return inStartedName(`opum-context ${VERSION} — OKF-native documentation CLI
 
 Usage:
-  lore <command> [options]
+  opum-context <command> [options]
 
 Commands:
 ${commands}
 
-Run \`lore help <command>\` for a command's arguments, flags, output, and exit codes.
+Run \`opum-context help <command>\` for a command's arguments, flags, output, and exit codes.
 
 Options:
 ${options}
 
-Docs: docs/index.md`;
+Docs: docs/index.md`);
 }
 
 /** Render one command's detailed help: usage line, flags, output kind, exit codes, and examples. */
 function renderCommandHelp(command: ManifestCommand): string {
   const lines: string[] = [
-    `lore ${command.name} — ${command.summary}`,
+    `opum-context ${command.name} — ${command.summary}`,
     "",
     "Usage:",
-    `  lore ${command.name}${command.args ? ` ${command.args}` : ""}${requiredFlagUsage(command)}`,
+    `  opum-context ${command.name}${command.args ? ` ${command.args}` : ""}${requiredFlagUsage(command)}`,
   ];
   if (command.flags.length > 0) {
     const width = Math.max(...command.flags.map((f) => commandFlagLabel(f).length));
@@ -150,7 +145,7 @@ function renderCommandHelp(command: ManifestCommand): string {
       lines.push(`  ${example}`);
     }
   }
-  return lines.join("\n");
+  return inStartedName(lines.join("\n"));
 }
 
 /**

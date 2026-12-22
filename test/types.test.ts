@@ -183,6 +183,6 @@ describe("cli — types wiring", () => {
     const viaFlag = capture();
     run(argv("types", "--help"), { stdout: viaFlag, stderr: capture(), isTTY: false, env: {} });
     expect(viaHelp.text()).toBe(viaFlag.text());
-    expect(viaFlag.text()).toContain("lore types");
+    expect(viaFlag.text()).toContain("opum-context types");
   });
 });
