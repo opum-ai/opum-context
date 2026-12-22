@@ -9,18 +9,26 @@
 # command runs in the finished quickstart repository and must exit 0; its stdout
 # must equal the rest of the block, compared as parsed JSON (key order ignored)
 # when the command passes --json and byte for byte otherwise.
-# `lore` resolves to the binary given as $1 (default: dist/opum-context, from
-# `bun run build`); `quest` and `git` resolve from PATH.
+# `opum-context` resolves to the binary given as $1 (default: dist/opum-context, from
+# `bun run build`); `opum-tasks` and `git` resolve from PATH. When only the installed
+# `quest` alias is present (what .github/actions/setup-quest puts on PATH), the alias is
+# linked under the new name too.
 #
-# Usage: scripts/readme-quickstart.sh [path/to/lore]
+# Usage: scripts/readme-quickstart.sh [path/to/opum-context]
 # Exit: 0 when every command exits 0 and every example matches; 1 on an example
 # mismatch; 2 on a bad README or environment; otherwise the failing command's code.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-lore_bin=$(cd "$(dirname "${1:-$repo/dist/opum-context}")" && pwd)/$(basename "${1:-$repo/dist/opum-context}")
-[ -x "$lore_bin" ] || { echo "readme-quickstart: no executable lore at $lore_bin" >&2; exit 2; }
-command -v quest >/dev/null || { echo "readme-quickstart: quest is not on PATH" >&2; exit 2; }
+context_bin=$(cd "$(dirname "${1:-$repo/dist/opum-context}")" && pwd)/$(basename "${1:-$repo/dist/opum-context}")
+[ -x "$context_bin" ] || { echo "readme-quickstart: no executable opum-context at $context_bin" >&2; exit 2; }
+if command -v opum-tasks >/dev/null; then
+  tasks_bin=$(command -v opum-tasks)
+elif command -v quest >/dev/null; then
+  tasks_bin=$(command -v quest)
+else
+  echo "readme-quickstart: neither opum-tasks nor quest is on PATH" >&2; exit 2
+fi
 command -v jq >/dev/null || { echo "readme-quickstart: jq is not on PATH" >&2; exit 2; }
 
 snippet=$(awk '/<!-- quickstart:start -->/{on=1; next} /<!-- quickstart:end -->/{on=0} on' "$repo/README.md" \
@@ -28,7 +36,7 @@ snippet=$(awk '/<!-- quickstart:start -->/{on=1; next} /<!-- quickstart:end -->/
 # Fail rather than pass on an empty extraction: a moved marker must not read as a clean run.
 # The floor is the current count: dropping a command from the quickstart should be a
 # deliberate edit here too, not something the gate absorbs.
-count=$(printf '%s\n' "$snippet" | grep -cE '^(lore|quest|git|export) ' || true)
+count=$(printf '%s\n' "$snippet" | grep -cE '^(opum-context|opum-tasks|git|export) ' || true)
 [ "$count" -ge 14 ] || { echo "readme-quickstart: extracted only $count commands from README.md (expected >= 14)" >&2; exit 2; }
 # `set -e` does not stop on a failure inside an && / || list, so a README line using one
 # could fail and still pass here. Refuse the construct rather than trust it.
@@ -39,7 +47,8 @@ fi
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work" || true' EXIT
 mkdir -p "$work/bin" "$work/repo"
-ln -s "$lore_bin" "$work/bin/lore"
+ln -s "$context_bin" "$work/bin/opum-context"
+ln -s "$tasks_bin" "$work/bin/opum-tasks"
 
 # Split each marked example block into its own file: line 1 is `$ <command>`, the rest
 # is the expected output. Scope fails CLOSED: every fence whose first line is `$ ...` must
@@ -86,7 +95,7 @@ in_repo() {
     "$@"
 }
 
-echo "readme-quickstart: $count commands, $examples examples, lore $("$lore_bin" --version), quest $(quest --version)"
+echo "readme-quickstart: $count commands, $examples examples, opum-context $("$context_bin" --version), opum-tasks $("$work/bin/opum-tasks" --version)"
 cd "$work/repo"
 in_repo bash -euxo pipefail -c "$snippet"
 echo "readme-quickstart: all $count commands exited 0"
