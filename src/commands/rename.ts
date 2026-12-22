@@ -47,7 +47,7 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, buildGraph, loadBundle, toRefList, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
-import { inStartedName } from "../core/command-name";
+import { inStartedName, startedName } from "../core/command-name";
 import { type Concept, idFromPath, parseConcept } from "../core/concept";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "../core/indexes";
 import { type BundleState, okfCapabilities } from "../core/okf-version";
@@ -679,32 +679,33 @@ function repairGuidance(
   const supportsTasks = profileTypeDeclaresField(conceptType, "tasks", profile);
   const commands: string[] = [];
   let note: string | undefined;
+  // Only the command name is chosen by how the process was started; ids and tasks are left as typed.
+  const command = startedName();
   if (caseOnly) {
     if (!newHasComma) {
-      commands.push(`lore unlink ${shellArg(newId)} ${taskList}`);
+      commands.push(`${command} unlink ${shellArg(newId)} ${taskList}`);
       if (supportsTasks) {
-        commands.push(`lore link ${shellArg(newId)} ${taskList}`);
+        commands.push(`${command} link ${shellArg(newId)} ${taskList}`);
       } else {
         note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
       }
     } else {
       note =
-        "the old and new ids differ only by case and contain a comma, which lore cannot encode as a doc: label — " +
+        `the old and new ids differ only by case and contain a comma, which ${command} cannot encode as a doc: label — ` +
         "update the task's old label and doc path in the tracker by hand";
     }
   } else if (!oldHasComma) {
-    commands.push(`lore unlink ${shellArg(oldId)} ${taskList} --allow-missing`);
+    commands.push(`${command} unlink ${shellArg(oldId)} ${taskList} --allow-missing`);
     if (supportsTasks && !newHasComma) {
-      commands.push(`lore link ${shellArg(newId)} ${taskList}`);
+      commands.push(`${command} link ${shellArg(newId)} ${taskList}`);
     } else if (newHasComma) {
-      note =
-        "the new id contains a comma, so lore cannot encode a doc: label for it — rename the concept to an id without a comma, then link the tasks to it";
+      note = `the new id contains a comma, so ${command} cannot encode a doc: label for it — rename the concept to an id without a comma, then link the tasks to it`;
     } else {
       note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
     }
   } else {
     note =
-      "the old id contains a comma, which lore cannot encode as a doc: label — remove the task's old label and doc path in the tracker by hand" +
+      `the old id contains a comma, which ${command} cannot encode as a doc: label — remove the task's old label and doc path in the tracker by hand` +
       (supportsTasks && !newHasComma
         ? `, then link it to ${newId}`
         : newHasComma

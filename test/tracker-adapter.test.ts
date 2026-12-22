@@ -49,8 +49,8 @@ describe("createConfiguredTrackerAdapter", () => {
       throw new Error("expected legacy boundary");
     } catch (error) {
       expect(error).toBeInstanceOf(LoreError);
-      expect((error as LoreError).hint).toContain("lore init --tracker quest --migrate-backlog");
-      expect((error as LoreError).hint).toContain("lore init --tracker backlog");
+      expect((error as LoreError).hint).toContain("opum-context init --tracker quest --migrate-backlog");
+      expect((error as LoreError).hint).toContain("opum-context init --tracker backlog");
     }
   });
 

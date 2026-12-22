@@ -2598,6 +2598,28 @@ describe("lore init — review follow-ups: no write survives a refusal, and git 
     const err = expectError("not_found", () => preflight.isRepository());
     expect(err.message).toMatch(/the binary is not installed or not on PATH/);
   });
+
+  test("a missing `git` names --allow-no-git only to a command that accepts it", () => {
+    const missing = () => {
+      throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
+    };
+    const forInit = realGitPreflight(root, missing, { acceptsAllowNoGit: true });
+    expect(expectError("not_found", () => forInit.isRepository()).hint).toContain("`--allow-no-git`");
+    const forOthers = realGitPreflight(root, missing);
+    expect(expectError("not_found", () => forOthers.isRepository()).hint).not.toContain("--allow-no-git");
+  });
+
+  test("`init` itself, with no git on PATH, names --allow-no-git", () => {
+    // A child process: Bun.spawnSync snapshots the environment at startup.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+    const run = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "../src/cli.ts"), "init", "--no-tracker", "--json"],
+      { cwd: root, env: { ...env, PATH: join(root, "no-such-bin") }, stdout: "pipe", stderr: "pipe" },
+    );
+    const stderr = run.stderr.toString("utf8");
+    expect(stderr).toContain("the binary is not installed or not on PATH");
+    expect(stderr).toContain("--allow-no-git");
+  });
 });
 
 describe("lore init — the capability probe follows the selected tracker (LCLI-358.2)", () => {

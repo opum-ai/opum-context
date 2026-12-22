@@ -537,7 +537,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
   assertSelectedBackendReady(parsed, options);
   assertBacklogProjectChoice(parsed, options.root);
 
-  const git = options.git ?? realGitPreflight(options.root);
+  const git = options.git ?? realGitPreflight(options.root, undefined, { acceptsAllowNoGit: true });
 
   // LCLI-771 (ODOC-556): a BARE run that could not engage the wizard says so, on stderr only (a
   // `--json` run's stdout stays the envelope), instead of scaffolding the base bundle and writing no
@@ -2035,7 +2035,7 @@ function tasksLaterLineFor(backend: TrackerBackend, environment: TrackerEnvironm
   const entry = trackerEntry(environment, "quest");
   if (entry?.dataDirectoryKind !== "none") return undefined;
   return (
-    "Tasks: none connected yet; run `opum-tasks init` to create " +
+    `Tasks: none connected yet; run \`${tasksName(entry.binary ?? null)} init\` to create ` +
     `${activeQuestDataDirectory("none")}/ and connect Opum Tasks later (no config edit needed)`
   );
 }

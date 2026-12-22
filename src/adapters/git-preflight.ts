@@ -34,11 +34,13 @@ import { LoreError, stderrHint } from "../errors";
 const NO_REPOSITORY = /not a git repository/i;
 
 /** A `git` binary that could not be started at all, reported as such rather than as "no repository". */
-function missingGit(cause: unknown): LoreError {
+function missingGit(cause: unknown, acceptsAllowNoGit: boolean): LoreError {
   return new LoreError(
     "not_found",
     "could not run `git`: the binary is not installed or not on PATH",
-    "install `git` and put it on PATH, then rerun the command",
+    acceptsAllowNoGit
+      ? "install `git` and put it on PATH, then rerun the command, or rerun with `--allow-no-git` for a docs-only bundle"
+      : "install `git` and put it on PATH, then rerun the command",
     { cause: cause instanceof Error ? cause.message : String(cause) },
   );
 }
@@ -99,8 +101,15 @@ export function bunGitPreflightSpawn(cwd: string): GitPreflightSpawn {
  * `git rev-parse --is-inside-work-tree` exits 128 in a perfectly valid repository and prints
  * `fatal: detected dubious ownership in repository at '<path>'` — no "not a git repository" anywhere
  * in it.
+ *
+ * `acceptsAllowNoGit` is set by a caller whose command takes `--allow-no-git` (`init`), so only its
+ * missing-git hint names that option.
  */
-export function realGitPreflight(cwd: string, spawn: GitPreflightSpawn = bunGitPreflightSpawn(cwd)): GitPreflight {
+export function realGitPreflight(
+  cwd: string,
+  spawn: GitPreflightSpawn = bunGitPreflightSpawn(cwd),
+  { acceptsAllowNoGit = false }: { readonly acceptsAllowNoGit?: boolean } = {},
+): GitPreflight {
   return {
     isRepository(): boolean {
       let exitCode: number;
@@ -109,7 +118,7 @@ export function realGitPreflight(cwd: string, spawn: GitPreflightSpawn = bunGitP
       try {
         ({ exitCode, stdout, stderr } = spawn(["rev-parse", "--is-inside-work-tree"]));
       } catch (cause) {
-        throw missingGit(cause);
+        throw missingGit(cause, acceptsAllowNoGit);
       }
       if (exitCode === 0) {
         // git prints "true" for a worktree and "false" inside a bare repository's .git directory.
@@ -137,7 +146,7 @@ export function realGitPreflight(cwd: string, spawn: GitPreflightSpawn = bunGitP
       try {
         ({ exitCode, stderr } = spawn(["init"]));
       } catch (cause) {
-        throw missingGit(cause);
+        throw missingGit(cause, acceptsAllowNoGit);
       }
       if (exitCode !== 0) {
         throw new LoreError(

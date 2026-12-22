@@ -22,6 +22,7 @@ import { runNew } from "../src/commands/new";
 import { type RenameOptions, runRename } from "../src/commands/rename";
 import { runScaffold } from "../src/commands/scaffold";
 import { applySyncWritePlan, runSync } from "../src/commands/sync";
+import { setStartedName } from "../src/core/command-name";
 import { EXIT_CODES, EXIT_OK, LoreError } from "../src/errors";
 import { VERSION } from "../src/meta";
 import type { OutputContext } from "../src/output";
@@ -643,8 +644,8 @@ describe("rename checks before the page is written", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("lore-1");
     expect(lines[0]).toContain("none");
-    expect(lines[0]).toContain("lore unlink reference/orders lore-1 --allow-missing");
-    expect(lines[0]).toContain("lore link reference/sales-orders lore-1");
+    expect(lines[0]).toContain("opum-context unlink reference/orders lore-1 --allow-missing");
+    expect(lines[0]).toContain("opum-context link reference/sales-orders lore-1");
   });
 
   test("a failed back-reference prints the repair command naming only the failed tasks", async () => {
@@ -674,8 +675,45 @@ describe("rename checks before the page is written", () => {
 
     expect(code).toBe(EXIT_CODES.drift);
     expect(stderr.lines()).toEqual([
-      "the page was renamed, but some tasks still name the old id. Do not run rename again. Run: lore unlink reference/orders lore-2 --allow-missing, then: lore link reference/sales-orders lore-2",
+      "the page was renamed, but some tasks still name the old id. Do not run rename again. Run: opum-context unlink reference/orders lore-2 --allow-missing, then: opum-context link reference/sales-orders lore-2",
     ]);
+  });
+
+  test("the repair commands follow the started name, the JSON does not, and ids are never renamed", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    const page = "---\ntype: Story\ntitle: T\nsummary: T.\ntasks:\n  - lore-1\n---\nT.\n";
+    const adapter = fakeAdapter([makeTask("LORE-1")]);
+    const rename = async (legacy: boolean, from: string, to: string) => {
+      writeDoc(`${from}.md`, page);
+      const stdout = capture();
+      const stderr = capture();
+      setStartedName(legacy);
+      try {
+        await runRename({
+          root,
+          output: JSON_CTX,
+          args: [from, to],
+          stdout,
+          stderr,
+          adapter,
+          gitSpawn: cleanGitSpawn(),
+        });
+        return { json: stdout.text(), line: stderr.lines().join("\n") };
+      } finally {
+        setStartedName(false);
+        // Both runs start from the same tree, so their JSON may differ only by the started name.
+        for (const rel of [`${to}.md`, "index.md", "reference/index.md"])
+          rmSync(join(root, "docs", rel), { force: true });
+      }
+    };
+
+    const modern = await rename(false, "reference/opum-context", "reference/next");
+    const legacy = await rename(true, "reference/opum-context", "reference/next");
+
+    expect(modern.line).toContain("opum-context unlink reference/opum-context lore-1 --allow-missing");
+    expect(legacy.line).toContain("lore unlink reference/opum-context lore-1 --allow-missing");
+    expect(legacy.line).toContain("lore link reference/next lore-1");
+    expect(legacy.json).toBe(modern.json);
   });
 
   test("tracker none repair omits link when the page type does not declare tasks, and the printed unlink runs", async () => {
@@ -790,7 +828,7 @@ describe("rename checks before the page is written", () => {
     expect(code).toBe(EXIT_OK);
     const line = stderr.lines()[0] ?? "";
     expect(line).toContain("comma");
-    expect(line).not.toContain("lore link");
+    expect(line).not.toContain("opum-context link");
     const commands = await runPrintedCommands(line, adapter);
     expect(commands).toHaveLength(1);
     expect((await adapter.viewTask("LORE-1"))?.labels).not.toContain("doc:reference/orders");
