@@ -334,11 +334,15 @@ See [Agent onboarding](docs/runbooks/agent-onboarding.md).
 
 ## One bundle, many consumers
 
-`docs/` is a valid OKF v0.1 bundle on its own. To keep it portable across
-renderers, every cross-link is **relative, URL-encoded, `.md`-suffixed, with no
-leading slash and no wikilinks** — the only form that resolves identically on
-**GitHub**, in **Obsidian** (graph + backlinks), under **MkDocs**, and under
-**Docusaurus**. `lore`'s portability lint warns on non-portable syntax.
+`docs/` is a valid OKF 0.1 bundle on its own. `lore` reads and writes OKF 0.1,
+0.2, and 0.3 bundles when a bundle declares its version; new bundles still start
+on OKF 0.2, and no bundle is moved without an explicit edit (see
+[Moving a bundle to OKF 0.3](docs/runbooks/move-a-bundle-to-okf-0.3.md)). To
+keep it portable across renderers, every cross-link is **relative, URL-encoded,
+`.md`-suffixed, with no leading slash and no wikilinks** — the only form that
+resolves identically on **GitHub**, in **Obsidian** (graph + backlinks), under
+**MkDocs**, and under **Docusaurus**. `lore`'s portability lint warns on
+non-portable syntax.
 
 `opum-context scaffold` writes consumer configs **additively, outside `docs/`** so the
 bundle stays clean:

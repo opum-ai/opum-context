@@ -2,10 +2,10 @@
 # yaml-language-server: $schema=../../.lore/schemas/reference.schema.json
 type: Reference
 title: OKF conformance
-description: How lore consumes and produces OKF 0.2 and 0.1, separates the OKF conformance floor from stricter Lore gates, and classifies every 0.2 field family.
+description: How lore consumes and produces OKF 0.3, 0.2, and 0.1, separates the OKF conformance floor from stricter Lore gates, and classifies every field family.
 tags: [okf, conformance, frontmatter, links, producer-profile, validation]
-summary: Maps OKF 0.2 and 0.1 conformance to Lore's validation tiers, producer profile, and stricter documentation-coherence gates.
-timestamp: 2026-06-21T00:00:00Z
+summary: Maps OKF 0.3, 0.2, and 0.1 conformance to Lore's validation tiers, producer profile, and stricter documentation-coherence gates.
+timestamp: 2026-12-22T00:00:00Z
 ---
 
 # OKF conformance
@@ -26,27 +26,37 @@ non-conformant OKF.
 ## Version negotiation
 
 The built-in producer profile targets **OKF 0.2**. A new bundle created by
-`lore init` therefore carries `okf_version: "0.2"` on its root `index.md`.
-A custom profile may target `0.1` or `0.2`; any other producer target fails
-because Lore cannot promise emission semantics it does not implement.
+`lore init` therefore carries `okf_version: "0.2"` on its root `index.md`; new
+bundles still start on 0.2 (DEC-317 (a67)). A custom profile may target `0.1`,
+`0.2`, or `0.3`; any other producer target fails because Lore cannot promise
+emission semantics it does not implement.
 
 Consumption is negotiated independently:
 
-- a declared `0.1` or `0.2` bundle uses that version's semantics;
+- a declared `0.1`, `0.2`, or `0.3` bundle uses that version's semantics;
 - a missing declaration is classified as `legacy-missing` and uses `0.1`
   semantics without rewriting the bundle;
 - a present non-string or empty declaration is malformed;
-- an unknown future string is retained and consumed best-effort with current
-  `0.2` semantics plus a warning, following OKF 0.2 §12.
+- an unknown future string is retained and consumed best-effort with the current
+  semantics plus a warning, following OKF §12.
 
-Reads, validation, checks, and ordinary writes never migrate `0.1` content as
-a side effect. This repository's own `docs/index.md` is still explicitly
-`0.1`, so the current checked-in bundle continues to use the legacy position
-until an explicit migration is requested.
+In OKF 0.3 every `index.md` and every `log.md` is a reserved filename and not a
+concept (§3.1); the bundle-root `index.md` carries `okf_version` and the
+optional bundle metadata `title`, `description`, and `license` (§8.1), with no
+`type` required. Moving a bundle to another version is an explicit edit of that
+declaration: no command moves a bundle without asking, and no value is converted
+and written back.
 
-Whether a bundle is consumed as 0.1 or 0.2, an omitted mapping value (`key:` with no value) reads
+Reads, validation, checks, and ordinary writes never migrate `0.1` or `0.2`
+content as a side effect. This repository's own `docs/index.md` is still
+explicitly `0.1`, so the current checked-in bundle continues to use the legacy
+position until an explicit migration is requested.
+
+Whether a bundle is consumed as 0.1, 0.2, or 0.3, an omitted mapping value (`key:` with no value) reads
 as `null`, and every valid YAML list layout is accepted (indented, unindented, or with a comment or
-blank line before the items).
+blank line before the items). In 0.3 the frontmatter parses as a YAML 1.2 core-schema mapping (§4):
+an unquoted `yes`, `no`, `on`, or `off` is read as text and warns rather than failing the page, and
+an edit elsewhere leaves its bytes alone.
 
 ## The two conformance floors
 
@@ -63,19 +73,28 @@ In particular, §11 says a consumer must not reject a bundle because of:
 - broken cross-links; or
 - missing `index.md` files.
 
+OKF 0.3 defines bundle conformance in **§11.1** with two rules: each frontmatter
+block in a `.md` file under the bundle root parses as a YAML mapping (§4), and
+each reserved `index.md` or `log.md` agrees with §8 and §9 when present. A `.md`
+file without frontmatter or without `type` is not a concept; consumers skip it
+and validators SHOULD warn (§3.2), and it does not make the bundle
+non-conformant. §11.2 keeps the permissive consumer posture: unknown keys at any
+level (§4.1), unknown `type` values, missing optional families, broken links,
+and missing `index.md` files are never grounds to reject a bundle.
+
 OKF 0.1 expresses the same permissive posture in **§9**. Its floor is also
 parseable frontmatter plus a non-empty `type`, with unknown types, extension
 keys, and dangling links tolerated. The principal section-number mappings used
 by Lore are:
 
-| Concern | OKF 0.1 | OKF 0.2 |
-|---|---:|---:|
-| Concept frontmatter | §3 | §4 |
-| Cross-links and paths | §5 | §6 |
-| Index files | §7 | §8 |
-| Log files | §8 | §9 |
-| Conformance | §9 | §11 |
-| Version declaration and negotiation | §4 | §12 |
+| Concern | OKF 0.1 | OKF 0.2 | OKF 0.3 |
+|---|---:|---:|---:|
+| Concept frontmatter | §3 | §4 | §4 |
+| Cross-links and paths | §5 | §6 | §6 |
+| Index files | §7 | §8 | §8 |
+| Log files | §8 | §9 | §9 |
+| Conformance | §9 | §11 | §11 |
+| Version declaration and negotiation | §4 | §12 | §12 |
 
 ## Lore's validation tiers
 
@@ -94,6 +113,14 @@ Tier 2 does not narrow what a general OKF consumer must accept. It states what
 Lore is willing to emit or certify as one of its known profile types. Unknown
 types retain the OKF `type`-only floor, and unknown keys remain preserved.
 
+On OKF 0.3 a page fails only on a rule the project itself wrote in its profile
+or on a rule that the OKF text makes an error; Lore's own rules advise. A
+malformed optional field, an unknown `status`, a different spelling of a profile
+type, a typeless `.md` file, and an unquoted `yes`, `no`, `on`, or `off` all warn
+and keep the value as written. No value is ever converted and written back, and
+a command that refuses has changed nothing: it checks everything that can refuse
+before its first write.
+
 `--strict` promotes warnings for repository policy. That promotion is a Lore CI
 choice, not a retroactive claim that OKF rejects the document.
 
@@ -104,24 +131,29 @@ passed — the two compose rather than one subsuming the other. Off by default. 
 is a repository's own stricter-than-OKF policy, never a claim that OKF itself rejects an unknown
 `type` — see [ADR-0007's amendment](../adr/0007-validation-and-coherence.md).
 
-## OKF 0.2 field-family audit
+## OKF field-family audit
 
 The runtime validator and editor schemas share the same field definitions.
-Every 0.2 family has an explicit classification; none falls through to the
-generic unknown-key warning merely because an active custom profile omitted it.
+Every 0.2 and 0.3 family has an explicit classification; none falls through to
+the generic unknown-key warning merely because an active custom profile omitted
+it. On 0.3 a malformed family value is a warning that keeps the value as
+written; only a project rule or an OKF error refuses the page.
 
-| Field or family | Lore classification when present | Additional `lore check` behavior |
-|---|---|---|
-| `type` | OKF-floor error when missing, empty, or non-string | Unknown values are advisory, never a default error |
-| `title`, `description`, `resource`, `tags` | Optional common fields; profile shape applies when declared | `resource` may receive a Lore resource-drift warning |
-| `generated.by`, `generated.at` | Recognized 0.2 family; malformed actor/time is a Lore producer-profile error | None |
-| `sources[]`, shared or per-source `usage_window` | Recognized 0.2 provenance family; malformed nested values are Lore producer-profile errors | Missing internal `.md` targets produce warning-tier `broken-source`; URLs and scope descriptions are not graph edges |
-| `verified` | Recognized as one event or a list; malformed actors/times are Lore producer-profile errors | None; Lore does not authenticate the actor |
-| `status` | Recognized lifecycle value: `draft`, `stable`, or `deprecated` | None; absence means stable under OKF |
-| `stale_after` | Recognized absolute date; malformed values are a Lore producer-profile error | Elapsed dates produce warning-tier `stale-after`, evaluated from `check --as-of YYYY-MM-DD` or HEAD's commit date, never the machine clock |
-| `runtime`, `parameters`, `computation`, `executor`, `attester` | Recognized for a known `Attested Computation`; `runtime` is required by the Lore profile and malformed contracts are errors | A missing local `computation` asset produces warning-tier `broken-computation`; Lore never opens or executes it |
-| `lore_task_status` | Recognized Lore extension for linked-task progress under 0.2 | Status drift and `index.md` drift are Lore coherence errors; `lore:tasks` block drift is a warning that gates only under `--strict` (DEC-282 item 3) |
-| legacy `timestamp` | Preserved with an advisory under 0.2 | Never converted implicitly |
+| Field or family | OKF 0.2 classification | OKF 0.3 classification | Additional `lore check` behavior |
+|---|---|---|---|
+| `type` | OKF-floor error when missing, empty, or non-string | A `.md` file with no `type` is not a concept and is skipped with a warning (§3.2); a concept needs a non-empty string; unknown types are accepted (§4.1) | Unknown values are advisory, never a default error; on 0.3 another spelling of a profile type is a generic concept |
+| `title`, `description`, `resource`, `tags` | Optional common fields; profile shape applies when declared | Same shapes; `description` is the preferred summary (Lore falls back to `summary` and warns when both are absent); scalar `tags` is one tag (§11.2); `resource` is a path field (§6.2) | `resource` may receive a Lore resource-drift warning; on 0.3 an in-bundle path target is a graph edge of kind `sources` (§6.4) |
+| `generated` | Recognized 0.2 family; malformed actor/time is a Lore producer-profile error | `generated.by` is an actor and `generated.at` is an RFC 3339 date-time or date only (§5, §5.2); malformed values warn and stay as written | Lore validates actor/time syntax only, never identity |
+| `verified` | Recognized as one event or a list; malformed actors/times are Lore producer-profile errors | One event or a list; a bare mapping is a list of one (§5.2); trust tiers use only current events, those at or after `generated.at` or when `generated` is absent (§5.3); malformed values warn and stay as written | Lore does not authenticate the actor |
+| `sources[]`, shared or per-source `usage_window` | Recognized 0.2 provenance family; malformed nested values are Lore producer-profile errors | Same family; each entry needs `resource` (§5.1); one item reads as a list of one (§11.2); a `resource` path resolves per §6.2 | Missing internal `.md` targets produce warning-tier `broken-source`; URLs and scope descriptors are not graph edges; in-bundle source paths are edges of kind `sources` |
+| `status` | Recognized lifecycle value: `draft`, `stable`, or `deprecated` | Same vocabulary on every type (§5.4); an unknown value is not `stable`, is kept as written, and warns (§5.4, §11.2) | Absence means stable under OKF |
+| `superseded_by` | Reserved coupling field | OKF lifecycle path field: one path (§5.4, §6.2), written with a leading `/` by Lore on 0.3 | `lore supersede` writes `superseded_by: /<id>.md`; `supersedes` stays a bare Lore id |
+| `stale_after` | Recognized absolute date; malformed values are a Lore producer-profile error | RFC 3339 date-time or date only (§5); stale when `now >= stale_after` (§5.5); malformed values warn and are never treated as fresh | Elapsed dates produce warning-tier `stale-after`, evaluated from `check --as-of YYYY-MM-DD` or HEAD's commit date, never the machine clock |
+| `runtime`, `parameters`, `computation`, `executor`, `attester` | Recognized for a known `Attested Computation`; `runtime` is required by the Lore profile and malformed contracts are errors | Attested Computation contract fields (§10.2); `runtime` and `attester` are required to show a value as attested (§10.2); `parameters` entries need `name` and `type`; path fields resolve per §6.2 | A missing local `computation` asset produces warning-tier `broken-computation`; Lore never opens or executes it; edges from `computation`, `executor.resource`, and `attester.resource` use kind `sources` |
+| `lore_task_status` | Recognized Lore extension for linked-task progress under 0.2 | Same key, separate from lifecycle `status`; a malformed value is an error in `check` and `validate` while the page still loads ([ADR-0019](../adr/0019-separate-okf-lifecycle-from-lore-task-progress.md), 2026-12-22 amendment) | Status drift and `index.md` drift are Lore coherence errors; `lore:tasks` block drift is a warning that gates only under `--strict` (DEC-282 item 3) |
+| `relations`, `claim_outcome`, `claim_evidence_level`, `claim_version` | Lore extensions (ADR-0021) | Same; `relations[].target` stays a bare concept id on 0.3 | Structural shape is an error on 0.2 and a warning on 0.3 unless a project rule requires it; vocabulary membership is a warning |
+| `x-*` extension keys | Additional keys are permitted (§4.1) and preserved | Permitted at any level, also inside mappings OKF defines (§4.1); future OKF versions will not define `x-` keys | Unknown keys are preserved, never rejected (§11.2) |
+| legacy `timestamp` | Preserved with an advisory under 0.2 | Preserved with an advisory; new content uses `generated.at` (§5.2) | Never converted implicitly |
 
 Unknown nested producer extensions are preserved by the loose object schemas.
 Under `0.1`, the new 0.2 families retain their prior extension treatment and do
@@ -131,39 +163,46 @@ not acquire 0.2 graph or lifecycle semantics.
 
 ### Generated provenance
 
-Under 0.2, `lore new` and `lore init` emit `generated.by` as
+Under 0.2 and 0.3, `lore new` and `lore init` emit `generated.by` as
 `lore/<package-version>` and `generated.at` as an ISO-8601 string, following the
-actor convention in §7. Under 0.1, Lore continues to emit and accept the legacy
-`timestamp` field. No ordinary read or write converts between them.
+actor convention in §7; on 0.3 a new page's summary field is `description`. Under
+0.1, Lore continues to emit and accept the legacy `timestamp` field. No ordinary
+read or write converts between them.
 
 ### Sources
 
-Under 0.2, every `sources` entry requires a non-empty `resource` and may carry
-`id`, `title`, `author`, `usage_count`, `last_modified`, and a per-entry
-`usage_window`. A sibling `usage_window` supplies the shared window. A source
-that resolves to a concept becomes a provenance edge; external URLs and
-free-form scope descriptions do not. Existing body-level `# Citations` sections
-are preserved.
+Under 0.2 and 0.3, every `sources` entry requires a non-empty `resource` and may
+carry `id`, `title`, `author`, `usage_count`, `last_modified`, and a per-entry
+`usage_window`. A sibling `usage_window` supplies the shared window. On 0.2 a
+source that resolves to a concept becomes a provenance edge; external URLs and
+free-form scope descriptions do not. On 0.3 `sources[].resource` is a path field
+(§6.2): a path that resolves to a concept is an edge of kind `sources`, a missing
+internal `.md` target warns `broken-source`, and URLs and scope descriptors are
+not edges. One item is a list of one (§11.2). Existing body-level `# Citations`
+sections are preserved.
 
 ### Trust, lifecycle, and task progress
 
 OKF lifecycle and Lore delivery progress are separate:
 
-| Concern | OKF 0.1 | OKF 0.2 |
-|---|---|---|
-| Knowledge lifecycle | `status`: `draft`, `stable`, or `deprecated` on ADRs | `status`: `draft`, `stable`, or `deprecated`; absent means stable |
-| Linked-task progress | `status`: `todo`, `in-progress`, or `done` | `lore_task_status`: `todo`, `in-progress`, or `done` |
-| Superseded concept | `status: deprecated`, else `superseded_status`, plus `superseded_by` | same |
+| Concern | OKF 0.1 | OKF 0.2 | OKF 0.3 |
+|---|---|---|---|
+| Knowledge lifecycle | `status`: `draft`, `stable`, or `deprecated` on ADRs | `status`: `draft`, `stable`, or `deprecated`; absent means stable | same on every type; an unknown value is not `stable`, is kept as written, and warns (§5.4, §11.2) |
+| Linked-task progress | `status`: `todo`, `in-progress`, or `done` | `lore_task_status`: `todo`, `in-progress`, or `done` | same; `lore_task_status` stays separate from `status` |
+| Superseded concept | `status: deprecated`, else `superseded_status`, plus `superseded_by` | same | `status: deprecated` plus `superseded_by`, one path (§5.4, §6.2) written as `/x.md`; `supersedes` stays a bare Lore id |
 
-`verified` accepts one event or a list. Lore validates the actor convention and
-time but does not authenticate identity or certify that review occurred.
+`verified` accepts one event or a list; on 0.3 a bare mapping is a list of one
+(§5.2). Lore validates the actor convention and time but does not authenticate
+identity or certify that review occurred. On 0.3 trust tiers use only current
+events, those at or after `generated.at` or when `generated` is absent (§5.3).
 `stale_after` is advisory freshness state: `lore check` warns on or after that
-date without changing lifecycle or task progress. The comparison uses one
-pinned date for the entire run: `--as-of YYYY-MM-DD` when supplied, otherwise
-HEAD's recorded committer calendar date. `check` never reads the machine clock;
-an unborn HEAD requires an explicit pin only when a date-sensitive rule is
-present. `validate` checks the field's calendar-date shape but does not evaluate
-whether it has elapsed. See
+time without changing lifecycle or task progress. On 0.3 it is an absolute
+instant (a date-only value means the start of that day in UTC, §5) and a concept
+is stale when `now >= stale_after` (§5.5). The comparison uses one pinned date
+for the entire run: `--as-of YYYY-MM-DD` when supplied, otherwise HEAD's recorded
+committer calendar date. `check` never reads the machine clock; an unborn HEAD
+requires an explicit pin only when a date-sensitive rule is present. `validate`
+checks the field's shape but does not evaluate whether it has elapsed. See
 [ADR-0019](../adr/0019-separate-okf-lifecycle-from-lore-task-progress.md).
 
 ### Typed relationships and claim state
@@ -196,18 +235,22 @@ never the truth of one.
 One tolerance rule governs the whole family: **structural shape is an error;
 vocabulary membership is a warning.** A `relations` that is not a list, an entry
 that is not a mapping, or an entry missing `kind` or `target` fails validation
-like any other malformed known field. An unrecognised *value* loads, produces no
+like any other malformed known field. On 0.3 such a shape only warns, unless a
+rule the project wrote requires it. An unrecognised *value* loads, produces no
 edge, and is reported by `lore check`. That asymmetry keeps a bundle readable by
 an older Lore than the one that wrote it, which a closed enum enforced at parse
 time would not.
 
 ### Attested Computation
 
-OKF 0.2 §10 adds `Attested Computation` and the `# Computation` convention.
-Lore validates and represents its contract, can inventory a file-backed
-computation path, and may warn when that path is missing. Lore does not execute,
-import, bind, evaluate, or attest computation assets. Under 0.1 the type remains
-an unknown, tolerated extension rather than a built-in profile type.
+OKF 0.2 and 0.3 §10 add `Attested Computation` and the `# Computation`
+convention. Lore validates and represents its contract, can inventory a
+file-backed computation path, and may warn when that path is missing. On 0.3
+`runtime` and `attester` are required to show a value as attested (§10.2), and
+`computation`, `executor.resource`, and `attester.resource` are path fields
+(§6.2) whose edges use kind `sources`. Lore does not execute, import, bind,
+evaluate, or attest computation assets. Under 0.1 the type remains an unknown,
+tolerated extension rather than a built-in profile type.
 
 ## Lore-specific gates beyond §11
 
@@ -232,13 +275,19 @@ judgement of each file, made with the same repository-relative path and the
 `docs/` root's OKF version and profile, not a second one, because `lore check`
 exiting 0 is the gate a repository actually runs.
 
-The most important distinction is broken links. OKF 0.2 §6 and §11 require a
-consumer to tolerate them, so Lore loads dangling edges without failing. The
-separate `lore check` command nevertheless emits an error-tier `broken-link`
-finding because this repository chooses to keep its own authored graph
-coherent. That is a **Lore-specific quality gate**, not an OKF conformance
-rejection. The same distinction applies to broken anchors, task drift, managed
-block drift, and the relative-link portability policy.
+The most important distinction is broken links. OKF 0.2 §6 and §11 and OKF 0.3
+§6.1 and §11.2 require a consumer to tolerate a link whose target is not in the
+bundle, so Lore loads dangling edges without failing. On 0.1 and 0.2 the
+separate `lore check` command emits an error-tier `broken-link` finding because
+this repository chooses to keep its own authored graph coherent. On 0.3 a broken
+body link is a warning naming the page, line, and target; `lore check` prints
+the number of broken links in its summary, and `--strict` exits 6. A link whose
+target resolves outside the bundle is never read from disk (§6, §11.2) and is
+described in its own words, not as broken. A project's own rule that forbids
+broken links still decides. Task links whose task is missing, or whose tracker
+is unreadable, follow the Context-alone ruling, not this rule. The same
+distinction applies to broken anchors, task drift, managed block drift, and the
+relative-link portability policy.
 
 Three warn-tier rules cover the ADR-0021 family. `broken-relation` reports a
 `relations[].target` that resolves to no concept, matching how `broken-source`
@@ -329,17 +378,29 @@ generate indexes for its own producer output during `lore sync`, but an OKF
 consumer is not entitled to reject a bundle merely because an optional index is
 absent.
 
+On OKF 0.3, `lore sync` writes a dated `log.md` (`## YYYY-MM-DD`, newest
+first, no frontmatter, §9) and index entries that carry the concept
+`description`, falling back to `summary`; an `index.md` without Lore's managed
+markers is left alone. A 0.3 `log.md` holding any line Lore did not write is
+left unchanged and warned about, naming the file and its first foreign line;
+that log is not reported as updated. An index file below the bundle root has no
+frontmatter (§8), and regenerating a bundle-root `index.md` keeps its
+frontmatter (§8.1).
+
 Lore emits relative, URL-encoded, `.md`-suffixed links with no leading slash.
 OKF 0.2 §6 (0.1 §5) permits relative links while recommending bundle-root
-absolute links. Lore's choice keeps links portable across GitHub, Obsidian,
-MkDocs, and Docusaurus; its portability warnings remain Lore policy.
+absolute links. OKF 0.3 §6 makes both in-bundle forms valid and requires
+consumers to resolve both (§6, §6.1), and a `/` link draws no portability
+warning on 0.3. Lore's relative choice keeps links portable across GitHub,
+Obsidian, MkDocs, and Docusaurus; its other portability warnings remain Lore
+policy.
 
 ## Command interpretation
 
 | Command | Question answered | Meaning of exit `6` |
 |---|---|---|
 | `lore validate` | Does each file satisfy the OKF floor and, for a known type, Lore's producer profile? | One or more OKF-floor or Lore-profile errors; under `--strict`, an advisory warning may also gate |
-| `lore check` | Is the whole bundle coherent under this repository's graph, task, and portability policy? | A Lore-specific coherence error, or an error-tier `frontmatter` or `required-section` finding `lore validate` also reports; under `--strict`, an advisory warning may also gate |
+| `lore check` | Is the whole bundle coherent under this repository's graph, task, and portability policy? | A Lore-specific coherence error, or an error-tier `frontmatter` or `required-section` finding `lore validate` also reports; on OKF 0.3 a warning, including a broken body link, gates only under `--strict` |
 
 Read the finding rule and tier rather than inferring “non-conformant OKF” from
 the shared numeric exit code.
@@ -368,3 +429,4 @@ the shared numeric exit code.
 - [ADR-0007 — Validation & coherence checking](../adr/0007-validation-and-coherence.md)
 - [ADR-0010 — Multi-consumer docs layer & link convention](../adr/0010-multi-consumer-docs-layer.md)
 - [ADR-0019 — Separate OKF lifecycle from Lore task progress](../adr/0019-separate-okf-lifecycle-from-lore-task-progress.md)
+- [Move a bundle to OKF 0.3](../runbooks/move-a-bundle-to-okf-0.3.md) — how to migrate explicitly and how to go back with git.

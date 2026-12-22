@@ -12,6 +12,13 @@ timestamp: 2026-08-05T15:21:33.241Z
 
 Accepted
 
+Amended — 2026-12-22 (OCTX-954): OKF 0.3 keeps `status` and `lore_task_status`
+separate exactly as for 0.2. `status` remains the OKF lifecycle on every type;
+an unknown `status` value is kept as written, is not treated as `stable`, and
+warns rather than failing the page (OKF 0.3 §5.4, §11.2 rule 4).
+`lore_task_status` remains Lore's task rollup; a malformed value is still an
+error. No value is converted between the two fields on any version.
+
 ## Context
 
 OKF 0.2 defines `status` as the knowledge lifecycle: `draft`, `stable`, or `deprecated`. Lore already used `status` for a different purpose: a rollup of linked Backlog task progress such as `todo`, `in-progress`, or `done`. Reusing one field for both meanings would make files ambiguous and could silently turn project progress into a claim about knowledge quality.
