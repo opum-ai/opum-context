@@ -324,7 +324,7 @@ function forbiddenPrompter(): InitPrompter {
   };
 }
 
-// Deliberately the LEGACY `.lore/` layout: this fixture exists so tests can exercise `lore init`
+// Deliberately the LEGACY `.lore/` layout: this fixture exists so tests can exercise `opum-context init`
 // against a repository that has not migrated yet, which is the behaviour they are about.
 function legacyBundle(): void {
   materializeDataDirectory(root, "legacy");
@@ -463,7 +463,7 @@ describe("lore init — idempotent re-run (AC#2)", () => {
 });
 
 /**
- * LCLI-713, DEC-180 (4): `lore init` ensures the root `.gitattributes` carries
+ * LCLI-713, DEC-180 (4): `opum-context init` ensures the root `.gitattributes` carries
  * `docs/log.md merge=union`, so two branches that each append a `log.md` entry merge cleanly
  * instead of conflicting. This is a managed LINE (not a whole scaffold file), so it is applied by
  * the command layer ({@link ensureLogMergeUnionAttribute}) rather than the pure scaffold plan — these
@@ -664,7 +664,7 @@ describe("lore init — output rendering", () => {
     expect(plainLines).toContain("agents-protected .claude/skills/lore/SKILL.md");
     // LORE-129's trailer, reused from agents.ts's own renderTrailer -- previously dropped entirely
     // by init's fold-in, leaving no remedy visible to a --plain consumer.
-    expect(plainLines.some((l) => l.includes("hand-edited") && l.includes("lore agents --force"))).toBe(true);
+    expect(plainLines.some((l) => l.includes("hand-edited") && l.includes("opum-context agents --force"))).toBe(true);
 
     const prettyStdoutColored = capture();
     await runInit({
@@ -684,7 +684,7 @@ describe("lore init — output rendering", () => {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: asserting the exact ANSI sequence is ABSENT.
     expect(prettyText).not.toMatch(/\x1b\[32mprotected\x1b\[0m/);
     expect(prettyText).toContain("hand-edited");
-    expect(prettyText).toContain("lore agents --force");
+    expect(prettyText).toContain("opum-context agents --force");
   });
 });
 
@@ -1624,9 +1624,9 @@ describe("lore init — legacy zero-config tracker boundary", () => {
     // migration is the useful next step), unlike O6 below.
     expect(defaults).toEqual([true]);
     expect(err?.type).toBe("validation"); // exit 6: the tasks' fate is still unresolved
-    expect(err?.hint).toContain("lore init --tracker quest --migrate-backlog");
+    expect(err?.hint).toContain("opum-context init --tracker quest --migrate-backlog");
     expect(err?.hint).toContain("--keep-backlog-tasks");
-    expect(err?.hint).toContain("lore init --tracker backlog");
+    expect(err?.hint).toContain("opum-context init --tracker backlog");
     // Nothing is written — at any depth — and lore runs no migration on the operator's behalf.
     expect(treeDigest(root)).toEqual(before);
   });
@@ -1691,7 +1691,7 @@ describe("lore init — legacy zero-config tracker boundary", () => {
       (caught: unknown) => caught as LoreError,
     );
     expect(err?.type).toBe("validation");
-    expect(err?.hint).toContain("lore init --tracker quest --migrate-backlog");
+    expect(err?.hint).toContain("opum-context init --tracker quest --migrate-backlog");
     expect(treeDigest(root)).toEqual(before);
   });
 
@@ -1711,9 +1711,9 @@ describe("lore init — legacy zero-config tracker boundary", () => {
     expect(error.hint).toContain("OPUM_CONTEXT_QUEST_ACTOR=<you>");
     expect(error.hint).toContain("OPUM_CONTEXT_QUEST_ACTOR_KIND=human");
     expect(error.hint).toContain("OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN");
-    expect(error.hint).toContain("lore init --tracker quest --migrate-backlog");
+    expect(error.hint).toContain("opum-context init --tracker quest --migrate-backlog");
     expect(error.hint).toContain("--keep-backlog-tasks");
-    expect(error.hint).toContain("lore init --tracker backlog");
+    expect(error.hint).toContain("opum-context init --tracker backlog");
     expect(loadConfig({ root, env: {} }).tracker.backend).toBe("backlog");
   });
 
@@ -1807,7 +1807,7 @@ describe("lore init — legacy zero-config tracker boundary", () => {
     );
     expect(exitCodeFor(err)).toBe(EXIT_CODES.validation); // exit 6, N3's class
     expect(err.message).toContain("must be a deliberate choice");
-    expect(err.hint).toContain("lore init --tracker quest --migrate-backlog");
+    expect(err.hint).toContain("opum-context init --tracker quest --migrate-backlog");
   });
 
   test("jira and none stay reachable in a repository that has Backlog tasks (AC#1)", async () => {
@@ -2136,7 +2136,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
   });
 
   test("a bare non-interactive init writes no Claude bridge, and `lore instructions agents` says so (LCLI-594)", async () => {
-    // The code and the agent guidance once disagreed: the guidance said a bare `lore init` still
+    // The code and the agent guidance once disagreed: the guidance said a bare `opum-context init` still
     // bootstrapped Claude, while this path has only ever scaffolded docs/ and .opum/context/. Pinned as a
     // pair so neither half can drift back on its own.
     const { code, result } = await init({ stdinIsTTY: false, prompter: forbiddenPrompter() });
@@ -2222,7 +2222,7 @@ describe("lore init — EOF (Ctrl-D) mid-wizard is a `usage` error, not a silent
     const eofError = new LoreError(
       "usage",
       "stdin closed before the init wizard finished (EOF/Ctrl-D)",
-      "answer every prompt, or run prompt-free with `lore init --yes`",
+      "answer every prompt, or run prompt-free with `opum-context init --yes`",
     );
     const prompter: InitPrompter = {
       confirm: () => Promise.reject(eofError),
@@ -2597,6 +2597,28 @@ describe("lore init — review follow-ups: no write survives a refusal, and git 
     });
     const err = expectError("not_found", () => preflight.isRepository());
     expect(err.message).toMatch(/the binary is not installed or not on PATH/);
+  });
+
+  test("a missing `git` names --allow-no-git only to a command that accepts it", () => {
+    const missing = () => {
+      throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
+    };
+    const forInit = realGitPreflight(root, missing, { acceptsAllowNoGit: true });
+    expect(expectError("not_found", () => forInit.isRepository()).hint).toContain("`--allow-no-git`");
+    const forOthers = realGitPreflight(root, missing);
+    expect(expectError("not_found", () => forOthers.isRepository()).hint).not.toContain("--allow-no-git");
+  });
+
+  test("`init` itself, with no git on PATH, names --allow-no-git", () => {
+    // A child process: Bun.spawnSync snapshots the environment at startup.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+    const run = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "../src/cli.ts"), "init", "--no-tracker", "--json"],
+      { cwd: root, env: { ...env, PATH: join(root, "no-such-bin") }, stdout: "pipe", stderr: "pipe" },
+    );
+    const stderr = run.stderr.toString("utf8");
+    expect(stderr).toContain("the binary is not installed or not on PATH");
+    expect(stderr).toContain("--allow-no-git");
   });
 });
 
@@ -3011,11 +3033,11 @@ describe("lore init — the tracker environment is detected before the choice (L
       () => undefined,
       (caught: unknown) => caught as LoreError,
     );
-    expect(asked).toEqual(["Quest is not installed. Stop `lore init` here so you can install it, then rerun?"]);
+    expect(asked).toEqual(["Quest is not installed. Stop `opum-context init` here so you can install it, then rerun?"]);
     expect(err?.type).toBe("not_found"); // exit 3: the state, not the answer
     expect(err?.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     expect(err?.hint).toContain("run `quest init`");
-    expect(err?.hint).toContain("rerun `lore init`");
+    expect(err?.hint).toContain("rerun `opum-context init`");
     expect(treeDigest(root)).toEqual(before); // byte-identical, at every depth: nothing was written
   });
 
@@ -3088,7 +3110,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     );
     expect(err?.type).toBe("validation"); // exit 6: the state, not the answer
     expect(err?.message).toContain(".opum/tasks/workspace.toml");
-    expect(err?.hint).toContain("run `quest init` here, then rerun `lore init`");
+    expect(err?.hint).toContain("run `quest init` here, then rerun `opum-context init`");
     expect(treeDigest(root)).toEqual(before);
   });
 
@@ -3121,7 +3143,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     );
     expect(err?.type).toBe("validation");
     // Following `quest init` here would write .opum/tasks/ and turn the tree into "both".
-    expect(err?.hint).toContain("run `quest migrate` here, then rerun `lore init`");
+    expect(err?.hint).toContain("run `quest migrate` here, then rerun `opum-context init`");
     expect(err?.hint).not.toContain("quest init");
     expect(err?.message).toContain(".quest/workspace.toml");
     expect(treeDigest(root)).toEqual(before);
@@ -3334,7 +3356,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(err?.hint).toContain("npm install -g backlog.md");
     expect(err?.hint).toContain("1.49.0 or newer"); // the floor the adapter enforces, named
     expect(err?.hint).toContain("backlog init");
-    expect(err?.hint).toContain("rerun `lore init`");
+    expect(err?.hint).toContain("rerun `opum-context init`");
   });
 
   test("selecting backlog with no project stops immediately at exit 6 (O5, ADR-0024 AC#4)", async () => {
@@ -3357,7 +3379,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     );
     expect(err?.type).toBe("validation");
     expect(err?.message).toContain("backlog/config.yml");
-    expect(err?.hint).toContain("run `backlog init` here, then rerun `lore init`");
+    expect(err?.hint).toContain("run `backlog init` here, then rerun `opum-context init`");
   });
 
   test("--tracker quest with quest not on PATH stops with the O1 remedy at exit 3 (N1, ADR-0024 AC#4)", () => {
@@ -3396,7 +3418,7 @@ describe("lore init — the tracker environment is detected before the choice (L
         trackerEnvironment: () => detectedEnvironment({ quest: { installed: true, initialized: false } }),
       }),
     );
-    expect(err.hint).toContain("run `quest init` here, then rerun `lore init`");
+    expect(err.hint).toContain("run `quest init` here, then rerun `opum-context init`");
     expect(readdirSync(root)).toEqual([]);
   });
 
@@ -3428,11 +3450,11 @@ describe("lore init — the tracker environment is detected before the choice (L
         trackerEnvironment: () => detectedEnvironment({ backlog: { installed: true, initialized: false } }),
       }),
     );
-    expect(uninitialized.hint).toContain("run `backlog init` here, then rerun `lore init`");
+    expect(uninitialized.hint).toContain("run `backlog init` here, then rerun `opum-context init`");
     expect(readdirSync(root)).toEqual([]);
   });
 
-  test("a bare non-TTY `lore init` with no --tracker is unchanged: it pins the default and probes nothing (N8, ADR-0024 AC#4)", async () => {
+  test("a bare non-TTY `opum-context init` with no --tracker is unchanged: it pins the default and probes nothing (N8, ADR-0024 AC#4)", async () => {
     // LORE-260's guarantee, and the ADR's explicit "unchanged in both directions": no choice was
     // expressed, so no readiness verdict is reached and no tracker subprocess runs.
     const { code, result } = await init({
@@ -3453,7 +3475,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     });
     expect(code).toBe(0);
     expect(result.installed).toBeUndefined(); // nothing is ever installed any more
-    expect(stderr).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
+    expect(stderr).toContain("deprecation: opum-context no longer installs tracker CLIs on your behalf");
     expect(stderr).toContain("will be removed in the next release");
     expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toContain('backend = "backlog"');
   });
@@ -3465,7 +3487,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     });
     expect(code).toBe(0);
     expect(result.installed).toBeUndefined();
-    expect(stderr).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
+    expect(stderr).toContain("deprecation: opum-context no longer installs tracker CLIs on your behalf");
   });
 
   test("a not-ready selection stops as N1/N2/N5/N6 with the deprecation note printed (N9)", () => {
@@ -3485,11 +3507,11 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(err.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     // The note is written before the gate that stops, so a caller that passes the deprecated flag
     // learns it no longer means anything on the very run it stopped on.
-    expect(stderr.text()).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
+    expect(stderr.text()).toContain("deprecation: opum-context no longer installs tracker CLIs on your behalf");
   });
 
   test("nothing is ever installed: no path reaches an installer at all", async () => {
-    // The property the ADR exists for, stated as a test rather than a promise: `lore init` has no
+    // The property the ADR exists for, stated as a test rather than a promise: `opum-context init` has no
     // installer seam to inject (see `InitOptions`), so the strongest available assertion is that a
     // run over a ready environment, over an unready one, and with both deprecated flags installed
     // nothing and reports nothing installed.
@@ -3779,7 +3801,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
  *
  * These run against a REAL git repository in the temp root rather than a stubbed transport: the
  * whole safety argument for this feature is "git already holds these bytes", and a stub that says
- * so proves nothing about the transport `lore init` actually uses. The deletion, the archive, and
+ * so proves nothing about the transport `opum-context init` actually uses. The deletion, the archive, and
  * the uncommitted-deletion residue are all read back from the filesystem and from git itself.
  *
  * **Flag path only since ADR-0024.** The wizard used to offer the same removal after running its

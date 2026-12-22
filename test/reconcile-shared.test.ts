@@ -81,7 +81,7 @@ describe("gatherReconciliation", () => {
     expect(await readReconcileConfig(root, adapter)).toEqual({
       flow: ["Queued", "Building", "Shipped"],
       overrides: {},
-      hints: BACKLOG_STATUS_FLOW_HINTS,
+      hints: { ...BACKLOG_STATUS_FLOW_HINTS, configPath: ".opum/context/config.toml" },
     });
   });
 
@@ -98,7 +98,7 @@ describe("gatherReconciliation", () => {
       flow: ["To Do", "In Progress", "Done"],
       overrides: {},
       pausedStatus: "Blocked",
-      hints: BACKLOG_STATUS_FLOW_HINTS,
+      hints: { ...BACKLOG_STATUS_FLOW_HINTS, configPath: ".opum/context/config.toml" },
     });
   });
 
@@ -111,7 +111,7 @@ describe("gatherReconciliation", () => {
     expect(await readReconcileConfig(root, adapter)).toEqual({
       flow: ["To Do", "In Progress", "Done"],
       overrides: {},
-      hints: BACKLOG_STATUS_FLOW_HINTS,
+      hints: { ...BACKLOG_STATUS_FLOW_HINTS, configPath: ".opum/context/config.toml" },
     });
   });
 
@@ -224,7 +224,7 @@ describe("gatherReconciliation", () => {
     const [target] = await gatherReconciliation(root, [doc], adapter, {
       flow: ["Todo", "Done"],
       overrides: {},
-      hints: BACKLOG_STATUS_FLOW_HINTS,
+      hints: { ...BACKLOG_STATUS_FLOW_HINTS, configPath: ".opum/context/config.toml" },
     });
     expect(target?.newTaskStatus).toBe("done");
   });

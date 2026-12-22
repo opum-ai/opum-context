@@ -1,11 +1,12 @@
 /** `lore changed`: bounded deterministic retained-snapshot comparison. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { inStartedName } from "../core/command-name";
 import { type ChangedResult, compareRetainedSnapshots, type RetainedFactKind } from "../core/snapshot";
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
 import { loadSnapshot } from "../core/snapshot-store";
-import { WarningCollector, type Writer } from "../errors";
+import { singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { optionValues, parseCommandArgs, singleOptionValue, usage, workspaceSelection } from "./args";
 
@@ -23,7 +24,10 @@ export async function runChanged(options: ChangedCommandOptions): Promise<number
   const parsed = parseCommandArgs(options.args, "changed");
   const workspace = workspaceSelection(parsed);
   if (parsed.positionals.length !== 2)
-    throw usage("changed needs exactly <from> and <to>", "run `lore changed <from> <to> [--workspace <manifest>]`");
+    throw usage(
+      "changed needs exactly <from> and <to>",
+      inStartedName("run `opum-context changed <from> <to> [--workspace <manifest>]`"),
+    );
   const limit = parseLimit(singleOptionValue(parsed, "limit"));
   const kinds = optionValues(parsed, "kind").map(parseKind);
   const advisories = new WarningCollector();
@@ -62,9 +66,10 @@ function changedRenderable(data: ChangedResult): Renderable<ChangedResult> {
 
 function renderChanged(data: ChangedResult): string {
   const header = `changed ${data.from.snapshotKey}..${data.to.snapshotKey}: ${data.totalChanges} changes, ${data.shown} shown${data.truncated ? " (truncated)" : ""}`;
+  const comparison = data.tasksComparison === undefined ? [] : [singleLine(data.tasksComparison.message)];
   const rows = data.changes.map(
     (change) =>
       `${change.change} ${change.recordKind} ${change.id}${change.fieldsChanged.length > 0 ? ` [${change.fieldsChanged.join(",")}]` : ""}`,
   );
-  return [header, ...rows].join("\n");
+  return [header, ...comparison, ...rows].join("\n");
 }

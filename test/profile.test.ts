@@ -7,8 +7,6 @@ import {
   compileProfile,
   defaultProfile,
   loadProfile,
-  PROFILE_JSON_REL_PATH,
-  PROFILE_REL_PATH,
   parseProfile,
   profileForBundle,
   slugForTypeName,
@@ -238,7 +236,7 @@ describe("loadProfile — zero-config and file resolution", () => {
   test("malformed TOML throws a validation error naming the file", () => {
     writeFileSync(join(root, ".opum/context", "profile.toml"), "this is = = not toml");
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toContain(PROFILE_REL_PATH);
+    expect(err.message).toContain(".opum/context/profile.toml");
   });
 
   test("an all-commented profile.toml (what `lore init` scaffolds) is zero-config — yields the default", () => {
@@ -796,43 +794,43 @@ describe("loadProfile — JSON form errors", () => {
   test("malformed JSON throws the 'is not valid JSON' diagnostic naming the file, with a syntax hint (LORE-241 AC#2)", () => {
     writeFileSync(join(root, ".opum/context", "profile.json"), "{ not json");
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} is not valid JSON: JSON Parse error: Expected '}'`);
-    expect(err.hint).toBe(`fix the JSON syntax in ${PROFILE_JSON_REL_PATH}`);
+    expect(err.message).toBe(".opum/context/profile.json is not valid JSON: JSON Parse error: Expected '}'");
+    expect(err.hint).toBe("fix the JSON syntax in .opum/context/profile.json");
   });
 
   test("a JSON array profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
     writeFileSync(join(root, ".opum/context", "profile.json"), "[1, 2, 3]");
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
-    expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
+    expect(err.message).toBe(".opum/context/profile.json must be a JSON object");
+    expect(err.hint).toBe("make .opum/context/profile.json a JSON object");
   });
 
   test("a JSON string profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
     writeFileSync(join(root, ".opum/context", "profile.json"), '"hello"');
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
-    expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
+    expect(err.message).toBe(".opum/context/profile.json must be a JSON object");
+    expect(err.hint).toBe("make .opum/context/profile.json a JSON object");
   });
 
   test("a JSON number profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
     writeFileSync(join(root, ".opum/context", "profile.json"), "42");
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
-    expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
+    expect(err.message).toBe(".opum/context/profile.json must be a JSON object");
+    expect(err.hint).toBe("make .opum/context/profile.json a JSON object");
   });
 
   test("a JSON boolean profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
     writeFileSync(join(root, ".opum/context", "profile.json"), "true");
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
-    expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
+    expect(err.message).toBe(".opum/context/profile.json must be a JSON object");
+    expect(err.hint).toBe("make .opum/context/profile.json a JSON object");
   });
 
   test("a JSON null profile is the object-shape error, not a syntax error (LORE-241 AC#1)", () => {
     writeFileSync(join(root, ".opum/context", "profile.json"), "null");
     const err = expectValidation(() => loadProfile({ root }));
-    expect(err.message).toBe(`${PROFILE_JSON_REL_PATH} must be a JSON object`);
-    expect(err.hint).toBe(`make ${PROFILE_JSON_REL_PATH} a JSON object`);
+    expect(err.message).toBe(".opum/context/profile.json must be a JSON object");
+    expect(err.hint).toBe("make .opum/context/profile.json a JSON object");
   });
 });
 

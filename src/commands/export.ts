@@ -11,9 +11,11 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { resolveHeadSha } from "../adapters/git";
 import { listTasksWithSource } from "../adapters/tracker";
 import { loadBundle } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildProjection, PROJECTION_SCHEMA_VERSION } from "../core/projection";
 import { DOCS_DIR } from "../core/scaffold";
+import { addTaskReadWarning } from "../core/task-read";
 import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
 import { VERSION } from "../meta";
 import { emit, type OutputContext, type Renderable } from "../output";
@@ -37,8 +39,9 @@ export async function runExport(options: ExportOptions): Promise<number> {
   const profile = loadProfile({ root: options.root });
   const warnings = new WarningCollector();
   const graph = loadBundle(join(options.root, DOCS_DIR), { warnings, frontmatterLint: false, profile });
-  warnings.flush({ color: options.output.color, stderr: options.stderr });
   const listing = await listTasksWithSource(options.root, options.adapter);
+  addTaskReadWarning(warnings, graph, listing.taskRead);
+  warnings.flush({ color: options.output.color, stderr: options.stderr });
   const gitCommit = (options.resolveGitCommit ?? resolveHeadSha)(options.root);
   const projection = buildProjection({
     graph,
@@ -71,7 +74,10 @@ function parseExportArgs(args: readonly string[], output: OutputContext): string
   void output;
   const parsed = parseCommandArgs(args, "export");
   if (parsed.positionals.length > 0) {
-    throw usage(`unexpected argument "${parsed.positionals[0]}"`, "run `lore export --help` to list options");
+    throw usage(
+      `unexpected argument "${parsed.positionals[0]}"`,
+      inStartedName("run `opum-context export --help` to list options"),
+    );
   }
   const rawVersion = singleOptionValue(parsed, "schema-version");
   if (rawVersion === "") {

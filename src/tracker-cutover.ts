@@ -16,9 +16,11 @@
  * never partially selected, never dual-written.
  */
 
+import { dataPath } from "./adapters/data-directory";
 import type { QuestBacklogMigration } from "./adapters/quest";
 import { type ArchiveEvidence, archiveAndDeleteBacklog, verifyArchive, type ZipWriter } from "./backlog-archive";
 import { applyKnowledgeAdoption, previewKnowledgeAdoption } from "./commands/backlog";
+import { inStartedName } from "./core/command-name";
 import { CUTOVER_SCHEMA, type CutoverPlan, type CutoverPlanStore, diskCutoverPlanStore } from "./cutover-state";
 import { LoreError } from "./errors";
 import { VERSION } from "./meta";
@@ -67,7 +69,9 @@ export async function planCutover(deps: CutoverDeps): Promise<CutoverPlan> {
             throw new LoreError(
               "validation",
               "--adopt-manifest requires its previewed --approval-digest",
-              "run `lore backlog adopt preview --manifest <path>` first and pass its exact digest",
+              inStartedName(
+                "run `opum-context backlog adopt preview --manifest <path>` first and pass its exact digest",
+              ),
             );
           // Bind the CURRENT normalized preview: recomputing here proves the manifest still hashes
           // to the same approval digest the caller reviewed.
@@ -109,7 +113,7 @@ export async function applyCutover(deps: CutoverDeps): Promise<CutoverPlan> {
       throw new LoreError(
         "conflict",
         "the pending cutover was planned with a different --adopt-manifest",
-        "resume with the exact manifest recorded in .lore/cutover/state.json, or resolve the pending cutover first",
+        `resume with the exact manifest recorded in ${dataPath(deps.root, ".lore/cutover/state.json")}, or resolve the pending cutover first`,
         { recorded: settled.adoption?.manifestPath ?? null, supplied: deps.adoptManifest ?? null },
       );
     if (
@@ -121,7 +125,7 @@ export async function applyCutover(deps: CutoverDeps): Promise<CutoverPlan> {
       throw new LoreError(
         "conflict",
         "the supplied approval digest does not match the pending cutover's recorded adoption digest",
-        "resume with the exact digest recorded in .lore/cutover/state.json",
+        `resume with the exact digest recorded in ${dataPath(deps.root, ".lore/cutover/state.json")}`,
         { recorded: settled.adoption.approvalDigest, supplied: deps.approvalDigest },
       );
   }

@@ -6,6 +6,7 @@
  * refusal that wrote nothing, `drift` (6) when the workspace moved but could not be staged.
  */
 
+import { inStartedName } from "../core/command-name";
 import {
   leftoverSkillLines,
   MigrationConflict,
@@ -37,7 +38,10 @@ export interface MigrateCommandOptions {
 export async function runMigrate(options: MigrateCommandOptions): Promise<number> {
   const parsed = parseCommandArgs(options.args, "migrate");
   if (parsed.positionals.length > 0) {
-    throw usage(`unexpected argument "${parsed.positionals[0]}"`, "run `lore migrate [--dry-run]`");
+    throw usage(
+      `unexpected argument "${parsed.positionals[0]}"`,
+      inStartedName("run `opum-context migrate [--dry-run]`"),
+    );
   }
   let report: MigrationReport;
   try {
@@ -101,7 +105,7 @@ function filesystemError(error: unknown): LoreError | null {
       return new LoreError(
         "conflict",
         `${message} (${code})`,
-        "Check free space and filesystem health, then re-run `lore migrate`.",
+        inStartedName("Check free space and filesystem health, then re-run `opum-context migrate`."),
       );
   }
 }

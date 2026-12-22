@@ -9,6 +9,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "./adapters/data-directory";
 import { assertNoSymlinkInPath, ensureDir, writeFileAtomic } from "./commands/fswrite";
+import { inStartedName } from "./core/command-name";
 import { LoreError } from "./errors";
 
 /** The schema of a persisted cutover plan. */
@@ -65,7 +66,11 @@ export const diskCutoverPlanStore: CutoverPlanStore = {
     try {
       value = JSON.parse(raw);
     } catch {
-      throw new LoreError("drift", "Lore's cutover record is malformed", "remove or repair .lore/cutover/state.json");
+      throw new LoreError(
+        "drift",
+        "Lore's cutover record is malformed",
+        `remove or repair ${dataPath(root, CUTOVER_DIR)}/state.json`,
+      );
     }
     return cutoverPlan(value);
   },
@@ -98,7 +103,9 @@ export function assertNoPendingCutover(root: string, store: CutoverPlanStore = d
     throw new LoreError(
       "validation",
       `a coordinated Backlog-to-Quest cutover is mid-flight (phase ${plan.phase})`,
-      "resume the cutover via `lore init --tracker quest --migrate-backlog --adopt-manifest <path>`; standalone `lore backlog adopt` stays locked until it settles",
+      inStartedName(
+        "resume the cutover via `opum-context init --tracker quest --migrate-backlog --adopt-manifest <path>`; standalone `opum-context backlog adopt` stays locked until it settles",
+      ),
       { phase: plan.phase, questDigest: plan.quest.digest },
     );
   }

@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { LoreError } from "../errors";
+import { toRefList } from "./bundle";
 import type {
   LadybugProjectionSource,
   ProjectionConceptRecord,
@@ -10,6 +11,7 @@ import type {
 } from "./ladybug-source";
 import { canonicalJson } from "./ladybug-source";
 import { compareCodeUnits } from "./order";
+import { taskReadUnavailableReason } from "./task-read";
 import type { WorkspaceRecordProvenance, WorkspaceResultRepository } from "./workspace-contract";
 import type { WorkspaceProjection } from "./workspace-projection";
 
@@ -20,6 +22,8 @@ export const SNAPSHOT_RETENTION_LIMIT = 16;
 export const CHANGED_DEFAULT_LIMIT = 100;
 export const CHANGED_MAX_LIMIT = 1_000;
 export const CHANGED_FACT_SCAN_LIMIT = 1_000_000;
+/** Shown when an older marked snapshot did not record the tracker's own reason. */
+export const TASKS_UNAVAILABLE_FALLBACK_REASON = "Opum Tasks could not be read when this snapshot was retained";
 
 export type RetainedFactKind = "concept" | "task" | "edge";
 export type RetainedScopeKind = "repository" | "workspace";
@@ -61,6 +65,14 @@ export interface RetainedSnapshotDescriptor {
   readonly snapshotKey: string;
   readonly repositories: readonly RetainedRepositoryProvenance[];
   readonly counts: Readonly<Record<RetainedFactKind, number>>;
+  /**
+   * Present only when this snapshot was captured while Opum Tasks could not be read (OCTX-960): the
+   * retained facts hold no task records because the read failed, not because none exist. Its
+   * distinct snapshot key keeps a later complete snapshot from colliding with it.
+   */
+  readonly tasksUnavailable?: true;
+  /** The tracker's own reason when {@link tasksUnavailable} is present; absent on older snapshots. */
+  readonly tasksUnavailableReason?: string;
 }
 
 export interface RetainedSnapshot extends RetainedSnapshotDescriptor {
@@ -93,6 +105,16 @@ export interface ChangedResult {
   readonly scanned: number;
   readonly truncated: boolean;
   readonly complete: boolean;
+  /** Present when either side was captured without readable tasks, so task facts were not compared. */
+  readonly tasksComparison?: ChangedTasksComparison;
+}
+
+export interface ChangedTasksComparison {
+  readonly status: "unavailable";
+  readonly message: string;
+  readonly reason: string;
+  readonly from: boolean;
+  readonly to: boolean;
 }
 
 export interface ProvenanceResult {
@@ -197,6 +219,8 @@ const snapshotSchema = z
     workspaceId: z.string().min(1).nullable(),
     snapshotKey: digestSchema,
     repositories: z.array(repositorySchema).min(1).max(256),
+    tasksUnavailable: z.literal(true).optional(),
+    tasksUnavailableReason: z.string().min(1).optional(),
     counts: z
       .object({
         concept: z.number().int().nonnegative(),
@@ -206,7 +230,10 @@ const snapshotSchema = z
       .strict(),
     facts: z.array(factSchema).max(CHANGED_FACT_SCAN_LIMIT),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.tasksUnavailable === true || value.tasksUnavailableReason === undefined, {
+    message: "tasksUnavailableReason requires tasksUnavailable",
+  });
 
 /** Convert the current validated repository projection into immutable retained facts. */
 export function buildRepositoryRetainedSnapshot(source: LadybugProjectionSource): RetainedSnapshot {
@@ -222,12 +249,17 @@ export function buildRepositoryRetainedSnapshot(source: LadybugProjectionSource)
     exportDigest: source.exportDigest,
   };
   const conceptByKey = new Map(source.concepts.map((record) => [record.key, record]));
+  const tasksUnavailableReason = taskReadUnavailableReason(
+    source.taskRead,
+    source.concepts.some((record) => toRefList(record.frontmatter.tasks).length > 0),
+  );
   return finalizeSnapshot({
     scopeKind: "repository",
     scopeKey: source.repositoryScopeKey,
     workspaceId: null,
     snapshotKey: source.snapshotKey,
     repositories: [repository],
+    ...(tasksUnavailableReason === undefined ? {} : { tasksUnavailable: true as const, tasksUnavailableReason }),
     facts: [
       ...source.concepts.map((record) => repositoryConcept(record, repository)),
       ...source.tasks.map((record) => repositoryTask(record, repository)),
@@ -264,6 +296,9 @@ export function buildWorkspaceRetainedSnapshot(projection: WorkspaceProjection):
     workspaceId: projection.scope.workspaceId,
     snapshotKey: projection.scope.snapshotKey,
     repositories: projection.scope.repositories.map(retainedWorkspaceRepository),
+    ...(projection.tasksUnavailableReason === undefined
+      ? {}
+      : { tasksUnavailable: true as const, tasksUnavailableReason: projection.tasksUnavailableReason }),
     facts,
   });
 }
@@ -375,12 +410,16 @@ export function compareRetainedSnapshots(
   }
   const repositories = uniqueSorted(options.repositories ?? []);
   const kinds = uniqueKinds(options.kinds ?? ["concept", "task", "edge"]);
+  const tasksComparison = changedTasksComparison(from, to);
+  const tasksNotCompared = tasksComparison !== undefined;
   const allowedKinds = new Set(kinds);
   const allowedRepositories = new Set(repositories);
   const selected = (fact: RetainedFact) =>
     allowedKinds.has(fact.kind) &&
+    !(tasksNotCompared && dependsOnTasks(fact)) &&
     (allowedRepositories.size === 0 ||
       (fact.provenance.memberId !== null && allowedRepositories.has(fact.provenance.memberId)));
+  const compared = (fact: RetainedFact) => (tasksNotCompared ? withoutTaskLookupParts(fact.value) : fact.value);
   const left = from.facts.filter(selected);
   const right = to.facts.filter(selected);
   const changes: SnapshotChange[] = [];
@@ -408,7 +447,10 @@ export function compareRetainedSnapshots(
         change = changeRow("added", null, b);
         j += 1;
       } else {
-        if (canonicalJson(a.value) !== canonicalJson(b.value)) change = changeRow("changed", a, b);
+        const before = compared(a);
+        const after = compared(b);
+        if (canonicalJson(before) !== canonicalJson(after))
+          change = changeRow("changed", a, b, changedFields(before, after));
         i += 1;
         j += 1;
       }
@@ -431,6 +473,50 @@ export function compareRetainedSnapshots(
     scanned,
     truncated: scanBoundReached || totalChanges > changes.length,
     complete: !scanBoundReached,
+    ...(tasksComparison === undefined ? {} : { tasksComparison }),
+  };
+}
+
+/** A task record, or an edge with a task at one end (page link, manifest link or dependency). */
+function dependsOnTasks(fact: RetainedFact): boolean {
+  if (fact.kind === "task") return true;
+  if (fact.kind !== "edge") return false;
+  return fact.value.kind === "task" || fact.value.workspaceFromKind === "task" || fact.value.workspaceToKind === "task";
+}
+
+/**
+ * A kept record without the parts that only reflect which task links were found. A manifest link's
+ * `ordinal` counts the links resolved before it, so an unresolved task link shifts every later one.
+ */
+function withoutTaskLookupParts(value: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  if (typeof value.workspaceLinkKind !== "string") return value;
+  const { ordinal: _ordinal, ...rest } = value;
+  return rest;
+}
+
+/** Why a retained snapshot holds no trustworthy task facts, or `undefined` when its task read was complete. */
+export function retainedTasksUnavailableReason(snapshot: RetainedSnapshotDescriptor): string | undefined {
+  if (snapshot.tasksUnavailable !== true) return undefined;
+  return snapshot.tasksUnavailableReason ?? TASKS_UNAVAILABLE_FALLBACK_REASON;
+}
+
+function changedTasksComparison(
+  from: RetainedSnapshotDescriptor,
+  to: RetainedSnapshotDescriptor,
+): ChangedTasksComparison | undefined {
+  const fromReason = retainedTasksUnavailableReason(from);
+  const toReason = retainedTasksUnavailableReason(to);
+  if (fromReason === undefined && toReason === undefined) return undefined;
+  const parts: string[] = [];
+  if (fromReason !== undefined) parts.push(`from snapshot: ${fromReason}`);
+  if (toReason !== undefined) parts.push(`to snapshot: ${toReason}`);
+  const reason = parts.join("; ");
+  return {
+    status: "unavailable",
+    message: `tasks could not be compared: ${reason}`,
+    reason,
+    from: fromReason !== undefined,
+    to: toReason !== undefined,
   };
 }
 
@@ -445,8 +531,14 @@ export function findRetainedProvenance(
       (repositories.size === 0 || (fact.provenance.memberId !== null && repositories.has(fact.provenance.memberId))) &&
       (fact.id === input.id || fact.recordKey === input.id || fact.provenance.sourceRecordKey === input.id),
   );
-  if (exact.length === 0)
-    throw new LoreError("not_found", `${input.kind} ${JSON.stringify(input.id)} is not in the retained snapshot`);
+  if (exact.length === 0) {
+    const reason = input.kind === "concept" ? undefined : retainedTasksUnavailableReason(snapshot);
+    const unread = reason === undefined ? "" : `; tasks were not readable when it was made: ${reason}`;
+    throw new LoreError(
+      "not_found",
+      `${input.kind} ${JSON.stringify(input.id)} is not in the retained snapshot${unread}`,
+    );
+  }
   if (exact.length > 1) {
     throw new LoreError(
       "conflict",
@@ -719,6 +811,7 @@ function changeRow(
   change: SnapshotChange["change"],
   from: RetainedFact | null,
   to: RetainedFact | null,
+  fieldsChanged: readonly string[] = [],
 ): SnapshotChange {
   const selected = from ?? (to as RetainedFact);
   return {
@@ -727,7 +820,7 @@ function changeRow(
     recordKey: selected.recordKey,
     id: selected.id,
     relationshipDelta: selected.kind === "edge" ? change : null,
-    fieldsChanged: change === "changed" ? changedFields(from?.value ?? {}, to?.value ?? {}) : [],
+    fieldsChanged,
     from,
     to,
   };

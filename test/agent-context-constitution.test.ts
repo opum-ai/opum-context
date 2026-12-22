@@ -33,10 +33,11 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "../src/commands/agent";
+import { setStartedName } from "../src/core/command-name";
 import { EXIT_CODES, LoreError } from "../src/errors";
 import type { OutputContext } from "../src/output";
 import { capture } from "./helpers";
@@ -207,37 +208,42 @@ async function allOutputs(): Promise<Record<string, string>> {
  * before and after: only `schemaVersion` changed). It was re-baselined once more for OCTX-833
  * (DEC-317 Q3): the fixture's agent profiles moved from `.lore/agents/` to `.opum/context/agents/`,
  * and the projection reports `profileRevision.path`, so that path is the one moved output field
- * (every other digest in this map is unchanged). Their output differs from the
- * pre-LCLI-609 compiler (origin/dev e67b07af) only by those bumps and that path, which moved the
- * four context JSON stdouts and the project stdout alone. Literals, so a change that moved a byte
- * of a Constitution-free pack cannot also move the expectation.
+ * (every other digest in this map is unchanged). Re-baselined once more for OCTX-958 (DEC-317
+ * (a70)): the pack's own command text is fixed at the new names — `opum-context query`,
+ * `opum-context read`, and `opum-context agent list` — rather than the started name, so the four
+ * context JSON stdouts and MISSING_PROFILE_WARNING moved from the old `lore ...` spellings to
+ * `opum-context ...` and must stay byte-identical under `lore` and `opum-context`. Their output
+ * differs from the pre-LCLI-609 compiler (origin/dev e67b07af) only by those bumps, that path, and
+ * those fixed command names, which moved the four context JSON stdouts, MISSING_PROFILE_WARNING,
+ * and the project stdout alone. Literals, so a change that moved a byte of a Constitution-free pack
+ * cannot also move the expectation.
  */
 const EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-const MISSING_PROFILE_WARNING = "45636b0bf0d0db5ab34cf781c2779386b26975c55ccf01859d55ca8d94e0d34e";
+const MISSING_PROFILE_WARNING = "abb28a087df64985a35f96b5da3d97c2fe38a3cafa78bd01f31b25f96c487682";
 const PRE_LCLI_609_OUTPUTS: Record<string, string> = {
   "alpha plain exit": "0",
-  "alpha plain stdout": "f8cc843fa78b10f8173620c2ff8ae99cba99639d23d96f25f0db821b98670a97",
+  "alpha plain stdout": "66e4dffd72511f79093803976049ec60ed877b7598b2858da979b45d9d55235e",
   "alpha plain stderr": EMPTY,
   "alpha json exit": "0",
-  "alpha json stdout": "d7681f891deba061b334e3629164e8607b4c74daaa5fb5c52e4243d73529e939",
+  "alpha json stdout": "43bdf60eecf5e8ed22afe83c6b87ac4239b2bef61736a2d0ab9936b7fcdb3129",
   "alpha json stderr": EMPTY,
   "beta plain exit": "0",
-  "beta plain stdout": "1690df8403428845cdd747de34d7836cd74f8597325de4fbe58f5f76024ee500",
+  "beta plain stdout": "25c6a1f21a5c09eac9bf8199d9d76964dfc0cb7f2e8b0842c6ebb07d69b091ee",
   "beta plain stderr": EMPTY,
   "beta json exit": "0",
-  "beta json stdout": "3c1c4bb6a0cf2e8e6d8747c9cf444ce78fca39c378a90057ae431301fa6dfd64",
+  "beta json stdout": "7c41c44013847629d25cbeb12d16bdfea5e5ceaa8a2ba60e9567cb3d39ee36f7",
   "beta json stderr": EMPTY,
   "lead plain exit": "0",
-  "lead plain stdout": "f1e03cfb5ac4155bdca1cc1da9b2f63c04c8e84f380507bd1ef3ef649409c3ed",
+  "lead plain stdout": "4e8a76e6a39f3906ada6ed03e7c59946ec610a8a5b1a6d04ed13cee7cd5cfd11",
   "lead plain stderr": EMPTY,
   "lead json exit": "0",
-  "lead json stdout": "9e9cf650b9c0cc1a76c39b8e3e837389fade1bc87c37f3180e9b864fe8193da9",
+  "lead json stdout": "0620714233db9bc698eac8469f5e133e9fafdd67087712fe1230acab61b23577",
   "lead json stderr": EMPTY,
   "no-such-profile plain exit": "0",
-  "no-such-profile plain stdout": "0bde2fba63ff97248719098aec1766df3f5b0945eae15d68ad8f97066bb1710a",
+  "no-such-profile plain stdout": "268dcede6afc2ceaca0ff0ed9b6d077350f931d0d2326bb6010642e5fc63a71f",
   "no-such-profile plain stderr": MISSING_PROFILE_WARNING,
   "no-such-profile json exit": "0",
-  "no-such-profile json stdout": "edca1571d689ff63ff37a344dead8f41be2782af73529bb280deb133983f22b0",
+  "no-such-profile json stdout": "4ec2b70337b84df78214e2ee1bbd91dc09cc6a35f4aad08612b040f3d57e7afe",
   "no-such-profile json stderr": MISSING_PROFILE_WARNING,
   "project exit": "0",
   "project stdout": "510291d633a3248643e6d4d95de981c434ec1c6951605070b9c1778d43296741",
@@ -501,5 +507,60 @@ describe("the auto-pin respects the token budget exactly as a profile pin does",
       "raise --max-tokens, narrow a pin to a heading, split the source, or move it to ranked context",
     );
     expect(below.error?.input).not.toHaveProperty("constitution");
+  });
+});
+
+describe("OCTX-958 the context pack depends on its inputs, never the started name", () => {
+  test("agent context --json and --out give the same bytes under lore and opum-context", async () => {
+    fixture();
+    const jsonUnder = async (legacy: boolean) => {
+      setStartedName(legacy);
+      try {
+        return await run(["context", "alpha", "--task", TASK], JSON_OUTPUT);
+      } finally {
+        setStartedName(false);
+      }
+    };
+    const modern = await jsonUnder(false);
+    const legacy = await jsonUnder(true);
+    expect(legacy.code).toBe(modern.code);
+    expect(legacy.stdout).toBe(modern.stdout);
+
+    // The pack is fixed; the warning a person reads on stderr names the command they started.
+    const warningUnder = async (legacyName: boolean) => {
+      setStartedName(legacyName);
+      try {
+        return await run(["context", "no-such-profile", "--task", TASK], JSON_OUTPUT);
+      } finally {
+        setStartedName(false);
+      }
+    };
+    const modernWarning = await warningUnder(false);
+    const legacyWarning = await warningUnder(true);
+    expect(legacyWarning.stdout).toBe(modernWarning.stdout);
+    expect(modernWarning.stderr).toContain("`opum-context agent list`");
+    expect(legacyWarning.stderr).toContain("`lore agent list`");
+    expect(legacyWarning.stderr).not.toContain("`opum-context agent list`");
+
+    const outUnder = async (legacy: boolean) => {
+      const out = legacy ? "legacy-context.md" : "modern-context.md";
+      setStartedName(legacy);
+      try {
+        const result = await run(["context", "alpha", "--task", TASK, "--out", out], JSON_OUTPUT);
+        return { ...result, bytes: readFileSync(join(root, out), "utf8") };
+      } finally {
+        setStartedName(false);
+      }
+    };
+    const modernOut = await outUnder(false);
+    const legacyOut = await outUnder(true);
+    expect(legacyOut.code).toBe(modernOut.code);
+    const packBytes = (stdout: string): string => {
+      const parsed = JSON.parse(stdout) as { data: { write?: unknown } };
+      delete parsed.data.write;
+      return JSON.stringify(parsed);
+    };
+    expect(packBytes(legacyOut.stdout)).toBe(packBytes(modernOut.stdout));
+    expect(legacyOut.bytes).toBe(modernOut.bytes);
   });
 });

@@ -14,9 +14,10 @@
 
 import { posix } from "node:path";
 import type { BacklogAdapter, BacklogTaskDetail } from "../adapters/backlog";
+import { dataPath } from "../adapters/data-directory";
 import { referenceKey } from "../adapters/quest";
 import type { TaskRollupIndex } from "../adapters/tracker";
-import { loadConfig } from "../config";
+import { CONFIG_REL_PATH, loadConfig } from "../config";
 import { toRefList } from "../core/bundle";
 import type { Concept } from "../core/concept";
 import type { ManagedTaskRow } from "../core/managed-block";
@@ -158,7 +159,7 @@ export async function readReconcileConfig(root: string, adapter = defaultAdapter
     overrides: config.reconcile.overrides,
     pausedStatus,
     terminalStatuses,
-    hints: adapter.statusFlowHints,
+    hints: { ...adapter.statusFlowHints, configPath: dataPath(root, CONFIG_REL_PATH) },
   };
 }
 

@@ -16,6 +16,8 @@
  * their names; callers must not rely on it for concurrent invocations.
  */
 
+import { VERSION } from "../meta";
+
 /** The names this CLI can be started under. */
 export type StartedName = "opum-context" | "lore";
 
@@ -31,6 +33,87 @@ export function setStartedName(legacy: boolean): void {
 /** The name this process was started under; the new name when it is unknown. */
 export function startedName(): StartedName {
   return name;
+}
+
+/**
+ * The tracker binary names, tried in order, by PRESENCE on PATH (DEC-305 (a3)(iii); pair-lock ADR
+ * clause 3). `opum-tasks` is the module Opum Tasks ships; `quest` is the alias that keeps this
+ * working through the alias window (until at least 2027-04-01).
+ *
+ * Presence decides, once. A present-but-broken `opum-tasks` is never retried as `quest`: falling
+ * back on an ERROR would let a broken newer binary silently select an older one, and the pair lock
+ * would then compare the wrong member and bless it.
+ */
+export const TRACKER_BINARY_NAMES = ["opum-tasks", "quest"] as const;
+
+/**
+ * The first of {@link TRACKER_BINARY_NAMES} present on PATH, or `undefined` when none is. A broken
+ * PATH reads as "not installed" rather than throwing, the same way `detectTrackerEnvironment` does.
+ * The default probe reads `process.env.PATH` explicitly so a PATH override is honoured without
+ * starting any process.
+ */
+export function resolveTrackerBinary(
+  which: (name: string) => string | null = (name) => Bun.which(name, { PATH: process.env.PATH ?? "" }),
+  names: readonly string[] = TRACKER_BINARY_NAMES,
+): string | undefined {
+  for (const name of names) {
+    try {
+      if (which(name) !== null) return name;
+    } catch {
+      // A PATH lookup that throws cannot tell us the binary exists; treat it as absent.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The Tasks command name for static printed text (OCTX-958): the binary that was FOUND (or just ran)
+ * when the caller has it; otherwise the existing PATH lookup ({@link resolveTrackerBinary}); and only
+ * when none is found the name paired with the started name — `opum-context` gives `opum-tasks`,
+ * `lore` gives `quest`. Pass `null` when the caller has already looked and found none, so the lookup
+ * is not repeated. Discovery is a PATH lookup, never a process start.
+ */
+export function tasksName(foundBinary?: string | null): string {
+  if (foundBinary === null) {
+    return name === "lore" ? "quest" : "opum-tasks";
+  }
+  const found = foundBinary ?? resolveTrackerBinary();
+  if (found !== undefined) return found;
+  return name === "lore" ? "quest" : "opum-tasks";
+}
+
+/** The npm package that ships the Tasks command `command`. */
+export function tasksPackage(command: string): string {
+  return command === "quest" ? "@opum-ai/quest" : "@opum-ai/tasks";
+}
+
+/**
+ * PRINTED advice to run `<tasks> <args>` (OCTX-960). With no tracker program on PATH it names the
+ * install command first; with one, it is only the `run` clause. `foundBinary` is as in
+ * {@link tasksName}: `null` when the caller has already looked and found none.
+ */
+export function tasksRunAdvice(args: string, foundBinary?: string | null): string {
+  const found = foundBinary === undefined ? resolveTrackerBinary() : (foundBinary ?? undefined);
+  const command = tasksName(found ?? null);
+  const run = `run \`${command} ${args}\``;
+  if (found !== undefined) return run;
+  return `Opum Tasks is not installed: \`npm install -g ${tasksPackage(command)}@${VERSION}\`, then ${run}`;
+}
+
+/** Machine-readable `WarningCollector` kind for a degraded task read. */
+export const TASK_READ_WARNING_KIND = "task-read";
+
+/** The fixed advice ending Lore's own "task links could not be resolved" warning, as it is stored. */
+export const TASKS_CONNECT_ADVICE = "run `opum-tasks init` to connect Opum Tasks";
+
+/**
+ * Name the Tasks command in use in a warning that is about to be PRINTED. Stored text and JSON keep
+ * {@link TASKS_CONNECT_ADVICE}. Only that sentence at the end of the warning changes, so a tracker's
+ * own reason, page text and task ids are left as they are.
+ */
+export function inTasksName(message: string): string {
+  if (!message.endsWith(TASKS_CONNECT_ADVICE)) return message;
+  return `${message.slice(0, -TASKS_CONNECT_ADVICE.length)}${tasksRunAdvice("init")} to connect Opum Tasks`;
 }
 
 /**

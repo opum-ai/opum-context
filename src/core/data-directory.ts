@@ -8,7 +8,7 @@
  *
  *   - `new`:    only `.opum/context/` -- the migrated layout.
  *   - `legacy`: only `.lore/` -- not yet migrated. Reads keep working ((a6) Q4); a write refuses
- *               with {@link LEGACY_ONLY_WRITE_MESSAGE}.
+ *               with {@link legacyOnlyWriteMessage}.
  *   - `both`:   the legacy directory reappeared beside the new one ((a9)). Reads take the new
  *               directory and print {@link BOTH_PRESENT_READ_NOTICE} on stderr; an ordinary write
  *               refuses with {@link BOTH_PRESENT_WRITE_MESSAGE}; `migrate` refuses with exit 5.
@@ -17,6 +17,7 @@
  * Pure on purpose: the filesystem probe is in adapters/data-directory.ts, so the policy is
  * testable without a directory.
  */
+import { startedName } from "./command-name";
 export const NEW_DATA_DIRECTORY = ".opum/context";
 export const LEGACY_DATA_DIRECTORY = ".lore";
 
@@ -41,8 +42,9 @@ export function activeDataDirectory(kind: DataDirectoryKind): string {
 }
 
 /** What a write prints on a legacy-only directory, naming the one command to run. Exit 6, `drift`. */
-export const LEGACY_ONLY_WRITE_MESSAGE =
-  "This repository still uses the legacy .lore/ directory, and this command writes. Run `opum context migrate` to move it to .opum/context/.";
+export function legacyOnlyWriteMessage(): string {
+  return `This repository still uses the legacy .lore/ directory, and this command writes. Run \`${startedName()} migrate\` to move it to .opum/context/.`;
+}
 
 /** DEC-317 (a9): an ordinary write when both directories exist. Exit 6 `drift`: no retry resolves it. */
 export const BOTH_PRESENT_WRITE_MESSAGE =

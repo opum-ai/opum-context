@@ -772,7 +772,7 @@ describe("lore new — usage errors (exit 2)", () => {
     writeFileSync(join(root, ".opum/context/profile.toml"), "a = = 1");
     const err = expectError([]);
     expect(err.type).toBe("usage");
-    expect(err.message).toBe("`lore new` needs a type");
+    expect(err.message).toBe("`opum-context new` needs a type");
     expect(err.message).not.toContain("TOML");
   });
 

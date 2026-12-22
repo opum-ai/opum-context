@@ -31,9 +31,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
 import { z } from "zod";
+import { CONFIG_REL_PATH } from "../config";
 import { readModuleEnv } from "../core/env";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
+import { dataPath } from "./data-directory";
 import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
 import type { TrackerAdapter } from "./tracker";
@@ -965,7 +967,7 @@ export function createBacklogAdapter(
 
   return {
     sourceAdapterVersion: BACKLOG_SOURCE_ADAPTER_VERSION,
-    statusFlowHints: BACKLOG_STATUS_FLOW_HINTS,
+    statusFlowHints: { ...BACKLOG_STATUS_FLOW_HINTS, configPath: dataPath(root, CONFIG_REL_PATH) },
     probe: ensureProbed,
 
     assertWriteReady(): void {

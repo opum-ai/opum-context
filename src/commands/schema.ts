@@ -36,6 +36,7 @@
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
+import { inStartedName } from "../core/command-name";
 import { type CompiledType, loadProfile } from "../core/profile";
 import {
   canonicalType,
@@ -435,13 +436,22 @@ function parseSchemaArgs(args: readonly string[]): SchemaArgs {
   if (type === "") throw missingValue("--type");
   const sub = positionals[0];
   if (sub === undefined) {
-    throw usage("`lore schema` needs a subcommand", "the only subcommand is `export`: run `lore schema export`");
+    throw usage(
+      inStartedName("`opum-context schema` needs a subcommand"),
+      inStartedName("the only subcommand is `export`: run `opum-context schema export`"),
+    );
   }
   if (sub !== "export") {
-    throw usage(`unknown schema subcommand "${sub}"`, "the only subcommand is `export`: run `lore schema export`");
+    throw usage(
+      `unknown schema subcommand "${sub}"`,
+      inStartedName("the only subcommand is `export`: run `opum-context schema export`"),
+    );
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore schema export [--out <dir>] [--type <T>]`");
+    throw usage(
+      `unexpected argument "${positionals[1]}"`,
+      inStartedName("run `opum-context schema export [--out <dir>] [--type <T>]`"),
+    );
   }
   return { out, type };
 }

@@ -25,7 +25,7 @@ import { createQuestAdapter, type QuestSpawn, type QuestSpawnResult } from "../s
 import { type ResolveHost, runCheck } from "../src/commands/check";
 import { gatherReconciliation, readReconcileConfig } from "../src/commands/reconcile-shared";
 import { type ManagedTaskRow, regenerateTaskBlock } from "../src/core/managed-block";
-import { QUEST_STATUS_FLOW_HINTS, reconcileStatus } from "../src/core/reconcile";
+import { questStatusFlowHints, reconcileStatus } from "../src/core/reconcile";
 import { EXIT_CODES, EXIT_OK, type LoreError } from "../src/errors";
 import { VERSION } from "../src/meta";
 import type { OutputContext } from "../src/output";
@@ -164,29 +164,29 @@ const TERMINALS = ["Done", "Closed"];
 
 describe("reconcileStatus with an explicit terminal set (LCLI-633)", () => {
   test("a task in Closed (outside the flow) is complete when the backend reports it", () => {
-    expect(reconcileStatus(["Closed"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS, TERMINALS)).toBe("done");
+    expect(reconcileStatus(["Closed"], FLOW, {}, undefined, questStatusFlowHints(), TERMINALS)).toBe("done");
   });
 
   test("the terminal set is authoritative: the flow's last entry outside the set is not terminal", () => {
     // "Done" is positionally last, but a backend declaring only ["Closed"] terminal says otherwise.
-    expect(reconcileStatus(["Done"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS, ["Closed"])).toBe("in-progress");
+    expect(reconcileStatus(["Done"], FLOW, {}, undefined, questStatusFlowHints(), ["Closed"])).toBe("in-progress");
   });
 
   test("non-terminal statuses roll up exactly as before", () => {
-    expect(reconcileStatus(["In Progress"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS, TERMINALS)).toBe(
+    expect(reconcileStatus(["In Progress"], FLOW, {}, undefined, questStatusFlowHints(), TERMINALS)).toBe(
       "in-progress",
     );
-    expect(reconcileStatus(["To Do"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS, TERMINALS)).toBe("todo");
+    expect(reconcileStatus(["To Do"], FLOW, {}, undefined, questStatusFlowHints(), TERMINALS)).toBe("todo");
     // Elimination order survives the terminal set: no active task, not all terminal -> todo.
-    expect(reconcileStatus(["Done", "To Do"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS, TERMINALS)).toBe("todo");
+    expect(reconcileStatus(["Done", "To Do"], FLOW, {}, undefined, questStatusFlowHints(), TERMINALS)).toBe("todo");
   });
 
   test("backends without an explicit terminal set keep positional last-entry terminality", () => {
-    expect(reconcileStatus(["Done"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS)).toBe("done");
+    expect(reconcileStatus(["Done"], FLOW, {}, undefined, questStatusFlowHints())).toBe("done");
   });
 
   test("an empty terminal set is rejected loudly instead of silently never rolling done", () => {
-    expect(() => reconcileStatus(["Done"], FLOW, {}, undefined, QUEST_STATUS_FLOW_HINTS, [])).toThrow(
+    expect(() => reconcileStatus(["Done"], FLOW, {}, undefined, questStatusFlowHints(), [])).toThrow(
       /empty terminal status set/,
     );
   });

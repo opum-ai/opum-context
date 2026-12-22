@@ -3,6 +3,7 @@
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
+import { inStartedName } from "../core/command-name";
 import {
   buildExplorerChangeSnapshot,
   buildExplorerSnapshot,
@@ -17,7 +18,8 @@ import { loadLadybugProjectionSource } from "../core/ladybug-source";
 import type { RetainedSnapshot } from "../core/snapshot";
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import { loadSnapshot as loadStoredSnapshot } from "../core/snapshot-store";
-import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
+import { TASK_READ_WARNING_KIND } from "../core/task-read";
+import { EXIT_OK, LoreError, singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertFlagAtMostOnce, parseCommandArgs, singleOptionValue, usage, workspaceSelection } from "./args";
 import { assertNoSymlinkInPath, classifyExistingFile, ensureDir, writeFileAtomic } from "./fswrite";
@@ -90,6 +92,8 @@ export async function runExplorer(options: ExplorerCommandOptions): Promise<numb
       mode: parsed.snapshot !== undefined ? "snapshot" : "comparison",
       repositories: parsed.workspace?.memberIds ?? [],
     });
+    const unread = retained.mode === "comparison" ? retained.comparison.tasksComparison : undefined;
+    if (unread !== undefined) warnings.add(singleLine(unread.message), TASK_READ_WARNING_KIND);
     html = renderExplorerChangeArtifact(retained);
     schemaVersion = retained.schemaVersion;
     snapshotKey = retained.to.snapshotKey;
@@ -153,7 +157,10 @@ function parseExplorerArgs(args: readonly string[]): ExplorerArgs {
   assertFlagAtMostOnce(parsed, "force");
   const workspace = workspaceSelection(parsed);
   if (parsed.positionals.length > 0) {
-    throw usage(`unexpected argument "${parsed.positionals[0]}"`, "run `lore explorer [--out <file>] [--force]`");
+    throw usage(
+      `unexpected argument "${parsed.positionals[0]}"`,
+      inStartedName("run `opum-context explorer [--out <file>] [--force]`"),
+    );
   }
   const out = singleOptionValue(parsed, "out");
   const snapshot = nonEmptySelector(singleOptionValue(parsed, "snapshot"), "snapshot");
@@ -233,7 +240,7 @@ function confineArtifactPath(path: string, root: string): { readonly absPath: st
   if (first === "docs" || first === "backlog" || first === ".git") {
     throw usage(
       `--out path "${path}" targets protected repository source`,
-      "write the derived artifact outside docs/, backlog/, and .git/, e.g. .lore/explorer/index.html",
+      `write the derived artifact outside docs/, backlog/, and .git/, e.g. ${dataPath(root, DEFAULT_EXPLORER_ARTIFACT_PATH)}`,
     );
   }
   if (!relPath.toLowerCase().endsWith(".html")) {

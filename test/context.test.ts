@@ -218,7 +218,7 @@ describe("buildContext — token budget", () => {
     writeChainBundle();
     const error = expectError("validation", () => buildContext(graph(), "stories/bulk", { depth: 1, maxTokens: 1 }));
     expect(error.message).toContain("to name its target");
-    expect(error.hint).toContain("lore read");
+    expect(error.hint).toContain("opum-context read");
     // Required-versus-budget in the input, matching `lore agent context`'s own refusal for the same
     // situation -- one spelling, so the two commands cannot come to disagree about it.
     expect(error.input).toMatchObject({ id: "stories/bulk", maxTokens: 1 });
@@ -342,7 +342,7 @@ describe("lore pack — command", () => {
     });
     const text = stdout.text();
     expect(text).toContain(`[body omitted to fit the ${budget}-token budget`);
-    expect(text).toContain("lore read stories/bulk");
+    expect(text).toContain("opum-context read stories/bulk");
     expect(text).not.toContain("over budget:");
   });
 
@@ -368,7 +368,7 @@ describe("lore pack — command", () => {
   });
 
   test.each([
-    [[], "`lore pack` needs a concept id"],
+    [[], "`opum-context pack` needs a concept id"],
     [["--bogus", "x"], "unknown option"],
     [["-x", "x"], 'unknown option "-x"'],
     [["a", "b"], 'unexpected argument "b"'],

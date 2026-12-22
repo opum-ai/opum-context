@@ -334,7 +334,7 @@ describe("runTasks — resolution and parse errors", () => {
     const err = await expectRejection("usage", () => runTasks({ root, output: JSON_CTX, stdout: capture(), args: [] }));
     // Matches the same "`lore <command>` needs a <thing>" template `lore link`/`lore rename`/
     // etc. already use (LORE-259) — `tasks` used to diverge with a bare "missing concept <id>".
-    expect(err.message).toBe("`lore rollup` needs a concept id");
+    expect(err.message).toBe("`opum-context rollup` needs a concept id");
   });
 
   test("a second positional is a usage error (exit 2)", async () => {

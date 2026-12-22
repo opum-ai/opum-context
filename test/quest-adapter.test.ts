@@ -86,7 +86,11 @@ function task(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   };
 }
 
-function adapter(spawn: QuestSpawn, workspaceInitialized = () => true, which?: (name: string) => string | null) {
+function adapter(
+  spawn: QuestSpawn,
+  workspaceInitialized = () => true,
+  which: (name: string) => string | null = () => null,
+) {
   return createQuestAdapter("/repo", { spawn, workspaceInitialized, which });
 }
 
@@ -194,7 +198,7 @@ describe("Quest 0.2 tracker adapter", () => {
     expect(error).toBeInstanceOf(LoreError);
     const loreError = error as LoreError;
     expect(loreError.type).toBe("validation");
-    expect(loreError.hint).toBe("run `quest init`");
+    expect(loreError.hint).toBe("run `opum-tasks init`");
     expect(loreError.input).toEqual({
       code: "quest.workspace-not-initialized",
       workspace: join("/repo", ".opum/tasks", "workspace.toml"),
@@ -920,7 +924,7 @@ describe("quest adapter structured criteria", () => {
     expect(behind?.message).toBe(
       `the lore ${VERSION} / quest 0.0.1 pair version requirement is not met: lore ${VERSION} requires quest ${VERSION}`,
     );
-    expect(behind?.hint).toBe(`upgrade quest to ${VERSION}: npm install -g @opum-ai/quest@${VERSION}`);
+    expect(behind?.hint).toBe(`upgrade opum-tasks to ${VERSION}: npm install -g @opum-ai/tasks@${VERSION}`);
     expect(isQuestVersionPairMismatch(behind)).toBe(true);
 
     const ahead = await adapter(spawnVersion("99.0.0"))
@@ -930,7 +934,7 @@ describe("quest adapter structured criteria", () => {
         (caught: unknown) => caught as LoreError,
       );
     expect(ahead?.message).toContain(`the lore ${VERSION} / quest 99.0.0 pair version requirement is not met`);
-    expect(ahead?.hint).toBe("upgrade lore to 99.0.0: npm install -g @opum-ai/lore@99.0.0");
+    expect(ahead?.hint).toBe("upgrade opum-context to 99.0.0: npm install -g @opum-ai/context@99.0.0");
     expect(isQuestVersionPairMismatch(ahead)).toBe(true);
 
     // A pre-release suffix is NOT the pair version: full-string equality, and since the triples are
@@ -942,7 +946,7 @@ describe("quest adapter structured criteria", () => {
         (caught: unknown) => caught as LoreError,
       );
     expect(suffixed?.hint).toBe(
-      `install the exact pair: npm install -g @opum-ai/quest@${VERSION} and @opum-ai/lore@${VERSION}`,
+      `install the exact pair: npm install -g @opum-ai/tasks@${VERSION} and @opum-ai/context@${VERSION}`,
     );
     expect(suffixed?.input).toMatchObject({ code: QUEST_VERSION_PAIR_MISMATCH_CODE });
   });
@@ -986,7 +990,7 @@ describe("quest adapter structured criteria", () => {
       `the lore ${VERSION} / quest quest version alpha pair version requirement is not met: lore ${VERSION} requires quest ${VERSION}`,
     );
     expect(garbage?.hint).toBe(
-      `install the exact pair: npm install -g @opum-ai/quest@${VERSION} and @opum-ai/lore@${VERSION}`,
+      `install the exact pair: npm install -g @opum-ai/tasks@${VERSION} and @opum-ai/context@${VERSION}`,
     );
     expect(isQuestVersionPairMismatch(garbage)).toBe(true);
   });

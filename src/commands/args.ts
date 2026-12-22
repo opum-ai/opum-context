@@ -8,6 +8,7 @@
 
 import { posix } from "node:path";
 import { Command, CommanderError, Option } from "commander";
+import { inStartedName } from "../core/command-name";
 import type { CrossRefSelection } from "../core/cross-ref";
 import { findManifestCommand, type ManifestFlag } from "../core/manifest";
 import { RESERVED_STEMS } from "../core/scaffold";
@@ -118,9 +119,14 @@ export function commanderUsageError(error: unknown, command?: string): LoreError
   const scopedCommand = command ?? (error as CommandScopedError).loreCommand;
   const unknownCommand = commanderUnknownCommand(error);
   if (unknownCommand !== undefined) {
-    return new LoreError("usage", `unknown command "${unknownCommand}"`, "run `lore --help` to list commands", {
-      command: unknownCommand,
-    });
+    return new LoreError(
+      "usage",
+      `unknown command "${unknownCommand}"`,
+      inStartedName("run `opum-context --help` to list commands"),
+      {
+        command: unknownCommand,
+      },
+    );
   }
   const unknownOption = /unknown option '([^']+)'/.exec(error.message)?.[1];
   if (unknownOption !== undefined) {
@@ -133,7 +139,9 @@ export function commanderUsageError(error: unknown, command?: string): LoreError
         return usage(`${option} takes no value`, `pass ${option} on its own`);
       }
     }
-    const scope = scopedCommand === undefined ? "lore --help" : `lore ${scopedCommand} --help`;
+    const scope = inStartedName(
+      scopedCommand === undefined ? "opum-context --help" : `opum-context ${scopedCommand} --help`,
+    );
     return new LoreError("usage", `unknown option "${unknownOption}"`, `run \`${scope}\` to list options`, {
       options: [unknownOption],
     });
@@ -145,9 +153,11 @@ export function commanderUsageError(error: unknown, command?: string): LoreError
   }
   return usage(
     error.message.replace(/^error:\s*/, ""),
-    scopedCommand === undefined
-      ? "run `lore --help` to list commands and options"
-      : `run \`lore ${scopedCommand} --help\``,
+    inStartedName(
+      scopedCommand === undefined
+        ? "run `opum-context --help` to list commands and options"
+        : `run \`opum-context ${scopedCommand} --help\``,
+    ),
   );
 }
 

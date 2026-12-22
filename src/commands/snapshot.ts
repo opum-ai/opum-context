@@ -2,6 +2,7 @@
 
 import type { BacklogAdapter } from "../adapters/backlog";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
+import { inStartedName } from "../core/command-name";
 import type { RetainedSnapshot, RetainedSnapshotDescriptor } from "../core/snapshot";
 import {
   loadCurrentRetainedSnapshot,
@@ -10,7 +11,7 @@ import {
 } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
 import { deleteSnapshots, listSnapshots, retainSnapshot } from "../core/snapshot-store";
-import { WarningCollector, type Writer } from "../errors";
+import { singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertFlagAtMostOnce, parseCommandArgs, singleOptionValue, usage } from "./args";
 
@@ -45,7 +46,10 @@ export async function runSnapshot(options: SnapshotCommandOptions): Promise<numb
   assertFlagAtMostOnce(parsed, "all");
   const action = parsed.positionals[0];
   if (action !== "retain" && action !== "list" && action !== "delete") {
-    throw usage("snapshot needs retain, list, or delete", "run `lore snapshot <retain|list|delete> [snapshot-key]`");
+    throw usage(
+      "snapshot needs retain, list, or delete",
+      inStartedName("run `opum-context snapshot <retain|list|delete> [snapshot-key]`"),
+    );
   }
   // OCTX-833: the first workspace access, after the verb has been validated, so a malformed
   // `lore snapshot` exits 2 (usage) even on a repository the guard would refuse. `list` reads, so
@@ -73,7 +77,7 @@ export async function runSnapshot(options: SnapshotCommandOptions): Promise<numb
     result = retainSnapshot(options.root, snapshot);
   } else if (action === "list") {
     if (parsed.positionals.length !== 1 || parsed.flags.has("all"))
-      throw usage("snapshot list accepts no snapshot key or --all", "run `lore snapshot list`");
+      throw usage("snapshot list accepts no snapshot key or --all", inStartedName("run `opum-context snapshot list`"));
     const scope =
       options.resolveScope === undefined
         ? await resolveSnapshotScope({ root: options.root, selection, warnings: advisories, adapter: options.adapter })
@@ -121,10 +125,14 @@ function renderSnapshot(data: SnapshotCommandResult): string {
       ? `0 retained snapshots (maximum ${data.maximum})`
       : [
           `${data.retained} retained snapshots (maximum ${data.maximum})`,
-          ...data.snapshots.map(
-            (snapshot) =>
-              `${snapshot.snapshotKey} ${snapshot.scopeKind} ${snapshot.repositories.map((repository) => repository.gitCommit ?? "uncommitted").join(",")}`,
-          ),
+          ...data.snapshots.map((snapshot) => {
+            const line = `${snapshot.snapshotKey} ${snapshot.scopeKind} ${snapshot.repositories.map((repository) => repository.gitCommit ?? "uncommitted").join(",")}`;
+            if (snapshot.tasksUnavailable !== true) return line;
+            const reason = singleLine(
+              snapshot.tasksUnavailableReason ?? "Opum Tasks could not be read when this snapshot was retained",
+            );
+            return `${line} tasks could not be compared: ${reason}`;
+          }),
         ].join("\n");
   }
   if (data.action === "deleted")

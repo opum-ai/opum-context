@@ -29,6 +29,7 @@ import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import type { ForgeAdapter } from "../adapters/forge";
 import { loadBundle } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import {
   type CrossRefCoverage,
   type CrossRefGit,
@@ -246,7 +247,7 @@ function parseQueryArgs(args: readonly string[]): QueryArgs {
   if (positionals.length > 1) {
     throw usage(
       `unexpected argument "${positionals[1]}"`,
-      'pass one quoted search string, e.g. `lore query "soft delete retention"`',
+      inStartedName('pass one quoted search string, e.g. `opum-context query "soft delete retention"`'),
     );
   }
   const acrossRefs = acrossRefsSelection(parsed);

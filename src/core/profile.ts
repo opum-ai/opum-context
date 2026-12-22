@@ -445,14 +445,14 @@ function resolveProfileDoc(root: string): { path: string; doc: Record<string, un
   const jsonRel = dataPath(root, PROFILE_JSON_REL_PATH);
   const tomlText = readProfileText(join(root, tomlRel), tomlRel);
   if (tomlText !== undefined) {
-    const doc = parseToml(tomlText);
+    const doc = parseToml(tomlText, tomlRel);
     if (!isEmptyDoc(doc)) {
       return { path: tomlRel, doc };
     }
   }
   const jsonText = readProfileText(join(root, jsonRel), jsonRel);
   if (jsonText !== undefined) {
-    const doc = parseJson(jsonText);
+    const doc = parseJson(jsonText, jsonRel);
     if (!isEmptyDoc(doc)) {
       return { path: jsonRel, doc };
     }
@@ -483,7 +483,7 @@ function readProfileText(path: string, relPath: string): string | undefined {
 }
 
 /** Parse TOML via Bun's native parser, stripping a leading BOM (as `config.ts` does) and surfacing the parser's message. */
-function parseToml(raw: string): Record<string, unknown> {
+function parseToml(raw: string, relPath: string): Record<string, unknown> {
   let text = raw;
   while (text.charCodeAt(0) === 0xfeff) {
     text = text.slice(1);
@@ -491,13 +491,9 @@ function parseToml(raw: string): Record<string, unknown> {
   try {
     return Bun.TOML.parse(text) as Record<string, unknown>;
   } catch (cause) {
-    return fail(
-      withReason(`${PROFILE_REL_PATH} is not valid TOML`, cause),
-      `fix the TOML syntax in ${PROFILE_REL_PATH}`,
-      {
-        path: PROFILE_REL_PATH,
-      },
-    );
+    return fail(withReason(`${relPath} is not valid TOML`, cause), `fix the TOML syntax in ${relPath}`, {
+      path: relPath,
+    });
   }
 }
 
@@ -507,20 +503,18 @@ function isEmptyDoc(doc: Record<string, unknown>): boolean {
 }
 
 /** Parse the JSON profile form, surfacing the parser's message on failure. */
-function parseJson(raw: string): Record<string, unknown> {
+function parseJson(raw: string, relPath: string): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch (cause) {
-    return fail(
-      withReason(`${PROFILE_JSON_REL_PATH} is not valid JSON`, cause),
-      `fix the JSON syntax in ${PROFILE_JSON_REL_PATH}`,
-      { path: PROFILE_JSON_REL_PATH },
-    );
+    return fail(withReason(`${relPath} is not valid JSON`, cause), `fix the JSON syntax in ${relPath}`, {
+      path: relPath,
+    });
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return fail(`${PROFILE_JSON_REL_PATH} must be a JSON object`, `make ${PROFILE_JSON_REL_PATH} a JSON object`, {
-      path: PROFILE_JSON_REL_PATH,
+    return fail(`${relPath} must be a JSON object`, `make ${relPath} a JSON object`, {
+      path: relPath,
     });
   }
   return value as Record<string, unknown>;
@@ -537,6 +531,7 @@ function parseJson(raw: string): Record<string, unknown> {
  * a future nicety, not an error). `source` names the file in diagnostics.
  */
 export function parseProfile(doc: Record<string, unknown>, source: string): ParsedProfile {
+  const dataDirectory = profileDataDirectory(source);
   const profileTable = asTable(doc.profile, "profile", source) ?? {};
   const name = requireString(profileTable.name, "profile.name", source);
   const okfVersion = requireSupportedOkfVersion(profileTable.okf_version, "profile.okf_version", source);
@@ -556,7 +551,7 @@ export function parseProfile(doc: Record<string, unknown>, source: string): Pars
     );
   }
 
-  const types = parseTypes(doc.types, source);
+  const types = parseTypes(doc.types, source, dataDirectory);
   assertSupersededStatusIsInEnum(types, baseFields, source);
   if (types.length === 0) {
     // A profile with no types validates nothing — every concept would fall through to the
@@ -572,11 +567,17 @@ export function parseProfile(doc: Record<string, unknown>, source: string): Pars
   return { name, okfVersion, case: caseStyle, resourceBase, strictTypes, baseFields, types };
 }
 
+/** The data directory a profile's diagnostics name: derived from the resolved profile path, else the active one. */
+function profileDataDirectory(source: string): string {
+  const slash = source.lastIndexOf("/");
+  return slash > 0 ? source.slice(0, slash) : dataPath(process.cwd(), ".lore");
+}
+
 /** The keys a `[[types]]` table may declare. */
 const TYPE_TABLE_KEYS = ["name", "aliases", "fields", "sections", "template", "superseded_status"] as const;
 
 /** Parse the `[[types]]` array-of-tables into {@link ParsedType}s, rejecting a duplicate type name. */
-function parseTypes(value: unknown, source: string): ParsedType[] {
+function parseTypes(value: unknown, source: string, dataDirectory: string): ParsedType[] {
   if (value === undefined) {
     return [];
   }
@@ -632,7 +633,7 @@ function parseTypes(value: unknown, source: string): ParsedType[] {
     const sections = asStringArray(table.sections, `types[${i}].sections`, source) ?? [];
     const template = asString(table.template, `types[${i}].template`, source);
     if (template !== undefined) {
-      assertTemplateConfined(template, `types[${i}].template`, source);
+      assertTemplateConfined(template, `types[${i}].template`, source, dataDirectory);
     }
     const aliases = (asStringArray(table.aliases, `types[${i}].aliases`, source) ?? []).map((a) => a.trim());
     // Trim at the config boundary, exactly as `resource_base` does: a padded value would be written
@@ -647,7 +648,7 @@ function parseTypes(value: unknown, source: string): ParsedType[] {
       ...(supersededStatus === undefined ? {} : { superseded_status: supersededStatus }),
     });
   }
-  assertAliasesAreUnique(types, seen, seenSlugs, source);
+  assertAliasesAreUnique(types, seen, seenSlugs, source, dataDirectory);
   return types;
 }
 
@@ -712,6 +713,7 @@ function assertAliasesAreUnique(
   takenNames: ReadonlySet<string>,
   takenSlugs: ReadonlySet<string>,
   source: string,
+  dataDirectory: string,
 ): void {
   const seenAliases = new Set<string>();
   const seenAliasSlugs = new Set<string>();
@@ -745,7 +747,7 @@ function assertAliasesAreUnique(
       if (takenSlugs.has(slug) || seenAliasSlugs.has(slug)) {
         fail(
           `${source}: types[${i}].aliases entry "${alias}" reduces to the schema/template slug "${slug}", already in use`,
-          "an alias names its own .lore/schemas/<slug>.schema.json, so its slug must not collide; rename it",
+          `an alias names its own ${dataDirectory}/schemas/<slug>.schema.json, so its slug must not collide; rename it`,
           { key: `types[${i}].aliases` },
         );
       }
@@ -805,7 +807,7 @@ export function templateConfinementViolation(value: string): TemplateConfinement
  * predicate. Checked here, at profile PARSE time, so every current and future consumer of a
  * compiled type's `template` is protected, not just `resolveTemplate`'s one call site.
  */
-function assertTemplateConfined(value: string, key: string, source: string): void {
+function assertTemplateConfined(value: string, key: string, source: string, dataDirectory: string): void {
   const violation = templateConfinementViolation(value);
   if (violation === "absolute") {
     fail(`${source}: ${key} "${value}" must not be an absolute path`, `declare a bare template name for ${key}`, {
@@ -813,7 +815,7 @@ function assertTemplateConfined(value: string, key: string, source: string): voi
     });
   } else if (violation === "escape") {
     fail(
-      `${source}: ${key} "${value}" must not escape .lore/templates/`,
+      `${source}: ${key} "${value}" must not escape ${dataDirectory}/templates/`,
       `declare a bare template name for ${key}, without any ".." segment`,
       { key },
     );

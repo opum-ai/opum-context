@@ -94,7 +94,7 @@ const fakeGit: GitRunner = (root, args) => {
   return { ok: false, stdout: "" };
 };
 
-test("the started name is part of the advisory input hash", () => {
+test("the advisory input hash uses the fixed new name, never the started name", () => {
   const options = {
     root: process.cwd(),
     command: "check",
@@ -109,9 +109,7 @@ test("the started name is part of the advisory input hash", () => {
   expect(modern).not.toBeNull();
   expect(commandInputHash(options)).toBe(modern);
   setStartedName(true);
-  const legacy = commandInputHash(options);
-  expect(legacy).not.toBeNull();
-  expect(legacy).not.toBe(modern);
+  expect(commandInputHash(options)).toBe(modern);
 });
 
 test("the launcher repeats the legacy marker constant and chooses its name from it", () => {

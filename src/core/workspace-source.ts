@@ -100,11 +100,15 @@ export async function loadWorkspaceProjection(
             (link) => !skippedIds.has(link.from.memberId) && !skippedIds.has(link.to.memberId),
           ),
         };
+  const projection = buildWorkspaceProjection(effectiveManifest, members);
+  for (const unresolved of projection.unresolvedLinks) {
+    options.warnings?.add(unresolved.reason);
+  }
   return {
     manifestPath,
     manifest,
     members,
-    projection: buildWorkspaceProjection(effectiveManifest, members),
+    projection,
     skippedMembers,
   };
 }
@@ -147,8 +151,8 @@ async function loadOneWorkspaceMember(
   } catch (cause) {
     throw memberValidationFailure(member.memberId, cause);
   }
-  for (const warning of memberWarnings.list()) {
-    options.warnings?.add(`[${member.memberId}] ${warning}`);
+  for (const { message, kind } of memberWarnings.entries()) {
+    options.warnings?.add(`[${member.memberId}] ${message}`, kind);
   }
   return { memberId: member.memberId, root, source };
 }

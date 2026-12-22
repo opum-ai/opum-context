@@ -1353,7 +1353,7 @@ describe("a bare lore agents --force names no runtime, so it updates none (rulin
       remedy: "codex plugin marketplace upgrade opum && codex plugin add opum-lore@opum",
     });
     expect((data.plugins?.claude as { updateDetail?: string }).updateDetail).toContain(
-      "`lore agents --target claude --force` updates this one",
+      "`opum-context agents --target claude --force` updates this one",
     );
   });
 

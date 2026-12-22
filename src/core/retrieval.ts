@@ -8,8 +8,10 @@
 
 import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { listTasksWithSource } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { type BundleGraph, loadBundle } from "./bundle";
+import { TASKS_CONNECT_ADVICE } from "./command-name";
 import { reconcileLadybugProjection } from "./ladybug-lifecycle";
 import {
   EXPECTED_LADYBUG_STORAGE_VERSION,
@@ -28,6 +30,7 @@ import {
 } from "./ladybug-source";
 import { loadProfile } from "./profile";
 import { DOCS_DIR } from "./scaffold";
+import { addTaskReadWarning, copyTaskReadWarnings, TASK_READ_WARNING_KIND } from "./task-read";
 import { buildTraversalSnapshot, type TraversalSnapshot } from "./traversal";
 import {
   loadWorkspaceRetrievalGraph,
@@ -169,13 +172,16 @@ export async function loadRetrievalGraph(options: RetrievalGraphOptions): Promis
   }
   const policy = options.policy ?? "auto";
   if (policy === "reference") {
-    return loadReferenceGraph(options);
+    const reference = await loadReferenceGraph(options);
+    await warnTaskReadOnReference(options, reference);
+    return reference;
   }
   if (!supportsLadybugNative(options.platform)) {
     if (policy === "indexed") {
       throw indexedUnavailable();
     }
     const reference = await loadReferenceGraph(options);
+    await warnTaskReadOnReference(options, reference);
     warnReferenceFallback(options.warnings, "unsupported-platform");
     return reference;
   }
@@ -223,12 +229,16 @@ export async function loadRetrievalGraph(options: RetrievalGraphOptions): Promis
       // reads as success. opum-cli-e2e found this by asking what their stderr assertion could
       // actually prove.
       const reference = await loadReferenceGraph(options);
+      await finishTaskReadWarning(options, indexedWarnings, reference);
       warnReferenceFallback(options.warnings, "generation-unavailable");
       return reference;
     }
     const native = await loadNative();
     indexedWarnings = new WarningCollector();
-    for (const warning of lifecycle.source.warnings) indexedWarnings.add(warning);
+    // The index stores plain strings, so the task-read kind is restored from the fixed advice.
+    for (const warning of lifecycle.source.warnings) {
+      indexedWarnings.add(warning, warning.endsWith(TASKS_CONNECT_ADVICE) ? TASK_READ_WARNING_KIND : undefined);
+    }
     const indexed = native.openLadybugIndexedReader(lifecycle.generation.databasePath, lifecycle.source);
     const graph = await indexed.readBundleGraph();
     const traversal = options.includeTraversal
@@ -252,8 +262,33 @@ export async function loadRetrievalGraph(options: RetrievalGraphOptions): Promis
   } catch (cause) {
     if (policy === "indexed") throw cause;
     const reference = await loadReferenceGraph(options);
+    await finishTaskReadWarning(options, indexedWarnings, reference);
     warnReferenceFallback(options.warnings, fallbackReason(cause, attemptState.nativeReached, options.platform));
     return reference;
+  }
+}
+
+/**
+ * Carry the task-read advisory the failed indexed attempt produced into `options.warnings`, or read
+ * the listing on a reference-only route where no attempt ran (OCTX-960). Only the Opum Tasks backend
+ * degrades to an empty listing; any other backend keeps its existing failure behavior here.
+ */
+async function finishTaskReadWarning(
+  options: RetrievalGraphOptions,
+  indexedWarnings: WarningCollector,
+  reference: RetrievalGraph,
+): Promise<void> {
+  copyTaskReadWarnings(indexedWarnings, options.warnings);
+  await warnTaskReadOnReference(options, reference);
+}
+
+async function warnTaskReadOnReference(options: RetrievalGraphOptions, reference: RetrievalGraph): Promise<void> {
+  if (options.warnings === undefined || options.warnings.has(TASK_READ_WARNING_KIND)) return;
+  try {
+    const listing = await listTasksWithSource(options.root, options.adapter);
+    addTaskReadWarning(options.warnings, reference.graph, listing.taskRead);
+  } catch {
+    // Non-degradable backends keep their existing failure behavior on this route.
   }
 }
 
@@ -288,8 +323,7 @@ async function loadReferenceGraph(options: RetrievalGraphOptions): Promise<Retri
 }
 
 function copyWarnings(from: WarningCollector, to?: WarningCollector): void {
-  if (to === undefined) return;
-  for (const message of from.list()) to.add(message);
+  to?.merge(from);
 }
 
 /**

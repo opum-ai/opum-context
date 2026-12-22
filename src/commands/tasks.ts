@@ -35,6 +35,7 @@
 import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { conceptNotInBundle, loadBundle, toRefList } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { idFromPath } from "../core/concept";
 import { loadProfile } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
@@ -229,12 +230,15 @@ function parseTasksArgs(args: readonly string[]): TasksArgs {
   }
   if (positionals.length === 0) {
     throw usage(
-      "`lore rollup` needs a concept id",
-      "give the concept whose task rollup to show, e.g. `lore rollup stories/x`",
+      inStartedName("`opum-context rollup` needs a concept id"),
+      inStartedName("give the concept whose task rollup to show, e.g. `opum-context rollup stories/x`"),
     );
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore rollup <id> [--status <S>]`");
+    throw usage(
+      `unexpected argument "${positionals[1]}"`,
+      inStartedName("run `opum-context rollup <id> [--status <S>]`"),
+    );
   }
   return { id: idFromPath(positionals[0] as string), status };
 }

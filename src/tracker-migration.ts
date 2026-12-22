@@ -10,6 +10,7 @@ import type {
   QuestMigrationReceipt,
 } from "./adapters/quest";
 import { assertNoSymlinkInPath, ensureDir, writeFileAtomic } from "./commands/fswrite";
+import { tasksName } from "./core/command-name";
 import { LoreError } from "./errors";
 import { VERSION } from "./meta";
 
@@ -250,7 +251,7 @@ function divergenceError(recorded: string, current: string): LoreError {
       "(`git checkout -- backlog/`) and rerun; or (b) if THIS run's migration options differ from the " +
       "original run's, rerun with the original flags, e.g. `--preserve-source-ids --source-family " +
       "<PREFIX>`. To migrate the CHANGED backlog instead, first roll the recorded migration back in " +
-      `Quest (\`quest migration backlog rollback --digest ${recorded} --actor <name> --actor-kind ` +
+      `Quest (\`${tasksName()} migration backlog rollback --digest ${recorded} --actor <name> --actor-kind ` +
       "human`, or `--actor-kind delegated-agent --accountable-human <human-id>`), then rerun",
     { code: "backlog.diverged-from-migration", recorded, current },
   );

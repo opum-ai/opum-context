@@ -276,7 +276,7 @@ function selectRecord(key,returnFocus){state.selected=key;render();if(returnFocu
 function focusRecord(key){const button=key?recordButtons.get(key):null;if(button&&button.focus)button.focus()}
 function closeDetails(key){state.selected=null;render();requestAnimationFrame(()=>focusRecord(key))}
 function handleRecordKey(event,index,key,visible){if(["ArrowDown","ArrowRight","ArrowUp","ArrowLeft","Home","End","Enter","Escape"].includes(event.key)&&event.preventDefault)event.preventDefault();let next=index;if(event.key==="ArrowDown"||event.key==="ArrowRight")next=Math.min(visible.length-1,index+1);else if(event.key==="ArrowUp"||event.key==="ArrowLeft")next=Math.max(0,index-1);else if(event.key==="Home")next=0;else if(event.key==="End")next=visible.length-1;else if(event.key==="Enter"){selectRecord(key,true);return}else if(event.key==="Escape"){closeDetails(key);return}else return;focusRecord(visible[next].recordKey)}
-function render(){const list=$("nodes");list.replaceChildren();recordButtons.clear();if(!navigationEnabled){list.hidden=true;for(const id of ["search","type-filter","status","depth","clear-focus"])$(id).disabled=true;for(const input of kindInputs)input.disabled=true;$("counts").textContent=SNAPSHOT.health.state==="empty"?"No records. Run lore sync, then rebuild the explorer from source.":"Navigation disabled. Rebuild this artifact from validated source. Code: "+SNAPSHOT.health.messageCode;$("details").replaceChildren(make("p","No trusted graph navigation is available.","warning"));$("status-heading").textContent=SNAPSHOT.health.state==="empty"?"Empty snapshot":"Corrupt snapshot";if($("status-heading").focus)$("status-heading").focus();return}
+function render(){const list=$("nodes");list.replaceChildren();recordButtons.clear();if(!navigationEnabled){list.hidden=true;for(const id of ["search","type-filter","status","depth","clear-focus"])$(id).disabled=true;for(const input of kindInputs)input.disabled=true;$("counts").textContent=SNAPSHOT.health.state==="empty"?"No records. Run opum-context sync, then rebuild the explorer from source.":"Navigation disabled. Rebuild this artifact from validated source. Code: "+SNAPSHOT.health.messageCode;$("details").replaceChildren(make("p","No trusted graph navigation is available.","warning"));$("status-heading").textContent=SNAPSHOT.health.state==="empty"?"Empty snapshot":"Corrupt snapshot";if($("status-heading").focus)$("status-heading").focus();return}
 list.hidden=false;const scope=state.focus?neighbors(state.focus,state.depth):null;const matched=nodes.filter(n=>matches(n,scope));const nodeLimit=state.focus?LIMITS.maximumVisibleNodes:LIMITS.initialNodeLimit;const visible=matched.slice(0,nodeLimit);if(state.selected&&!visible.some(node=>node.recordKey===state.selected))state.selected=null;for(const [index,node] of visible.entries()){const relation=relationFor(node.recordKey);const li=make("li",undefined,"node "+relation);const button=make("button");button.type="button";button.setAttribute("role","option");button.setAttribute("aria-selected",String(node.recordKey===state.selected));button.setAttribute("data-record-key",node.recordKey);button.tabIndex=node.recordKey===state.selected||(!state.selected&&index===0)?0:-1;button.append(make("span",node.kind,"badge"));if(node.status)button.append(make("span","status: "+node.status,"badge"));if(relation!=="none")button.append(make("span",relation+" neighbor","relation-cue"));for(const flag of flagsFor(node.recordKey))button.append(make("span",flag,"flag"));button.append(document.createTextNode(node.title||node.id));button.addEventListener("click",()=>selectRecord(node.recordKey,false));button.addEventListener("dblclick",()=>{state.focus=node.recordKey;selectRecord(node.recordKey,true)});button.addEventListener("keydown",event=>handleRecordKey(event,index,node.recordKey,visible));recordButtons.set(node.recordKey,button);li.append(button);list.append(li)}
 $("counts").textContent=visible.length+" of "+matched.length+" matching records"+(visible.length<matched.length?"; bounded initial view, filter or focus to expand":"");renderDetails(visible,matched.length)}
 function row(dl,key,value){const dt=make("dt",key),dd=make("dd",value??"—");dl.append(dt,dd)}
@@ -294,6 +294,12 @@ $("status-heading").textContent=SNAPSHOT.health.state==="stale"?"Stale snapshot"
 export function renderExplorerChangeArtifact(snapshotValue: unknown): string {
   const snapshot = parseExplorerChangeSnapshot(snapshotValue);
   const encoded = Buffer.from(serializeExplorerChangeSnapshot(snapshot), "utf8").toString("base64");
+  // Static text beside the change count, present only when a side was retained without tasks (OCTX-960).
+  const unread = snapshot.mode === "comparison" ? snapshot.comparison.tasksComparison : undefined;
+  const unreadSentence =
+    unread === undefined
+      ? ""
+      : `<p id="tasks-comparison">Task records and task links are not counted: ${escapeHtml(unread.message)}</p>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -308,7 +314,7 @@ export function renderExplorerChangeArtifact(snapshotValue: unknown): string {
 </head>
 <body>
 <a class="skip" href="#records">Skip to retained records</a>
-<header><h1>Lore retained snapshot explorer</h1><p id="scope" class="muted"></p><p id="status" role="status" aria-live="polite"></p><p id="announcement" class="sr-only" role="status" aria-live="polite"></p></header>
+<header><h1>Lore retained snapshot explorer</h1><p id="scope" class="muted"></p><p id="status" role="status" aria-live="polite"></p>${unreadSentence}<p id="announcement" class="sr-only" role="status" aria-live="polite"></p></header>
 <main class="layout">
 <section class="panel controls" aria-labelledby="filters-title"><h2 id="filters-title">Filter evidence</h2><label for="search">Search</label><input id="search" type="search" autocomplete="off" aria-controls="items"><label for="kind">Fact kind</label><select id="kind"><option value="">All kinds</option><option>concept</option><option>task</option><option>edge</option></select><fieldset><legend>Change classification</legend><div id="change-filters" class="checks"></div></fieldset></section>
 <section id="records" class="panel" tabindex="-1" aria-labelledby="records-title"><h2 id="records-title">Retained records</h2><p id="counts" class="muted"></p><ul id="items" role="listbox" aria-label="Retained snapshot records" aria-describedby="counts"></ul></section>
@@ -332,6 +338,10 @@ $("scope").textContent=SNAPSHOT.mode+" · "+SNAPSHOT.from.snapshotKey+(SNAPSHOT.
 </body>
 </html>
 `;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function explorerArtifactDigest(html: string): string {
