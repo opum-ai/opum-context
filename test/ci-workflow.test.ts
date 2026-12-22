@@ -18,6 +18,7 @@ interface WorkflowJob {
   "timeout-minutes"?: number | string;
   steps?: Array<{
     name?: string;
+    if?: string;
     run?: string;
     /** A step that calls a composite action, e.g. `./.github/actions/setup-quest` (DEC-55). */
     uses?: string;
@@ -253,6 +254,24 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
         '{lore_bun_status}" -eq 124 ]]; then',
     );
   });
+});
+
+test("the OpenSSL-missing check runs only on the macos-15 leg, after Test (OCTX-956)", () => {
+  const check = loadWorkflow().jobs.check;
+  const steps = check?.steps ?? [];
+  const testIndex = steps.findIndex((step) => step.name === "Test");
+  const opensslIndex = steps.findIndex(
+    (step) => step.name === "Compiled program without openssl@3 warns and falls back (OCTX-956)",
+  );
+  expect(testIndex).toBeGreaterThan(-1);
+  expect(opensslIndex).toBe(testIndex + 1);
+  const step = steps[opensslIndex];
+  expect(step?.if).toBe("${{ !cancelled() && matrix.os == 'macos-15' }}");
+  expect(step?.["timeout-minutes"]).toBe(5);
+  const matrix = check?.strategy?.matrix?.os ?? "";
+  const pullRequest = matrix.match(/github\.event_name == 'pull_request' && '([^']*)'/u)?.[1];
+  expect(pullRequest).toBe('["ubuntu-latest","windows-latest"]');
+  expect(pullRequest).not.toContain("macos");
 });
 
 describe("ci.yml ubuntu Bun-epoll retry trigger (LCLI-507)", () => {

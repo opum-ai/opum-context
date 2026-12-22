@@ -550,6 +550,13 @@ jobs:
           else
             bun test --isolate --timeout=10000
           fi
+      - name: Compiled program without openssl@3 warns and falls back (OCTX-956)
+        if: ${{ !cancelled() && matrix.os == 'macos-15' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          bun benchmark/ladybug/package-build.ts --target=bun-darwin-arm64 --outfile=dist/opum-context --entrypoint=src/compiled.ts
+          bash scripts/openssl-missing-smoke.sh dist/opum-context
 
   tracker:
     # OPAG-79. Two assertions about the tracker, deliberately kept as separate

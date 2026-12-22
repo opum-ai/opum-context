@@ -14,6 +14,7 @@ import { reconcileLadybugProjection } from "./ladybug-lifecycle";
 import {
   EXPECTED_LADYBUG_STORAGE_VERSION,
   EXPECTED_LADYBUG_VERSION,
+  isMissingOpenSslLoadError,
   type LadybugIndexedReader,
   type LadybugNativeLoader,
   loadLadybugNativeDriver,
@@ -251,7 +252,7 @@ export async function loadRetrievalGraph(options: RetrievalGraphOptions): Promis
   } catch (cause) {
     if (policy === "indexed") throw cause;
     const reference = await loadReferenceGraph(options);
-    warnReferenceFallback(options.warnings, fallbackReason(cause, attemptState.nativeReached));
+    warnReferenceFallback(options.warnings, fallbackReason(cause, attemptState.nativeReached, options.platform));
     return reference;
   }
 }
@@ -310,6 +311,7 @@ function copyWarnings(from: WarningCollector, to?: WarningCollector): void {
 export const REFERENCE_FALLBACK_REASONS = [
   "unsupported-platform",
   "driver-unavailable",
+  "openssl-missing",
   "verification-failed",
   "generation-unavailable",
   "preflight-failed",
@@ -333,6 +335,8 @@ export function referenceFallbackMessage(reason: ReferenceFallbackReason): strin
 const FALLBACK_CAUSES: Readonly<Record<ReferenceFallbackReason, string>> = Object.freeze({
   "unsupported-platform": "indexed retrieval is unsupported on this platform",
   "driver-unavailable": "the indexed retrieval driver could not be loaded",
+  "openssl-missing":
+    "indexed retrieval needs OpenSSL 3 (libssl.3.dylib and libcrypto.3.dylib), which was not found; run `brew install openssl@3`",
   "verification-failed": "the indexed snapshot disagrees with the exported records",
   "generation-unavailable": "no usable indexed snapshot was available",
   "preflight-failed": "indexed retrieval failed before it could start",
@@ -349,13 +353,16 @@ function warnReferenceFallback(warnings: WarningCollector | undefined, reason: R
  * `nativeReached` separates "we never got as far as the native boundary" from "we did and it went
  * wrong", which no property of the error itself can tell you. Beyond that the classification reads
  * a DECLARED marker the verification failure carries, not its message text: matching on prose is
- * the proxy-instead-of-predicate mistake LCLI-497 was, one layer up.
+ * the proxy-instead-of-predicate mistake LCLI-497 was, one layer up. The one exception is a missing
+ * OpenSSL 3 library on macOS: dyld reports the same error code for every load failure, so its text
+ * is the only signal that separates an absent library from a corrupt addon.
  */
-function fallbackReason(cause: unknown, nativeReached: boolean): ReferenceFallbackReason {
+function fallbackReason(cause: unknown, nativeReached: boolean, platform?: NodeJS.Platform): ReferenceFallbackReason {
   if (!nativeReached) return "preflight-failed";
   if (cause instanceof LoreError) {
     return cause.type === "validation" && isIndexedVerificationFailure(cause) ? "verification-failed" : "unexpected";
   }
+  if (isMissingOpenSslLoadError(cause, platform)) return "openssl-missing";
   return cause instanceof Error ? "driver-unavailable" : "unexpected";
 }
 

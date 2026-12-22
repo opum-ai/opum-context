@@ -126,6 +126,10 @@ approval exception. Qualified macOS/Linux executables embed LadybugDB's native
 addon at build time. Windows continues to use the reference backend and
 installs no LadybugDB package.
 
+On macOS the addon also needs OpenSSL 3 (`libssl.3.dylib` and `libcrypto.3.dylib`):
+run `brew install openssl@3`. Without it, search still works through the slower
+in-memory backend, and a warning names the library and this command.
+
 Or add it to a project:
 
 ```bash
