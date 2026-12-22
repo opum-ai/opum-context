@@ -29,6 +29,7 @@ import { symlink as symlinkPromise } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
+import { hostProgramWrapperSha256, writeHostProgramWrapper } from "./host-program";
 import {
   baselineOwnerProblem,
   ciMode,
@@ -723,7 +724,7 @@ describeOnPosix("the credential job's prelude, executed", () => {
   }
 
   const HOST_NODE = Bun.which("node") ?? "";
-  const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
+  const HOST_NODE_SHA = HOST_NODE ? hostProgramWrapperSha256(HOST_NODE) : "";
   const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 
   function cleanRunnerPaths() {
@@ -736,16 +737,13 @@ describeOnPosix("the credential job's prelude, executed", () => {
     const other = join(dir, "other-bin");
     for (const path of [checkout, home, temp, bin, other]) mkdirSync(path, { recursive: true });
     // The prelude now proves the npm CLI is the pinned tree's own bin/npm-cli.js and that the
-    // toolcache node hashes to the pin. The fixture must satisfy both: a real node (COPIED, never
-    // symlinked, so no write through this fixture can reach the host binary) and a bin/npm that
-    // resolves to a tree npm-cli.js.
+    // toolcache node hashes to the pin. The fixture must satisfy both: a wrapper that execs the
+    // host node in its own directory (a copy cannot load libnode.*.dylib beside it on macOS, and
+    // a link to the host tree is refused by the preload guard) and a bin/npm that resolves to a
+    // tree npm-cli.js. The prelude therefore hashes the wrapper, which is what HOST_NODE_SHA pins.
     const hostNode = Bun.which("node");
     if (!hostNode) throw new Error("node is not on PATH; the prelude tests need a real node");
-    // A COPY, never a symlink: a fixture write or chmod through a link into the host tree once
-    // overwrote the host's own node (the 2026-12-10 incident, OCTX-870). COPYFILE_EXCL refuses
-    // to clobber anything already at the destination.
-    copyFileSync(realpathSync(hostNode), join(bin, "node"), constants.COPYFILE_EXCL);
-    chmodSync(join(bin, "node"), 0o755);
+    writeHostProgramWrapper(hostNode, join(bin, "node"));
     const npmCli = join(cache, "node", "24.0.0", "x64", "lib", "node_modules", "npm", "bin", "npm-cli.js");
     mkdirSync(dirname(npmCli), { recursive: true });
     writeFileSync(npmCli, "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
@@ -882,10 +880,11 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
   const REG = "--registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/";
   // The executed stage step is the real workflow text with the pinned linux-x64 node sha256
   // replaced by THIS host node's sha256; the scanner separately pins the real value. The node is
-  // a copy of the host's (the one binary this suite cannot fetch portably); the npm tree is
-  // npm 12.2.3's own, extracted from the verified tarball in the beforeAll.
+  // a wrapper that execs the host's node in place (the one binary this suite cannot fetch
+  // portably); the npm tree is npm 12.2.3's own, extracted from the verified tarball in the
+  // beforeAll.
   const HOST_NODE = Bun.which("node") ?? "";
-  const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
+  const HOST_NODE_SHA = HOST_NODE ? hostProgramWrapperSha256(HOST_NODE) : "";
   const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 
   interface Packed {
@@ -1073,9 +1072,10 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     if (!npmTree || !npmTarball)
       throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
     // COPIES, never symlinks: a write or chmod through a link into a host tree would change the
-    // host's own npm modules or node (the 2026-12-10 incident, OCTX-870). Symlinks INSIDE the
-    // extracted tree are copied as symlinks (dereference false), so `diff -r` compares like with
-    // like.
+    // host's own npm tree (the 2026-12-10 incident, OCTX-870). Symlinks INSIDE the extracted tree
+    // are copied as symlinks (dereference false), so `diff -r` compares like with like. The node
+    // is a wrapper that execs the host node in place, because a copy cannot load its libraries
+    // beside it on macOS; the fixture's node_sha pin is the hash of that wrapper.
     cpSync(npmTree, realNpmRoot, { recursive: true, dereference: false });
     // A real global install adds exactly one directory to the tree before the proof runs:
     // node_modules/.bin, with the nine relative symlinks the leader measured. Mirror it, or the
@@ -1084,8 +1084,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     mkdirSync(npmBinStubs, { recursive: true });
     for (const name of NPM_BIN_NAMES) symlinkSync("../pacote/package.json", join(npmBinStubs, name));
     if (options.hiddenDotBin) symlinkSync("../pacote/package.json", join(npmBinStubs, ".x"));
-    copyFileSync(HOST_NODE, join(realBin, "node"), constants.COPYFILE_EXCL);
-    chmodSync(join(realBin, "node"), 0o755);
+    writeHostProgramWrapper(HOST_NODE, join(realBin, "node"));
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
     if (options.missingNpmTgz) rmSync(join(temp, "npm-12.2.3.tgz"));
     if (options.npmTreeTamper) writeFileSync(join(realNpmRoot, "TAMPER"), "x", { flag: "wx" });
@@ -1732,9 +1731,9 @@ exit 0
 // contents the (1b) `diff -r` proof then checks. Nothing else exercises it: the stage step above
 // starts from an already-extracted tree, so it proves the proof REJECTS, never that it can be
 // SATISFIED on a real install. This block runs the step's own `npm install -g` line and its own
-// (1b) proof text: the copied host node runs the verified tarball's own bin/npm-cli.js, every npm
+// (1b) proof text: the wrapped host node runs the verified tarball's own bin/npm-cli.js, every npm
 // path points inside one temp root, and the proof is expected green on that install and red after
-// one added file or one altered byte. `npm` here is never the host's npm: only `<copied node>
+// one added file or one altered byte. `npm` here is never the host's npm: only `<wrapped node>
 // <tarball>/bin/npm-cli.js`, under env -i with PATH and HOME.
 describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm install -g`", () => {
   const installRunText = () => {
@@ -1787,11 +1786,10 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
     if (!hostNode) throw new Error("node is not on PATH; the install test needs a real node");
     if (!npmTarball || !npmTree)
       throw new Error("the npm-12.2.3 tarball was not extracted; the beforeAll must run first");
-    // A COPY, never a symlink and never the host prefix: the install may write only through this
-    // binary and only into the temp root.
+    // A wrapper that execs the host node in its own directory: a copied binary cannot load
+    // libnode.*.dylib beside it on macOS, and the install may write only inside the temp root.
     const node = join(bin, "node");
-    copyFileSync(realpathSync(hostNode), node, constants.COPYFILE_EXCL);
-    chmodSync(node, 0o755);
+    writeHostProgramWrapper(hostNode, node);
     const tgz = join(temp, "npm-12.2.3.tgz");
     copyFileSync(npmTarball, tgz, constants.COPYFILE_EXCL);
     const script = [
@@ -2003,7 +2001,7 @@ describeOnPosix("the install step's npm tree proof is satisfiable on a real `npm
 // ── The token step, executed: it too must re-run the proof before reading the token ─────────
 describeOnPosix("the token step re-runs the proof before it reads the token", () => {
   const HOST_NODE = Bun.which("node") ?? "";
-  const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
+  const HOST_NODE_SHA = HOST_NODE ? hostProgramWrapperSha256(HOST_NODE) : "";
   const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 
   function tokenWorkspace(options: { tamper?: boolean; wrongNodeSha?: boolean; missingNpmTgz?: boolean } = {}) {
@@ -2025,8 +2023,7 @@ describeOnPosix("the token step re-runs the proof before it reads the token", ()
     mkdirSync(binStubs, { recursive: true });
     for (const name of NPM_BIN_NAMES) symlinkSync("../pacote/package.json", join(binStubs, name));
     if (options.tamper) writeFileSync(join(npmRoot, "TAMPER"), "x", { flag: "wx" });
-    copyFileSync(realpathSync(HOST_NODE), join(bin, "node"), constants.COPYFILE_EXCL);
-    chmodSync(join(bin, "node"), 0o755);
+    writeHostProgramWrapper(HOST_NODE, join(bin, "node"));
     writeFileSync(join(bin, "npm"), "#!/usr/bin/env bash\nexit 0\n", { flag: "wx" });
     chmodSync(join(bin, "npm"), 0o755);
     copyFileSync(npmTarball, join(temp, "npm-12.2.3.tgz"), constants.COPYFILE_EXCL);
@@ -2104,12 +2101,11 @@ describeOnPosix("stage-plan refuses a tarball whose members are not exactly unde
       flag: "wx",
     });
     // The executed manifest step runs the EXTRACTED npm 12.2.3 tree's own pacote/tar, never the
-    // host npm's (a different major). The node is a COPY, never a link, of the host's.
+    // host npm's (a different major). The node is a wrapper that execs the host's node in place.
     if (!npmTree) throw new Error("the npm-12.2.3 tree was not extracted; the beforeAll must run first");
     const hostNode = Bun.which("node");
     if (!hostNode) throw new Error("node is not on PATH; the stage-plan test needs a real node");
-    copyFileSync(realpathSync(hostNode), join(bin, "node"), constants.COPYFILE_EXCL);
-    chmodSync(join(bin, "node"), 0o755);
+    writeHostProgramWrapper(hostNode, join(bin, "node"));
     cpSync(npmTree, npmRoot, { recursive: true, dereference: false });
     const rcVersion = `${X}-rc.1`;
     const platformMembers = (file: string) => [
