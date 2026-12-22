@@ -294,7 +294,7 @@ check "P6c: the probe starts from a clean tree" \
   '[ -z "$(cd "$LEGACY_PROBE" && git status --porcelain=v1)" ]'
 
 step_fail "P6c: a write in a legacy-only workspace is refused (drift, exit 6)" 6 \
-  '.error_type == "drift" and (.message | contains("Run `opum context migrate`"))' \
+  '.error_type == "drift" and (.message | contains("Run `opum-context migrate`"))' \
   -- bash -c "cd '$LEGACY_PROBE' && lore new reference 'Post-migrate write' --json"
 
 step_json "P6c: migrate moves .lore/ to .opum/context/" \
