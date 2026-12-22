@@ -17,6 +17,32 @@ import {
   type RecordedFiles,
   recordOkfOldBundle,
 } from "./support/okf-old-bundles";
+import { OKF_OLD_CHECK_CASES, type OkfOldCheckGolden, recordOkfOldCheck } from "./support/okf-old-check";
+
+const CHECK_PATH = join(import.meta.dir, "fixtures", "okf-old-bundles", "check.json");
+const checkGolden = JSON.parse(readFileSync(CHECK_PATH, "utf8")) as OkfOldCheckGolden;
+
+describe("okf-old-bundles: check", () => {
+  for (const bundle of OKF_OLD_BUNDLES) {
+    for (const kind of OKF_OLD_CHECK_CASES) {
+      // Creating a symbolic link needs a privilege on Windows.
+      test.skipIf(kind === "symlinked-root-index" && process.platform === "win32")(
+        `check on ${bundle}, ${kind}: text, exit code and JSON are as recorded`,
+        async () => {
+          expect(await recordOkfOldCheck(bundle, kind)).toEqual(checkGolden[bundle][kind]);
+        },
+      );
+    }
+  }
+
+  test("the recording covers every case of every bundle", () => {
+    expect(OKF_OLD_CHECK_CASES).toHaveLength(6);
+    expect(Object.keys(checkGolden)).toEqual([...OKF_OLD_BUNDLES]);
+    for (const bundle of OKF_OLD_BUNDLES) {
+      expect(Object.keys(checkGolden[bundle])).toEqual([...OKF_OLD_CHECK_CASES]);
+    }
+  });
+});
 
 type Golden = Record<OkfOldBundle, Record<OkfOldCommand, RecordedFiles>>;
 

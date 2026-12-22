@@ -52,7 +52,8 @@ function fixedGitAdapter(): GitAdapter {
   };
 }
 
-function indexDoc(bundle: OkfOldBundle): string {
+/** The root index of the fixture, declaring the variant's version (or none). */
+export function indexDoc(bundle: OkfOldBundle): string {
   const versionLine = bundle === "none" ? "" : `okf_version: "${bundle}"\n`;
   return (
     "---\n" +
@@ -133,13 +134,15 @@ function storyDoc(bundle: OkfOldBundle): string {
   );
 }
 
-function writeDoc(root: string, rel: string, contents: string): void {
+/** Write one file at a docs-relative path, creating its directories. */
+export function writeDoc(root: string, rel: string, contents: string): void {
   const abs = join(root, "docs", rel);
   mkdirSync(join(abs, ".."), { recursive: true });
   writeFileSync(abs, contents);
 }
 
-function buildFixture(root: string, bundle: OkfOldBundle): void {
+/** The whole fixture bundle of one variant under `root/docs`. */
+export function buildFixture(root: string, bundle: OkfOldBundle): void {
   mkdirSync(join(root, "docs"), { recursive: true });
   writeDoc(root, "index.md", indexDoc(bundle));
   writeDoc(root, "adr/0001-old.md", adrDoc("Old decision", "The old ADR.", "The old decision needs a record."));

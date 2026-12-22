@@ -47,8 +47,7 @@ import { effectiveProfileFor, nodeText } from "./bundle";
 import { type Concept, hasStrayFrontmatterFence, tryParseConcept } from "./concept";
 import type { Finding as BaseFinding, Severity } from "./finding";
 import { decodeTarget } from "./links";
-import type { BundleState } from "./okf-version";
-import { okfCapabilities } from "./okf-version";
+import { type BundleState, type OkfVersion, okfCapabilities } from "./okf-version";
 import { defaultProfile, isBuiltinTypeDeclaration, type Profile } from "./profile";
 import { ROOT_INDEX_PATH } from "./scaffold";
 import { canonicalType, isGenericSpelling, LORE_TASK_ROLLUP_KIND, requiredSectionsFor } from "./schema";
@@ -146,7 +145,7 @@ export function validateConceptText(
     // Quote-safety is a raw-text scan needing no parsed concept, so it still runs and the author
     // sees YAML hazards in the same pass; per-type section checks presuppose a parsed type/body
     // and are deferred until the frontmatter parses.
-    findings.push(...quoteSafetyFindings(raw));
+    findings.push(...quoteSafetyFindings(raw, effective.okfVersion));
     return { path, type: recoverType(raw), findings, skipped: false, ok: false };
   }
   if (concept === null) {
@@ -169,7 +168,7 @@ export function validateConceptText(
   findings.push(...requiredSectionFindings(concept.type, concept.body, effective));
   findings.push(...typeShapeFindings(concept, effective));
   findings.push(...resourceDriftFindings(path, concept, effective));
-  findings.push(...quoteSafetyFindings(raw));
+  findings.push(...quoteSafetyFindings(raw, effective.okfVersion));
   if (hasStrayFrontmatterFence(concept.body)) {
     findings.push({ severity: "error", rule: "frontmatter", message: strayFenceMessage(path) });
   }
@@ -470,16 +469,27 @@ const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
  * quoted values, block scalars (`|`/`>`), flow collections (`[`/`{`), list items, nested
  * (indented) lines, and empty values are left alone (a documented limitation — nested/list
  * scalars are not analyzed). Returns `[]` for a file with no frontmatter fence.
+ *
+ * A YAML-1.1 boolean is a warning where the page's OKF version says so (0.3), an error otherwise.
  */
-export function quoteSafetyFindings(raw: string): Finding[] {
+export function quoteSafetyFindings(raw: string, version?: OkfVersion): Finding[] {
+  const booleanIsWarning = version !== undefined && okfCapabilities(version).yaml11BooleanLint === "warning";
   const findings: Finding[] = [];
   for (const value of topLevelScalarValues(raw)) {
     const finding = quoteSafetyForValue(value);
     if (finding !== null) {
-      findings.push(finding);
+      findings.push(booleanIsWarning && isYaml11BooleanFinding(finding) ? warning(finding.message) : finding);
     }
   }
   return findings;
+}
+
+/** The words that mark the quote-safety finding for a YAML-1.1 boolean. */
+const YAML11_BOOLEAN_WORDS = "is a boolean to YAML 1.1 consumers";
+
+/** Whether `finding` is the quote-safety finding for an unquoted YAML-1.1 boolean. */
+export function isYaml11BooleanFinding(finding: Finding): boolean {
+  return finding.rule === "quote-safety" && finding.message.includes(YAML11_BOOLEAN_WORDS);
 }
 
 /** Judge one unquoted scalar value, or `null` when it is quote-safe. */
@@ -496,7 +506,7 @@ function quoteSafetyForValue(value: string): Finding | null {
     );
   }
   if (YAML11_BOOLEAN.test(value)) {
-    return error(`unquoted "${value}" is a boolean to YAML 1.1 consumers; quote it to keep the string "${value}"`);
+    return error(`unquoted "${value}" ${YAML11_BOOLEAN_WORDS}; quote it to keep the string "${value}"`);
   }
   if (value.includes(": ")) {
     return error(

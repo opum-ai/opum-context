@@ -63,12 +63,19 @@ import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { AgentProfileCapacity } from "./agent-context";
 import { extractLinkTargets, nodeText, resolveRef, walkMdast } from "./bundle";
-import { hasStrayFrontmatterFence, idFromPath, normalizeInput, tryReadFrontmatter } from "./concept";
+import { hasStrayFrontmatterFence, idFromPath, normalizeInput, splitRawConcept, tryReadFrontmatter } from "./concept";
 import type { Finding, Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
-import { decodeTarget, isExternalTarget, pathPart, validateLink } from "./links";
+import { decodeTarget, encodePathSegments, isExternalTarget, type LinkFinding, pathPart, validateLink } from "./links";
 import { type ManagedTaskRow, regenerateTaskBlock } from "./managed-block";
-import { type BundleState, DEFAULT_OKF_VERSION, okfCapabilities, type TaskRollupField } from "./okf-version";
+import { isReservedPath, okfPathFields, okfPathTarget } from "./okf-paths";
+import {
+  type BundleState,
+  DEFAULT_OKF_VERSION,
+  type OkfVersion,
+  okfCapabilities,
+  type TaskRollupField,
+} from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeDeclaresField } from "./profile";
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
@@ -164,6 +171,10 @@ export type CheckRule =
   | "broken-anchor"
   | "broken-source"
   | "broken-computation"
+  | "broken-path"
+  | "log-format"
+  | "index-format"
+  | "supersession"
   | "stale-after"
   | "status-drift"
   | "managed-block-drift"
@@ -177,6 +188,7 @@ export type CheckRule =
   | "portability"
   | "external-link"
   | "double-frontmatter"
+  | "not-a-concept"
   | "broken-relation"
   | "unknown-relation-kind"
   | "relation-version-drift"
@@ -226,20 +238,56 @@ export interface CheckInputFile {
 
 /** Explicit inputs supplied by the command layer; omitting `asOf` disables time-sensitive checks. */
 export interface CheckBundleOptions {
-  /** Pinned evaluation date in YYYY-MM-DD form. */
+  /** Pinned evaluation date in YYYY-MM-DD form, or an OKF date-time for instant-precision checks. */
   readonly asOf?: string;
   /** Every regular file path in the bundle, used only for path existence checks; file bytes are never read here. */
   readonly availablePaths?: ReadonlySet<string>;
+  /** The bundle root's repo-relative path, used by OKF 0.3 path resolution; defaults to `docs`. */
+  readonly rootName?: string;
+  /**
+   * Which files the report is about; absent means all of them. Every file still counts as part of
+   * the bundle that links resolve in, so a report on one folder says exactly what the report on the
+   * whole bundle says about that folder.
+   */
+  readonly reportsOn?: (path: string) => boolean;
+}
+
+/**
+ * Whether a finding is advice that never fails the run, not even under `--strict`. OKF 0.3 section
+ * 3.2 asks validators to warn about a `.md` file without a `type`, and says in the same rule that
+ * such a file does not affect conformance, so a conformant bundle must be able to pass `--strict`.
+ */
+export function isAdviceOnlyFinding(finding: CheckFinding): boolean {
+  return finding.rule === "not-a-concept";
+}
+
+/** Whether frontmatter makes its page a concept: a `type` that is text and not empty (OKF 0.3 section 3.2). */
+export function hasConceptType(frontmatter: Readonly<Record<string, unknown>> | null): boolean {
+  return typeof frontmatter?.type === "string" && frontmatter.type.trim() !== "";
 }
 
 /** Whether this bundle contains a currently implemented rule that needs an evaluation date. */
 export function hasDateSensitiveCheckRules(files: readonly CheckInputFile[], state: BundleState): boolean {
-  if (!okfCapabilities(state.okfVersion).staleAfter) {
+  const capabilities = okfCapabilities(state.okfVersion);
+  if (!capabilities.staleAfter) {
     return false;
   }
   return files.some((file) => {
+    if (!capabilities.dotPathsAreBundle && isDotPath(file.path)) {
+      return false;
+    }
+    if (!capabilities.reservedFilesAreConcepts && isReservedPath(file.path)) {
+      return false;
+    }
     try {
-      const staleAfter = tryReadFrontmatter(file.path, file.raw)?.stale_after;
+      const frontmatter = tryReadFrontmatter(file.path, file.raw, state.okfVersion);
+      if (capabilities.typelessFile === "skip" && !hasConceptType(frontmatter)) {
+        return false;
+      }
+      const staleAfter = frontmatter?.stale_after;
+      if (capabilities.staleAfterPrecision === "instant") {
+        return okfInstant(staleAfter) !== null;
+      }
       return typeof staleAfter === "string" && isIsoCalendarDate(staleAfter);
     } catch {
       return false;
@@ -337,10 +385,13 @@ export interface ExternalLink {
  * reusing {@link checkBundle}'s internal parse, keeps that gate function's signature unpolluted by
  * the optional, non-deterministic feature.
  */
-export function collectExternalLinks(files: readonly CheckInputFile[]): ExternalLink[] {
+export function collectExternalLinks(files: readonly CheckInputFile[], state?: BundleState): ExternalLink[] {
   const links: ExternalLink[] = [];
+  const capabilities = state === undefined ? undefined : okfCapabilities(state.okfVersion);
   for (const file of files) {
-    const tree = fromMarkdown(bodyText(file.raw));
+    if (capabilities?.dotPathsAreBundle === false && isDotPath(file.path)) continue;
+    const body = capabilities?.exactFences === true ? exactBody(file.raw) : bodyText(file.raw);
+    const tree = fromMarkdown(body);
     const seen = new Set<string>();
     for (const target of extractLinkTargets(tree)) {
       const url = target.trim();
@@ -503,10 +554,20 @@ export function checkBundle(
   options: CheckBundleOptions = {},
 ): CheckReport {
   const availablePaths = options.availablePaths ?? new Set(files.map((file) => file.path));
+  const directories = bundleDirectories(availablePaths);
+  const capabilities = okfCapabilities(state.okfVersion);
+  const okfPaths = capabilities.pathFields === "okf-paths";
   // Pass 1 — index: parse each file's body once into an mdast tree, keyed by bundle-relative
   // id, and record its heading-slug set. The id key set is the membership; every file is
   // indexed before any link is checked, so a forward reference resolves.
-  const prepared: { file: CheckInputFile; tree: Nodes; source: string; id: string }[] = [];
+  const prepared: {
+    file: CheckInputFile;
+    tree: Nodes;
+    source: string;
+    id: string;
+    frontmatter: Record<string, unknown> | null;
+    lineOffset: number;
+  }[] = [];
   const slugsById = new Map<string, ReadonlySet<string>>();
   // Frontmatter is indexed by id in the same pass because the relation rules are the only ones that
   // are CROSS-FILE in both directions: a relation's drift state is a comparison between the citing
@@ -516,59 +577,131 @@ export function checkBundle(
   // treating it as absent would report a broken reference that is not broken.
   const frontmatterById = new Map<string, Record<string, unknown>>();
   for (const file of files) {
-    const source = bodyText(file.raw);
+    const source = bodyForVersion(file.raw, capabilities.exactFences);
     const tree = fromMarkdown(source);
     const id = idFromPath(file.path);
-    prepared.push({ file, tree, source, id });
+    const frontmatter = readFrontmatterOrNull(file.path, file.raw, state.okfVersion);
+    const lineOffset = capabilities.exactFences ? frontmatterLineCount(file.raw) : 0;
+    prepared.push({ file, tree, source, id, frontmatter, lineOffset });
     slugsById.set(id, extractHeadingSlugs(tree));
-    frontmatterById.set(id, readFrontmatterOrEmpty(file.path, file.raw));
+    frontmatterById.set(id, frontmatter ?? {});
   }
 
   // Pass 2 — judge: per file, the link/anchor gate then the portability lint, over the one
   // shared parse. Membership is `slugsById` itself — every file id is a key.
   const findings: CheckFinding[] = [];
   let skippedOutOfBundleLinkCount = 0;
-  for (const { file, tree, source, id } of prepared) {
+  const reportsOn = options.reportsOn ?? (() => true);
+  for (const { file, tree, source, id, frontmatter, lineOffset } of prepared) {
+    if (!reportsOn(file.path)) continue;
+    if (okfPaths && isDotPath(file.path)) continue;
     const dir = posix.dirname(file.path);
-    const targets = extractLinkTargets(tree);
-    for (const target of targets) {
-      if (isOutOfBundleRelativeMarkdownTarget(target, dir)) {
+    const fm = frontmatter ?? {};
+    // OKF 0.3 page rules apply only to typed, non-reserved, non-dot bundle pages.
+    const skipPageRules =
+      okfPaths &&
+      ((!capabilities.reservedFilesAreConcepts && isReservedPath(file.path)) ||
+        (!capabilities.dotPathsAreBundle && isDotPath(file.path)) ||
+        !hasConceptType(fm));
+    const targets = extractLinkTargetsFor(tree, okfPaths);
+    for (const { target, line } of targets) {
+      const lineNumber = line === undefined ? undefined : line + lineOffset;
+      if (isOutOfBundleLinkTarget(target, dir, okfPaths, options.rootName)) {
         skippedOutOfBundleLinkCount++;
       }
-      findings.push(...linkFindings(target, file.path, dir, id, slugsById));
+      findings.push(
+        ...linkFindings(target, file.path, dir, id, slugsById, {
+          okfPaths,
+          availablePaths,
+          directories,
+          rootName: options.rootName,
+          line: lineNumber,
+        }),
+      );
     }
-    for (const target of targets) {
+    for (const { target } of targets) {
       for (const finding of validateLink(target)) {
+        if (okfPaths && isGoodOkfLinkForm(finding, dir, availablePaths, directories, options.rootName)) continue;
         findings.push({ severity: "warning", rule: "portability", file: file.path, message: finding.message });
       }
     }
-    const capabilities = okfCapabilities(state.okfVersion);
-    if (capabilities.sourceReferences) {
-      for (const target of sourceResourceTargets(file.path, file.raw)) {
-        for (const finding of linkFindings(target, file.path, dir, id, slugsById)) {
+    if (okfPaths) {
+      if (!skipPageRules) {
+        for (const field of okfPathFields(fm)) {
+          const isSource =
+            field.name === "sources" || field.name.startsWith("sources[") || field.name.startsWith("sources.");
+          if (isSource && /\s/.test(field.value.trim())) {
+            if (sourceWhitespaceNamesFile(field.value, dir, availablePaths)) {
+              findings.push({
+                severity: "warning",
+                rule: "broken-source",
+                file: file.path,
+                message: `${field.name} ${JSON.stringify(field.value)} names a file in the bundle; encode the space as %20`,
+              });
+            }
+            continue;
+          }
+          const target = okfPathTarget(field.value, dir, options.rootName);
+          if (target === null || bundlePathExists(target, availablePaths, directories)) continue;
+          const root = okfPathTarget(`/${field.value.trim()}`, "", options.rootName);
+          const hint =
+            root !== null && bundlePathExists(root, availablePaths, directories)
+              ? `; write /${encodePathSegments(root)} if you mean the bundle root`
+              : "";
+          const rule = isSource ? "broken-source" : field.name === "computation" ? "broken-computation" : "broken-path";
+          const subject =
+            field.name === "computation"
+              ? `computation path ${JSON.stringify(field.value)}`
+              : `${field.name} ${JSON.stringify(field.value)}`;
           findings.push({
             severity: "warning",
-            rule: "broken-source",
+            rule,
             file: file.path,
-            message: `sources[].resource ${finding.message}`,
+            message: `${subject} points at ${JSON.stringify(target)}, which is not in the bundle${hint}`,
           });
         }
+        findings.push(...supersessionFindings(file.path, fm));
+        findings.push(...missingComputationFindings(file.path, tree, source, fm));
+      }
+    } else {
+      if (capabilities.sourceReferences) {
+        for (const target of sourceResourceTargets(file.path, file.raw, state.okfVersion)) {
+          for (const finding of linkFindings(target, file.path, dir, id, slugsById)) {
+            findings.push({
+              severity: "warning",
+              rule: "broken-source",
+              file: file.path,
+              message: `sources[].resource ${finding.message}`,
+            });
+          }
+        }
+      }
+      if (capabilities.attestedComputation) {
+        findings.push(...computationResourceFindings(file.path, file.raw, availablePaths, state.okfVersion));
       }
     }
-    if (capabilities.attestedComputation) {
-      findings.push(...computationResourceFindings(file.path, file.raw, availablePaths));
+    if (capabilities.staleAfter && options.asOf !== undefined && !skipPageRules) {
+      findings.push(...staleAfterFindings(file.path, file.raw, options.asOf, state.okfVersion));
     }
-    if (capabilities.staleAfter && options.asOf !== undefined) {
-      findings.push(...staleAfterFindings(file.path, file.raw, options.asOf));
+    if (!skipPageRules) {
+      findings.push(...relationFindings(file.path, dir, id, frontmatterById));
     }
-    findings.push(...relationFindings(file.path, dir, id, frontmatterById));
+    if (capabilities.checksLogAndIndex) {
+      const hasFence = capabilities.exactFences && splitRawConcept(file.raw).head !== "";
+      findings.push(...logAndIndexFindings(file.path, tree, source, frontmatter !== null || hasFence));
+    }
     findings.push(...portabilityScan(tree, file.path, source));
-    if (hasStrayFrontmatterFence(bodyText(file.raw))) {
+    const stray = capabilities.exactFences
+      ? hasStrayExactFrontmatter(source, state.okfVersion)
+      : hasStrayFrontmatterFence(source);
+    // Only a real block that the blank lines pushed off line one: a blank first line alone is fine.
+    const blankBeforeFence = okfPaths && frontmatter === null && startsWithBlankLine(source) && stray;
+    if (stray || blankBeforeFence) {
       findings.push({
-        severity: "error",
+        severity: okfPaths ? "warning" : "error",
         rule: "double-frontmatter",
         file: file.path,
-        message: strayFenceMessage(file.path),
+        message: blankBeforeFence ? "the frontmatter must start on the first line" : strayFenceMessage(file.path),
       });
     }
   }
@@ -577,9 +710,17 @@ export function checkBundle(
   // membership, not of any one file, so it is judged after every path is known — the same reason the
   // link pass runs in a second pass over a fully-indexed bundle. Appended last so it reads after the
   // per-file findings, and before summarize so its errors are counted into the gate's exit code.
-  findings.push(...duplicateAdrOrdinalFindings(files));
+  // In 0.3 a file without a `type` is no concept, so it takes no ADR number.
+  const adrFiles = okfPaths
+    ? prepared.filter((page) => !isDotPath(page.file.path) && hasConceptType(page.frontmatter)).map((page) => page.file)
+    : files;
+  findings.push(
+    ...duplicateAdrOrdinalFindings(adrFiles, okfPaths ? "warning" : "error").filter((finding) =>
+      reportsOn(finding.file),
+    ),
+  );
 
-  return summarize(findings, files.length, skippedOutOfBundleLinkCount);
+  return summarize(findings, files.filter((file) => reportsOn(file.path)).length, skippedOutOfBundleLinkCount);
 }
 
 /**
@@ -607,7 +748,10 @@ const ADR_ORDINAL_PREFIX = /^(\d+)-/;
  * ADR directory is taken from the schema's own type→directory mapping ({@link typeDirectory}) rather
  * than a repeated `"adr"` literal, so this rule and `lore new` cannot drift to two folder names.
  */
-function duplicateAdrOrdinalFindings(files: readonly CheckInputFile[]): CheckFinding[] {
+function duplicateAdrOrdinalFindings(
+  files: readonly CheckInputFile[],
+  severity: CheckSeverity = "error",
+): CheckFinding[] {
   const adrDirectory = typeDirectory("ADR");
   const pathsByOrdinal = new Map<number, string[]>();
   for (const file of files) {
@@ -639,7 +783,7 @@ function duplicateAdrOrdinalFindings(files: readonly CheckInputFile[]): CheckFin
     // "a, b and c" for more.
     const named = `${conflicting.slice(0, -1).join(", ")} and ${conflicting[conflicting.length - 1] as string}`;
     findings.push({
-      severity: "error",
+      severity,
       rule: "duplicate-adr-ordinal",
       file: conflicting[0] as string,
       message: `duplicate ADR ordinal ${ordinal}: ${named} — renumber one of them to the next free ordinal and update its links`,
@@ -648,13 +792,184 @@ function duplicateAdrOrdinalFindings(files: readonly CheckInputFile[]): CheckFin
   return findings;
 }
 
-/** A file's frontmatter mapping, or an empty one when it has none or cannot be parsed. */
-function readFrontmatterOrEmpty(path: string, raw: string): Record<string, unknown> {
+/** A file's frontmatter mapping, or null when it has none or cannot be parsed. */
+function readFrontmatterOrNull(path: string, raw: string, version?: OkfVersion): Record<string, unknown> | null {
   try {
-    return tryReadFrontmatter(path, raw) ?? {};
+    return tryReadFrontmatter(path, raw, version);
   } catch {
-    return {};
+    return null;
   }
+}
+
+/** The markdown body for a version: exact fences keep every non-fence byte; older bundles keep bodyText. */
+function bodyForVersion(raw: string, exactFences: boolean): string {
+  if (!exactFences) return bodyText(raw);
+  return exactBody(raw);
+}
+
+/** The markdown body for a bundle state, using its version's fence rules. */
+export function bodyTextForState(raw: string, state: BundleState): string {
+  return bodyForVersion(raw, okfCapabilities(state.okfVersion).exactFences);
+}
+
+/** OKF 0.3 body: the raw bytes after the exact closing fence, BOM removed and line endings normalized. */
+function exactBody(raw: string): string {
+  return splitRawConcept(raw)
+    .body.replace(/^\uFEFF+/, "")
+    .replace(/\r\n?/g, "\n");
+}
+
+/**
+ * Link targets for the check pass. OKF 0.3 ignores footnote references (`[^s]`), which CommonMark
+ * without GFM parses as link reference definitions; a markdown link inside a footnote's text is
+ * still a link, including when CommonMark folds it into that definition's destination.
+ */
+interface ExtractedLinkTarget {
+  readonly target: string;
+  readonly line?: number;
+}
+
+function extractLinkTargetsFor(tree: Nodes, okfPaths: boolean): ExtractedLinkTarget[] {
+  if (!okfPaths) return extractLinkTargets(tree).map((target) => ({ target }));
+  const definitions = new Map<string, { readonly url: string; readonly line?: number }>();
+  const events: Array<
+    { readonly url: string; readonly line?: number } | { readonly ref: string; readonly line?: number }
+  > = [];
+  walkMdast(tree, (node) => {
+    if (node.type === "definition") {
+      const line = node.position?.start.line;
+      if (node.identifier.startsWith("^")) {
+        walkMdast(fromMarkdown(node.url), (child) => {
+          if (child.type === "link") {
+            events.push({ url: child.url, line });
+          } else if (child.type === "linkReference" && !child.identifier.startsWith("^")) {
+            events.push({ ref: child.identifier, line });
+          }
+        });
+      } else if (!definitions.has(node.identifier)) {
+        definitions.set(node.identifier, { url: node.url, line });
+      }
+    } else if (node.type === "link") {
+      events.push({ url: node.url, line: node.position?.start.line });
+    } else if (node.type === "linkReference") {
+      if (!node.identifier.startsWith("^")) {
+        events.push({ ref: node.identifier, line: node.position?.start.line });
+      }
+    }
+  });
+  const targets: ExtractedLinkTarget[] = [];
+  for (const event of events) {
+    if ("url" in event) {
+      targets.push({ target: event.url, line: event.line });
+    } else {
+      const definition = definitions.get(event.ref);
+      if (definition !== undefined) {
+        targets.push({ target: definition.url, line: event.line ?? definition.line });
+      }
+    }
+  }
+  return targets;
+}
+
+/** Whether any path segment starts with a dot (outside a 0.3 bundle). */
+export function isDotPath(path: string): boolean {
+  return path.split("/").some((segment) => segment.startsWith("."));
+}
+
+/** Stray frontmatter detection using the version's own fence rules. */
+function hasStrayExactFrontmatter(source: string, version: OkfVersion): boolean {
+  try {
+    // `null` covers no block, an empty one and a non-mapping one; a mapping has at least one key.
+    return tryReadFrontmatter("<body>", source.replace(/^(?:[ \t]*\n)+/, ""), version) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the body starts with a blank line, the shape that puts 0.3 frontmatter off line one. */
+function startsWithBlankLine(source: string): boolean {
+  return /^(?:[ \t]*\n)+/.test(source);
+}
+
+/** Line count before the body begins, so a 0.3 link's body-relative line becomes its page line. */
+function frontmatterLineCount(raw: string): number {
+  const head = splitRawConcept(raw).head;
+  return (head.match(/\r\n|\r|\n/g) ?? []).length;
+}
+
+/** Every directory named by the available bundle paths, including ancestors and trailing-slash entries. */
+function bundleDirectories(availablePaths: ReadonlySet<string>): ReadonlySet<string> {
+  const directories = new Set<string>();
+  const addAncestors = (path: string): void => {
+    let dir = posix.dirname(path);
+    while (dir !== "." && dir !== "" && dir !== "/") {
+      directories.add(dir);
+      const parent = posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  };
+  for (const path of availablePaths) {
+    const trimmed = path.replace(/\/+$/, "");
+    if (trimmed === "" || trimmed === ".") continue;
+    if (path.endsWith("/")) {
+      directories.add(trimmed);
+      addAncestors(trimmed);
+    } else {
+      addAncestors(trimmed);
+    }
+  }
+  return directories;
+}
+
+/** Characters a URL path, query and fragment may hold unencoded (RFC 3986), plus valid escapes. */
+const URL_SAFE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})*$/;
+
+/**
+ * Whether a link-form finding does not apply to a 0.3 body link. {@link validateLink} judges only the
+ * spelling and takes every link for a link to a page; OKF 0.3 section 6.1 also allows a link to an
+ * asset, a folder or a file that is no concept, and one from the bundle root. So what the path NAMES
+ * decides:
+ *
+ * - something that exists in the bundle, or a place outside it: the missing `.md` is no fault;
+ * - nothing, while a page of that name exists: the advice to write `.md` stands;
+ * - nothing at all: the broken-link warning says so already, and there is no page to suggest.
+ */
+function isGoodOkfLinkForm(
+  finding: LinkFinding,
+  dir: string,
+  availablePaths: ReadonlySet<string>,
+  directories: ReadonlySet<string>,
+  rootName?: string,
+): boolean {
+  if (finding.issue === "leading-slash") return true;
+  const target = finding.target.trim();
+  if (isExternalTarget(target)) return false;
+  // `null` here is the bundle root itself or a place outside the bundle.
+  const resolved = okfPathTarget(target, dir, rootName);
+  if (finding.issue === "missing-extension" || finding.issue === "directory-link") {
+    if (resolved === null || bundlePathExists(resolved, availablePaths, directories)) return true;
+    return !availablePaths.has(`${resolved.replace(/\/+$/, "").replace(/\.md$/i, "")}.md`);
+  }
+  // Lore's own links encode more than a URL needs; for an asset only what a URL forbids is a fault.
+  return (
+    finding.issue === "unencoded" &&
+    resolved !== null &&
+    !resolved.endsWith(".md") &&
+    bundlePathExists(resolved, availablePaths, directories) &&
+    URL_SAFE.test(target)
+  );
+}
+
+/** Whether a bundle-relative target names an existing file or directory, with or without a final `/`. */
+function bundlePathExists(
+  target: string,
+  availablePaths: ReadonlySet<string>,
+  directories: ReadonlySet<string>,
+): boolean {
+  const trimmed = target.replace(/\/+$/, "");
+  if (trimmed === "") return false;
+  return availablePaths.has(target) || availablePaths.has(trimmed) || directories.has(trimmed);
 }
 
 /**
@@ -725,10 +1040,15 @@ function relationFindings(
  * outside the deterministic bundle gate, while relative and bundle-root paths resolve against the
  * same POSIX namespace the command layer inventories with its symlink-safe walker.
  */
-function computationResourceFindings(path: string, raw: string, availablePaths: ReadonlySet<string>): CheckFinding[] {
+function computationResourceFindings(
+  path: string,
+  raw: string,
+  availablePaths: ReadonlySet<string>,
+  version?: OkfVersion,
+): CheckFinding[] {
   let frontmatter: Record<string, unknown> | null;
   try {
-    frontmatter = tryReadFrontmatter(path, raw);
+    frontmatter = tryReadFrontmatter(path, raw, version);
   } catch {
     return [];
   }
@@ -762,24 +1082,42 @@ function computationResourceFindings(path: string, raw: string, availablePaths: 
   ];
 }
 
-/** Surface an elapsed OKF 0.2 stale_after date as advisory quality state, never a conformance error. */
-function staleAfterFindings(path: string, raw: string, asOf: string): CheckFinding[] {
+/** Surface an elapsed OKF stale_after as advisory quality state, never a conformance error. */
+function staleAfterFindings(path: string, raw: string, asOf: string, version: OkfVersion): CheckFinding[] {
   let frontmatter: Record<string, unknown> | null;
   try {
-    frontmatter = tryReadFrontmatter(path, raw);
+    frontmatter = tryReadFrontmatter(path, raw, version);
   } catch {
     return [];
   }
   const staleAfter = frontmatter?.stale_after;
-  if (typeof staleAfter !== "string" || !isIsoCalendarDate(staleAfter) || asOf < staleAfter) {
+  if (okfCapabilities(version).staleAfterPrecision === "instant") {
+    const due = okfInstant(staleAfter);
+    const now = okfInstant(asOf);
+    if (due === null || now === null || now < due) return [];
+    return [
+      {
+        severity: "warning",
+        rule: "stale-after",
+        file: path,
+        message: `content is stale: stale_after ${String(staleAfter)} has elapsed as of ${asOf}`,
+      },
+    ];
+  }
+  if (typeof staleAfter !== "string" || !isIsoCalendarDate(staleAfter)) {
     return [];
   }
+  const day =
+    isIsoCalendarDate(asOf) || okfInstant(asOf) === null
+      ? asOf
+      : new Date(okfInstant(asOf) as number).toISOString().slice(0, 10);
+  if (day < staleAfter) return [];
   return [
     {
       severity: "warning",
       rule: "stale-after",
       file: path,
-      message: `content is stale: stale_after ${staleAfter} has elapsed as of ${asOf}`,
+      message: `content is stale: stale_after ${staleAfter} has elapsed as of ${day}`,
     },
   ];
 }
@@ -793,16 +1131,198 @@ export function isIsoCalendarDate(value: string): boolean {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
+const OKF_DAY = /^(\d{4}-\d{2}-\d{2})/;
+const OKF_DATE_TIME =
+  /^\d{4}-\d{2}-\d{2}[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+/** Epoch ms of an OKF date or date-time; a date means the start of its UTC day. Null when unreadable. */
+export function okfInstant(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const day = OKF_DAY.exec(value)?.[1];
+  if (day === undefined) return null;
+  const midnight = Date.parse(`${day}T00:00:00Z`);
+  if (Number.isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return null;
+  if (value === day) return midnight;
+  if (!OKF_DATE_TIME.test(value)) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/** Whether a whitespace-bearing sources resource names a real bundle file by its literal name. */
+function sourceWhitespaceNamesFile(value: string, dir: string, availablePaths: ReadonlySet<string>): boolean {
+  const trimmed = value.trim();
+  const candidates = [value, trimmed, trimmed.replace(/^\/+/, "")];
+  if (!trimmed.startsWith("/")) {
+    candidates.push(posix.normalize(posix.join(dir, trimmed)));
+  }
+  return candidates.some((candidate) => candidate !== "" && availablePaths.has(candidate));
+}
+
+/** `superseded_by` without a deprecated lifecycle status is a warning. */
+function supersessionFindings(path: string, frontmatter: Record<string, unknown>): CheckFinding[] {
+  const raw = frontmatter.superseded_by;
+  const present =
+    typeof raw === "string"
+      ? raw.trim() !== ""
+      : Array.isArray(raw)
+        ? raw.length > 0
+        : raw !== undefined && raw !== null;
+  if (!present || frontmatter.status === "deprecated") return [];
+  const status = frontmatter.status === undefined ? "unset" : JSON.stringify(frontmatter.status);
+  return [
+    {
+      severity: "warning",
+      rule: "supersession",
+      file: path,
+      message: `superseded_by is set but status is ${status}, not "deprecated"`,
+    },
+  ];
+}
+
+/** The Attested Computation field/fence checks of OKF 0.3 §10.3. */
+function missingComputationFindings(
+  path: string,
+  tree: Nodes,
+  source: string,
+  frontmatter: Record<string, unknown>,
+): CheckFinding[] {
+  if (
+    typeof frontmatter.type !== "string" ||
+    frontmatter.type.trim().toLowerCase() !== ATTESTED_COMPUTATION_TYPE.toLowerCase()
+  ) {
+    return [];
+  }
+  const hasField = typeof frontmatter.computation === "string" && frontmatter.computation.trim() !== "";
+  const fenceCount = computationFenceCount(tree, source);
+  const findings: CheckFinding[] = [];
+  if (!hasField && fenceCount === 0) {
+    findings.push({
+      severity: "warning",
+      rule: "broken-computation",
+      file: path,
+      message: 'Attested Computation has no computation field and no fenced block under a "Computation" heading',
+    });
+  }
+  if (hasField && fenceCount > 0) {
+    findings.push({
+      severity: "warning",
+      rule: "broken-computation",
+      file: path,
+      message: 'Attested Computation has both a computation field and a fenced block under "Computation"; use one',
+    });
+  }
+  if (fenceCount > 1) {
+    findings.push({
+      severity: "warning",
+      rule: "broken-computation",
+      file: path,
+      message: `Attested Computation has ${fenceCount} fenced blocks under "Computation"; only the first is used`,
+    });
+  }
+  return findings;
+}
+
+/** Count fenced blocks inside ATX `Computation` sections (any heading level, case-insensitive). */
+function computationFenceCount(tree: Nodes, source: string): number {
+  const nodes: Nodes[] = [];
+  walkMdast(tree, (node) => nodes.push(node));
+  const counted = new Set<Nodes>();
+  for (let i = 0; i < nodes.length; i++) {
+    const heading = nodes[i];
+    if (
+      heading?.type !== "heading" ||
+      !isAtxHeading(heading, source) ||
+      nodeText(heading).trim().toLowerCase() !== "computation"
+    ) {
+      continue;
+    }
+    const depth = heading.depth;
+    for (let j = i + 1; j < nodes.length; j++) {
+      const node = nodes[j];
+      if (node === undefined) continue;
+      if (node.type === "heading" && node.depth <= depth) break;
+      if (node.type === "code" && isFencedCode(node, source) && !counted.has(node)) {
+        counted.add(node);
+      }
+    }
+  }
+  return counted.size;
+}
+
+function isAtxHeading(node: Nodes, source: string): boolean {
+  const raw = rawSourceOf(node, source);
+  return raw !== null && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(raw);
+}
+
+function isFencedCode(node: Nodes, source: string): boolean {
+  const raw = rawSourceOf(node, source);
+  return raw !== null && /^ {0,3}(?:`{3,}|~{3,})/.test(raw);
+}
+
+/** Log and index format checks for OKF 0.3. */
+function logAndIndexFindings(path: string, tree: Nodes, source: string, hasFrontmatter: boolean): CheckFinding[] {
+  const base = posix.basename(path);
+  const findings: CheckFinding[] = [];
+  if (base === "log.md") {
+    if (hasFrontmatter) {
+      findings.push({
+        severity: "error",
+        rule: "log-format",
+        file: path,
+        message: "log.md must not have frontmatter",
+      });
+    }
+    const dates: string[] = [];
+    const topLevel = tree.type === "root" ? tree.children : [];
+    for (const node of topLevel) {
+      if (node.type !== "heading" || node.depth !== 2 || !isAtxHeading(node, source)) continue;
+      const text = nodeText(node).trim();
+      if (!isIsoCalendarDate(text)) {
+        findings.push({
+          severity: "error",
+          rule: "log-format",
+          file: path,
+          message: `log.md heading "## ${text}" is not a date; use ## YYYY-MM-DD`,
+        });
+        continue;
+      }
+      dates.push(text);
+    }
+    for (let i = 1; i < dates.length; i++) {
+      const previous = dates[i - 1] as string;
+      const current = dates[i] as string;
+      if (current > previous) {
+        findings.push({
+          severity: "warning",
+          rule: "log-format",
+          file: path,
+          message: `log.md date headings are not newest first: ${current} follows ${previous}`,
+        });
+        break;
+      }
+    }
+  }
+  if (base === "index.md" && path !== "index.md" && hasFrontmatter) {
+    findings.push({
+      severity: "error",
+      rule: "index-format",
+      file: path,
+      message: `${path} must not have frontmatter`,
+    });
+  }
+  return findings;
+}
+
 /**
  * Read string-valued `sources[].resource` entries for the OKF 0.2 check pass. Malformed YAML is
  * deliberately ignored here because `bodyText` preserves the historical check behavior and
  * `lore validate` owns frontmatter diagnostics; a well-formed but malformed sources shape is
  * likewise validated by the schema layer, not guessed at by this graph-quality pass.
  */
-function sourceResourceTargets(path: string, raw: string): string[] {
+function sourceResourceTargets(path: string, raw: string, version?: OkfVersion): string[] {
   let frontmatter: Record<string, unknown> | null;
   try {
-    frontmatter = tryReadFrontmatter(path, raw);
+    frontmatter = tryReadFrontmatter(path, raw, version);
   } catch {
     return [];
   }
@@ -1357,13 +1877,51 @@ export function taskStatusEnumInheritedFindings(
  * A **same-file** anchor (`[jump](#section)`, a destination that is *only* a fragment) is
  * validated against the linking file's own headings, so in-page anchor rot is caught too.
  */
+interface LinkCheckOptions {
+  readonly okfPaths: boolean;
+  readonly availablePaths: ReadonlySet<string>;
+  readonly directories?: ReadonlySet<string>;
+  readonly rootName?: string;
+  readonly line?: number;
+}
+
 function linkFindings(
   target: string,
   file: string,
   dir: string,
   fromId: string,
   slugsById: ReadonlyMap<string, ReadonlySet<string>>,
+  options?: LinkCheckOptions,
 ): CheckFinding[] {
+  if (options?.okfPaths) {
+    const internal = resolveOkfInternalTarget(target, dir, fromId, options.rootName);
+    if (internal === null) return [];
+    const severity: CheckSeverity = "warning";
+    const atLine = options.line === undefined ? "" : ` on line ${options.line}`;
+    if (internal.path.endsWith(".md") && slugsById.has(internal.targetId)) {
+      return anchorFindings(target, file, internal.targetId, internal.fragment, slugsById, severity);
+    }
+    // A `.md` name that is no read page can still be a folder or a link; a dot-named page is not in the bundle.
+    const outsideByName = internal.path.endsWith(".md") && isDotPath(internal.path);
+    if (
+      !outsideByName &&
+      bundlePathExists(
+        internal.path,
+        options.availablePaths,
+        options.directories ?? bundleDirectories(options.availablePaths),
+      )
+    ) {
+      return [];
+    }
+    return [
+      {
+        severity,
+        rule: "broken-link",
+        file,
+        message: `link "${target}"${atLine} points at "${internal.path}", which is not in the bundle`,
+      },
+    ];
+  }
   const internal = resolveInternalTarget(target, dir, fromId);
   if (internal === null) {
     return [];
@@ -1380,6 +1938,26 @@ function linkFindings(
     ];
   }
   return anchorFindings(target, file, targetId, fragment, slugsById);
+}
+
+/** OKF 0.3 body-link resolution: exact paths via {@link okfPathTarget}, exact lowercase `.md`. */
+function resolveOkfInternalTarget(
+  target: string,
+  dir: string,
+  fromId: string,
+  rootName?: string,
+): { readonly path: string; readonly targetId: string; readonly fragment: string } | null {
+  const trimmed = target.trim();
+  const fragment = fragmentOf(trimmed);
+  const path = pathPart(trimmed);
+  if (path === "") {
+    if (!trimmed.startsWith("#")) return null;
+    return { path: `${fromId}.md`, targetId: fromId, fragment };
+  }
+  if (isExternalTarget(path)) return null;
+  const resolved = okfPathTarget(path, dir, rootName);
+  if (resolved === null) return null;
+  return { path: resolved, targetId: idFromPath(resolved), fragment };
 }
 
 /**
@@ -1437,6 +2015,7 @@ export interface InboundLinkRecord {
 export function linksInto(
   files: readonly CheckInputFile[],
   targets: readonly string[],
+  state?: BundleState,
 ): Map<string, InboundLinkRecord[]> {
   const byId = new Map<string, string>(targets.map((path) => [idFromPath(path), path]));
   const links = new Map<string, InboundLinkRecord[]>(targets.map((path) => [path, []]));
@@ -1446,7 +2025,8 @@ export function linksInto(
   for (const file of files) {
     const dir = posix.dirname(file.path);
     const fromId = idFromPath(file.path);
-    for (const target of extractLinkTargets(fromMarkdown(bodyText(file.raw)))) {
+    const body = state === undefined ? bodyText(file.raw) : bodyTextForState(file.raw, state);
+    for (const target of extractLinkTargets(fromMarkdown(body))) {
       const internal = resolveInternalTarget(target, dir, fromId);
       const path = internal === null ? undefined : byId.get(internal.targetId);
       if (internal !== null && path !== undefined) {
@@ -1458,6 +2038,19 @@ export function linksInto(
 }
 
 /** Whether a relative Markdown link escapes the selected bundle root. */
+function isOutOfBundleLinkTarget(target: string, dir: string, okfPaths: boolean, rootName?: string): boolean {
+  if (!okfPaths) return isOutOfBundleRelativeMarkdownTarget(target, dir);
+  const path = pathPart(target.trim());
+  if (path === "" || path.startsWith("/") || isExternalTarget(path)) {
+    return false;
+  }
+  const decoded = decodeTarget(path);
+  if (!/\.md$/i.test(decoded)) {
+    return false;
+  }
+  return okfPathTarget(path, dir, rootName) === null;
+}
+
 function isOutOfBundleRelativeMarkdownTarget(target: string, dir: string): boolean {
   const path = pathPart(target.trim());
   if (path === "" || path.startsWith("/") || isExternalTarget(path)) {
@@ -1486,6 +2079,7 @@ function anchorFindings(
   targetId: string,
   fragment: string,
   slugsById: ReadonlyMap<string, ReadonlySet<string>>,
+  severity: CheckSeverity = "error",
 ): CheckFinding[] {
   const anchor = decodeTarget(fragment);
   if (anchor === "") {
@@ -1497,7 +2091,7 @@ function anchorFindings(
   }
   return [
     {
-      severity: "error",
+      severity,
       rule: "broken-anchor",
       file,
       message: `link "${target}" has anchor "#${fragment}", which is not a heading in "${targetId}.md"`,

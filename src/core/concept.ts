@@ -566,6 +566,12 @@ export function tryReadFrontmatter(path: string, raw: string, version?: OkfVersi
   return split.present ? split.frontmatter : null;
 }
 
+/** Whether a page's frontmatter block holds something that is no mapping: a list or a bare value. */
+export function hasNonMappingFrontmatter(path: string, raw: string, version: OkfVersion): boolean {
+  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
+  return !split.present && split.reason === "non-mapping";
+}
+
 /**
  * Validate a present frontmatter split against the lore profile and assemble the
  * {@link Concept}. Shared by {@link parseConcept} and {@link tryParseConcept} so

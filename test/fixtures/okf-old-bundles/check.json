@@ -1,0 +1,314 @@
+{
+  "0.2": {
+    "fixture": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning stories/bulk.md [frontmatter]: unknown key \"x_unknown\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_meta\" in docs/stories/bulk.md; preserved but not validated\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\nerror stories/bulk.md [status-drift]: lore_task_status is \"todo\" but the linked tasks recompute to \"done\" — run `lore sync` to reconcile\nwarning stories/bulk.md [managed-block-drift]: the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\n5 files, 2 errors, 3 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"x_unknown\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"x_meta\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"},{\"severity\":\"error\",\"rule\":\"status-drift\",\"file\":\"stories/bulk.md\",\"message\":\"lore_task_status is \\\"todo\\\" but the linked tasks recompute to \\\"done\\\" — run `lore sync` to reconcile\"},{\"severity\":\"warning\",\"rule\":\"managed-block-drift\",\"file\":\"stories/bulk.md\",\"message\":\"the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\"}],\"errorCount\":2,\"warningCount\":3,\"fileCount\":5,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning stories/bulk.md [frontmatter]: unknown key \"x_unknown\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_meta\" in docs/stories/bulk.md; preserved but not validated\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\nerror stories/bulk.md [status-drift]: lore_task_status is \"todo\" but the linked tasks recompute to \"done\" — run `lore sync` to reconcile\nwarning stories/bulk.md [managed-block-drift]: the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\n5 files, 2 errors, 3 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "broken-link": {
+      "plain": {
+        "exit": 6,
+        "stdout": "error reference/a.md [broken-link]: link \"gone.md\" points at \"reference/gone.md\", which is not in the bundle\nerror reference/a.md [broken-link]: link \"../nowhere.md#x\" points at \"nowhere.md\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 3 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"error\",\"rule\":\"broken-link\",\"file\":\"reference/a.md\",\"message\":\"link \\\"gone.md\\\" points at \\\"reference/gone.md\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"broken-link\",\"file\":\"reference/a.md\",\"message\":\"link \\\"../nowhere.md#x\\\" points at \\\"nowhere.md\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"}],\"errorCount\":3,\"warningCount\":0,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "error reference/a.md [broken-link]: link \"gone.md\" points at \"reference/gone.md\", which is not in the bundle\nerror reference/a.md [broken-link]: link \"../nowhere.md#x\" points at \"nowhere.md\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 3 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "check-site": {
+      "plain": {
+        "exit": 0,
+        "stdout": "warning index.md [frontmatter]: unknown key \"okf_version\" in site/index.md; preserved but not validated\n2 files, 0 errors, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 0,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"index.md\",\"message\":\"unknown key \\\"okf_version\\\" in site/index.md; preserved but not validated\"}],\"errorCount\":0,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning index.md [frontmatter]: unknown key \"okf_version\" in site/index.md; preserved but not validated\n2 files, 0 errors, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "symlinked-root-index": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning meta/root.md [frontmatter]: unknown key \"okf_version\" in docs/meta/root.md; preserved but not validated\nerror reference/done.md [frontmatter]: invalid OKF lifecycle status in docs/reference/done.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"meta/root.md\",\"message\":\"unknown key \\\"okf_version\\\" in docs/meta/root.md; preserved but not validated\"},{\"severity\":\"error\",\"rule\":\"frontmatter\",\"file\":\"reference/done.md\",\"message\":\"invalid OKF lifecycle status in docs/reference/done.md: (root): Invalid option: expected one of \\\"draft\\\"|\\\"stable\\\"|\\\"deprecated\\\" (got \\\"done\\\")\"}],\"errorCount\":1,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning meta/root.md [frontmatter]: unknown key \"okf_version\" in docs/meta/root.md; preserved but not validated\nerror reference/done.md [frontmatter]: invalid OKF lifecycle status in docs/reference/done.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      }
+    },
+    "padded-fence": {
+      "plain": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      },
+      "json": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      },
+      "strict": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      }
+    },
+    "computation-folder": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning attested-computation/a.md [broken-computation]: computation path \"queries/\" points at \"attested-computation/queries/\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"broken-computation\",\"file\":\"attested-computation/a.md\",\"message\":\"computation path \\\"queries/\\\" points at \\\"attested-computation/queries/\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"}],\"errorCount\":1,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning attested-computation/a.md [broken-computation]: computation path \"queries/\" points at \"attested-computation/queries/\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    }
+  },
+  "0.1": {
+    "fixture": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning stories/bulk.md [frontmatter]: unknown key \"sources\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_unknown\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_meta\" in docs/stories/bulk.md; preserved but not validated\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\nerror stories/bulk.md [status-drift]: status is \"todo\" but the linked tasks recompute to \"done\" — run `lore sync` to reconcile\nwarning stories/bulk.md [managed-block-drift]: the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\n5 files, 2 errors, 4 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"sources\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"x_unknown\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"x_meta\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"},{\"severity\":\"error\",\"rule\":\"status-drift\",\"file\":\"stories/bulk.md\",\"message\":\"status is \\\"todo\\\" but the linked tasks recompute to \\\"done\\\" — run `lore sync` to reconcile\"},{\"severity\":\"warning\",\"rule\":\"managed-block-drift\",\"file\":\"stories/bulk.md\",\"message\":\"the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\"}],\"errorCount\":2,\"warningCount\":4,\"fileCount\":5,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning stories/bulk.md [frontmatter]: unknown key \"sources\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_unknown\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_meta\" in docs/stories/bulk.md; preserved but not validated\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\nerror stories/bulk.md [status-drift]: status is \"todo\" but the linked tasks recompute to \"done\" — run `lore sync` to reconcile\nwarning stories/bulk.md [managed-block-drift]: the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\n5 files, 2 errors, 4 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "broken-link": {
+      "plain": {
+        "exit": 6,
+        "stdout": "error reference/a.md [broken-link]: link \"gone.md\" points at \"reference/gone.md\", which is not in the bundle\nerror reference/a.md [broken-link]: link \"../nowhere.md#x\" points at \"nowhere.md\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 3 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"error\",\"rule\":\"broken-link\",\"file\":\"reference/a.md\",\"message\":\"link \\\"gone.md\\\" points at \\\"reference/gone.md\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"broken-link\",\"file\":\"reference/a.md\",\"message\":\"link \\\"../nowhere.md#x\\\" points at \\\"nowhere.md\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"}],\"errorCount\":3,\"warningCount\":0,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "error reference/a.md [broken-link]: link \"gone.md\" points at \"reference/gone.md\", which is not in the bundle\nerror reference/a.md [broken-link]: link \"../nowhere.md#x\" points at \"nowhere.md\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 3 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "check-site": {
+      "plain": {
+        "exit": 0,
+        "stdout": "warning index.md [frontmatter]: unknown key \"okf_version\" in site/index.md; preserved but not validated\n2 files, 0 errors, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 0,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"index.md\",\"message\":\"unknown key \\\"okf_version\\\" in site/index.md; preserved but not validated\"}],\"errorCount\":0,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning index.md [frontmatter]: unknown key \"okf_version\" in site/index.md; preserved but not validated\n2 files, 0 errors, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "symlinked-root-index": {
+      "plain": {
+        "exit": 0,
+        "stdout": "warning meta/root.md [frontmatter]: unknown key \"okf_version\" in docs/meta/root.md; preserved but not validated\n2 files, 0 errors, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      },
+      "json": {
+        "exit": 0,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"meta/root.md\",\"message\":\"unknown key \\\"okf_version\\\" in docs/meta/root.md; preserved but not validated\"}],\"errorCount\":0,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning meta/root.md [frontmatter]: unknown key \"okf_version\" in docs/meta/root.md; preserved but not validated\n2 files, 0 errors, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      }
+    },
+    "padded-fence": {
+      "plain": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      },
+      "json": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      },
+      "strict": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      }
+    },
+    "computation-folder": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning attested-computation/a.md [unknown-type]: unknown type \"Attested Computation\" in attested-computation/a.md; validated on `type` only (known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"unknown-type\",\"file\":\"attested-computation/a.md\",\"message\":\"unknown type \\\"Attested Computation\\\" in attested-computation/a.md; validated on `type` only (known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"}],\"errorCount\":1,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning attested-computation/a.md [unknown-type]: unknown type \"Attested Computation\" in attested-computation/a.md; validated on `type` only (known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    }
+  },
+  "none": {
+    "fixture": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning stories/bulk.md [frontmatter]: unknown key \"sources\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_unknown\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_meta\" in docs/stories/bulk.md; preserved but not validated\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\nerror stories/bulk.md [status-drift]: status is \"todo\" but the linked tasks recompute to \"done\" — run `lore sync` to reconcile\nwarning stories/bulk.md [managed-block-drift]: the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\n5 files, 2 errors, 4 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"sources\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"x_unknown\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"warning\",\"rule\":\"frontmatter\",\"file\":\"stories/bulk.md\",\"message\":\"unknown key \\\"x_meta\\\" in docs/stories/bulk.md; preserved but not validated\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"},{\"severity\":\"error\",\"rule\":\"status-drift\",\"file\":\"stories/bulk.md\",\"message\":\"status is \\\"todo\\\" but the linked tasks recompute to \\\"done\\\" — run `lore sync` to reconcile\"},{\"severity\":\"warning\",\"rule\":\"managed-block-drift\",\"file\":\"stories/bulk.md\",\"message\":\"the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\"}],\"errorCount\":2,\"warningCount\":4,\"fileCount\":5,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning stories/bulk.md [frontmatter]: unknown key \"sources\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_unknown\" in docs/stories/bulk.md; preserved but not validated\nwarning stories/bulk.md [frontmatter]: unknown key \"x_meta\" in docs/stories/bulk.md; preserved but not validated\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\nerror stories/bulk.md [status-drift]: status is \"todo\" but the linked tasks recompute to \"done\" — run `lore sync` to reconcile\nwarning stories/bulk.md [managed-block-drift]: the <!-- lore:tasks --> block is stale — run `lore sync` to regenerate it from live task data\n5 files, 2 errors, 4 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "broken-link": {
+      "plain": {
+        "exit": 6,
+        "stdout": "error reference/a.md [broken-link]: link \"gone.md\" points at \"reference/gone.md\", which is not in the bundle\nerror reference/a.md [broken-link]: link \"../nowhere.md#x\" points at \"nowhere.md\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 3 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"error\",\"rule\":\"broken-link\",\"file\":\"reference/a.md\",\"message\":\"link \\\"gone.md\\\" points at \\\"reference/gone.md\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"broken-link\",\"file\":\"reference/a.md\",\"message\":\"link \\\"../nowhere.md#x\\\" points at \\\"nowhere.md\\\", which is not in the bundle\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"}],\"errorCount\":3,\"warningCount\":0,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "error reference/a.md [broken-link]: link \"gone.md\" points at \"reference/gone.md\", which is not in the bundle\nerror reference/a.md [broken-link]: link \"../nowhere.md#x\" points at \"nowhere.md\", which is not in the bundle\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 3 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "check-site": {
+      "plain": {
+        "exit": 0,
+        "stdout": "2 files, 0 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 0,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[],\"errorCount\":0,\"warningCount\":0,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 0,
+        "stdout": "2 files, 0 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    },
+    "symlinked-root-index": {
+      "plain": {
+        "exit": 0,
+        "stdout": "2 files, 0 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      },
+      "json": {
+        "exit": 0,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[],\"errorCount\":0,\"warningCount\":0,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      },
+      "strict": {
+        "exit": 0,
+        "stdout": "2 files, 0 errors, 0 warnings, 0 out-of-bundle links skipped\n",
+        "stderr": "warning: skipping symlink index.md: symlinks are not followed\n"
+      }
+    },
+    "padded-fence": {
+      "plain": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      },
+      "json": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      },
+      "strict": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "thrown: gray-matter engine \" \" is not registered\n"
+      }
+    },
+    "computation-folder": {
+      "plain": {
+        "exit": 6,
+        "stdout": "warning attested-computation/a.md [unknown-type]: unknown type \"Attested Computation\" in attested-computation/a.md; validated on `type` only (known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      },
+      "json": {
+        "exit": 6,
+        "stdout": "{\"schemaVersion\":1,\"kind\":\"check.report\",\"data\":{\"findings\":[{\"severity\":\"warning\",\"rule\":\"unknown-type\",\"file\":\"attested-computation/a.md\",\"message\":\"unknown type \\\"Attested Computation\\\" in attested-computation/a.md; validated on `type` only (known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)\"},{\"severity\":\"error\",\"rule\":\"index-drift\",\"file\":\"index.md\",\"message\":\"the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\"}],\"errorCount\":1,\"warningCount\":1,\"fileCount\":2,\"skippedOutOfBundleLinkCount\":0,\"complete\":true},\"principal\":null}\n",
+        "stderr": ""
+      },
+      "strict": {
+        "exit": 6,
+        "stdout": "warning attested-computation/a.md [unknown-type]: unknown type \"Attested Computation\" in attested-computation/a.md; validated on `type` only (known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)\nerror index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n2 files, 1 error, 1 warning, 0 out-of-bundle links skipped\n",
+        "stderr": ""
+      }
+    }
+  }
+}

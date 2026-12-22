@@ -64,8 +64,8 @@
  * init`/`lore sync` and is not part of the graph layer.
  */
 
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
-import { posix } from "node:path";
+import { type Dirent, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, posix, relative, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
@@ -77,6 +77,7 @@ import {
   type BundleState,
   type BundleStateResolution,
   DEFAULT_OKF_VERSION,
+  KNOWN_OKF_VERSIONS,
   type OkfVersion,
   okfCapabilities,
   resolveBundleState,
@@ -251,6 +252,13 @@ export interface LoadBundleOptions {
    * over {@link frontmatterLint}; unrelated advisories still go to `warnings` either way.
    */
   frontmatterLintByPath?: Map<string, readonly string[]>;
+  /**
+   * Collect the error of each page that cannot be read or parsed (bundle-root-relative path -> error)
+   * and leave that page out of the graph, instead of throwing on the first one. `lore check` uses
+   * this for an OKF 0.3 bundle, where it reports each such page itself and one page never ends the
+   * run. Absent, a malformed concept throws as it always has.
+   */
+  malformedByPath?: Map<string, unknown>;
 }
 
 /**
@@ -310,11 +318,20 @@ export function loadBundle(root: string, options: LoadBundleOptions = {}): Bundl
       lintByPath !== undefined ? lint : options.frontmatterLint === false ? undefined : options.warnings;
     // `rel` is bundle-root-relative, so tryParseConcept derives a bundle-relative id — and so is
     // the reserved root index it is judged against (LORE-192): see effectiveProfileFor.
-    const concept = tryParseConcept(rel, readConcept(root, rel), {
-      warnings: conceptWarnings,
-      profile: effectiveProfileFor(rel, BUNDLE_ROOT_INDEX_PATH, profile),
-      bundleState: state,
-    });
+    let concept: Concept | null;
+    try {
+      concept = tryParseConcept(rel, readConcept(root, rel), {
+        warnings: conceptWarnings,
+        profile: effectiveProfileFor(rel, BUNDLE_ROOT_INDEX_PATH, profile),
+        bundleState: state,
+      });
+    } catch (err) {
+      if (options.malformedByPath === undefined) {
+        throw err;
+      }
+      options.malformedByPath.set(rel, err);
+      continue;
+    }
     if (concept === null) {
       if (caps.typelessFile === "skip") {
         options.warnings?.add(`skipping ${rel}: no usable type, so it is not a concept`);
@@ -447,9 +464,10 @@ export function buildGraph(
  * warnings expose future best-effort consumption to callers that provide a collector.
  */
 export function loadBundleState(root: string, warnings?: WarningCollector): BundleState {
+  const rootIndex = posix.join(root, BUNDLE_ROOT_INDEX_PATH);
   let raw: string | undefined;
   try {
-    raw = readFileSync(posix.join(root, BUNDLE_ROOT_INDEX_PATH), "utf8");
+    raw = readFileSync(rootIndex, "utf8");
   } catch (cause) {
     const code = errnoCode(cause);
     if (code !== "ENOENT" && code !== "ENOTDIR") {
@@ -459,7 +477,54 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
   // Keep parse failures outside the filesystem catch: malformed YAML is a validation error from
   // the concept boundary, never an I/O not_found/denied error.
   const frontmatter = raw === undefined ? null : tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
-  return requireUsableBundleState(resolveBundleState(frontmatter), warnings);
+  const resolution = resolveBundleState(frontmatter);
+  if (raw !== undefined) {
+    refuseRootIndexLinkOutOfBundle(root, rootIndex, declaredVersion(frontmatter, resolution.state));
+  }
+  return requireUsableBundleState(resolution, warnings);
+}
+
+/**
+ * A root index.md symbolic link that resolves outside the bundle is not followed for OKF 0.3. The
+ * link is read only to learn the version; the error names the link and its target and prints
+ * nothing from the file's content. Broken links and older versions keep their existing behavior.
+ */
+function refuseRootIndexLinkOutOfBundle(root: string, rootIndex: string, version: OkfVersion): void {
+  let target: string;
+  try {
+    if (!lstatSync(rootIndex).isSymbolicLink()) return;
+    target = realpathSync(rootIndex);
+  } catch {
+    return;
+  }
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return;
+  }
+  if (isWithin(realRoot, target)) return;
+  if (okfCapabilities(version).pathFields !== "okf-paths") return;
+  throw new LoreError(
+    "validation",
+    `bundle-root index.md is a symbolic link to ${target}, which is outside the bundle; OKF 0.3 doesn't follow links out of the bundle — put a real index.md there`,
+    "put a real index.md there",
+    { path: BUNDLE_ROOT_INDEX_PATH, target },
+  );
+}
+
+/** The version the root index declares when known, else the resolved fallback state. */
+function declaredVersion(frontmatter: Record<string, unknown> | null, state: BundleState): OkfVersion {
+  const authored = frontmatter?.okf_version;
+  if (typeof authored === "string" && (KNOWN_OKF_VERSIONS as readonly string[]).includes(authored)) {
+    return authored as OkfVersion;
+  }
+  return state.okfVersion;
+}
+
+function isWithin(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /** Convert negotiation diagnostics to lore's warning/error channels and return usable state. */

@@ -3,10 +3,10 @@
  *
  * A 0.3 bundle's path fields hold OKF paths: a value starting with `/` resolves from the bundle
  * root, any other value from the directory of the page that holds it. Relative paths are
- * normalised from the page's place in the repository (the bundle root is `docs/`), so a path that
- * walks above the root and back into it still resolves inside. Values that are external (a scheme,
- * a protocol-relative URL, or a bare fragment) or that leave the bundle resolve to `null`, never to
- * a bundle path.
+ * normalised from the page's place in the repository (the bundle root, default `docs/`), so a path
+ * that walks above the root and back into it still resolves inside. Values that are external (a
+ * scheme, a protocol-relative URL, or a bare fragment) or that leave the bundle resolve to `null`,
+ * never to a bundle path.
  */
 
 import { posix } from "node:path";
@@ -95,19 +95,47 @@ function supersededByField(
 }
 
 /** Bundle-relative target, or null when the value is external or leaves the bundle. */
-export function okfPathTarget(value: string, dir: string): string | null {
+export function okfPathTarget(value: string, dir: string, rootName: string = DOCS_DIR): string | null {
   const trimmed = value.trim();
   if (isExternalTarget(trimmed)) return null;
   const decoded = decodeTarget(pathPart(trimmed));
   if (decoded === "") return null;
-  // Normalise from the page's place in the repository (bundle root `docs/`), so a path that steps
-  // above the root and back down through `docs/` is judged inside rather than as an escape.
-  const place = decoded.startsWith("/") ? `${DOCS_DIR}/${decoded.slice(1)}` : `${DOCS_DIR}/${dir}/${decoded}`;
+  // Normalise from the page's place in the repository (bundle root `rootName`, default `docs/`), so
+  // a path that steps above the root and back down through it is judged inside rather than as an escape.
+  const root = normalizeBundleRoot(rootName);
+  const place =
+    root === ""
+      ? decoded.startsWith("/")
+        ? decoded.slice(1)
+        : `${dir}/${decoded}`
+      : decoded.startsWith("/")
+        ? `${root}/${decoded.slice(1)}`
+        : `${root}/${dir}/${decoded}`;
   const target = posix.normalize(place);
-  const prefix = `${DOCS_DIR}/`;
+  if (root === "") {
+    if (target === "." || target === ".." || target.startsWith("../") || target.startsWith("/")) return null;
+    return target === "" ? null : target;
+  }
+  if (target === root) return null;
+  const prefix = `${root}/`;
   if (!target.startsWith(prefix)) return null;
   const relative = target.slice(prefix.length);
-  return relative === "" ? null : relative;
+  if (
+    relative === "" ||
+    relative === "." ||
+    relative === ".." ||
+    relative.startsWith("../") ||
+    relative.startsWith("/")
+  ) {
+    return null;
+  }
+  return relative;
+}
+
+function normalizeBundleRoot(rootName: string): string {
+  const normalized = posix.normalize(rootName.replace(/\\/g, "/"));
+  if (normalized === "." || normalized === "/" || normalized === "") return "";
+  return normalized.replace(/^\/+/, "").replace(/\/+$/, "");
 }
 
 /** Whether a bundle-relative path names one of the reserved files, exactly `index.md` or `log.md`. */
