@@ -1,0 +1,1528 @@
+# DEC-317 (a62) / OCTX-953: measurement only. This branch never merges and
+# this workflow changes no shipped code. It measures the two unpublished
+# 1.0.0 candidates on Linux x64, idle and under load, and asserts DEC-282
+# (a2) item 2 directly: a SIGKILL of native lore leaves no native quest.
+name: A62 candidate soak (measurement only, never merges)
+
+on:
+  push:
+    branches: [measure/OCTX-953-a62-soak]
+
+permissions: { actions: read, contents: read }
+
+# Single source of truth for the candidates. Replace these values to measure
+# a later candidate pair; the four sha512 values may be left empty, in which
+# case only the receipt's integrity is checked.
+env:
+  CONTEXT_REPO: opum-ai/opum-context
+  CONTEXT_RUN_ID: "50682842972"
+  CONTEXT_SHA: "2a511d9181ba505c21ac6b4a9de1db7263f8bd33"
+  CONTEXT_TARBALL: "opum-ai-context-1.0.0.tgz"
+  CONTEXT_TARBALL_SHA512: "sha512-MysiPKJ1Q1EHTN/bYtysMgcuFsFfMQxASMSwJ7D9onGaerwkNboM0R1Xf7xd40BEjvrloluGcCCh2mROXzaqqg=="
+  CONTEXT_PLATFORM_TARBALL: "opum-ai-context-linux-x64-1.0.0.tgz"
+  CONTEXT_PLATFORM_SHA512: "sha512-riFXQIL4pgOA/Es5A7flVj7PdVS1mGbHC+0GOAn61lndBU1C+etlrX7dnhIgjO1uoKYbOqQNdi5Xa9Rlo9pMLg=="
+  TASKS_REPO: opum-ai/opum-tasks
+  TASKS_RUN_ID: "50647103129"
+  TASKS_SHA: "bad921c186de1bcf37ef58c1265b2dee155baba3"
+  TASKS_TARBALL: "opum-ai-tasks-1.0.0.tgz"
+  TASKS_TARBALL_SHA512: "sha512-bTKS16fnc2rlqMIdK71Tvo1897K35XLeazroCme6W+FjXbyyGn4Hvd9MYNqV0aOtkDSq/abtwJhH48tNn6R6hQ=="
+  TASKS_PLATFORM_TARBALL: "opum-ai-tasks-linux-x64-1.0.0.tgz"
+  TASKS_PLATFORM_SHA512: "sha512-iBy5mBKX3vrG9I2CkvsPLoEOJ48vO0Rh6SFUcxitZCtJKYcjP4PRRqWzjDqqPuEPf1UgDDNYEeuqxNREBFmtIg=="
+
+jobs:
+  probe:
+    name: probe cross-repo artifact read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe opum-tasks candidate artifacts with github.token only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/a62-probe"
+          mkdir -p "$dl/receipt" "$dl/tarballs"
+          fetch() {
+            artifact="$1"
+            dest="$2"
+            err="$dl/$artifact.err"
+            if ! gh run download "$TASKS_RUN_ID" -R "$TASKS_REPO" -n "$artifact" -D "$dest" >"$err" 2>&1; then
+              echo "PRECONDITION REFUSED opum-tasks run $TASKS_RUN_ID artifact $artifact"
+              cat "$err"
+              exit 1
+            fi
+          }
+          fetch candidate-receipt "$dl/receipt"
+          fetch candidate-tarballs "$dl/tarballs"
+          echo "PRECONDITION OK opum-tasks run=$TASKS_RUN_ID candidate-receipt and candidate-tarballs readable with github.token only"
+
+  arm:
+    name: a62 soak (${{ matrix.arm }})
+    needs: probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [idle, loaded, traced]
+    env:
+      ARM: ${{ matrix.arm }}
+    steps:
+      - name: Install load and trace tools and print versions
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq stress-ng strace
+          echo "VERSIONS image_os=${ImageOS:-unknown} image_version=${ImageVersion:-unknown} uname_r=$(uname -r) nproc=$(nproc) node=$(node --version) stress_ng=$(stress-ng --version | head -n1) strace=$(strace -V | head -n1)"
+
+      - name: Write harness.mjs (one heredoc)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/a62-harness.mjs" <<'HARNESS_EOF'
+          import {
+            appendFileSync,
+            closeSync,
+            existsSync,
+            lstatSync,
+            mkdirSync,
+            openSync,
+            readFileSync,
+            readdirSync,
+            readlinkSync,
+            realpathSync,
+            rmSync,
+            statSync,
+            writeFileSync,
+          } from "node:fs";
+          import { spawn, spawnSync } from "node:child_process";
+          import { join, resolve } from "node:path";
+          import { pathToFileURL } from "node:url";
+
+          export const B = 15000;
+          export const POLL_MS = 50;
+          const CHAIN_TIMEOUT_MS = 25000;
+          const HOLD_MS = 17000;
+          const DELAYS = [0, 50, 200, 500];
+          export const ARM_CONFIG = {
+            idle: { minTotal: 200, workers: 1, workerMin: 0, targetPerWorker: 200, traced: false, load: false },
+            loaded: { minTotal: 400, workers: 4, workerMin: 100, targetPerWorker: 100, traced: false, load: true },
+            traced: { minTotal: 100, workers: 4, workerMin: 0, targetPerWorker: 25, traced: true, load: true },
+          };
+
+          export function sleep(ms) {
+            return new Promise((r) => setTimeout(r, ms));
+          }
+
+          export function parseStat(text) {
+            if (typeof text !== "string") return null;
+            const open = text.indexOf("(");
+            const close = text.lastIndexOf(")");
+            if (open < 0 || close < open) return null;
+            const pid = Number(text.slice(0, open).trim());
+            const comm = text.slice(open + 1, close);
+            const rest = text.slice(close + 1).trim().split(/\s+/);
+            if (!Number.isInteger(pid) || rest.length < 20) return null;
+            const state = rest[0];
+            const ppid = Number(rest[1]);
+            const starttime = rest[19];
+            if (!Number.isInteger(ppid) || !/^\d+$/.test(starttime)) return null;
+            return { pid, comm, state, ppid, starttime };
+          }
+
+          export function statOf(pid, procRoot = "/proc") {
+            try {
+              return parseStat(readFileSync(join(procRoot, String(pid), "stat"), "utf8"));
+            } catch {
+              return null;
+            }
+          }
+
+          export function alive(pid, start, procRoot = "/proc") {
+            const s = statOf(pid, procRoot);
+            if (!s || s.pid !== Number(pid)) return false;
+            if (s.state === "Z" || s.state === "X" || s.state === "x") return false;
+            return s.starttime === String(start);
+          }
+
+          export function procTable(procRoot = "/proc") {
+            const rows = [];
+            let names = [];
+            try {
+              names = readdirSync(procRoot);
+            } catch {
+              return rows;
+            }
+            for (const name of names) {
+              if (!/^\d+$/.test(name)) continue;
+              const s = statOf(name, procRoot);
+              if (s) rows.push(s);
+            }
+            return rows;
+          }
+
+          export function descendants(rootPid, rows) {
+            const children = new Map();
+            for (const r of rows) {
+              if (!children.has(r.ppid)) children.set(r.ppid, []);
+              children.get(r.ppid).push(r.pid);
+            }
+            const out = new Set();
+            const stack = [Number(rootPid)];
+            while (stack.length > 0) {
+              const p = stack.pop();
+              for (const c of children.get(p) ?? []) {
+                if (!out.has(c)) {
+                  out.add(c);
+                  stack.push(c);
+                }
+              }
+            }
+            return out;
+          }
+
+          export function latencyStats(values) {
+            const list = values.filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
+            if (list.length === 0) return { p50: 0, p95: 0, max: 0 };
+            const at = (p) => list[Math.min(list.length - 1, Math.max(0, Math.ceil(p * list.length) - 1))];
+            return { p50: at(0.5), p95: at(0.95), max: list[list.length - 1] };
+          }
+
+          export function countIterations(iterations) {
+            let attempted = 0;
+            let valid = 0;
+            let invalid = 0;
+            let failures = 0;
+            const latencies = [];
+            for (const it of iterations) {
+              attempted++;
+              if (it.valid) {
+                valid++;
+                if (it.failure) failures++;
+                if (typeof it.latency_ms === "number") latencies.push(it.latency_ms);
+              } else {
+                invalid++;
+              }
+            }
+            const st = latencyStats(latencies);
+            return { attempted, valid, invalid, failures, latency_ms_p50: st.p50, p95: st.p95, max: st.max, latencies };
+          }
+
+          export function shouldStopWorker(valid, invalid, targetValid) {
+            return valid >= targetValid || invalid * 19 > targetValid;
+          }
+
+          export function evaluateArm(arm, result) {
+            const cfg = ARM_CONFIG[arm];
+            if (!cfg) return { verdict: "FAIL", reasons: ["unknown-arm"] };
+            const res = result ?? {};
+            const reasons = [];
+            const valid = Number(res.valid ?? 0);
+            const attempted = Number(res.attempted ?? 0);
+            const invalid = Number(res.invalid ?? 0);
+            const failures = Number(res.failures ?? 0);
+            if (valid === 0) reasons.push("zero-valid");
+            else if (valid < cfg.minTotal) reasons.push("below-minimum");
+            if (failures > 0) reasons.push("property-failure");
+            if (attempted > 0 && invalid * 20 > attempted) reasons.push("invalid-ratio");
+            if (Array.isArray(res.childHits) && res.childHits.length > 0) reasons.push("child-eexist");
+            if (res.detector && res.detector.ok === false) reasons.push("detector-failed");
+            if (res.hold && res.hold.ok === false) reasons.push("hold-failed");
+            if (res.mutant && res.mutant.ok === false) reasons.push("checker-blind");
+            if (cfg.traced && res.trace && res.trace.ok === false) reasons.push("trace-missing");
+            if (Number(res.exeMismatch ?? 0) > 0) reasons.push("exe-mismatch");
+            const workers = Array.isArray(res.workers) ? res.workers : [];
+            if (cfg.workerMin > 0) {
+              if (workers.length < cfg.workers) reasons.push("worker-count");
+              for (const w of workers) {
+                if (Number(w.valid ?? 0) < cfg.workerMin) {
+                  reasons.push("worker-minimum");
+                  break;
+                }
+              }
+            }
+            if (typeof res.fatal === "string" && res.fatal !== "") reasons.push(`fatal:${res.fatal}`);
+            return { verdict: reasons.length === 0 ? "PASS" : "FAIL", reasons: [...new Set(reasons)] };
+          }
+
+          export function armLine(arm, result) {
+            const ev = evaluateArm(arm, result);
+            const r = result ?? {};
+            const base = `A62 ARM=${arm} attempted=${Number(r.attempted ?? 0)} valid=${Number(r.valid ?? 0)} invalid=${Number(r.invalid ?? 0)} failures=${Number(r.failures ?? 0)} latency_ms_p50=${Number(r.latency_ms_p50 ?? 0)} p95=${Number(r.p95 ?? 0)} max=${Number(r.max ?? 0)} verdict=${ev.verdict}`;
+            return ev.reasons.length > 0 ? `${base} reason=${ev.reasons.join(",")}` : base;
+          }
+
+          export function missingArmLine(arm) {
+            return `A62 ARM=${arm} attempted=0 valid=0 invalid=0 failures=0 latency_ms_p50=0 p95=0 max=0 verdict=FAIL reason=no-result`;
+          }
+
+          export function waitSurvivorsGone(survivors, options = {}) {
+            const boundMs = options.boundMs ?? B;
+            const pollMs = options.pollMs ?? POLL_MS;
+            const procRoot = options.procRoot ?? "/proc";
+            return new Promise((resolvePromise) => {
+              const t0 = performance.now();
+              const tick = () => {
+                const elapsed = performance.now() - t0;
+                const still = survivors.filter((s) => alive(s.pid, s.start, procRoot));
+                if (still.length === 0) {
+                  resolvePromise({ pass: true, latencyMs: Math.max(0, Math.round(elapsed)), survivors: [] });
+                  return;
+                }
+                if (elapsed >= boundMs) {
+                  resolvePromise({ pass: false, latencyMs: Math.round(elapsed), survivors: still });
+                  return;
+                }
+                setTimeout(tick, Math.min(pollMs, Math.max(1, boundMs - elapsed)));
+              };
+              tick();
+            });
+          }
+
+          function safeRealpath(p) {
+            try {
+              return realpathSync(p);
+            } catch {
+              return resolve(p);
+            }
+          }
+
+          function identityOf(path) {
+            try {
+              const s = statSync(path);
+              return { dev: s.dev, ino: s.ino, real: safeRealpath(path) };
+            } catch {
+              return null;
+            }
+          }
+
+          function makePaths(base) {
+            const prefix = join(base, "prefix");
+            return {
+              base,
+              prefix,
+              out: join(base, "out"),
+              work: join(base, "work"),
+              template: join(base, "template"),
+              contextLauncher: join(prefix, "node_modules", "@opum-ai", "context", "bin", "opum-context.cjs"),
+              tasksLauncherScript: join(prefix, "node_modules", "@opum-ai", "tasks", "bin", "opum-tasks.cjs"),
+              tasksBinLink: join(prefix, "node_modules", ".bin", "opum-tasks"),
+              nativeLore: join(prefix, "node_modules", "@opum-ai", "context-linux-x64", "bin", "opum-context"),
+              nativeQuest: join(prefix, "node_modules", "@opum-ai", "tasks-linux-x64", "bin", "opum-tasks"),
+              identities: {
+                lore: identityOf(join(prefix, "node_modules", "@opum-ai", "context-linux-x64", "bin", "opum-context")),
+                quest: identityOf(join(prefix, "node_modules", "@opum-ai", "tasks-linux-x64", "bin", "opum-tasks")),
+                node: identityOf(process.execPath),
+              },
+            };
+          }
+
+          function readCmdline(pid, procRoot) {
+            try {
+              return readFileSync(join(procRoot, String(pid), "cmdline"), "utf8").split("\0").filter((x) => x.length > 0);
+            } catch {
+              return [];
+            }
+          }
+
+          function readExe(pid, procRoot) {
+            try {
+              return readlinkSync(join(procRoot, String(pid), "exe"));
+            } catch {
+              return null;
+            }
+          }
+
+          function exeStat(pid, procRoot) {
+            try {
+              return statSync(join(procRoot, String(pid), "exe"));
+            } catch {
+              return null;
+            }
+          }
+
+          function exeMatchesIdentity(pid, exp, procRoot, requireLink) {
+            if (!exp) return { ok: false, link: null };
+            const st = exeStat(pid, procRoot);
+            const link = readExe(pid, procRoot);
+            if (!st || !link) return { ok: false, link };
+            const idOk = st.dev === exp.dev && st.ino === exp.ino;
+            const linkOk = link === exp.real;
+            const ok = idOk && !link.endsWith(" (deleted)") && (!requireLink || linkOk);
+            return { ok, link, idOk, linkOk };
+          }
+
+          function isNodeProcess(pid, paths, procRoot) {
+            return exeMatchesIdentity(pid, paths.identities.node, procRoot, false).ok;
+          }
+
+          function recordTid(map, pid, cls, procRoot) {
+            const tasksDir = join(procRoot, String(pid), "task");
+            let tids = [];
+            try {
+              tids = readdirSync(tasksDir);
+            } catch {
+              return;
+            }
+            for (const t of tids) {
+              if (!/^\d+$/.test(t)) continue;
+              const tid = Number(t);
+              let comm = "";
+              try {
+                comm = readFileSync(join(tasksDir, t, "comm"), "utf8").trim();
+              } catch {}
+              map.set(tid, { class: cls, thread: tid === Number(pid) ? "main" : "worker", comm, pid: Number(pid) });
+            }
+          }
+
+          function scanChain(rootPid, paths, tidMap, procRoot) {
+            const rows = procTable(procRoot);
+            const byPid = new Map(rows.map((r) => [r.pid, r]));
+            const desc = descendants(rootPid, rows);
+            const all = new Set([Number(rootPid), ...desc]);
+            const info = new Map();
+            for (const pid of all) {
+              const args = readCmdline(pid, procRoot);
+              const lore = exeMatchesIdentity(pid, paths.identities.lore, procRoot, true);
+              const quest = exeMatchesIdentity(pid, paths.identities.quest, procRoot, true);
+              const node = isNodeProcess(pid, paths, procRoot);
+              info.set(pid, { args, lore, quest, node });
+              let cls = null;
+              if (lore.ok) cls = "CHILD:native-lore";
+              else if (quest.ok) cls = "CHILD:native-quest";
+              else if (node) {
+                if (args.some((a) => a.includes("opum-context.cjs"))) cls = "CHILD:launcher";
+                else if (args.some((a) => a.includes("opum-tasks"))) cls = "CHILD:tasks-launcher";
+              }
+              if (cls) recordTid(tidMap, pid, cls, procRoot);
+            }
+            const liveRow = (r) => r && r.state !== "Z" && r.state !== "X" && r.state !== "x" && byPid.has(r.pid);
+            const launcherCandidates = [...all].filter((pid) => {
+              const i = info.get(pid);
+              return i && i.node && i.args.some((a) => a.includes("opum-context.cjs"));
+            });
+            for (const launcherPid of launcherCandidates) {
+              const launcherRow = byPid.get(launcherPid);
+              if (!liveRow(launcherRow)) continue;
+              for (const loreRow of rows.filter((r) => r.ppid === launcherPid && liveRow(r))) {
+                const lorePid = loreRow.pid;
+                const li = info.get(lorePid);
+                if (!li) continue;
+                const loreCandidate = (li.args.includes("orphans") && li.args.includes("--tasks-only")) || li.lore.ok;
+                if (!loreCandidate) continue;
+                for (const tlRow of rows.filter((r) => r.ppid === lorePid && liveRow(r))) {
+                  const tlPid = tlRow.pid;
+                  const ti = info.get(tlPid);
+                  if (!ti || !ti.node) continue;
+                  if (!(ti.args.some((a) => a.includes("opum-tasks")) || ti.args.includes("task"))) continue;
+                  for (const qRow of rows.filter((r) => r.ppid === tlPid && liveRow(r))) {
+                    const qPid = qRow.pid;
+                    const qi = info.get(qPid);
+                    if (!qi || !(qi.args.includes("task") && qi.args.includes("list"))) continue;
+                    const tlNode = isNodeProcess(tlPid, paths, procRoot);
+                    const launcherNode = isNodeProcess(launcherPid, paths, procRoot);
+                    return {
+                      launcher: { pid: launcherPid, starttime: launcherRow.starttime },
+                      lore: { pid: lorePid, starttime: loreRow.starttime },
+                      tasksLauncher: { pid: tlPid, starttime: tlRow.starttime },
+                      quest: { pid: qPid, starttime: qRow.starttime },
+                      exe: {
+                        ok: li.lore.ok && qi.quest.ok && tlNode && launcherNode,
+                        loreOk: li.lore.ok,
+                        questOk: qi.quest.ok,
+                        loreLink: li.lore.link,
+                        questLink: qi.quest.link,
+                      },
+                    };
+                  }
+                }
+              }
+            }
+            return null;
+          }
+
+          async function discoverChain(rootPid, paths, tidMap, procRoot) {
+            const deadline = Date.now() + CHAIN_TIMEOUT_MS;
+            for (;;) {
+              const chain = scanChain(rootPid, paths, tidMap, procRoot);
+              if (chain) return chain;
+              if (Date.now() >= deadline) return null;
+              await sleep(20);
+            }
+          }
+
+          async function waitChild(child, timeoutMs) {
+            if (!child) return true;
+            if (child.exitCode !== null || child.signalCode !== null) return true;
+            return await new Promise((resolvePromise) => {
+              let done = false;
+              const finish = (v) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolvePromise(v);
+              };
+              const timer = setTimeout(() => finish(false), timeoutMs);
+              child.once("close", () => finish(true));
+              child.once("error", () => finish(true));
+            });
+          }
+
+          function countEexistLines(file) {
+            try {
+              return readFileSync(file, "utf8")
+                .split(/\r?\n/)
+                .filter((line) => line.includes("EEXIST")).length;
+            } catch {
+              return 0;
+            }
+          }
+
+          function copyWorkspace(template, dest) {
+            const r = spawnSync("cp", ["-a", template, dest], { encoding: "utf8" });
+            return r.status === 0;
+          }
+
+          function printChildHit(arm, workerId, iteration, hit) {
+            const runId = process.env.GITHUB_RUN_ID ?? "unknown";
+            const jobId = process.env.GITHUB_JOB ?? "unknown";
+            process.stdout.write(
+              `EEXIST_CHILD_HIT run=${runId} job=${jobId} arm=${arm} worker=${workerId} iteration=${iteration} layer=${hit.layer} class=${hit.class} thread=${hit.thread ?? "na"} count=${hit.count}\n`,
+            );
+          }
+
+          function parseTraceDir(logsDir, prefixBase, tidMap, loreTids) {
+            const counts = {};
+            const hits = new Map();
+            let files = 0;
+            let loreSeen = false;
+            let entries = [];
+            try {
+              entries = readdirSync(logsDir);
+            } catch {}
+            for (const name of entries) {
+              if (!name.startsWith(`${prefixBase}.`)) continue;
+              const suffix = name.slice(prefixBase.length + 1);
+              if (!/^\d+$/.test(suffix)) continue;
+              files++;
+              const tid = Number(suffix);
+              if (loreTids.has(tid)) loreSeen = true;
+              const entry = tidMap.get(tid);
+              const cls = entry?.class ?? "CHILD:unmapped";
+              const thread = entry?.thread ?? "unknown";
+              let text = "";
+              try {
+                text = readFileSync(join(logsDir, name), "utf8");
+              } catch {
+                continue;
+              }
+              let n = 0;
+              for (const line of text.split(/\r?\n/)) {
+                if (line.includes("epoll_ctl(") && line.includes("= -1 EEXIST")) n++;
+              }
+              if (n > 0) {
+                const key = `${cls}|${thread}`;
+                counts[key] = (counts[key] ?? 0) + n;
+                if (cls.startsWith("CHILD:")) {
+                  const h = hits.get(key) ?? { layer: "syscall", class: cls, thread, count: 0 };
+                  h.count += n;
+                  hits.set(key, h);
+                }
+              }
+            }
+            return { counts, hits: [...hits.values()], files, loreSeen };
+          }
+
+          async function cleanupChain(child, chain, ws) {
+            const procRoot = "/proc";
+            const records = chain ? [chain.lore, chain.tasksLauncher, chain.quest, chain.launcher] : [];
+            for (const rec of records) {
+              if (rec && alive(rec.pid, rec.starttime, procRoot)) {
+                try {
+                  process.kill(rec.pid, "SIGKILL");
+                } catch {}
+              }
+            }
+            if (child) {
+              await waitChild(child, 3000);
+              if (child.exitCode === null && child.signalCode === null) {
+                try {
+                  child.kill("SIGKILL");
+                } catch {}
+                await waitChild(child, 1000);
+              }
+            }
+            for (const rec of records) {
+              if (rec && alive(rec.pid, rec.starttime, procRoot)) {
+                try {
+                  process.kill(rec.pid, "SIGKILL");
+                } catch {}
+              }
+            }
+            try {
+              rmSync(ws, { recursive: true, force: true });
+            } catch {}
+          }
+
+          async function detectorControls(arm) {
+            const reasons = [];
+            const procs = procTable("/proc");
+            if (procs.length === 0) reasons.push("proc-scan-empty");
+            const live = spawn("sleep", ["600"], { stdio: "ignore" });
+            let liveStart = null;
+            for (let i = 0; i < 100; i++) {
+              const s = statOf(live.pid, "/proc");
+              if (s && s.state !== "Z" && s.state !== "X") {
+                liveStart = s.starttime;
+                break;
+              }
+              await sleep(20);
+            }
+            const liveOk = liveStart !== null && alive(live.pid, liveStart, "/proc");
+            if (!liveOk) reasons.push("live-not-alive");
+            const wrongStartOk = liveStart !== null && !alive(live.pid, String(Number(liveStart) + 1), "/proc");
+            if (!wrongStartOk) reasons.push("wrongstart-not-gone");
+            try {
+              live.kill("SIGKILL");
+            } catch {}
+            await waitChild(live, 5000);
+            const reapedOk = !alive(live.pid, liveStart ?? "0", "/proc");
+            if (!reapedOk) reasons.push("reaped-not-gone");
+
+            let zombieOk = false;
+            let zombieParent = null;
+            try {
+              const py = 'import os,sys,time\npid=os.fork()\nif pid==0:\n os._exit(0)\nprint(pid, flush=True)\ntime.sleep(600)\n';
+              zombieParent = spawn("python3", ["-c", py], { stdio: ["ignore", "pipe", "ignore"] });
+              const line = await new Promise((resolvePromise) => {
+                let buf = "";
+                let done = false;
+                const finish = (v) => {
+                  if (done) return;
+                  done = true;
+                  clearTimeout(timer);
+                  resolvePromise(v);
+                };
+                const timer = setTimeout(() => finish(null), 5000);
+                zombieParent.stdout.on("data", (chunk) => {
+                  buf += chunk.toString();
+                  if (buf.includes("\n")) finish(buf.split("\n")[0]);
+                });
+                zombieParent.stdout.on("error", () => finish(null));
+                zombieParent.stdout.on("end", () => finish(buf.split("\n")[0]));
+              });
+              const zombiePid = Number((line ?? "").trim());
+              if (Number.isInteger(zombiePid) && zombiePid > 0) {
+                for (let i = 0; i < 250; i++) {
+                  const s = statOf(zombiePid, "/proc");
+                  if (s && s.state === "Z") {
+                    zombieOk = !alive(zombiePid, s.starttime, "/proc");
+                    break;
+                  }
+                  await sleep(20);
+                }
+              }
+            } catch {}
+            if (!zombieOk) reasons.push("zombie-not-gone");
+            if (zombieParent) {
+              try {
+                zombieParent.kill("SIGKILL");
+              } catch {}
+              await waitChild(zombieParent, 2000);
+            }
+            const ok = reasons.length === 0;
+            process.stdout.write(
+              `DETECTOR arm=${arm} live=${liveOk ? "ALIVE" : "WRONG"} reaped=${reapedOk ? "GONE" : "WRONG"} zombie=${zombieOk ? "GONE" : "WRONG"} wrongstart=${wrongStartOk ? "GONE" : "WRONG"} procs=${procs.length} ${ok ? "OK" : `FAIL reason=${reasons.join(",")}`}\n`,
+            );
+            return { ok, reasons };
+          }
+
+          async function holdControl(arm, cfg, paths) {
+            const ws = join(paths.work, `hold-${arm}`);
+            try {
+              rmSync(ws, { recursive: true, force: true });
+            } catch {}
+            if (!copyWorkspace(paths.template, ws)) {
+              process.stdout.write(`HOLD arm=${arm} alive_ms=0 FAIL reason=workspace-copy\n`);
+              return { ok: false, alive_ms: 0, reason: "workspace-copy" };
+            }
+            const logsDir = join(paths.out, "logs");
+            mkdirSync(logsDir, { recursive: true });
+            const stderrPath = join(logsDir, `hold-child-${arm}.stderr`);
+            const stderrFd = openSync(stderrPath, "w");
+            const tracePrefix = join(logsDir, `hold-trace-${arm}`);
+            const args = cfg.traced
+              ? ["-f", "-qq", "-e", "trace=epoll_ctl", "-e", "status=failed", "-ff", "-o", tracePrefix, process.execPath, paths.contextLauncher, "orphans", "--tasks-only"]
+              : [paths.contextLauncher, "orphans", "--tasks-only"];
+            let child = null;
+            try {
+              child = cfg.traced
+                ? spawn("strace", args, { cwd: ws, stdio: ["ignore", "ignore", stderrFd], env: process.env })
+                : spawn(process.execPath, args, { cwd: ws, stdio: ["ignore", "ignore", stderrFd], env: process.env });
+            } catch {}
+            closeSync(stderrFd);
+            const tidMap = new Map();
+            let chain = null;
+            let ok = false;
+            let elapsed = 0;
+            let reason = "";
+            try {
+              if (!child || !child.pid) {
+                reason = "spawn-failed";
+              } else {
+                chain = await discoverChain(child.pid, paths, tidMap, "/proc");
+                if (!chain) reason = "chain-timeout";
+                else if (!chain.exe.ok) reason = "exe-mismatch";
+                else {
+                  const t0 = Date.now();
+                  let aliveThroughout = true;
+                  for (;;) {
+                    elapsed = Date.now() - t0;
+                    if (!alive(chain.lore.pid, chain.lore.starttime, "/proc") || !alive(chain.quest.pid, chain.quest.starttime, "/proc")) {
+                      aliveThroughout = false;
+                      break;
+                    }
+                    if (elapsed >= HOLD_MS) break;
+                    await sleep(Math.min(100, Math.max(1, HOLD_MS - elapsed)));
+                  }
+                  ok =
+                    aliveThroughout &&
+                    elapsed >= HOLD_MS &&
+                    alive(chain.lore.pid, chain.lore.starttime, "/proc") &&
+                    alive(chain.quest.pid, chain.quest.starttime, "/proc");
+                  if (!ok) reason = "quest-exited";
+                  else elapsed = HOLD_MS;
+                }
+              }
+            } finally {
+              const records = chain ? [chain.lore, chain.tasksLauncher, chain.quest, chain.launcher] : [];
+              for (const rec of records) {
+                if (rec && alive(rec.pid, rec.starttime, "/proc")) {
+                  try {
+                    process.kill(rec.pid, "SIGKILL");
+                  } catch {}
+                }
+              }
+              if (child) {
+                await waitChild(child, 2000);
+                if (child.exitCode === null && child.signalCode === null) {
+                  try {
+                    child.kill("SIGKILL");
+                  } catch {}
+                  await waitChild(child, 1000);
+                }
+              }
+              for (const rec of records) {
+                if (rec && alive(rec.pid, rec.starttime, "/proc")) {
+                  try {
+                    process.kill(rec.pid, "SIGKILL");
+                  } catch {}
+                }
+              }
+              try {
+                rmSync(ws, { recursive: true, force: true });
+              } catch {}
+            }
+            process.stdout.write(`HOLD arm=${arm} alive_ms=${ok ? HOLD_MS : elapsed} ${ok ? "OK" : `FAIL reason=${reason}`}\n`);
+            return { ok, alive_ms: ok ? HOLD_MS : elapsed, reason: reason || null };
+          }
+
+          async function checkerMutant(arm) {
+            let reportedFail = 0;
+            for (let n = 1; n <= 3; n++) {
+              const gone = spawn("sleep", ["600"], { stdio: "ignore" });
+              let goneStart = null;
+              for (let i = 0; i < 100; i++) {
+                const s = statOf(gone.pid, "/proc");
+                if (s && s.state !== "Z" && s.state !== "X") {
+                  goneStart = s.starttime;
+                  break;
+                }
+                await sleep(20);
+              }
+              try {
+                gone.kill("SIGKILL");
+              } catch {}
+              await waitChild(gone, 5000);
+              if (goneStart === null) {
+                reportedFail++;
+                continue;
+              }
+              const live = spawn("sleep", ["600"], { stdio: "ignore" });
+              let liveStart = null;
+              for (let i = 0; i < 100; i++) {
+                const s = statOf(live.pid, "/proc");
+                if (s && s.state !== "Z" && s.state !== "X") {
+                  liveStart = s.starttime;
+                  break;
+                }
+                await sleep(20);
+              }
+              const check =
+                liveStart === null
+                  ? { pass: true }
+                  : await waitSurvivorsGone(
+                      [
+                        { pid: gone.pid, start: goneStart },
+                        { pid: live.pid, start: liveStart },
+                      ],
+                      { boundMs: B, pollMs: POLL_MS, procRoot: "/proc" },
+                    );
+              try {
+                live.kill("SIGKILL");
+              } catch {}
+              await waitChild(live, 5000);
+              if (!check.pass) reportedFail++;
+            }
+            const ok = reportedFail === 3;
+            process.stdout.write(`CHECKER_MUTANT arm=${arm} n=3 reported_fail=${reportedFail} ${ok ? "OK" : "FAIL"}\n`);
+            return { ok, n: 3, reportedFail };
+          }
+
+          async function runIteration(arm, cfg, paths, workerId, i, logsDir, workDir) {
+            const procRoot = "/proc";
+            const res = {
+              iter: `${workerId}-${i}`,
+              valid: false,
+              failure: false,
+              latency_ms: null,
+              invalidReason: null,
+              exeMismatch: false,
+              traceMissing: false,
+              surfaced: {},
+              syscallCounts: {},
+              childHits: [],
+            };
+            const ws = join(workDir, `iter-${i}`);
+            if (!copyWorkspace(paths.template, ws)) {
+              res.invalidReason = "workspace-copy";
+              return res;
+            }
+            let fifoOk = false;
+            try {
+              fifoOk = lstatSync(join(ws, ".opum", "tasks", "tasks", "T-999.json")).isFIFO();
+            } catch {}
+            if (!fifoOk) {
+              res.invalidReason = "fifo-missing";
+              try {
+                rmSync(ws, { recursive: true, force: true });
+              } catch {}
+              return res;
+            }
+            const stderrPath = join(logsDir, `child-${arm}-${i}.stderr`);
+            const stderrFd = openSync(stderrPath, "w");
+            const tracePrefixBase = `trace-${arm}-${i}`;
+            const tracePrefix = join(logsDir, tracePrefixBase);
+            const args = cfg.traced
+              ? ["-f", "-qq", "-e", "trace=epoll_ctl", "-e", "status=failed", "-ff", "-o", tracePrefix, process.execPath, paths.contextLauncher, "orphans", "--tasks-only"]
+              : [paths.contextLauncher, "orphans", "--tasks-only"];
+            let child = null;
+            try {
+              child = cfg.traced
+                ? spawn("strace", args, { cwd: ws, stdio: ["ignore", "ignore", stderrFd], env: process.env })
+                : spawn(process.execPath, args, { cwd: ws, stdio: ["ignore", "ignore", stderrFd], env: process.env });
+            } catch {
+              res.invalidReason = "spawn-failed";
+            }
+            closeSync(stderrFd);
+            if (!child || !child.pid) {
+              if (child) await waitChild(child, 1000);
+              try {
+                rmSync(ws, { recursive: true, force: true });
+              } catch {}
+              res.invalidReason = res.invalidReason ?? "spawn-failed";
+              return res;
+            }
+            const tidMap = new Map();
+            let chain = null;
+            const loreTids = new Set();
+            try {
+              chain = await discoverChain(child.pid, paths, tidMap, procRoot);
+              if (!chain) {
+                res.invalidReason = "chain-timeout";
+              } else {
+                recordTid(tidMap, chain.lore.pid, "CHILD:native-lore", procRoot);
+                recordTid(tidMap, chain.quest.pid, "CHILD:native-quest", procRoot);
+                recordTid(tidMap, chain.tasksLauncher.pid, "CHILD:tasks-launcher", procRoot);
+                recordTid(tidMap, chain.launcher.pid, "CHILD:launcher", procRoot);
+                try {
+                  for (const t of readdirSync(join(procRoot, String(chain.lore.pid), "task"))) {
+                    if (/^\d+$/.test(t)) loreTids.add(Number(t));
+                  }
+                } catch {}
+                if (!chain.exe.ok) {
+                  res.exeMismatch = true;
+                  res.invalidReason = "exe-mismatch";
+                  process.stdout.write(
+                    `RESOLVE arm=${arm} iter=${res.iter} lore_pid=${chain.lore.pid} lore_exe=${chain.exe.loreOk ? "OK" : "FAIL"} quest_pid=${chain.quest.pid} quest_exe=${chain.exe.questOk ? "OK" : "FAIL"} FAIL\n`,
+                  );
+                } else {
+                  const delay = DELAYS[(i - 1) % DELAYS.length];
+                  if (delay > 0) await sleep(delay);
+                  const pre =
+                    alive(chain.lore.pid, chain.lore.starttime, procRoot) &&
+                    alive(chain.tasksLauncher.pid, chain.tasksLauncher.starttime, procRoot) &&
+                    alive(chain.quest.pid, chain.quest.starttime, procRoot);
+                  if (!pre) {
+                    res.invalidReason = "precondition-lost";
+                  } else {
+                    process.stdout.write(
+                      `RESOLVE arm=${arm} iter=${res.iter} lore_pid=${chain.lore.pid} lore_exe=OK quest_pid=${chain.quest.pid} quest_exe=OK delay_ms=${delay}\n`,
+                    );
+                    res.valid = true;
+                    let killed = false;
+                    try {
+                      process.kill(chain.lore.pid, "SIGKILL");
+                      killed = true;
+                    } catch {}
+                    if (!killed) {
+                      res.valid = false;
+                      res.invalidReason = "kill-failed";
+                    } else {
+                      const survivors = [
+                        { pid: chain.tasksLauncher.pid, start: chain.tasksLauncher.starttime },
+                        { pid: chain.quest.pid, start: chain.quest.starttime },
+                      ];
+                      const check = await waitSurvivorsGone(survivors, { boundMs: B, pollMs: POLL_MS, procRoot });
+                      res.failure = !check.pass;
+                      res.latency_ms = check.latencyMs;
+                      if (!check.pass) {
+                        for (const s of check.survivors) {
+                          if (alive(s.pid, s.start, procRoot)) {
+                            try {
+                              process.kill(s.pid, "SIGKILL");
+                            } catch {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            } catch (error) {
+              res.valid = false;
+              res.invalidReason = `harness-error:${error?.message ?? error}`;
+              res.fatal = "harness-error";
+            } finally {
+              await cleanupChain(child, chain, ws);
+            }
+            const surfacedCount = countEexistLines(stderrPath);
+            if (surfacedCount > 0) {
+              res.surfaced["CHILD:native-lore"] = surfacedCount;
+              const hit = { layer: "surfaced", class: "CHILD:native-lore", thread: "file", count: surfacedCount };
+              res.childHits.push(hit);
+              printChildHit(arm, workerId, res.iter, hit);
+            }
+            if (cfg.traced) {
+              const parsed = parseTraceDir(logsDir, tracePrefixBase, tidMap, loreTids);
+              res.syscallCounts = parsed.counts;
+              for (const hit of parsed.hits) {
+                res.childHits.push(hit);
+                printChildHit(arm, workerId, res.iter, hit);
+              }
+              if (res.valid && (!parsed.loreSeen || parsed.files === 0)) res.traceMissing = true;
+            }
+            return res;
+          }
+
+          async function runWorker(arm, cfg, paths, workerId) {
+            const logsDir = join(paths.out, "logs", `worker-${workerId}`);
+            const workDir = join(paths.work, `worker-${workerId}`);
+            mkdirSync(logsDir, { recursive: true });
+            mkdirSync(workDir, { recursive: true });
+            let valid = 0;
+            let invalid = 0;
+            let failures = 0;
+            let attempts = 0;
+            let exeMismatch = 0;
+            let traceMissing = 0;
+            let fatal = null;
+            const latencies = [];
+            const surfaced = {};
+            const syscall = {};
+            const childHits = [];
+            while (!shouldStopWorker(valid, invalid, cfg.targetPerWorker)) {
+              attempts++;
+              let res;
+              try {
+                res = await runIteration(arm, cfg, paths, workerId, attempts, logsDir, workDir);
+              } catch (error) {
+                res = {
+                  iter: `${workerId}-${attempts}`,
+                  valid: false,
+                  failure: false,
+                  latency_ms: null,
+                  invalidReason: `thrown:${error?.message ?? error}`,
+                  exeMismatch: false,
+                  traceMissing: false,
+                  surfaced: {},
+                  syscallCounts: {},
+                  childHits: [],
+                  fatal: "harness-error",
+                };
+              }
+              appendFileSync(join(logsDir, "iterations.jsonl"), `${JSON.stringify(res)}\n`);
+              if (res.valid) {
+                valid++;
+                if (res.failure) failures++;
+              } else {
+                invalid++;
+              }
+              if (res.exeMismatch) exeMismatch++;
+              if (res.traceMissing) traceMissing++;
+              if (typeof res.latency_ms === "number") latencies.push(res.latency_ms);
+              for (const [k, v] of Object.entries(res.surfaced ?? {})) surfaced[k] = (surfaced[k] ?? 0) + v;
+              for (const [k, v] of Object.entries(res.syscallCounts ?? {})) syscall[k] = (syscall[k] ?? 0) + v;
+              for (const h of res.childHits ?? []) childHits.push(h);
+              if (attempts % 10 === 0) {
+                process.stdout.write(`PACE arm=${arm} worker=${workerId} attempted=${attempts} valid=${valid} invalid=${invalid} failures=${failures}\n`);
+              }
+              if (res.fatal) {
+                fatal = res.fatal;
+                break;
+              }
+            }
+            const summary = { worker: workerId, attempted: attempts, valid, invalid, failures, latencies, surfaced, syscall, childHits, exeMismatch, traceMissing, fatal };
+            writeFileSync(join(paths.out, `worker-${workerId}.json`), `${JSON.stringify(summary)}\n`);
+            return summary;
+          }
+
+          async function runWorkers(arm, cfg, paths) {
+            const children = [];
+            for (let w = 1; w <= cfg.workers; w++) {
+              const env = { ...process.env, A62_WORKER: String(w), A62_ARM: arm, A62_BASE: paths.base };
+              const child = spawn(process.execPath, [process.argv[1]], { env, stdio: ["ignore", "inherit", "inherit"] });
+              children.push({ w, child });
+            }
+            await Promise.all(children.map(({ child }) => waitChild(child, 70 * 60 * 1000)));
+            for (const { child } of children) {
+              if (child.exitCode === null && child.signalCode === null) {
+                try {
+                  child.kill("SIGKILL");
+                } catch {}
+                await waitChild(child, 1000);
+              }
+            }
+            const summaries = [];
+            for (let w = 1; w <= cfg.workers; w++) {
+              const file = join(paths.out, `worker-${w}.json`);
+              if (existsSync(file)) {
+                try {
+                  summaries.push(JSON.parse(readFileSync(file, "utf8")));
+                  continue;
+                } catch {}
+              }
+              summaries.push({ worker: w, attempted: 0, valid: 0, invalid: 0, failures: 0, latencies: [], surfaced: {}, syscall: {}, childHits: [], exeMismatch: 0, traceMissing: 0, fatal: "worker-exited-without-summary" });
+            }
+            return summaries;
+          }
+
+          async function runParent() {
+            const arm = process.env.A62_ARM;
+            const cfg = ARM_CONFIG[arm];
+            if (!cfg) {
+              process.stdout.write(`A62 unknown arm ${arm}\n`);
+              return 2;
+            }
+            const base = process.env.A62_BASE;
+            const paths = makePaths(base);
+            mkdirSync(paths.out, { recursive: true });
+            mkdirSync(paths.work, { recursive: true });
+            const steps = {
+              detector: { ok: false },
+              hold: { ok: false },
+              mutant: { ok: false },
+              trace: { ok: !cfg.traced },
+            };
+            let fatal = null;
+            let stress = null;
+            let stressStart = null;
+            if (cfg.load) {
+              const nproc = (spawnSync("nproc", { encoding: "utf8" }).stdout ?? "").trim() || String(2);
+              stress = spawn("stress-ng", ["--cpu", nproc, "--cpu-load", "100", "--vm", "1", "--vm-bytes", "25%"], { stdio: "ignore" });
+              await sleep(500);
+              const s = statOf(stress.pid, "/proc");
+              if (!stress.pid || !s || s.state === "Z" || s.state === "X") fatal = "load-missing";
+              else stressStart = s.starttime;
+            }
+            let workerResults = [];
+            try {
+              if (!fatal) {
+                steps.detector = await detectorControls(arm);
+                if (!steps.detector.ok) fatal = "detector-failed";
+              }
+              if (!fatal) {
+                steps.hold = await holdControl(arm, cfg, paths);
+                if (!steps.hold.ok) fatal = "hold-failed";
+              }
+              if (!fatal) {
+                steps.mutant = await checkerMutant(arm);
+                if (!steps.mutant.ok) fatal = "checker-blind";
+              }
+              if (!fatal) {
+                workerResults = await runWorkers(arm, cfg, paths);
+                if (cfg.load && !alive(stress.pid, stressStart, "/proc")) fatal = "load-died";
+              }
+            } finally {
+              if (stress) {
+                try {
+                  if (stress.exitCode === null && stress.signalCode === null) stress.kill("SIGTERM");
+                } catch {}
+                await waitChild(stress, 2000);
+                if (stress.exitCode === null && stress.signalCode === null) {
+                  try {
+                    stress.kill("SIGKILL");
+                  } catch {}
+                  await waitChild(stress, 1000);
+                }
+              }
+            }
+            let attempted = 0;
+            let valid = 0;
+            let invalid = 0;
+            let failures = 0;
+            let exeMismatch = 0;
+            let traceMissing = 0;
+            const allLats = [];
+            const surfaced = {};
+            const syscall = {};
+            const childHits = [];
+            const workers = [];
+            let workerFatal = null;
+            for (const s of workerResults) {
+              attempted += Number(s.attempted ?? 0);
+              valid += Number(s.valid ?? 0);
+              invalid += Number(s.invalid ?? 0);
+              failures += Number(s.failures ?? 0);
+              exeMismatch += Number(s.exeMismatch ?? 0);
+              traceMissing += Number(s.traceMissing ?? 0);
+              for (const v of s.latencies ?? []) allLats.push(v);
+              for (const [k, v] of Object.entries(s.surfaced ?? {})) surfaced[k] = (surfaced[k] ?? 0) + Number(v);
+              for (const [k, v] of Object.entries(s.syscall ?? {})) syscall[k] = (syscall[k] ?? 0) + Number(v);
+              for (const h of s.childHits ?? []) childHits.push(h);
+              if (s.fatal && !workerFatal) workerFatal = s.fatal;
+              workers.push({
+                worker: s.worker,
+                attempted: Number(s.attempted ?? 0),
+                valid: Number(s.valid ?? 0),
+                invalid: Number(s.invalid ?? 0),
+                failures: Number(s.failures ?? 0),
+                traceMissing: Number(s.traceMissing ?? 0),
+              });
+            }
+            const runnerEexist = countEexistLines(join(paths.out, "runner.stderr"));
+            if (runnerEexist > 0) surfaced.RUNNER = runnerEexist;
+            if (cfg.traced) steps.trace = { ok: traceMissing === 0, missing: traceMissing };
+            const st = latencyStats(allLats);
+            if (!fatal && workerFatal) fatal = `worker:${workerFatal}`;
+            const result = {
+              arm,
+              attempted,
+              valid,
+              invalid,
+              failures,
+              latency_ms_p50: st.p50,
+              p95: st.p95,
+              max: st.max,
+              workers,
+              detector: steps.detector,
+              hold: steps.hold,
+              mutant: steps.mutant,
+              trace: steps.trace,
+              traceMissing,
+              exeMismatch,
+              childHits,
+              eexist: { surfaced, syscall },
+              fatal,
+            };
+            const lines = [];
+            const canonicalSurfaced = ["RUNNER", "CHILD:launcher", "CHILD:native-lore", "CHILD:tasks-launcher", "CHILD:native-quest"];
+            for (const cls of canonicalSurfaced) {
+              lines.push(`EEXIST_ATTR arm=${arm} layer=surfaced class=${cls} count=${surfaced[cls] ?? 0}`);
+            }
+            for (const [cls, c] of Object.entries(surfaced)) {
+              if (!canonicalSurfaced.includes(cls)) lines.push(`EEXIST_ATTR arm=${arm} layer=surfaced class=${cls} count=${c}`);
+            }
+            if (cfg.traced) {
+              lines.push(`EEXIST_ATTR arm=${arm} layer=syscall class=RUNNER count=untraced`);
+              const canonicalSyscall = [
+                ["CHILD:launcher", "main"],
+                ["CHILD:native-lore", "main"],
+                ["CHILD:native-lore", "worker"],
+                ["CHILD:tasks-launcher", "main"],
+                ["CHILD:native-quest", "main"],
+                ["CHILD:unmapped", "unknown"],
+              ];
+              const printed = new Set();
+              for (const [cls, thread] of canonicalSyscall) {
+                const key = `${cls}|${thread}`;
+                lines.push(`EEXIST_ATTR arm=${arm} layer=syscall class=${cls} thread=${thread} count=${syscall[key] ?? 0}`);
+                printed.add(key);
+              }
+              for (const [key, c] of Object.entries(syscall)) {
+                if (printed.has(key)) continue;
+                const [cls, thread] = key.split("|");
+                lines.push(`EEXIST_ATTR arm=${arm} layer=syscall class=${cls} thread=${thread ?? "unknown"} count=${c}`);
+              }
+            }
+            const line = armLine(arm, result);
+            const ev = evaluateArm(arm, result);
+            result.line = line;
+            result.verdict = ev.verdict;
+            result.reasons = ev.reasons;
+            lines.push(line);
+            writeFileSync(join(paths.out, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+            writeFileSync(join(paths.out, "report.txt"), `${lines.join("\n")}\n`);
+            return ev.verdict === "PASS" ? 0 : 1;
+          }
+
+          async function main() {
+            if (process.env.A62_WORKER !== undefined) {
+              const arm = process.env.A62_ARM;
+              const cfg = ARM_CONFIG[arm];
+              if (!cfg) return 2;
+              const paths = makePaths(process.env.A62_BASE);
+              mkdirSync(paths.out, { recursive: true });
+              mkdirSync(paths.work, { recursive: true });
+              const summary = await runWorker(arm, cfg, paths, Number(process.env.A62_WORKER));
+              return summary.fatal ? 1 : 0;
+            }
+            return runParent();
+          }
+
+          const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+          if (isMain) {
+            main()
+              .then((code) => {
+                process.exitCode = code;
+              })
+              .catch((error) => {
+                console.error(`A62 HARNESS_ERROR ${error?.stack ?? error}`);
+                process.exitCode = 1;
+              });
+          }
+          HARNESS_EOF
+          node --check "$RUNNER_TEMP/a62-harness.mjs"
+
+      - name: Download, verify, install candidates and build template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/a62-$ARM"
+          DL="$BASE/dl"
+          P="$BASE/prefix"
+          T="$BASE/template"
+          OUT="$BASE/out"
+          mkdir -p "$DL" "$P" "$OUT" "$BASE/work"
+          fetch() {
+            repo="$1"
+            run="$2"
+            artifact="$3"
+            dest="$4"
+            label="$5"
+            err="$DL/$label-$artifact.err"
+            if ! gh run download "$run" -R "$repo" -n "$artifact" -D "$dest" >"$err" 2>&1; then
+              if [ "$repo" = "$TASKS_REPO" ]; then
+                echo "PRECONDITION REFUSED $repo run $run artifact $artifact"
+              else
+                echo "ARTIFACT_REFUSED $repo run $run artifact $artifact"
+              fi
+              cat "$err"
+              exit 1
+            fi
+          }
+          mkdir -p "$DL/context-receipt" "$DL/context-tarballs" "$DL/tasks-receipt" "$DL/tasks-tarballs"
+          fetch "$CONTEXT_REPO" "$CONTEXT_RUN_ID" candidate-receipt "$DL/context-receipt" context
+          fetch "$CONTEXT_REPO" "$CONTEXT_RUN_ID" candidate-tarballs "$DL/context-tarballs" context
+          fetch "$TASKS_REPO" "$TASKS_RUN_ID" candidate-receipt "$DL/tasks-receipt" tasks
+          fetch "$TASKS_REPO" "$TASKS_RUN_ID" candidate-tarballs "$DL/tasks-tarballs" tasks
+          cat > "$BASE/verify.mjs" <<'VERIFY_EOF'
+          import { createHash } from "node:crypto";
+          import { readFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const dl = process.argv[2];
+          const env = process.env;
+          function fail(message) {
+            console.error(message);
+            process.exit(1);
+          }
+          const items = [
+            {
+              repo: env.CONTEXT_REPO,
+              expectedRun: env.CONTEXT_RUN_ID,
+              expectedSha: env.CONTEXT_SHA,
+              receipt: join(dl, "context-receipt", "candidate-receipt.json"),
+              dir: join(dl, "context-tarballs"),
+              files: [
+                { name: env.CONTEXT_TARBALL, spec: env.CONTEXT_TARBALL_SHA512 },
+                { name: env.CONTEXT_PLATFORM_TARBALL, spec: env.CONTEXT_PLATFORM_SHA512 },
+              ],
+            },
+            {
+              repo: env.TASKS_REPO,
+              expectedRun: env.TASKS_RUN_ID,
+              expectedSha: env.TASKS_SHA,
+              receipt: join(dl, "tasks-receipt", "candidate-receipt.json"),
+              dir: join(dl, "tasks-tarballs"),
+              files: [
+                { name: env.TASKS_TARBALL, spec: env.TASKS_TARBALL_SHA512 },
+                { name: env.TASKS_PLATFORM_TARBALL, spec: env.TASKS_PLATFORM_SHA512 },
+              ],
+            },
+          ];
+          for (const item of items) {
+            let receipt;
+            try {
+              receipt = JSON.parse(readFileSync(item.receipt, "utf8"));
+            } catch (error) {
+              fail(`RECEIPT ${item.repo} unreadable: ${error.message}`);
+            }
+            if (String(receipt.run_id) !== String(item.expectedRun)) {
+              fail(`RECEIPT ${item.repo} run_id=${receipt.run_id} expected=${item.expectedRun} MISMATCH`);
+            }
+            if (receipt.sha !== item.expectedSha) {
+              fail(`RECEIPT ${item.repo} sha=${receipt.sha} expected=${item.expectedSha} MISMATCH`);
+            }
+            console.log(`RECEIPT repo=${item.repo} run_id=${receipt.run_id} sha=${receipt.sha} OK`);
+            for (const f of item.files) {
+              const rows = (receipt.tarballs ?? []).filter((row) => row.filename === f.name);
+              if (rows.length !== 1) fail(`RECEIPT ${item.repo} tarball ${f.name} rows=${rows.length} expected=1 MISMATCH`);
+              const receiptIntegrity = rows[0].integrity;
+              if (typeof receiptIntegrity !== "string" || !receiptIntegrity.startsWith("sha512-")) {
+                fail(`RECEIPT ${item.repo} tarball ${f.name} integrity=${JSON.stringify(receiptIntegrity)} MISSING`);
+              }
+              let bytes;
+              try {
+                bytes = readFileSync(join(item.dir, f.name));
+              } catch (error) {
+                fail(`TARBALL ${f.name} unreadable: ${error.message}`);
+              }
+              const computed = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+              if (computed !== receiptIntegrity) {
+                fail(`INTEGRITY ${f.name} computed=${computed} receipt=${receiptIntegrity} MISMATCH`);
+              }
+              if (f.spec && f.spec !== "" && computed !== f.spec) {
+                fail(`INTEGRITY_SPEC ${f.name} computed=${computed} expected=${f.spec} MISMATCH`);
+              }
+              console.log(`INTEGRITY ${f.name} computed=${computed} receipt=${receiptIntegrity} OK`);
+            }
+          }
+          VERIFY_EOF
+          node "$BASE/verify.mjs" "$DL"
+          C="$P/node_modules/@opum-ai/context"
+          CP="$P/node_modules/@opum-ai/context-linux-x64"
+          TSK="$P/node_modules/@opum-ai/tasks"
+          TSP="$P/node_modules/@opum-ai/tasks-linux-x64"
+          mkdir -p "$C" "$CP" "$TSK" "$TSP" "$P/node_modules/.bin"
+          for pair in \
+            "$DL/context-tarballs/$CONTEXT_TARBALL" \
+            "$DL/context-tarballs/$CONTEXT_PLATFORM_TARBALL" \
+            "$DL/tasks-tarballs/$TASKS_TARBALL" \
+            "$DL/tasks-tarballs/$TASKS_PLATFORM_TARBALL"; do
+            tar -tzf "$pair" | grep -qx 'package/package.json' || { echo "TARBALL $pair missing package/package.json"; exit 1; }
+          done
+          tar -xzf "$DL/context-tarballs/$CONTEXT_TARBALL" --strip-components=1 -C "$C"
+          tar -xzf "$DL/context-tarballs/$CONTEXT_PLATFORM_TARBALL" --strip-components=1 -C "$CP"
+          tar -xzf "$DL/tasks-tarballs/$TASKS_TARBALL" --strip-components=1 -C "$TSK"
+          tar -xzf "$DL/tasks-tarballs/$TASKS_PLATFORM_TARBALL" --strip-components=1 -C "$TSP"
+          cat > "$BASE/link-bins.mjs" <<'LINK_EOF'
+          import { chmodSync, existsSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
+          import { join, relative } from "node:path";
+
+          const [pkgDir, binDir] = process.argv.slice(2);
+          const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+          const deps = Object.keys(pkg.dependencies ?? {}).sort();
+          console.log(`DEPENDENCIES pkg=${pkg.name} count=${deps.length} ${deps.length > 0 ? deps.join(",") : "none"}`);
+          const bin = pkg.bin ?? {};
+          const entries = typeof bin === "string" ? [[pkg.name.replace(/^@[^/]+\//, ""), bin]] : Object.entries(bin);
+          for (const [name, rel] of entries) {
+            const target = join(pkgDir, rel);
+            chmodSync(target, 0o755);
+            const link = join(binDir, name);
+            if (existsSync(link)) unlinkSync(link);
+            try {
+              unlinkSync(link);
+            } catch {}
+            symlinkSync(relative(binDir, target), link);
+          }
+          LINK_EOF
+          node "$BASE/link-bins.mjs" "$C" "$P/node_modules/.bin"
+          node "$BASE/link-bins.mjs" "$TSK" "$P/node_modules/.bin"
+          chmod 755 "$CP/bin/opum-context" "$TSP/bin/opum-tasks"
+          export PATH="$P/node_modules/.bin:$PATH"
+          RESOLVED="$(command -v opum-tasks || true)"
+          case "$RESOLVED" in
+            "$P/node_modules/.bin/opum-tasks") ;;
+            *) echo "RESOLVE FAIL opum-tasks resolved to ${RESOLVED:-none}, expected $P/node_modules/.bin/opum-tasks"; exit 1 ;;
+          esac
+          OTHERS=0
+          OLDIFS="$IFS"
+          IFS=:
+          for d in $PATH; do
+            [ -z "$d" ] && continue
+            [ "$d" = "$P/node_modules/.bin" ] && continue
+            for n in opum-tasks quest; do
+              if [ -x "$d/$n" ]; then
+                echo "RESOLVE other $n=$d/$n"
+                OTHERS=$((OTHERS + 1))
+              fi
+            done
+          done
+          IFS="$OLDIFS"
+          if [ "$OTHERS" -ne 0 ]; then echo "RESOLVE FAIL others=$OTHERS"; exit 1; fi
+          echo "RESOLVE opum-tasks=$RESOLVED others=$OTHERS"
+          CONTEXT_VERSION="$(opum-context --version 2>"$OUT/opum-context-version.err")" || {
+            echo "LAUNCH_FAIL opum-context --version"
+            cat "$OUT/opum-context-version.err"
+            exit 1
+          }
+          TASKS_VERSION="$(opum-tasks --version 2>"$OUT/opum-tasks-version.err")" || {
+            echo "LAUNCH_FAIL opum-tasks --version"
+            cat "$OUT/opum-tasks-version.err"
+            exit 1
+          }
+          [ -n "$CONTEXT_VERSION" ] || { echo "LAUNCH_FAIL opum-context --version empty"; exit 1; }
+          [ -n "$TASKS_VERSION" ] || { echo "LAUNCH_FAIL opum-tasks --version empty"; exit 1; }
+          echo "VERSION opum-context=$CONTEXT_VERSION opum-tasks=$TASKS_VERSION"
+          LORE_TAR_SHA="$(tar -xzOf "$DL/context-tarballs/$CONTEXT_PLATFORM_TARBALL" package/bin/opum-context | sha256sum | awk '{print $1}')"
+          LORE_INST_SHA="$(sha256sum "$CP/bin/opum-context" | awk '{print $1}')"
+          if [ "$LORE_TAR_SHA" != "$LORE_INST_SHA" ]; then
+            echo "EXE_SHA256 native-lore tar=$LORE_TAR_SHA installed=$LORE_INST_SHA MISMATCH"
+            exit 1
+          fi
+          echo "EXE_SHA256 native-lore tar=$LORE_TAR_SHA installed=$LORE_INST_SHA OK"
+          QUEST_TAR_SHA="$(tar -xzOf "$DL/tasks-tarballs/$TASKS_PLATFORM_TARBALL" package/bin/opum-tasks | sha256sum | awk '{print $1}')"
+          QUEST_INST_SHA="$(sha256sum "$TSP/bin/opum-tasks" | awk '{print $1}')"
+          if [ "$QUEST_TAR_SHA" != "$QUEST_INST_SHA" ]; then
+            echo "EXE_SHA256 native-quest tar=$QUEST_TAR_SHA installed=$QUEST_INST_SHA MISMATCH"
+            exit 1
+          fi
+          echo "EXE_SHA256 native-quest tar=$QUEST_TAR_SHA installed=$QUEST_INST_SHA OK"
+          mkdir -p "$T/docs"
+          printf '# A62 soak workspace\n\nMeasurement fixture only.\n' > "$T/docs/index.md"
+          git -C "$T" init -q
+          git -C "$T" config user.email "a62@example.invalid"
+          git -C "$T" config user.name "a62-soak"
+          git -C "$T" add docs
+          git -C "$T" -c commit.gpgsign=false commit -q -m "a62 base"
+          ( cd "$T" && opum-tasks init --json > "$OUT/init.json" )
+          ( cd "$T" && opum-tasks task create "a62 soak task" --actor a62-soak --actor-kind human --json > "$OUT/task-create.json" )
+          git -C "$T" add -A
+          git -C "$T" -c commit.gpgsign=false commit -q -m "a62 template"
+          test -f "$T/.opum/tasks/workspace.toml" || { echo "TEMPLATE FAIL missing .opum/tasks/workspace.toml"; exit 1; }
+          test ! -e "$T/.quest" || { echo "TEMPLATE FAIL unexpected .quest"; exit 1; }
+          mkfifo "$T/.opum/tasks/tasks/T-999.json"
+          test -p "$T/.opum/tasks/tasks/T-999.json" || { echo "TEMPLATE FAIL no FIFO"; exit 1; }
+          echo "TEMPLATE ok fifo=$T/.opum/tasks/tasks/T-999.json"
+          chmod -R a-w "$P"
+
+      - name: Run arm harness
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/a62-$ARM"
+          mkdir -p "$BASE/out"
+          export PATH="$BASE/prefix/node_modules/.bin:$PATH"
+          export A62_ARM="$ARM" A62_BASE="$BASE"
+          node "$RUNNER_TEMP/a62-harness.mjs" 2>"$BASE/out/runner.stderr"
+
+      - name: Print arm report and summary
+        if: always()
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/a62-$ARM"
+          OUT="$BASE/out"
+          mkdir -p "$OUT"
+          if [ ! -f "$OUT/result.json" ]; then
+            printf '{"arm":"%s","attempted":0,"valid":0,"invalid":0,"failures":0,"latency_ms_p50":0,"p95":0,"max":0,"reasons":["no-result"],"verdict":"FAIL","workers":[],"childHits":[],"eexist":{"surfaced":{},"syscall":{}},"fatal":"setup-failed"}\n' "$ARM" > "$OUT/result.json"
+          fi
+          if [ ! -f "$OUT/report.txt" ]; then
+            printf 'A62 ARM=%s attempted=0 valid=0 invalid=0 failures=0 latency_ms_p50=0 p95=0 max=0 verdict=FAIL reason=no-result\n' "$ARM" > "$OUT/report.txt"
+          fi
+          cat "$OUT/report.txt"
+          cat "$OUT/report.txt" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$GITHUB_WORKSPACE/a62-out-$ARM"
+          cp -a "$OUT/." "$GITHUB_WORKSPACE/a62-out-$ARM/"
+
+      - name: Upload raw logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a62-${{ matrix.arm }}-logs
+          path: a62-out-${{ matrix.arm }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload arm result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a62-${{ matrix.arm }}-result
+          path: a62-out-${{ matrix.arm }}/result.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  verdict:
+    name: a62 verdict
+    needs: [probe, arm]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download idle result
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: a62-idle-result
+          path: results/idle
+      - name: Download loaded result
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: a62-loaded-result
+          path: results/loaded
+      - name: Download traced result
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: a62-traced-result
+          path: results/traced
+      - name: Print verdict and fail unless all three arms pass
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/a62-verdict.mjs" <<'VERDICT_EOF'
+          import { appendFileSync, existsSync, readFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const arms = ["idle", "loaded", "traced"];
+          const lines = [];
+          let allPass = true;
+          for (const arm of arms) {
+            const missing = `A62 ARM=${arm} attempted=0 valid=0 invalid=0 failures=0 latency_ms_p50=0 p95=0 max=0 verdict=FAIL reason=no-result`;
+            let line = missing;
+            let pass = false;
+            const file = join("results", arm, "result.json");
+            if (existsSync(file)) {
+              try {
+                const r = JSON.parse(readFileSync(file, "utf8"));
+                if (r && r.arm === arm && typeof r.line === "string") {
+                  line = r.line;
+                  pass = r.verdict === "PASS" && (!Array.isArray(r.reasons) || r.reasons.length === 0);
+                }
+              } catch {}
+            }
+            lines.push(line);
+            process.stdout.write(`${line}\n`);
+            if (!pass) allPass = false;
+          }
+          const verdict = allPass ? "PASS" : "FAIL";
+          process.stdout.write(`A62 VERDICT=${verdict}\n`);
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          if (summaryPath) {
+            try {
+              appendFileSync(summaryPath, `${lines.join("\n")}\nA62 VERDICT=${verdict}\n`);
+            } catch {}
+          }
+          process.exitCode = allPass ? 0 : 1;
+          VERDICT_EOF
+          node "$RUNNER_TEMP/a62-verdict.mjs"
