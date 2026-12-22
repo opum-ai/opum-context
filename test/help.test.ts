@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import { commandHandlerNames, run } from "../src/cli";
 import { runExport } from "../src/commands/export";
 import { type HelpOptions, renderTopLevelHelp, runHelp } from "../src/commands/help";
 import { LORE_COMMANDS } from "../src/core/agent-bridge";
+import { inStartedName, setStartedName } from "../src/core/command-name";
+import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias";
 import {
   buildManifest,
   findManifestCommand,
@@ -16,11 +18,16 @@ import {
 } from "../src/core/manifest";
 import { PROJECTION_SCHEMA_VERSION } from "../src/core/projection";
 import { EXIT_CODES, EXIT_OK, EXIT_UNCAUGHT, LoreError } from "../src/errors";
+import { VERSION } from "../src/meta";
 import type { OutputContext } from "../src/output";
 import { capture, expectError } from "./helpers";
 
 const JSON_CTX: OutputContext = { mode: "json", color: false };
 const PLAIN_CTX: OutputContext = { mode: "plain", color: false };
+
+afterEach(() => {
+  setStartedName(false);
+});
 
 /** Run `help` in JSON mode and return the parsed manifest `data` plus the exit code. */
 function helpJson(args: string[], options?: Partial<HelpOptions>): { code: number; data: Manifest } {
@@ -391,8 +398,11 @@ describe("manifest ⇔ router — bidirectional lockstep guard", () => {
   test("each command's summary is sourced from LORE_COMMANDS (no re-transcription drift)", () => {
     // The manifest derives name+summary from LORE_COMMANDS rather than re-declaring
     // them, so the SKILL.md and `lore help` catalogs can't drift; guard that here.
+    // OCTX-958: the manifest's static text carries the new command name while the
+    // generated LORE_COMMANDS text moves in the generators row.
     for (const command of LORE_COMMANDS) {
-      expect(findManifestCommand(command.name)?.summary).toBe(command.summary);
+      const summary = command.summary.replace("`lore check`", "`opum-context check`");
+      expect(findManifestCommand(command.name)?.summary).toBe(inStartedName(summary));
     }
   });
 });
@@ -447,7 +457,7 @@ describe("runHelp — text rendering", () => {
     const stdout = capture();
     runHelp({ output: PLAIN_CTX, args: ["query"], stdout });
     const text = stdout.text();
-    expect(text).toContain("lore query");
+    expect(text).toContain("opum-context query");
     expect(text).toContain("--tag");
     expect(text).toContain("query.results");
     expect(text).toContain("Exit codes:");
@@ -525,8 +535,8 @@ describe("cli — help wiring", () => {
     run(argv("help", "query"), { stdout: viaHelpCommand, stderr: capture(), isTTY: false, env: {} });
     expect(viaFlag.text()).toBe(viaHelpCommand.text());
     // Guard against the regression: the generic catalog's usage line must not appear.
-    expect(viaFlag.text()).not.toContain("lore <command> [options]");
-    expect(viaFlag.text()).toContain("lore query");
+    expect(viaFlag.text()).not.toContain("opum-context <command> [options]");
+    expect(viaFlag.text()).toContain("opum-context query");
   });
 
   test("`lore <command> -h` behaves the same as `lore <command> --help`", () => {
@@ -543,8 +553,8 @@ describe("cli — help wiring", () => {
     run(argv("--help"), { stdout: viaFlag, stderr: capture(), isTTY: false, env: {} });
     const viaCommand = capture();
     run(argv("help"), { stdout: viaCommand, stderr: capture(), isTTY: false, env: {} });
-    expect(viaFlag.text()).toContain("lore <command> [options]");
-    expect(viaCommand.text()).toContain("lore <command> [options]");
+    expect(viaFlag.text()).toContain("opum-context <command> [options]");
+    expect(viaCommand.text()).toContain("opum-context <command> [options]");
   });
 });
 
@@ -759,5 +769,151 @@ describe("manifest — advertised values must not go stale (LCLI-512)", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("OCTX-958 — help and manifest follow the started command name", () => {
+  /** The manifest with every text field replaced by a marker: keys, ids, kinds and exit codes remain. */
+  function machineShape(manifest: Manifest): unknown {
+    const copy = JSON.parse(JSON.stringify(manifest)) as {
+      globalFlags: { summary: string }[];
+      commands: { summary: string; examples: string[]; flags: { summary: string }[] }[];
+    };
+    for (const flag of copy.globalFlags) flag.summary = "<text>";
+    for (const command of copy.commands) {
+      command.summary = "<text>";
+      command.examples = command.examples.map(() => "<text>");
+      for (const flag of command.flags) flag.summary = "<text>";
+    }
+    return copy;
+  }
+
+  function runText(argv: readonly string[]): { code: number | Promise<number>; stdout: string; stderr: string } {
+    const stdout = capture();
+    const stderr = capture();
+    const code = run(["bun", "lore", ...argv], { stdout, stderr, isTTY: false, env: {} });
+    return { code, stdout: stdout.text(), stderr: stderr.text() };
+  }
+
+  test("the manifest keeps its machine shape under both names and changes only texts", () => {
+    for (const legacy of [false, true]) {
+      setStartedName(false);
+      const modern = buildManifest(legacy);
+      setStartedName(true);
+      const old = buildManifest(legacy);
+      expect(Object.keys(old)).toEqual(Object.keys(modern));
+      expect(machineShape(old)).toEqual(machineShape(modern));
+
+      const modernQuery = modern.commands.find((c) => c.name === "query");
+      const oldQuery = old.commands.find((c) => c.name === "query");
+      expect(modernQuery?.examples).toContain('opum-context query "soft delete retention"');
+      expect(oldQuery?.examples).toContain('lore query "soft delete retention"');
+
+      const modernInit = modern.commands.find((c) => c.name === "init");
+      const oldInit = old.commands.find((c) => c.name === "init");
+      expect(modernInit?.examples).toContain("opum-tasks init && opum-context init --tracker quest --migrate-backlog");
+      expect(oldInit?.examples).toContain("quest init && lore init --tracker quest --migrate-backlog");
+      expect(modernInit?.flags.find((f) => f.name === "allow-no-git")?.summary).toContain(
+        "opum-context sync and opum-tasks init",
+      );
+      expect(oldInit?.flags.find((f) => f.name === "allow-no-git")?.summary).toContain("lore sync and quest init");
+
+      const modernSchema = modern.commands.find((c) => c.name === "schema");
+      const oldSchema = old.commands.find((c) => c.name === "schema");
+      expect(modernSchema?.summary).toContain("`opum-context check`");
+      expect(oldSchema?.summary).toContain("`lore check`");
+    }
+    setStartedName(false);
+  });
+
+  test("findManifestCommand renders its texts in the started name", () => {
+    expect(findManifestCommand("query")?.examples[0]).toMatch(/^opum-context query/);
+    setStartedName(true);
+    expect(findManifestCommand("query")?.examples[0]).toMatch(/^lore query/);
+    expect(findManifestCommand("context", true)?.examples[0]).toMatch(/^lore context/);
+    setStartedName(false);
+  });
+
+  test("--help and help print the started name, and the legacy marker is honored", () => {
+    const modernHelp = runText(["--help", "--plain"]);
+    expect(modernHelp.code).toBe(0);
+    expect(modernHelp.stdout).toContain(`opum-context ${VERSION} — OKF-native documentation CLI`);
+    expect(modernHelp.stdout).toContain("  opum-context <command> [options]");
+    expect(modernHelp.stdout).toContain("Run `opum-context help <command>`");
+    expect(modernHelp.stdout).toContain("(opum-context query");
+    expect(modernHelp.stdout).not.toContain("lore <command> [options]");
+    expect(modernHelp.stdout).not.toContain("(lore query");
+
+    const legacyHelp = runText([LEGACY_ALIAS_MARKER, "--help", "--plain"]);
+    expect(legacyHelp.code).toBe(0);
+    expect(legacyHelp.stdout).toContain(`lore ${VERSION} — OKF-native documentation CLI`);
+    expect(legacyHelp.stdout).toContain("  lore <command> [options]");
+    expect(legacyHelp.stdout).toContain("Run `lore help <command>`");
+    expect(legacyHelp.stdout).toContain("(lore query");
+    expect(legacyHelp.stdout).toContain("(lore context");
+    expect(legacyHelp.stdout).not.toContain("opum-context <command> [options]");
+
+    const modernQuery = runText(["help", "query", "--plain"]);
+    expect(modernQuery.code).toBe(0);
+    expect(modernQuery.stdout).toContain("opum-context query —");
+    expect(modernQuery.stdout).toContain('opum-context query "soft delete retention"');
+    const legacyQuery = runText([LEGACY_ALIAS_MARKER, "help", "query", "--plain"]);
+    expect(legacyQuery.code).toBe(0);
+    expect(legacyQuery.stdout).toContain("lore query —");
+    expect(legacyQuery.stdout).toContain('lore query "soft delete retention"');
+  });
+
+  test("the marker reaches the help command's own hints", () => {
+    const modernUnknown = runText(["help", "frobnicate", "--plain"]);
+    expect(modernUnknown.code).toBe(3);
+    expect(modernUnknown.stderr).toContain("run `opum-context help` to list them");
+    const legacyUnknown = runText([LEGACY_ALIAS_MARKER, "help", "frobnicate", "--plain"]);
+    expect(legacyUnknown.code).toBe(3);
+    expect(legacyUnknown.stderr).toContain("run `lore help` to list them");
+
+    const modernUsage = runText(["help", "query", "extra", "--plain"]);
+    expect(modernUsage.code).toBe(2);
+    expect(modernUsage.stderr).toContain("run `opum-context help [<command>]`");
+    const legacyUsage = runText([LEGACY_ALIAS_MARKER, "help", "query", "extra", "--plain"]);
+    expect(legacyUsage.code).toBe(2);
+    expect(legacyUsage.stderr).toContain("run `lore help [<command>]`");
+  });
+
+  test("`help --json` keeps the manifest shape under both names, with only texts and the alias verbs differing", () => {
+    const modernResult = runText(["help", "--json"]);
+    expect(modernResult.code).toBe(0);
+    const modern = (JSON.parse(modernResult.stdout) as { data: Manifest }).data;
+    const legacyResult = runText([LEGACY_ALIAS_MARKER, "help", "--json"]);
+    expect(legacyResult.code).toBe(0);
+    const legacy = (JSON.parse(legacyResult.stdout) as { data: Manifest }).data;
+
+    expect(Object.keys(legacy)).toEqual(Object.keys(modern));
+    const modernShape = machineShape(modern) as {
+      schemaVersion: number;
+      kindSchemaVersions: Record<string, number>;
+      exitCodes: Record<string, number>;
+      globalFlags: unknown[];
+      commands: { name: string }[];
+    };
+    const legacyShape = machineShape(legacy) as typeof modernShape;
+    expect(legacyShape.schemaVersion).toBe(modernShape.schemaVersion);
+    expect(legacyShape.kindSchemaVersions).toEqual(modernShape.kindSchemaVersions);
+    expect(legacyShape.exitCodes).toEqual(modernShape.exitCodes);
+    expect(legacyShape.globalFlags).toEqual(modernShape.globalFlags);
+    expect(legacyShape.commands.slice(0, modernShape.commands.length)).toEqual(modernShape.commands);
+    expect(legacyShape.commands.slice(modernShape.commands.length).map((c) => c.name)).toEqual(["context", "tasks"]);
+
+    const modernQuery = modern.commands.find((c) => c.name === "query");
+    const legacyQuery = legacy.commands.find((c) => c.name === "query");
+    const modernInit = modern.commands.find((c) => c.name === "init");
+    const legacyInit = legacy.commands.find((c) => c.name === "init");
+    const modernSchema = modern.commands.find((c) => c.name === "schema");
+    const legacySchema = legacy.commands.find((c) => c.name === "schema");
+    expect(modernQuery?.examples).toContain('opum-context query "soft delete retention"');
+    expect(legacyQuery?.examples).toContain('lore query "soft delete retention"');
+    expect(modernInit?.examples).toContain("opum-tasks init && opum-context init --tracker quest --migrate-backlog");
+    expect(legacyInit?.examples).toContain("quest init && lore init --tracker quest --migrate-backlog");
+    expect(modernSchema?.summary).toContain("`opum-context check`");
+    expect(legacySchema?.summary).toContain("`lore check`");
   });
 });

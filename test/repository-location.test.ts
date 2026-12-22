@@ -175,7 +175,9 @@ describe("canonical repository location", () => {
   test("active operational documentation uses the canonical slug without a stale self-repository route", () => {
     for (const path of OPERATIONAL_DOCUMENTS) {
       const body = text(path);
-      expect(body).toContain(DOCUMENTED_SLUG);
+      // OCTX-958 moved README's strict-check action route to the canonical slug ahead of the
+      // P10 (OCTX-840) prose sweep of the remaining operational documents.
+      expect(body).toContain(path === "README.md" ? CANONICAL_SLUG : DOCUMENTED_SLUG);
       for (const stale of STALE_OPERATIONAL_SLUGS) expect(body).not.toContain(stale);
       expect(staleFamilySlugs(body)).toEqual([]);
     }

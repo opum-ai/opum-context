@@ -150,10 +150,10 @@ test("a truncated run is reported as an incomplete answer, not a parse failure",
   // isStdoutTruncated/isStderrTruncated, and an answer that was cut off says so
   // rather than reading as malformed JSON (LCLI-664 review F7).
   expect(failure({ code: 0, stdout: '{"kind":"que', stderr: "", truncated: true }, "Browse")).toBe(
-    "Browse: lore's output was cut off at the engine's 4 MiB cap, so this answer is incomplete; narrow the query",
+    "Browse: opum-context's output was cut off at the engine's 4 MiB cap, so this answer is incomplete; narrow the query",
   );
   expect(failure({ code: 2, stdout: "", stderr: "unknown option" }, "Search")).toBe(
-    "Search failed (lore exited 2): unknown option",
+    "Search failed (opum-context exited 2): unknown option",
   );
 });
 
@@ -162,12 +162,15 @@ test("a run killed at the timeout budget says so, in both shapes it can take", (
   // says so -- the declaration has the call reject, the review note has the
   // result read as exit 1 -- so runLore sets timedOutMs from the elapsed time and
   // the pane names the timeout instead of blaming lore or PATH (review F8).
-  const timed = "Browse: lore did not answer within 30 seconds and was killed; run it in the terminal to see why";
+  const timed =
+    "Browse: opum-context did not answer within 30 seconds and was killed; run it in the terminal to see why";
   expect(failure({ code: 1, stdout: "", stderr: "", timedOutMs: 30_000 }, "Browse")).toBe(timed);
   expect(failure({ code: -1, stdout: "", stderr: "the call rejected", timedOutMs: 30_000 }, "Browse")).toBe(timed);
   // Without the flag, a run that could not start keeps its own message: the
   // timeout is measured, never inferred from the failure.
-  expect(failure({ code: -1, stdout: "", stderr: "" }, "Browse")).toBe("Browse: lore could not run (is it on PATH?)");
+  expect(failure({ code: -1, stdout: "", stderr: "" }, "Browse")).toBe(
+    "Browse: opum-context could not run (is it on PATH?)",
+  );
 });
 
 test("a failed vocabulary read leaves the concepts browsable and says why", () => {
@@ -181,7 +184,9 @@ test("a failed vocabulary read leaves the concepts browsable and says why", () =
   expect(browse.ok).toBe(true);
   expect(browse.ok ? browse.concepts.map((one) => one.id) : []).toEqual(["adr/1"]);
   expect(browse.ok ? browse.types : "unset").toBe(null);
-  expect(browse.ok ? browse.typesNote : "unset").toBe("Types failed (lore exited 1): tracker unavailable");
+  expect(browse.ok ? browse.typesNote : "unset").toBe(
+    "Types failed (opum-context exited 1): tracker unavailable",
+  );
   // The query itself failing is still a dead end: there is nothing to browse.
   expect(parseBrowse({ code: 1, stdout: "", stderr: "no bundle" }, types).ok).toBe(false);
 });

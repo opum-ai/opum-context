@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
+import { VERSION } from "../src/meta.ts";
 
 const WORKFLOWS_DIR = join(import.meta.dir, "..", ".github", "workflows");
 const ACTIONS_DIR = join(import.meta.dir, "..", ".github", "actions");
@@ -498,6 +499,12 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(steps.some((step) => step.uses === "./.github/actions/setup-quest")).toBe(true);
   });
 
+  test("README quickstart stops without a real opum-tasks and has no quest fallback", () => {
+    const script = readFileSync(join(import.meta.dir, "..", "scripts", "readme-quickstart.sh"), "utf8");
+    expect(script).toContain("command -v opum-tasks");
+    expect(script).not.toContain("tasks_bin=$(command -v quest)");
+  });
+
   test("every quest-consuming required job resolves quest the same way (DEC-55)", () => {
     // Tracker integrity, the docs gate and compile smoke all drive the quest binary.
     // The resolution lives in one action so the three cannot drift; a fourth job that
@@ -572,11 +579,14 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(npm?.run).toMatch(
       /if npm install -g --ignore-scripts "@opum-ai\/quest@\$\{VERSION\}"; then[\s\S]*?method=npm[\s\S]*?else[\s\S]*?method=source[\s\S]*?fi/,
     );
-    // The only `exit 1` is DEC-240 item 3's refusal of a non-exact version, BEFORE the install; the
-    // failed-install branch itself never aborts the job.
+    // After the install, the only aborts are OCTX-958's two `@opum-ai/tasks` guards, each reached
+    // only once a quest install SUCCEEDED; a failed quest install never aborts the job.
     const installAt = (npm?.run ?? "").indexOf("if npm install");
     expect(installAt).toBeGreaterThan(-1);
-    expect((npm?.run ?? "").slice(installAt)).not.toContain("exit 1");
+    const tasksGuard = /npm install -g --ignore-scripts "@opum-ai\/tasks@[^"]+" \|\| \{[\s\S]*?exit 1\s*\}/g;
+    const afterInstall = (npm?.run ?? "").slice(installAt);
+    expect(afterInstall.match(tasksGuard)).toHaveLength(2);
+    expect(afterInstall.replace(tasksGuard, "")).not.toContain("exit 1");
   });
 
   test("DEC-317 (a43): the newest-published substitution is Windows-only; an empty source-ref no longer gates it", () => {
@@ -618,7 +628,7 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(steps.every((step) => step["continue-on-error"] === undefined)).toBe(true);
   });
 
-  test("the build step puts the shim it writes onto PATH, and installs frozen", () => {
+  test("the build step puts the quest and opum-tasks shims it writes onto PATH, and installs frozen", () => {
     const run = loadSetupQuest().runs.steps[2]?.run ?? "";
     expect(run).toContain(
       'git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/opum-tasks.git "$dest"',
@@ -634,6 +644,11 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(run).toContain('bin="$RUNNER_TEMP/quest-bin"');
     expect(run).toContain('> "$bin/quest"');
     expect(run).toContain('chmod +x "$bin/quest"');
+    // OCTX-958: the README check needs the real `opum-tasks` command, taken from the
+    // checkout's package.json bin map declaring it — never assumed because `quest` exists.
+    expect(run).toContain('bin["opum-tasks"]');
+    expect(run).toContain('> "$bin/opum-tasks"');
+    expect(run).toContain('chmod +x "$bin/opum-tasks"');
     expect(run).toContain('echo "$bin" >> "$GITHUB_PATH"');
     // The one runner whose lookup cannot resolve that shim must be refused there,
     // and only there — a wider guard would refuse a runner the shim works on.
@@ -741,9 +756,12 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     runnerOs?: string;
     /** The source-ref input; defaults to a SHA. Pass "" for a caller with no source build. */
     sourceRef?: string;
+    /** Fail every `@opum-ai/tasks` install, as if that package were not published. */
+    tasksMissing?: boolean;
   }
 
   interface Outcome {
+    status: number | null;
     method: string;
     /** The substituted version the npm step recorded ("" unless method is npm-substituted). */
     substituted: string;
@@ -782,6 +800,10 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
           '  if [ "$EXACT_TRANSIENT_FAIL" = "1" ] && [ "$count" = "1" ]; then echo "npm error network timeout" >&2; exit 1; fi',
           // The spec is the LAST argument: `install -g --ignore-scripts <spec>` (DEC-240 item 1).
           '  last="${!#}"',
+          '  if [ "$TASKS_MISSING" != "1" ]; then',
+          '    if [ -n "$EXACT_AVAILABLE" ] && [ "$last" = "@opum-ai/tasks@$EXACT_AVAILABLE" ]; then exit 0; fi',
+          '    if [ "$STAGED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/tasks@$STAGED" ]; then exit 0; fi',
+          "  fi",
           '  if [ -n "$EXACT_AVAILABLE" ] && [ "$last" = "@opum-ai/quest@$EXACT_AVAILABLE" ]; then exit 0; fi',
           '  if [ "$STAGED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/quest@$STAGED" ]; then exit 0; fi',
           '  if [ "$PUBLISHED_INSTALLABLE" = "1" ] && [ "$last" = "@opum-ai/quest@$PUBLISHED_INSTALLABLE_VERSION" ]; then exit 0; fi',
@@ -827,6 +849,7 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
           PUBLISHED_INSTALLABLE_VERSION: behaviour.publishedInstallableVersion ?? behaviour.published ?? "",
           EXACT_TRANSIENT_FAIL: behaviour.exactTransientFail ? "1" : "",
           NPM_INSTALL_COUNT: join(dir, "install-count"),
+          TASKS_MISSING: behaviour.tasksMissing ? "1" : "",
           RUNNER_OS: behaviour.runnerOs ?? "Linux",
           RUNNER_TEMP: dir,
         },
@@ -839,6 +862,7 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
           .find((line) => line.startsWith(`${name}=`))
           ?.slice(name.length + 1) ?? "";
       return {
+        status: result.status,
         method: field("method"),
         substituted: field("substituted"),
         installs: log
@@ -856,8 +880,17 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     const outcome = runNpmStep("0.14.1", { exactAvailable: "0.14.1" });
     expect(outcome.method).toBe("npm");
     expect(outcome.substituted).toBe("");
-    expect(outcome.installs).toEqual(["@opum-ai/quest@0.14.1"]);
+    expect(outcome.installs).toEqual(["@opum-ai/quest@0.14.1", "@opum-ai/tasks@0.14.1"]);
     expect(outcome.log).not.toContain("newest published");
+  });
+
+  test("an npm path that cannot install the matching @opum-ai/tasks fails the step (OCTX-958)", () => {
+    for (const behaviour of [{ exactAvailable: "0.14.1" }, { staged: "0.14.1-rc.1", stagedInstallable: true }]) {
+      const outcome = runNpmStep("0.14.1", { ...behaviour, tasksMissing: true });
+      expect(outcome.status).toBe(1);
+      expect(outcome.method).toBe("");
+      expect(outcome.log).toContain("could not install @opum-ai/tasks@0.14.1");
+    }
   });
 
   test("a declared version with only its rc staged installs the staged launcher", () => {
@@ -867,7 +900,11 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     // (opum-doc, DEC-182 delta on #620).
     const outcome = runNpmStep("0.14.1", { staged: "0.14.1-rc.1", stagedInstallable: true });
     expect(outcome.method).toBe("npm");
-    expect(outcome.installs).toEqual(["@opum-ai/quest@0.14.1", "@opum-ai/quest@0.14.1-rc.1"]);
+    expect(outcome.installs).toEqual([
+      "@opum-ai/quest@0.14.1",
+      "@opum-ai/quest@0.14.1-rc.1",
+      "@opum-ai/tasks@0.14.1-rc.1",
+    ]);
     expect(outcome.installs).not.toContain("@opum-ai/quest@release-candidate");
   });
 
@@ -908,7 +945,7 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     });
     expect(outcome.method).toBe("npm");
     expect(outcome.substituted).toBe("");
-    expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0"]);
+    expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0", "@opum-ai/tasks@1.0.0"]);
     expect(outcome.log).not.toContain("newest published");
   });
 
@@ -1027,7 +1064,11 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     });
     expect(outcome.method).toBe("npm");
     expect(outcome.substituted).toBe("");
-    expect(outcome.installs).toEqual(["@opum-ai/quest@1.0.0", "@opum-ai/quest@1.0.0-rc.1"]);
+    expect(outcome.installs).toEqual([
+      "@opum-ai/quest@1.0.0",
+      "@opum-ai/quest@1.0.0-rc.1",
+      "@opum-ai/tasks@1.0.0-rc.1",
+    ]);
     expect(outcome.log).not.toContain("newest published quest");
   });
 
@@ -1061,7 +1102,7 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
   // The assertion step, executed as bash against a stub `quest` that reports a version.
   function runAssertionStep(
     declared: string,
-    behaviour: { reported: string; method: string; substituted?: string },
+    behaviour: { reported: string; method: string; substituted?: string; tasksReported?: string },
   ): { status: number | null; out: string } {
     const action = yaml.load(readFileSync(SETUP_QUEST_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as {
       runs: { steps: Array<{ run?: string }> };
@@ -1073,6 +1114,12 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
       const bin = join(dir, "bin");
       mkdirSync(bin);
       writeFileSync(join(bin, "quest"), "#!/usr/bin/env bash\nprintf '%s\\n' \"$REPORTED\"\n", { mode: 0o755 });
+      // An empty TASKS_REPORTED stands for an `opum-tasks` that cannot run.
+      writeFileSync(
+        join(bin, "opum-tasks"),
+        '#!/usr/bin/env bash\n[ -n "$TASKS_REPORTED" ] || exit 127\nprintf \'%s\\n\' "$TASKS_REPORTED"\n',
+        { mode: 0o755 },
+      );
       const result = spawnSync("bash", ["-c", run], {
         encoding: "utf8",
         env: {
@@ -1082,6 +1129,7 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
           DECLARED: declared,
           SUBSTITUTED: behaviour.substituted ?? "",
           REPORTED: behaviour.reported,
+          TASKS_REPORTED: behaviour.tasksReported ?? behaviour.reported,
         },
       });
       return { status: result.status, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
@@ -1099,6 +1147,29 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
     const bad = runAssertionStep("1.0.0", { reported: "0.15.1", method: "npm" });
     expect(bad.status).toBe(1);
     expect(bad.out).toContain("::error::the quest installed by method 'npm' reports '0.15.1'");
+  });
+
+  test("the assertion checks opum-tasks on the npm and source paths, and not on the substitution (OCTX-958)", () => {
+    for (const method of ["npm", "source"]) {
+      const ok = runAssertionStep("1.0.0", { reported: "1.0.0", method });
+      expect(ok.status).toBe(0);
+      expect(ok.out).toContain("opum-tasks --version => 1.0.0");
+
+      const wrong = runAssertionStep("1.0.0", { reported: "1.0.0", tasksReported: "0.15.1", method });
+      expect(wrong.status).toBe(1);
+      expect(wrong.out).toContain(`opum-tasks installed by method '${method}' reports '0.15.1'`);
+
+      const broken = runAssertionStep("1.0.0", { reported: "1.0.0", tasksReported: "", method });
+      expect(broken.status).toBe(1);
+      expect(broken.out).toContain("`opum-tasks --version` failed");
+    }
+    const substituted = runAssertionStep("1.0.0", {
+      reported: "0.15.1",
+      tasksReported: "",
+      method: "npm-substituted",
+      substituted: "0.15.1",
+    });
+    expect(substituted.status).toBe(0);
   });
 
   test("the assertion accepts the recorded newest-published substitution and logs it", () => {
@@ -1140,6 +1211,176 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
       expect(r.status).toBe(1);
       expect(r.out).toContain(`reports '0.15.1'`);
       expect(r.out).toContain("expected version is '1.0.0'");
+    }
+  });
+
+  // OCTX-958: the source build must provide the real `opum-tasks` command from the
+  // checkout's package.json `bin` map, not a second name linked to the `quest` shim.
+  function sourceStepScript(): string {
+    const action = yaml.load(readFileSync(SETUP_QUEST_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as {
+      runs: { steps: Array<{ if?: string; run?: string }> };
+    };
+    const run = action.runs.steps.find(
+      (step) => step.if === "steps.npm.outputs.method == 'source'" && typeof step.run === "string",
+    )?.run;
+    if (run === undefined) throw new Error("setup-quest's source build step has no run block");
+    return run;
+  }
+
+  function runSourceStep(
+    packageJson: string,
+    targetInCommit = "bin/opum-tasks.cjs",
+  ): {
+    status: number | null;
+    out: string;
+    shims: Record<string, string>;
+    /** What running the written `opum-tasks` shim printed ("" when none was written). */
+    ran: string;
+    githubPath: string;
+  } {
+    const dir = mkdtempSync(join(tmpdir(), "lore-setup-quest-source-"));
+    try {
+      const bin = join(dir, "stubs");
+      mkdirSync(bin);
+      const fixture = join(dir, "package.json");
+      writeFileSync(fixture, packageJson);
+      const githubPath = join(dir, "github-path");
+      writeFileSync(githubPath, "");
+      writeFileSync(
+        join(bin, "git"),
+        [
+          "#!/usr/bin/env bash",
+          'if [ "$1" = "clone" ]; then',
+          '  last="${!#}"',
+          '  mkdir -p "$last/src/cli" "$last/bin"',
+          '  cp "$FIXTURE_PACKAGE_JSON" "$last/package.json"',
+          "  printf '%s\\n' 'console.log(`source-main ${process.argv.slice(2).join(\" \")}`)' > \"$last/src/cli/main.ts\"",
+          "  printf '%s\\n' 'process.exit(9)' > \"$last/bin/opum-tasks.cjs\"",
+          "fi",
+          // `git -C <dest> cat-file -e <ref>:<path>` succeeds only for the one committed target.
+          'last="${!#}"',
+          'if [ "$3" = "cat-file" ] && [[ "$last" == *:* ]]; then',
+          '  [ "$last" = "$QUEST_SOURCE_REF:$TARGET_IN_COMMIT" ]; exit $?',
+          "fi",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      // `bun install` is a no-op; every other bun call (the `bun -e` bin-map read)
+      // goes to the real bun running this test.
+      writeFileSync(
+        join(bin, "bun"),
+        [
+          "#!/usr/bin/env bash",
+          'if [ "$1" = "install" ]; then exit 0; fi',
+          `exec ${JSON.stringify(process.execPath)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const result = spawnSync("bash", ["-c", sourceStepScript()], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          QUEST_SOURCE_REF: "0123456789abcdef0123456789abcdef01234567",
+          DECLARED: "1.0.0",
+          RUNNER_OS: "Linux",
+          RUNNER_TEMP: dir,
+          GITHUB_PATH: githubPath,
+          FIXTURE_PACKAGE_JSON: fixture,
+          TARGET_IN_COMMIT: targetInCommit,
+        },
+      });
+      const shimDir = join(dir, "quest-bin");
+      const shims: Record<string, string> = {};
+      if (existsSync(shimDir)) {
+        for (const name of readdirSync(shimDir)) {
+          shims[name] = readFileSync(join(shimDir, name), "utf8");
+        }
+      }
+      const ran =
+        shims["opum-tasks"] === undefined
+          ? ""
+          : (spawnSync(join(shimDir, "opum-tasks"), ["--version"], {
+              encoding: "utf8",
+              env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+            }).stdout ?? "");
+      return {
+        status: result.status,
+        out: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+        shims,
+        ran,
+        githubPath: readFileSync(githubPath, "utf8"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** The `bin` map of the pinned opum-tasks package.json. */
+  const PINNED_SHAPE = (entry: string) =>
+    JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0", bin: { "opum-tasks": entry } });
+
+  test("the source build provides an opum-tasks that runs the source entry, and says the launcher was not run", () => {
+    const outcome = runSourceStep(PINNED_SHAPE("./bin/opum-tasks.cjs"));
+    expect(outcome.status).toBe(0);
+    expect(Object.keys(outcome.shims).sort()).toEqual(["opum-tasks", "quest"]);
+    expect(outcome.ran).toBe("source-main --version\n");
+    expect(outcome.out).toContain("'./bin/opum-tasks.cjs' exists in that commit but was NOT run");
+    expect(outcome.githubPath.trim().endsWith("quest-bin")).toBe(true);
+  });
+
+  test("the source build refuses a declared opum-tasks target that the pinned commit does not hold", () => {
+    const outcome = runSourceStep(PINNED_SHAPE("./bin/opum-tasks.cjs"), "bin/other.cjs");
+    expect(outcome.status).toBe(1);
+    expect(outcome.out).toContain("does not exist in the pinned commit");
+    expect(outcome.shims["opum-tasks"]).toBeUndefined();
+  });
+
+  test("the source build refuses a bin value that is not a plain relative path", () => {
+    for (const entry of ["bin/$(id).cjs", "bin/`id`.cjs", 'bin/".cjs', "/bin/x.cjs", "../x.cjs"]) {
+      // The target "exists", so only the path check can refuse it.
+      const outcome = runSourceStep(PINNED_SHAPE(entry), entry);
+      expect(outcome.status).toBe(1);
+      expect(outcome.out).toContain("not a plain relative path");
+      expect(outcome.shims["opum-tasks"]).toBeUndefined();
+    }
+  });
+
+  test("the source build refuses when the checkout's bin map does not declare opum-tasks", () => {
+    for (const packageJson of [
+      JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0", bin: { quest: "src/cli/main.ts" } }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0", bin: "src/cli/main.ts" }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0" }),
+    ]) {
+      const outcome = runSourceStep(packageJson);
+      expect(outcome.status).toBe(1);
+      expect(outcome.out).toContain("does not declare `opum-tasks` in its package.json bin map");
+      expect(outcome.shims["opum-tasks"]).toBeUndefined();
+    }
+  });
+});
+
+const describePosixQuickstart = process.platform === "win32" ? describe.skip : describe;
+describePosixQuickstart("README quickstart script (OCTX-958)", () => {
+  test("stops with an install instruction when only quest is on PATH", () => {
+    const scriptPath = join(import.meta.dir, "..", "scripts", "readme-quickstart.sh");
+    const dir = mkdtempSync(join(tmpdir(), "octx958-quickstart-"));
+    try {
+      writeFileSync(join(dir, "opum-context"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      writeFileSync(join(dir, "quest"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      const result = spawnSync("bash", [scriptPath, join(dir, "opum-context")], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${dir}:/usr/bin:/bin` },
+      });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("opum-tasks is not on PATH");
+      expect(result.stderr).toContain("only quest");
+      expect(result.stderr).toContain(`npm install -g @opum-ai/tasks@${VERSION}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

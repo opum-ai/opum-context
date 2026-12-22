@@ -854,7 +854,7 @@ describe.skipIf(onWindows)("DEC-240 item 3: the Quest version is read from insid
       expect(result.stdout).toContain("::error::setup-quest: the version input '^0.14.1' is not an exact X.Y.Z");
       expect(existsSync(marker)).toBe(false);
       // Control: an exact version reaches npm, with --ignore-scripts.
-      writeFileSync(join(bin, "npm"), `#!/bin/sh\necho "$@" > "${marker}"\nexit 0\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "npm"), `#!/bin/sh\necho "$@" >> "${marker}"\nexit 0\n`, { mode: 0o755 });
       const ok = spawnSync("bash", ["-c", run], {
         encoding: "utf8",
         env: {
@@ -866,7 +866,10 @@ describe.skipIf(onWindows)("DEC-240 item 3: the Quest version is read from insid
         },
       });
       expect(ok.status).toBe(0);
-      expect(readFileSync(marker, "utf8")).toBe("install -g --ignore-scripts @opum-ai/quest@0.14.1\n");
+      // OCTX-958: the quest install, then `opum-tasks` at the same version.
+      expect(readFileSync(marker, "utf8")).toBe(
+        "install -g --ignore-scripts @opum-ai/quest@0.14.1\ninstall -g --ignore-scripts @opum-ai/tasks@0.14.1\n",
+      );
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

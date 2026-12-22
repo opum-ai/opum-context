@@ -2,14 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  constants,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
+import { writeHostProgramWrapper } from "./host-program";
 import {
   ALIAS_BIND_RUN,
   ALIAS_WRITE_RUN,
@@ -63,7 +62,6 @@ const WORKFLOW_PATH = join(ROOT, ".github", "workflows", "release-promote.yml");
 // elevation for symlinks. The structural workflow tests run on every platform.
 const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 const HOST_NODE = Bun.which("node") ?? "";
-const HOST_NODE_SHA = HOST_NODE ? createHash("sha256").update(readFileSync(HOST_NODE)).digest("hex") : "";
 const NODE_SHA_PIN = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 const NPM_INTEGRITY_PIN =
   "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==";
@@ -88,19 +86,6 @@ const made: string[] = [];
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
-
-let sharedNode: string | null = null;
-/** One copy of the host node binary, never a symlink to the host prefix (the preload guard refuses that). */
-function hostNodeCopy(): string {
-  if (sharedNode !== null) return sharedNode;
-  const dir = mkdtempSync(join(tmpdir(), "octx865-node-"));
-  made.push(dir);
-  const dest = join(dir, "node");
-  copyFileSync(realpathSync(HOST_NODE), dest, constants.COPYFILE_EXCL);
-  chmodSync(dest, 0o755);
-  sharedNode = dest;
-  return dest;
-}
 
 const integrityOf = (bytes: Buffer | string) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 
@@ -143,7 +128,7 @@ interface View {
   stdout?: string;
 }
 
-function makeChain() {
+function makeChain(options: { hostNode?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "octx865-chain-"));
   made.push(root);
   const home = join(root, "home");
@@ -156,7 +141,8 @@ function makeChain() {
   const nodeRoot = join(toolcache, "node", "24.24.0", "x64");
   const toolBin = join(nodeRoot, "bin");
   mkdirSync(toolBin, { recursive: true });
-  symlinkSync(hostNodeCopy(), join(toolBin, "node"));
+  const nodeSource = writeHostProgramWrapper(options.hostNode ?? HOST_NODE, join(toolBin, "node"));
+  const nodeSha = createHash("sha256").update(nodeSource).digest("hex");
 
   const config = join(root, "npm-stub");
   mkdirSync(config);
@@ -227,7 +213,7 @@ function makeChain() {
       return existsSync(callsLog) ? readFileSync(callsLog, "utf8") : "";
     },
     withPins(script: string) {
-      return script.split(NODE_SHA_PIN).join(HOST_NODE_SHA).split(NPM_INTEGRITY_PIN).join(npmIntegrity);
+      return script.split(NODE_SHA_PIN).join(nodeSha).split(NPM_INTEGRITY_PIN).join(npmIntegrity);
     },
     run(script: string, env: Record<string, string> = {}) {
       const stepPath = join(root, "step.sh");
@@ -301,6 +287,45 @@ function priorLatestLines() {
 function restoreLine(name: string, prior: string) {
   return `npm dist-tag add "${name}@${prior}" latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`;
 }
+
+describeOnPosix("OCTX-959: the host node wrapper runs node in its own folder", () => {
+  test("a fake host node that needs a sibling file runs from makeChain's tool folder, while a copy cannot start", () => {
+    const root = mkdtempSync(join(tmpdir(), "octx959-fake-host-"));
+    made.push(root);
+    const hostBin = join(root, "host", "bin");
+    mkdirSync(hostBin, { recursive: true });
+    const fakeHost = join(hostBin, "node");
+    writeFileSync(
+      fakeHost,
+      [
+        "#!/bin/sh",
+        'dir="$(/usr/bin/dirname "$0")"',
+        'if [ ! -f "$dir/libnode.fake" ]; then',
+        '  echo "fake node: libnode.fake is missing beside $0" >&2',
+        "  exit 127",
+        "fi",
+        'echo "fake node ran: $*"',
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeHost, 0o755);
+    writeFileSync(join(hostBin, "libnode.fake"), "the library beside the host node\n");
+    // The old fixture shape: a copy in another folder has no sibling library and cannot start,
+    // exactly as node on the macOS runner cannot find libnode.127.dylib beside a copy.
+    const copied = join(root, "copied", "node");
+    mkdirSync(dirname(copied), { recursive: true });
+    copyFileSync(fakeHost, copied);
+    chmodSync(copied, 0o755);
+    const copyRun = Bun.spawnSync({ cmd: [copied] });
+    expect(copyRun.exitCode).not.toBe(0);
+    expect(copyRun.stderr.toString()).toContain("libnode.fake is missing");
+    // The tool folder makeChain builds holds a wrapper that execs the fake host in its own folder.
+    const chain = makeChain({ hostNode: fakeHost });
+    const run = chain.run("node --version");
+    expect(run.code, run.out).toBe(0);
+    expect(run.out).toContain("fake node ran: --version");
+  });
+});
 
 describeOnPosix("AC0: the re-check guard is step 0, and finalize carries the G3 read and the peel check", () => {
   const baseEnv = () => ({
@@ -1001,7 +1026,7 @@ describeOnPosix(
       made.push(root);
       const bin = join(root, "bin");
       mkdirSync(bin);
-      symlinkSync(hostNodeCopy(), join(bin, "node"));
+      writeHostProgramWrapper(HOST_NODE, join(bin, "node"));
       symlinkSync(join(ROOT, "scripts"), join(root, "scripts"), "dir");
       const config = join(root, "gh-stub");
       mkdirSync(config);

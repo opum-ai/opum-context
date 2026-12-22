@@ -14,7 +14,11 @@ description: >
   instead of substituting (DEC-317 (a43)). Whatever path installed it, the
   resulting `quest` is asserted to report the expected version: the declared
   version on every path except that Windows substitution, which asserts the
-  substituted version it logged.
+  substituted version it logged. Every path except that substitution also
+  provides `opum-tasks`: the npm paths install the exactly matching
+  `@opum-ai/tasks`, and the source path requires the checkout's package.json
+  `bin` map to declare the command and its target to exist in the pinned commit,
+  then runs the source entry point (the package's launcher itself is not run).
 inputs:
   version:
     description: The Quest version CLAUDE.md's managed block declares.
@@ -69,6 +73,12 @@ runs:
         fi
         # DEC-240 item 1: --ignore-scripts, so a dependency's lifecycle script never runs on the runner.
         if npm install -g --ignore-scripts "@opum-ai/quest@${VERSION}"; then
+          # OCTX-958: npm does not link a dependency's commands globally, so `opum-tasks`
+          # needs its own install at the exactly matching version. Fails closed.
+          npm install -g --ignore-scripts "@opum-ai/tasks@${VERSION}" || {
+            echo "::error::setup-quest installed quest ${VERSION} from npm but could not install @opum-ai/tasks@${VERSION}, which provides \`opum-tasks\`."
+            exit 1
+          }
           echo "method=npm" >> "$GITHUB_OUTPUT"
           echo "::notice::quest ${VERSION} installed from npm, exactly as before DEC-55"
         else
@@ -118,6 +128,10 @@ runs:
             # version mismatch, which reads as a ref problem rather than the race it is.
             # The exact spec cannot move.
             if npm install -g --ignore-scripts "@opum-ai/quest@$staged"; then
+              npm install -g --ignore-scripts "@opum-ai/tasks@$staged" || {
+                echo "::error::setup-quest installed the staged quest $staged but could not install @opum-ai/tasks@$staged, which provides \`opum-tasks\`."
+                exit 1
+              }
               echo "method=npm" >> "$GITHUB_OUTPUT"
               echo "::notice::quest ${VERSION} is not on npm yet; installed the staged $staged read from release-candidate, whose base is the declared version. The assertion step is unchanged and still requires the installed binary to report ${VERSION}."
               exit 0
@@ -228,10 +242,40 @@ runs:
         # runtime's lock and fails for a reason that has nothing to do with the
         # version under test.
         (cd "$dest" && bun install --frozen-lockfile)
+        # OCTX-958: the README quickstart uses the module command `opum-tasks`. Provide it
+        # only when the checkout's own package.json `bin` map declares it and the declared
+        # target exists in the pinned commit, so the README check cannot stay green for a
+        # package that would break readers. The declared target is a launcher that starts
+        # a separately built platform binary, which this path does not build, so the
+        # shim runs the source entry point and the log says the launcher was not run.
         bin="$RUNNER_TEMP/quest-bin"
         mkdir -p "$bin"
+        opum_tasks_entry="$(BIN_MAP_PACKAGE="$dest/package.json" bun -e '
+          const pkg = require(process.env.BIN_MAP_PACKAGE);
+          const bin = pkg?.bin;
+          const entry = bin && typeof bin === "object" && !Array.isArray(bin) ? bin["opum-tasks"] : undefined;
+          if (typeof entry !== "string" || entry.trim() === "") {
+            console.error("setup-quest: the pinned opum-tasks checkout does not declare `opum-tasks` in its package.json bin map; refusing to provide a command the package does not declare.");
+            process.exit(1);
+          }
+          process.stdout.write(entry);
+        ')"
+        case "$opum_tasks_entry" in
+          /*|*..*|*[!A-Za-z0-9._/-]*)
+            shown="$(printf '%s' "$opum_tasks_entry" | tr -cd 'A-Za-z0-9._/ -' | cut -c1-80)"
+            echo "::error::setup-quest: the opum-tasks package.json bin map points opum-tasks at '$shown' (shown filtered), which is not a plain relative path inside the checkout."
+            exit 1
+            ;;
+        esac
+        git -C "$dest" cat-file -e "$QUEST_SOURCE_REF:${opum_tasks_entry#./}" 2>/dev/null || {
+          echo "::error::setup-quest: the pinned package.json declares opum-tasks as '$opum_tasks_entry', which does not exist in the pinned commit $QUEST_SOURCE_REF."
+          exit 1
+        }
         printf '#!/usr/bin/env bash\nexec bun run "%s/src/cli/main.ts" "$@"\n' "$dest" > "$bin/quest"
         chmod +x "$bin/quest"
+        printf '#!/usr/bin/env bash\nexec bun run "%s/src/cli/main.ts" "$@"\n' "$dest" > "$bin/opum-tasks"
+        chmod +x "$bin/opum-tasks"
+        echo "::notice::opum-tasks here runs src/cli/main.ts from the pinned source; the declared launcher '$opum_tasks_entry' exists in that commit but was NOT run."
         # GITHUB_PATH applies to SUBSEQUENT steps, which is why the assertion is
         # its own step below rather than part of this one.
         echo "$bin" >> "$GITHUB_PATH"
@@ -268,3 +312,15 @@ runs:
           exit 1
         fi
         echo "quest --version => $reported (resolved at $resolved, method $METHOD)"
+        # OCTX-958: every path but the Windows substitution also provides `opum-tasks`.
+        if [ "$METHOD" != "npm-substituted" ]; then
+          tasks_reported="$(opum-tasks --version)" || {
+            echo "::error::setup-quest: \`opum-tasks --version\` failed after method '$METHOD'."
+            exit 1
+          }
+          if [ "$tasks_reported" != "$expected" ]; then
+            echo "::error::the opum-tasks installed by method '$METHOD' reports '$tasks_reported' but the expected version is '$expected'."
+            exit 1
+          fi
+          echo "opum-tasks --version => $tasks_reported (resolved at $(command -v opum-tasks), method $METHOD)"
+        fi

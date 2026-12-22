@@ -47,8 +47,48 @@
 
 import { EXIT_CODES, EXIT_OK, EXIT_UNCAUGHT } from "../errors";
 import { KIND_SCHEMA_VERSIONS, SCHEMA_VERSION } from "../output";
+import { inStartedName, startedName } from "./command-name";
 import { LEGACY_ONLY_COMMANDS, LEGACY_VERB_TARGETS } from "./legacy-alias";
 import { PROJECTION_SCHEMA_VERSION } from "./projection";
+
+/** The canonical Tasks command token in static text, outside identifiers and paths. */
+const TASKS_TOKEN = /(^|[^\w@./:_-])opum-tasks(?![\w@-])(?!\/)(?!\.\w)/g;
+
+/**
+ * Render one static command text in the names this run was started under (OCTX-958):
+ * `opum-context` becomes the started name through `command-name.ts`, and a printed
+ * Tasks command is `opum-tasks`, or `quest` when the run was started as `lore`.
+ */
+function renderCommandText(text: string): string {
+  const context = inStartedName(text);
+  if (startedName() !== "lore") return context;
+  return context.replace(
+    TASKS_TOKEN,
+    (whole: string, lead: string) => `${lead}quest${whole.slice(lead.length + "opum-tasks".length)}`,
+  );
+}
+
+/** One manifest flag with its text rendered in the started names. */
+function renderFlag(flag: ManifestFlag): ManifestFlag {
+  const summary = renderCommandText(flag.summary);
+  return summary === flag.summary ? flag : { ...flag, summary };
+}
+
+/** One manifest command with its text fields rendered in the started names; machine fields stay unchanged. */
+function renderCommand(command: ManifestCommand): ManifestCommand {
+  const summary = renderCommandText(command.summary);
+  const examples = command.examples.map(renderCommandText);
+  const flags = command.flags.map(renderFlag);
+  const examplesChanged = examples.some((example, index) => example !== command.examples[index]);
+  const flagsChanged = flags.some((flag, index) => flag !== command.flags[index]);
+  if (summary === command.summary && !examplesChanged && !flagsChanged) return command;
+  return {
+    ...command,
+    summary,
+    flags: flagsChanged ? flags : command.flags,
+    examples: examplesChanged ? examples : command.examples,
+  };
+}
 
 /** One flag in the manifest: the bare name (no leading `--`), whether it takes a value, and a one-liner. */
 export interface ManifestFlag {
@@ -265,8 +305,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     ],
     exitCodes: exitCodesFor(["read", "write"], [6]),
     examples: [
-      "lore backlog adopt preview --manifest adoption.json",
-      "lore backlog adopt status --migration <identity>",
+      "opum-context backlog adopt preview --manifest adoption.json",
+      "opum-context backlog adopt status --migration <identity>",
     ],
   },
   {
@@ -359,7 +399,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
       {
         name: "allow-no-git",
         takesValue: false,
-        summary: "Scaffold a docs-only bundle outside a git worktree (lore sync and quest init need git)",
+        summary: "Scaffold a docs-only bundle outside a git worktree (opum-context sync and opum-tasks init need git)",
       },
       {
         name: "install-tracker",
@@ -391,15 +431,15 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // `backlog` seam code is added here despite `runInit` calling `adapter.probe()`.
     exitCodes: exitCodesFor(["profile", "write"]),
     examples: [
-      "lore init",
-      "quest init && lore init --tracker quest --migrate-backlog",
-      "lore init --tracker quest",
-      "lore init --tracker jira --jira-profile <profile> --jira-project <KEY>",
-      "lore init --tracker none",
-      "lore init --hermes",
-      "lore init --claude --codex",
-      "lore init --yes --scaffold mkdocs",
-      "lore init --allow-no-git",
+      "opum-context init",
+      "opum-tasks init && opum-context init --tracker quest --migrate-backlog",
+      "opum-context init --tracker quest",
+      "opum-context init --tracker jira --jira-profile <profile> --jira-project <KEY>",
+      "opum-context init --tracker none",
+      "opum-context init --hermes",
+      "opum-context init --claude --codex",
+      "opum-context init --yes --scaffold mkdocs",
+      "opum-context init --allow-no-git",
     ],
   },
   {
@@ -415,7 +455,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "context.migrated",
     exitCodes: exitCodesFor(["read", "write", "git"], [5]),
-    examples: ["lore migrate --dry-run", "lore migrate"],
+    examples: ["opum-context migrate --dry-run", "opum-context migrate"],
   },
   {
     name: "new",
@@ -434,8 +474,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // new's own validation, modeled explicitly rather than left to the coincidental profile 6.
     exitCodes: exitCodesFor(["profile", "read", "write"], [6]),
     examples: [
-      'lore new story "Bulk archive completed orders"',
-      'lore new adr "Use soft deletes" --tags retention,orders  # -> docs/adr/NNNN-use-soft-deletes.md, auto-numbered to the next unused NNNN- prefix',
+      'opum-context new story "Bulk archive completed orders"',
+      'opum-context new adr "Use soft deletes" --tags retention,orders  # -> docs/adr/NNNN-use-soft-deletes.md, auto-numbered to the next unused NNNN- prefix',
     ],
   },
   {
@@ -451,7 +491,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // extra 6 = the validation gate RETURN (validate.ts:81) — validate's principal failure, modeled
     // explicitly so it survives a profile-seam refactor; a malformed profile also throws 6.
     exitCodes: exitCodesFor(["profile", "read"], [6]),
-    examples: ["lore validate", "lore validate --type ADR --strict"],
+    examples: ["opum-context validate", "opum-context validate --type ADR --strict"],
   },
   {
     name: "check",
@@ -469,7 +509,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // failure, modeled explicitly rather than left to the coincidental adapter 6. extra 7 = the
     // indeterminate gate return (LCLI-565): an unattributable committed schema, never a prune.
     exitCodes: exitCodesFor(["read", "backlog"], [6, 7]),
-    examples: ["lore check", "lore check --as-of 2026-08-13", "lore check --external"],
+    examples: ["opum-context check", "opum-context check --as-of 2026-08-13", "opum-context check --external"],
   },
   {
     name: "replace",
@@ -484,7 +524,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "replace.result",
     // No `bundle`/`profile` seam: replace rewrites raw bytes and never parses frontmatter, so no validation(6).
     exitCodes: exitCodesFor(["read", "write"]),
-    examples: ['lore replace "soft delete" "soft-delete" --in "docs/stories/**"'],
+    examples: ['opum-context replace "soft delete" "soft-delete" --in "docs/stories/**"'],
   },
   {
     name: "rename",
@@ -494,7 +534,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "rename.result",
     exitCodes: exitCodesFor(["bundle", "write", "backlog"]),
-    examples: ["lore rename stories/bulk-archive-orders stories/order-archival"],
+    examples: ["opum-context rename stories/bulk-archive-orders stories/order-archival"],
   },
   {
     name: "supersede",
@@ -507,7 +547,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "supersede.result",
     exitCodes: exitCodesFor(["bundle", "profile", "write"]),
-    examples: ["lore supersede adr/0007-old-decision adr/0012-new-decision --rewrite-links"],
+    examples: ["opum-context supersede adr/0007-old-decision adr/0012-new-decision --rewrite-links"],
   },
   {
     name: "link",
@@ -531,8 +571,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "link.result",
     exitCodes: exitCodesFor(["bundle", "profile", "write", "backlog"]),
     examples: [
-      "lore link stories/bulk-archive-orders task-42 task-57",
-      "lore link adr/0012-new-decision --decision DEC-192",
+      "opum-context link stories/bulk-archive-orders task-42 task-57",
+      "opum-context link adr/0012-new-decision --decision DEC-192",
     ],
   },
   {
@@ -547,8 +587,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "unlink.result",
     exitCodes: exitCodesFor(["bundle", "profile", "write", "backlog"]),
     examples: [
-      "lore unlink stories/bulk-archive-orders task-42",
-      "lore unlink stories/bulk-archive-orders task-42 --allow-missing",
+      "opum-context unlink stories/bulk-archive-orders task-42",
+      "opum-context unlink stories/bulk-archive-orders task-42 --allow-missing",
     ],
   },
   {
@@ -571,7 +611,12 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "sync.result",
     exitCodes: exitCodesFor(["bundle", "profile", "read", "write", "backlog", "git"]),
-    examples: ["lore sync", "lore sync --dry-run", "lore sync --fail-on-drop", "lore sync --dry-run --fail-on-drop"],
+    examples: [
+      "opum-context sync",
+      "opum-context sync --dry-run",
+      "opum-context sync --fail-on-drop",
+      "opum-context sync --dry-run --fail-on-drop",
+    ],
   },
   {
     name: "rollup",
@@ -582,8 +627,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "tasks.rollup",
     exitCodes: exitCodesFor(["bundle", "backlog"]),
     examples: [
-      "lore rollup stories/bulk-archive-orders",
-      'lore rollup stories/bulk-archive-orders --status "In Progress"',
+      "opum-context rollup stories/bulk-archive-orders",
+      'opum-context rollup stories/bulk-archive-orders --status "In Progress"',
     ],
   },
   {
@@ -600,11 +645,12 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // Same seams as `tasks`: bundle (loadBundle) + backlog (listTasks snapshot). A report, not a gate
     // (always exit 0 on success), so no `extra` gate-return code.
     exitCodes: exitCodesFor(["bundle", "backlog"]),
-    examples: ["lore orphans", "lore orphans --tasks-only"],
+    examples: ["opum-context orphans", "opum-context orphans --tasks-only"],
   },
   {
     name: "schema",
-    summary: "Export the profile's editor JSON schemas (the fix for `lore check`'s schema-drift; commit the result)",
+    summary:
+      "Export the profile's editor JSON schemas (the fix for `opum-context check`'s schema-drift; commit the result)",
     args: "export",
     flags: [
       { name: "out", takesValue: true, summary: "Output directory (default .lore/schemas/)" },
@@ -614,7 +660,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "schema.result",
     // No read seam / no id lookup → no not_found(3).
     exitCodes: exitCodesFor(["profile", "write"]),
-    examples: ["lore schema export"],
+    examples: ["opum-context schema export"],
   },
   {
     name: "types",
@@ -626,7 +672,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // Read-only profile introspection: no bundle/read/write/backlog/git seam. `--type` resolution
     // reuses `schema export`'s own usage(2) diagnostic for an unknown value — no command-specific extra.
     exitCodes: exitCodesFor(["profile"]),
-    examples: ["lore types", "lore types --type Story"],
+    examples: ["opum-context types", "opum-context types --type Story"],
   },
   {
     name: "scaffold",
@@ -637,7 +683,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "scaffold.result",
     // An unknown/not-yet-implemented target is the universal usage(2); no command-specific extra.
     exitCodes: exitCodesFor(["profile", "write"]),
-    examples: ["lore scaffold mkdocs", "lore scaffold mkdocs --force"],
+    examples: ["opum-context scaffold mkdocs", "opum-context scaffold mkdocs --force"],
   },
   {
     name: "graph",
@@ -657,7 +703,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "graph.export",
     exitCodes: exitCodesFor(["bundle"]),
-    examples: ["lore graph", "lore graph stories/bulk-archive-orders --dot"],
+    examples: ["opum-context graph", "opum-context graph stories/bulk-archive-orders --dot"],
   },
   {
     name: "path",
@@ -718,7 +764,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "path.result",
     exitCodes: exitCodesFor(["bundle", "backlog"]),
-    examples: ["lore path stories/orders LCLI-123 --from-kind concept --to-kind task --direction outbound"],
+    examples: ["opum-context path stories/orders LCLI-123 --from-kind concept --to-kind task --direction outbound"],
   },
   {
     name: "impact",
@@ -773,7 +819,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "impact.result",
     exitCodes: exitCodesFor(["bundle", "backlog"]),
-    examples: ["lore impact LCLI-123 --kind task --direction inbound --max-depth 3"],
+    examples: ["opum-context impact LCLI-123 --kind task --direction inbound --max-depth 3"],
   },
   {
     name: "cache",
@@ -783,7 +829,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "cache.result",
     exitCodes: exitCodesFor(["read"]),
-    examples: ["lore cache clear .claude/worktrees/review-abc1234"],
+    examples: ["opum-context cache clear .claude/worktrees/review-abc1234"],
   },
   {
     name: "snapshot",
@@ -797,7 +843,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "snapshot.result",
     exitCodes: exitCodesFor(["bundle", "backlog", "git", "read", "write"]),
-    examples: ["lore snapshot retain", "lore snapshot list --workspace lore-workspace.json"],
+    examples: ["opum-context snapshot retain", "opum-context snapshot list --workspace lore-workspace.json"],
   },
   {
     name: "changed",
@@ -812,7 +858,10 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "changed.result",
     exitCodes: exitCodesFor(["bundle", "backlog", "git", "read"], [5]),
-    examples: ["lore changed <from-snapshot> <to-snapshot>", "lore changed <from> <to> --kind edge --limit 200"],
+    examples: [
+      "opum-context changed <from-snapshot> <to-snapshot>",
+      "opum-context changed <from> <to> --kind edge --limit 200",
+    ],
   },
   {
     name: "provenance",
@@ -832,7 +881,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "provenance.result",
     exitCodes: exitCodesFor(["bundle", "backlog", "git", "read"], [5]),
-    examples: ["lore provenance stories/orders --kind concept --snapshot <snapshot-key>"],
+    examples: ["opum-context provenance stories/orders --kind concept --snapshot <snapshot-key>"],
   },
   {
     name: "explorer",
@@ -851,9 +900,9 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "explorer.artifact",
     exitCodes: exitCodesFor(["bundle", "backlog", "git", "read", "write"]),
     examples: [
-      "lore explorer",
-      "lore explorer --snapshot <snapshot-key>",
-      "lore explorer --from <snapshot> --to <snapshot>",
+      "opum-context explorer",
+      "opum-context explorer --snapshot <snapshot-key>",
+      "opum-context explorer --from <snapshot> --to <snapshot>",
     ],
   },
   {
@@ -873,7 +922,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "projection.export",
     exitCodes: exitCodesFor(["bundle", "backlog", "git"]),
-    examples: ["lore export", `lore export --schema-version ${PROJECTION_SCHEMA_VERSION}`],
+    examples: ["opum-context export", `opum-context export --schema-version ${PROJECTION_SCHEMA_VERSION}`],
   },
   {
     name: "query",
@@ -907,10 +956,10 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // cannot answer is incomplete coverage at 6, never an error of its own.
     exitCodes: exitCodesFor(["bundle", "git"]),
     examples: [
-      'lore query "soft delete retention"',
-      "lore query --type Story --tag orders --status in-progress",
-      'lore query "retention" --across-refs',
-      "lore query --type ADR --across-refs=origin/dev --across-refs=refs/pull/426/head",
+      'opum-context query "soft delete retention"',
+      "opum-context query --type Story --tag orders --status in-progress",
+      'opum-context query "retention" --across-refs',
+      "opum-context query --type ADR --across-refs=origin/dev --across-refs=refs/pull/426/head",
     ],
   },
   {
@@ -926,7 +975,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     json: true,
     kind: "context.export",
     exitCodes: exitCodesFor(["bundle"]),
-    examples: ["lore pack stories/bulk-archive-orders --max-tokens 4000 --depth 2"],
+    examples: ["opum-context pack stories/bulk-archive-orders --max-tokens 4000 --depth 2"],
   },
   {
     name: "read",
@@ -938,8 +987,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "read.concept",
     exitCodes: exitCodesFor(["bundle"]),
     examples: [
-      "lore read adr/0021-typed-authored-relationships-and-claim-state",
-      "lore read adr/0021-typed-authored-relationships-and-claim-state#decision",
+      "opum-context read adr/0021-typed-authored-relationships-and-claim-state",
+      "opum-context read adr/0021-typed-authored-relationships-and-claim-state#decision",
     ],
   },
   {
@@ -993,11 +1042,11 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // `project`'s conflict diagnostic rides exit 5 via the existing write seam.
     exitCodes: exitCodesFor(["bundle", "read", "write"], [3, 6]),
     examples: [
-      "lore agent list",
-      "lore agent show frontend-dev",
-      'lore agent context frontend-dev --task "implement the checkout form"',
-      "lore agent project frontend-dev --request request.json",
-      'echo \'{"contract":"opum-agent-workflow","supportedVersions":[1],"requestId":"<32hex>","taskId":"T-1","profileId":"frontend-dev"}\' | lore agent context frontend-dev --contract opum-agent-workflow/v1 --json',
+      "opum-context agent list",
+      "opum-context agent show frontend-dev",
+      'opum-context agent context frontend-dev --task "implement the checkout form"',
+      "opum-context agent project frontend-dev --request request.json",
+      'echo \'{"contract":"opum-agent-workflow","supportedVersions":[1],"requestId":"<32hex>","taskId":"T-1","profileId":"frontend-dev"}\' | opum-context agent context frontend-dev --contract opum-agent-workflow/v1 --json',
     ],
   },
   {
@@ -1009,7 +1058,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "instructions.text",
     // Static registry, no filesystem seam; `extra` 3 is the unknown-topic not_found.
     exitCodes: exitCodesFor([], [3]),
-    examples: ["lore instructions", "lore instructions linking"],
+    examples: ["opum-context instructions", "opum-context instructions linking"],
   },
   {
     name: "agents",
@@ -1029,7 +1078,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "agents.result",
     // Writes the bridge (fswrite); `extra` 6 is the managed-block validation throw and the --check drift return.
     exitCodes: exitCodesFor(["write"], [6]),
-    examples: ["lore agents", "lore agents --check", "lore agents --target claude --force"],
+    examples: ["opum-context agents", "opum-context agents --check", "opum-context agents --target claude --force"],
   },
   {
     name: "help",
@@ -1040,7 +1089,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     kind: "help.manifest",
     // Static registry, no filesystem seam; `extra` 3 is the unknown-command not_found.
     exitCodes: exitCodesFor([], [3]),
-    examples: ["lore help", "lore help new", "lore help --json"],
+    examples: ["opum-context help", "opum-context help new", "opum-context help --json"],
   },
 ]);
 
@@ -1080,7 +1129,7 @@ const LEGACY_MANIFEST: readonly ManifestCommand[] = deepFreeze(
       ? renamed
       : {
           ...renamed,
-          examples: examples.map((example) => example.replace(`lore ${target}`, `lore ${legacyName}`)),
+          examples: examples.map((example) => example.replace(`opum-context ${target}`, `opum-context ${legacyName}`)),
         };
   }),
 );
@@ -1097,26 +1146,23 @@ const LEGACY_MANIFEST: readonly ManifestCommand[] = deepFreeze(
  * launcher's marker was the first argv token, never from the environment.
  */
 export function buildManifest(legacy = false): Manifest {
+  const source = legacy ? [...LORE_MANIFEST, ...LEGACY_MANIFEST] : LORE_MANIFEST;
   return deepFreeze({
     schemaVersion: SCHEMA_VERSION,
     kindSchemaVersions: { ...KIND_SCHEMA_VERSIONS },
     exitCodes: exitCodeTaxonomy(),
-    globalFlags: GLOBAL_FLAGS,
-    commands: legacy ? [...LORE_MANIFEST, ...LEGACY_MANIFEST] : LORE_MANIFEST,
+    globalFlags: GLOBAL_FLAGS.map(renderFlag),
+    commands: source.map(renderCommand),
   });
 }
 
 /**
  * Look up one command by its exact dispatch name (case-sensitive), or `undefined`
  * if unknown. `legacy` widens the search to the alias-only verbs, matching
- * {@link buildManifest}'s own gate.
+ * {@link buildManifest}'s own gate. The entry's texts are rendered in the started name.
  */
 export function findManifestCommand(name: string, legacy = false): ManifestCommand | undefined {
-  return findInManifest(LORE_MANIFEST, name) ?? (legacy ? findInManifest(LEGACY_MANIFEST, name) : undefined);
-}
-
-function findInManifest(commands: readonly ManifestCommand[], name: string): ManifestCommand | undefined {
-  return commands.find((command) => command.name === name);
+  return buildManifest(legacy).commands.find((command) => command.name === name);
 }
 
 /** Every command name the manifest advertises, in dispatch order — the set the lockstep test pins against the router. */

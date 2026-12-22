@@ -441,7 +441,7 @@ describe("cli — post-`--` tokens are positionals, not re-scanned flags (LORE-2
     const c = ctx();
     expect(run(argv("--help", "rollup", "--", "-x"), c)).toBe(0);
     // Command-specific help (not the top-level catalog): has the command's own usage/flags.
-    expect(c.stdout.text()).toContain("lore rollup <id>");
+    expect(c.stdout.text()).toContain("opum-context rollup <id>");
     expect(c.stdout.text()).toContain("--status");
     expect(c.stdout.text()).not.toContain("Commands:");
   });

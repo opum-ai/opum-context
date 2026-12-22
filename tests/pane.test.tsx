@@ -149,7 +149,7 @@ test("browse lists concepts, opens one, navigates back, and toggles raw", async 
     expect(await ui.find({ key: "open-adr/0001-x" })).toBeDefined();
 
     await ui.press({ key: "open-adr/0001-x" });
-    expect(seen).toContainEqual(["lore", "read", "adr/0001-x", "--json"]);
+    expect(seen).toContainEqual(["opum-context", "read", "adr/0001-x", "--json"]);
     // The raw read addresses the file from the repository root: `lore read`
     // reports a bundle-relative path, and the pane must not join it blindly.
     expect(reads).toContain("/repo/docs/adr/0001-x.md");
@@ -185,7 +185,7 @@ test("search submits text and the refs toggle reads across refs", async ($, on) 
   });
   await ui.press({ key: "tab-search" });
   await ui.input({ key: "search-text", text: "retention" });
-  expect(seen).toContainEqual(["lore", "query", "--json", "--", "retention"]);
+  expect(seen).toContainEqual(["opum-context", "query", "--json", "--", "retention"]);
   await ui.press({ key: "across" });
   expect(seen.some((argv) => argv.includes("--across-refs") && argv.includes("--allow-partial"))).toBe(true);
   await ui.unmount();
@@ -224,7 +224,7 @@ test("the fields form saves through lore validate, and a failed validation resto
     writes.some((one) => one.text.includes('title: "Renamed notes"') && one.path === "/repo/docs/adr/0001-x.md"),
   ).toBe(true);
   expect(seen.some((argv) => argv[1] === "validate")).toBe(true);
-  expect(seen).toContainEqual(["lore", "validate", "docs/adr/0001-x.md", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "validate", "docs/adr/0001-x.md", "--json"]);
   // The strip's read asks git for raw paths: `-c core.quotePath=false` is the half of
   // the contract parsePorcelain's unquoting is written against, so a change to either
   // half reddens here (LCLI-664 review F8).
@@ -284,7 +284,7 @@ test("new creates through lore new and opens the result", async ($, on) => {
   await ui.select({ key: "new-type", value: "ADR" });
   await ui.input({ key: "new-title", text: "A new ADR" });
   await ui.press({ key: "create" });
-  expect(seen).toContainEqual(["lore", "new", "ADR", "A new ADR", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "new", "ADR", "A new ADR", "--json"]);
   expect(seen.some((argv) => argv[1] === "read" && argv[2] === "adr/0009-new")).toBe(true);
   await ui.unmount();
 });
@@ -310,7 +310,7 @@ test("new creates with the type the picker already shows, untouched", async ($, 
   await ui.press({ key: "tab-new" });
   await ui.input({ key: "new-title", text: "A new ADR" });
   await ui.press({ key: "create" });
-  expect(seen).toContainEqual(["lore", "new", "ADR", "A new ADR", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "new", "ADR", "A new ADR", "--json"]);
   expect(seen.some((argv) => argv[1] === "read" && argv[2] === "adr/0009-new")).toBe(true);
   await ui.unmount();
 });
@@ -330,13 +330,13 @@ test("a type filter and a rename reach lore with the right argv", async ($, on) 
   });
   await ui.press({ key: "tab-search" });
   await ui.select({ key: "search-type", value: "ADR" });
-  expect(seen).toContainEqual(["lore", "query", "--json", "--type", "ADR"]);
+  expect(seen).toContainEqual(["opum-context", "query", "--json", "--type", "ADR"]);
   await ui.press({ key: "tab-browse" });
   await ui.press({ key: "open-adr/0001-x" });
   await ui.press({ key: "act-rename" });
   await ui.input({ key: "action-value", text: "adr/0002-renamed" });
-  expect(seen).toContainEqual(["lore", "rename", "adr/0001-x", "adr/0002-renamed", "--json"]);
-  expect(seen).toContainEqual(["lore", "sync", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "rename", "adr/0001-x", "adr/0002-renamed", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "sync", "--json"]);
   await ui.unmount();
 });
 
@@ -382,7 +382,7 @@ test("the inline body editor keys, draws the document and saves through lore val
   // The frontmatter is untouched, byte for byte, and the body is the editor's.
   expect(saved?.text.startsWith("---\ntype: Reference\ntitle: Notes\ntags: [reference]\nstatus: stable\n---\n")).toBe(true);
   expect(saved?.text).toContain("The body of the notes.?");
-  expect(seen).toContainEqual(["lore", "validate", "docs/adr/0001-x.md", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "validate", "docs/adr/0001-x.md", "--json"]);
   expect(await ui.find({ type: "Text", text: /Saved and validated\./ })).toBeDefined();
   await ui.unmount();
 });
@@ -597,6 +597,9 @@ function holdRuns(on: On, reply: () => ReturnType<typeof ok>): () => void {
     if (e.argv[0] === "git") {
       return ok("/repo\n");
     }
+    if (e.argv[1] === "--version") {
+      return ok("1.0.0");
+    }
     await gate;
     return reply();
   });
@@ -649,7 +652,7 @@ test("a run that reads as exit 1 past the budget is still the timeout it was", a
   release();
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /did not answer within 30 seconds/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /lore exited 1/ })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /opum-context exited 1/ })).toBeUndefined();
   await ui.unmount();
 });
 
@@ -669,7 +672,7 @@ test("a run that fails fast keeps its own message, not the timeout's", async ($,
     props: PANE,
   });
   await ui.press({ key: "refresh" });
-  expect(await ui.find({ type: "Text", text: /lore exited 1/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /opum-context exited 1/ })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /did not answer within/ })).toBeUndefined();
   await ui.unmount();
 });
@@ -1564,7 +1567,7 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     seen.length = 0;
     const opened = await $.tool.call({ tool: DASHBOARD, doc: "adr/0001-x" });
     expect(opened.result).toBe("Opened the Context pane, adr/0001-x on Read.");
-    expect(seen).toContainEqual(["lore", "read", "adr/0001-x", "--json"]);
+    expect(seen).toContainEqual(["opum-context", "read", "adr/0001-x", "--json"]);
     expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
     const reading = await $.ui.mount({
       plugin: "opum-context",
@@ -1585,7 +1588,7 @@ test("each dashboard input lands where it should, on the terminal and the deskto
     seen.length = 0;
     const searched = await $.tool.call({ tool: DASHBOARD, query: "retention" });
     expect(searched.result).toBe('Opened the Context pane, Search for "retention".');
-    expect(seen).toContainEqual(["lore", "query", "--json", "--", "retention"]);
+    expect(seen).toContainEqual(["opum-context", "query", "--json", "--", "retention"]);
     expect(opens).toEqual([{ id: "context-pane", title: "Context" }]);
     const searching = await $.ui.mount({
       plugin: "opum-context",
@@ -1725,7 +1728,7 @@ test("an unknown doc id is refused by name, and opens nothing else in its place"
       props: PANE,
     });
     expect(await ui.find({ type: "Markdown", text: /The body of the notes\./ })).toBeUndefined();
-    expect(await ui.find({ type: "Text", text: /Read adr\/nope failed \(lore exited 3\)/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Read adr\/nope failed \(opum-context exited 3\)/ })).toBeDefined();
     await ui.unmount();
   }
 });
@@ -1869,7 +1872,7 @@ test("the dashboard tool answers for the pane it found, not the pane it asked fo
   expect(String(waiting.result)).toContain("144");
   expect(String(waiting.result)).not.toContain("Opened the Context pane");
   // The work the call asked for still happened: only the DRAWING waits.
-  expect(seen).toContainEqual(["lore", "read", "adr/0001-x", "--json"]);
+  expect(seen).toContainEqual(["opum-context", "read", "adr/0001-x", "--json"]);
   // The refused open is still an open: it names the pane and its title, and asks for no
   // keyboard (`focus`) and no size -- the same shape every other open here has.
   expect(refused.at(-1)).toEqual({ id: "context-pane", title: "Context" });
@@ -1903,6 +1906,7 @@ test("the band draws the line that offers the pane, and its Button seats what th
 
   const props = {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 80,
@@ -1938,12 +1942,11 @@ test("the band draws the line that offers the pane, and its Button seats what th
 });
 
 test("the band yields where a survey holds it, and where the pane is drawn", async ($, on) => {
-  // A second test because the engine's own band has to stand in for this one, and `on` may
-  // only be called before the test first uses `$` -- the kit's own words: `on("ui.render")
-  // after the test first called $`. The stand-in matters because a draw the module YIELDS on
-  // has nothing beneath it in the kit: the redraw would reject rather than draw an empty
-  // band. Every call it takes is one the module yielded -- counted rather than inferred from
-  // an absent element, so a Button that failed to draw cannot read as one never drawn.
+  // A second test because a draw the module YIELDS on has nothing beneath it in the kit:
+  // the redraw would reject rather than draw an empty band. The stand-in is what the
+  // surface carries when the module's own line is gone. This engine invokes every matching
+  // render hook once per draw, so a counter cannot tell a yield apart from an ordinary
+  // draw; what does is the module's own line absent while the stand-in's line is drawn.
   const clock = mock.clock(on, { now: Date.UTC(2026, 9, 2, 12) });
   mock.env(on, {});
   mock.store(on);
@@ -1952,9 +1955,7 @@ test("the band yields where a survey holds it, and where the pane is drawn", asy
   mockSession(on);
   let answer: UiOpenResult = { isPlaced: false, reason: REFUSED };
   captureOpens(on, () => answer);
-  let stoodIn = 0;
   on("ui.render", { component: "AbovePrompt" }, async ($, e) => {
-    stoodIn += 1;
     const { Box, Text } = $.ui.resolve(e);
 
     return (
@@ -1968,6 +1969,7 @@ test("the band yields where a survey holds it, and where the pane is drawn", asy
 
   const props = {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 80,
@@ -1975,28 +1977,28 @@ test("the band yields where a survey holds it, and where the pane is drawn", asy
     view: {},
   };
   const band = await $.ui.mount({ plugin: "opum-context", surface: "terminal", component: "AbovePrompt", props });
-  // Waiting: the module draws, and the stand-in is not reached. This is the control for the
-  // yield counted below -- an absence there means the survey took the band, not that the
-  // band was never drawn at all.
+  // Waiting: the module draws its own band, so its line is what the surface carries.
+  expect(await band.find({ type: "Text", text: /Context pane ready/ })).toBeDefined();
   expect(await band.find({ key: "open" })).toBeDefined();
-  expect(stoodIn).toBe(0);
 
   // A survey holds the band, and every hook on it yields -- this one with them. The pane is
-  // the same waiting pane as the read above, so the absence is the survey's doing.
+  // the same waiting pane as the read above, so the loss of the module's own line is the
+  // survey's doing, and the stand-in's line proves the draw reached the fallback.
   await band.redraw({ ...props, hasSurvey: true });
   expect(await band.find({ key: "open" })).toBeUndefined();
+  expect(await band.find({ type: "Text", text: /Context pane ready/ })).toBeUndefined();
   expect(await band.find({ type: "Text", text: /nothing above the prompt/ })).toBeDefined();
-  expect(stoodIn).toBeGreaterThan(0);
 
   // Drawn: the pane's last open came back placed, and the band has nothing left to offer.
   // The tool's own call is what moves that -- the engine places this one, where the
-  // session's was refused -- and the yield it takes to get there is counted, the same way.
-  const beforeDrawn = stoodIn;
+  // session's was refused -- and the module's own line gone while the stand-in's line is
+  // drawn is the same proof of the yield.
   answer = { isPlaced: true };
   await $.tool.call({ tool: DASHBOARD });
   await band.redraw(props);
   expect(await band.find({ key: "open" })).toBeUndefined();
-  expect(stoodIn).toBeGreaterThan(beforeDrawn);
+  expect(await band.find({ type: "Text", text: /Context pane ready/ })).toBeUndefined();
+  expect(await band.find({ type: "Text", text: /nothing above the prompt/ })).toBeDefined();
   await band.unmount();
   await clock.settle();
 });
