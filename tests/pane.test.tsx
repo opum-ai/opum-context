@@ -1942,12 +1942,11 @@ test("the band draws the line that offers the pane, and its Button seats what th
 });
 
 test("the band yields where a survey holds it, and where the pane is drawn", async ($, on) => {
-  // A second test because the engine's own band has to stand in for this one, and `on` may
-  // only be called before the test first uses `$` -- the kit's own words: `on("ui.render")
-  // after the test first called $`. The stand-in matters because a draw the module YIELDS on
-  // has nothing beneath it in the kit: the redraw would reject rather than draw an empty
-  // band. Every call it takes is one the module yielded -- counted rather than inferred from
-  // an absent element, so a Button that failed to draw cannot read as one never drawn.
+  // A second test because a draw the module YIELDS on has nothing beneath it in the kit:
+  // the redraw would reject rather than draw an empty band. The stand-in is what the
+  // surface carries when the module's own line is gone. This engine invokes every matching
+  // render hook once per draw, so a counter cannot tell a yield apart from an ordinary
+  // draw; what does is the module's own line absent while the stand-in's line is drawn.
   const clock = mock.clock(on, { now: Date.UTC(2026, 9, 2, 12) });
   mock.env(on, {});
   mock.store(on);
@@ -1956,9 +1955,7 @@ test("the band yields where a survey holds it, and where the pane is drawn", asy
   mockSession(on);
   let answer: UiOpenResult = { isPlaced: false, reason: REFUSED };
   captureOpens(on, () => answer);
-  let stoodIn = 0;
   on("ui.render", { component: "AbovePrompt" }, async ($, e) => {
-    stoodIn += 1;
     const { Box, Text } = $.ui.resolve(e);
 
     return (
@@ -1980,28 +1977,28 @@ test("the band yields where a survey holds it, and where the pane is drawn", asy
     view: {},
   };
   const band = await $.ui.mount({ plugin: "opum-context", surface: "terminal", component: "AbovePrompt", props });
-  // Waiting: the module draws, so the band and its Button are what the surface carries. The
-  // stand-in counter is read from here on: this engine invokes every matching render hook
-  // once, so only the growth below separates a yield from that.
+  // Waiting: the module draws its own band, so its line is what the surface carries.
+  expect(await band.find({ type: "Text", text: /Context pane ready/ })).toBeDefined();
   expect(await band.find({ key: "open" })).toBeDefined();
-  const beforeSurvey = stoodIn;
 
   // A survey holds the band, and every hook on it yields -- this one with them. The pane is
-  // the same waiting pane as the read above, so the absence is the survey's doing.
+  // the same waiting pane as the read above, so the loss of the module's own line is the
+  // survey's doing, and the stand-in's line proves the draw reached the fallback.
   await band.redraw({ ...props, hasSurvey: true });
   expect(await band.find({ key: "open" })).toBeUndefined();
+  expect(await band.find({ type: "Text", text: /Context pane ready/ })).toBeUndefined();
   expect(await band.find({ type: "Text", text: /nothing above the prompt/ })).toBeDefined();
-  expect(stoodIn).toBeGreaterThan(beforeSurvey);
 
   // Drawn: the pane's last open came back placed, and the band has nothing left to offer.
   // The tool's own call is what moves that -- the engine places this one, where the
-  // session's was refused -- and the yield it takes to get there is counted, the same way.
-  const beforeDrawn = stoodIn;
+  // session's was refused -- and the module's own line gone while the stand-in's line is
+  // drawn is the same proof of the yield.
   answer = { isPlaced: true };
   await $.tool.call({ tool: DASHBOARD });
   await band.redraw(props);
   expect(await band.find({ key: "open" })).toBeUndefined();
-  expect(stoodIn).toBeGreaterThan(beforeDrawn);
+  expect(await band.find({ type: "Text", text: /Context pane ready/ })).toBeUndefined();
+  expect(await band.find({ type: "Text", text: /nothing above the prompt/ })).toBeDefined();
   await band.unmount();
   await clock.settle();
 });

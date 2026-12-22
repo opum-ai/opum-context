@@ -23,6 +23,7 @@ import {
   actionVerb,
   bundleIdFor,
   cap,
+  commandName,
   editorFits,
   failure,
   groupByType,
@@ -42,6 +43,7 @@ import {
   replaceBody,
   requiredSectionsFor,
   searchArgv,
+  setCommandName,
 } from "./lore";
 
 // The pane's ID, which is not what opens it: the pane has no slash command (LCLI-667 --
@@ -411,13 +413,27 @@ async function runCommand(
   }
 }
 
+/**
+ * A run that says its command is not there: the spawn never started (code -1) or the
+ * engine reports the shell's not-found exit (127). A timed-out run is a hang, not a
+ * missing command.
+ */
+function commandMissing(run: Run): boolean {
+  return run.timedOutMs === undefined && (run.code === -1 || run.code === 127);
+}
+
 /** Which CLI this machine has: the new command first, then the legacy alias. */
 async function findCommand($: EngineInterface): Promise<Command | null> {
   for (const command of COMMANDS) {
     const run = await runCommand($, null, command, ["--version"]);
-    // A non-zero exit still means the command exists; only a spawn that never started
-    // (code -1 without a timeout) is absent, so a failing command never falls through.
-    if (run.code !== -1 || run.timedOutMs !== undefined) {
+    // A probe still going at the budget is not evidence the command exists: it may be
+    // hung, so the next name is tried and this result is not remembered as a hit.
+    if (run.timedOutMs !== undefined) {
+      continue;
+    }
+    // Any exit but the spawn failure or the shell's not-found still means the command
+    // answered, so a failing probe never falls through to the alias.
+    if (!commandMissing(run)) {
       return command;
     }
   }
@@ -432,8 +448,11 @@ function contextCommand($: EngineInterface): Promise<Command | null> {
   }
   let mine: Promise<Command | null>;
   mine = findCommand($).then((command) => {
-    if (command === null && found === mine) {
-      found = null;
+    if (found === mine) {
+      setCommandName(command);
+      if (command === null) {
+        found = null;
+      }
     }
 
     return command;
@@ -445,12 +464,28 @@ function contextCommand($: EngineInterface): Promise<Command | null> {
 
 /** Runs the resolved CLI `<argv>` in the repository root; when neither command exists the pane says what to install. */
 async function runLore($: EngineInterface, root: string | null, argv: readonly string[]): Promise<Run> {
-  const command = await contextCommand($);
+  const hit = contextCommand($);
+  const command = await hit;
   if (command === null) {
     return { code: -1, stdout: "", stderr: NOT_INSTALLED };
   }
+  const run = await runCommand($, root, command, argv);
+  if (!commandMissing(run)) {
+    return run;
+  }
+  // The command that answered the probe is gone. Forget the hit once (the first caller
+  // to see it fail starts the lookup; another joins that lookup) and look it up again,
+  // then retry this argv once on whatever answers now.
+  if (found === hit) {
+    found = null;
+    setCommandName(null);
+  }
+  const retry = await contextCommand($);
+  if (retry === null) {
+    return { code: -1, stdout: "", stderr: NOT_INSTALLED };
+  }
 
-  return runCommand($, root, command, argv);
+  return runCommand($, root, retry, argv);
 }
 
 /** The git toplevel of the session's cwd, or null outside a repository. */
@@ -1062,7 +1097,7 @@ async function submitAction($: EngineInterface): Promise<void> {
   const sync = await runLore($, current.root, ["sync", "--json"]);
   await update($, edits, (e) => ({ ...e, isWriting: false }));
   if (sync.code !== 0) {
-    await setView($, { error: `${verb}, but ${failure(sync, "opum-context sync")}` });
+    await setView($, { error: `${verb}, but ${failure(sync, `${commandName()} sync`)}` });
 
     return;
   }
@@ -1070,7 +1105,7 @@ async function submitAction($: EngineInterface): Promise<void> {
     current.action === "rename"
       ? (current.actionValue.trim().split(/\s+/)[0] ?? current.selectedId)
       : current.selectedId;
-  await setView($, { action: null, actionValue: "", notice: `${verb}; opum-context sync ran.`, error: null });
+  await setView($, { action: null, actionValue: "", notice: `${verb}; ${commandName()} sync ran.`, error: null });
   await openConcept($, nextId);
   await refresh($);
   await countUncommitted($);
@@ -1378,6 +1413,7 @@ export const register: Register = (on, _options) => {
     refreshTimer = null;
     tickInFlight = false;
     found = null;
+    setCommandName(null);
     // Both in-flight guards are cleared (LCLI-707 (b), LCLI-709): the generation is bumped FIRST so
     // a refresh still unwinding from THIS session cannot clear the successor session's flags.
     sessionGeneration += 1;
@@ -1791,7 +1827,7 @@ export const register: Register = (on, _options) => {
               />
               <Text> </Text>
               <Button key="body-cancel" label="Cancel" onPress={() => void cancelBodyEdit($)} />
-              <Text dimColor> Save writes the file, then `opum-context validate`; a rejection keeps the file.</Text>
+              <Text dimColor>{` Save writes the file, then \`${commandName()} validate\`; a rejection keeps the file.`}</Text>
             </Box>
           </Box>
         ) : null}
@@ -1906,7 +1942,7 @@ export const register: Register = (on, _options) => {
             label="Ask Claude to land them"
             onPress={() =>
               void $.prompt.fill({
-                text: "Land the uncommitted documentation changes in this repository through a branch and pull request, following the opum-sdlc skill. Run `opum-context check` as the definition of done.",
+                text: `Land the uncommitted documentation changes in this repository through a branch and pull request, following the opum-sdlc skill. Run \`${commandName()} check\` as the definition of done.`,
                 mode: "replace",
               })
             }
@@ -2114,7 +2150,7 @@ export const register: Register = (on, _options) => {
             />
           </Box>
           <Text dimColor wrap="truncate">
-            Runs `opum-context new` in this repository; the result opens in Read.
+            {`Runs \`${commandName()} new\` in this repository; the result opens in Read.`}
           </Text>
         </Box>
       );
