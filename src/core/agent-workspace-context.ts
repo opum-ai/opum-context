@@ -22,7 +22,7 @@
  * pack so a reader cannot miss that it is incomplete.
  */
 
-import { LoreError } from "../errors";
+import { LoreError, type WarningCollector } from "../errors";
 import type { AgentContextCatalogEntry, AgentContextExport, WorkspaceCompileExtras } from "./agent-context";
 import { compileAgentContextForProfile } from "./agent-context";
 import {
@@ -49,6 +49,8 @@ export interface CompileWorkspaceAgentContextOptions {
   readonly memberIds: readonly string[];
   /** Test seam: override how the manifest/members load, mirroring the other workspace commands. */
   readonly loadProjection?: (options: LoadWorkspaceProjectionOptions) => Promise<LoadedWorkspaceProjection>;
+  /** Receives each manifest link left unresolved because a member's tasks could not be read. */
+  readonly warnings?: WarningCollector;
 }
 
 /** Compile one profile/task pair across an explicit workspace manifest. */
@@ -71,6 +73,7 @@ export async function compileWorkspaceAgentContext(
     selectionMemberIds: workspace.memberIds,
     tolerateMemberFailures: true,
   });
+  for (const unresolved of loaded.projection.unresolvedLinks) workspace.warnings?.add(unresolved.reason);
   const skippedMemberIds = new Set(loaded.skippedMembers.map((skipped) => skipped.memberId));
   // The FULL considered set — every member this compile is "about", loaded or not — is what an
   // unqualified reference fans out across (LCLI-432): a skipped member must still produce a

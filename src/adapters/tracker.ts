@@ -1,5 +1,7 @@
 /** Backend-neutral tracker contract and construction seam. */
 
+import { realpathSync } from "node:fs";
+import { parse, resolve, sep } from "node:path";
 import { type JiraTrackerConfig, loadConfig, type TrackerBackend, type TrackerConfig } from "../config";
 import type { StatusFlowHints } from "../core/reconcile";
 import { LoreError } from "../errors";
@@ -15,6 +17,7 @@ import {
 } from "./backlog";
 import { createJiraAdapter, type JiraAdapterOptions } from "./jira";
 import { createQuestAdapter, type QuestAdapterOptions } from "./quest";
+import { resolveQuestDataDirectory } from "./quest-data-directory";
 
 /** The minimum capability shape commands consume after a backend-specific fail-loud probe. */
 export interface TrackerCapability {
@@ -193,6 +196,37 @@ export async function listTasksOrEmpty(
   return (await listTasksWithSource(root, adapterOverride)).tasks;
 }
 
+/**
+ * How much of the configured tracker's task list this read actually obtained (OCTX-960).
+ *
+ * - `complete`: the tracker answered (including a configured tracker with no records), or no tracker
+ *   backend is selected at all.
+ * - `not-configured`: the backend is Opum Tasks but this repository has no task folder yet
+ *   (`.opum/tasks/` and `.quest/` are both absent), so Context genuinely has no tasks.
+ * - `unavailable`: a task folder exists but the tracker could not be read (not installed, wrong
+ *   version, broken output). Reading commands continue without tasks and must warn with `reason`;
+ *   caches and snapshots must not treat the result as complete.
+ */
+export type TaskReadState =
+  | { readonly status: "complete" }
+  | { readonly status: "not-configured" }
+  | { readonly status: "unavailable"; readonly reason: string };
+
+/** The identity folded into projection fingerprints and control manifests. */
+export function taskReadFingerprint(taskRead: TaskReadState | undefined): string {
+  if (taskRead === undefined || taskRead.status === "complete") return "complete";
+  if (taskRead.status === "not-configured") return "not-configured";
+  return `unavailable:${taskRead.reason}`;
+}
+
+/** Inverse of {@link taskReadFingerprint}, for rebuilding a source from a control manifest. */
+export function taskReadFromFingerprint(value: string): TaskReadState {
+  if (value === "complete") return { status: "complete" };
+  if (value === "not-configured") return { status: "not-configured" };
+  if (value.startsWith("unavailable:")) return { status: "unavailable", reason: value.slice("unavailable:".length) };
+  return { status: "complete" };
+}
+
 /** A task list together with the identity of the adapter that produced it. */
 export interface TrackerTaskListing {
   readonly tasks: readonly BacklogTask[];
@@ -203,6 +237,32 @@ export interface TrackerTaskListing {
    * tasks without also obtaining where they came from (LCLI-494).
    */
   readonly sourceAdapterVersion: string | null;
+  /** Whether the tracker answered, this repository has no task workspace yet, or the read failed. */
+  readonly taskRead: TaskReadState;
+}
+
+/**
+ * The reason a failed task read reports, preferring the tracker's own diagnostic text. It is kept in
+ * snapshots, snapshot keys and explorer pages, so paths under `root` are written relative to it.
+ */
+function taskReadFailureReason(cause: unknown, root: string): string {
+  const message = cause instanceof Error && cause.message.trim() !== "" ? cause.message : String(cause);
+  if (message.trim() === "") return "unknown tracker failure";
+  return repositoryRelative(message, root);
+}
+
+function repositoryRelative(message: string, root: string): string {
+  const absolute = resolve(root);
+  if (absolute === parse(absolute).root) return message;
+  let real = absolute;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    // The spelling we were given is then the only one to remove.
+  }
+  // Longest first: one spelling can contain the other (macOS /private/var and /var).
+  const spellings = [...new Set([real, absolute])].sort((a, b) => b.length - a.length);
+  return spellings.reduce((text, path) => text.replaceAll(`${path}${sep}`, "").replaceAll(path, "."), message);
 }
 
 /**
@@ -212,17 +272,55 @@ export interface TrackerTaskListing {
  * has to be sourced from the same place as the record, or it becomes a guess made at the far end —
  * which is what it was: a literal `"backlog-json/1"` written at the projection site regardless of
  * the backend that had actually run.
+ *
+ * For the Opum Tasks backend, a repository with no task folder at all is Context alone: no adapter
+ * is constructed and `not-configured` is returned without spawning anything (OCTX-960). When a task
+ * folder exists but the tracker fails, the read degrades to an empty list carrying the tracker's own
+ * reason instead of failing the reading command; the warning and cache/snapshot consequences live
+ * with the callers. Every other backend keeps its existing fail-loud behavior.
  */
 export async function listTasksWithSource(root: string, adapterOverride?: TrackerAdapter): Promise<TrackerTaskListing> {
   if (adapterOverride !== undefined) {
-    return { tasks: await adapterOverride.listTasks(), sourceAdapterVersion: adapterOverride.sourceAdapterVersion };
+    return {
+      tasks: await adapterOverride.listTasks(),
+      sourceAdapterVersion: adapterOverride.sourceAdapterVersion,
+      taskRead: { status: "complete" },
+    };
   }
   const selection = resolveTrackerSelection(root);
   if (selection.source === "explicit" && selection.backend === "none") {
-    return { tasks: [], sourceAdapterVersion: null };
+    return { tasks: [], sourceAdapterVersion: null, taskRead: { status: "complete" } };
+  }
+  if (selection.backend === "quest") {
+    // A data-directory probe failure (EACCES, EIO) is not "absent": fall through so the adapter's
+    // own readiness gate turns it into its classified refusal, which the catch below degrades with.
+    let kind: ReturnType<typeof resolveQuestDataDirectory> | undefined;
+    try {
+      kind = resolveQuestDataDirectory(root);
+    } catch {
+      kind = undefined;
+    }
+    if (kind === "none") {
+      return { tasks: [], sourceAdapterVersion: null, taskRead: { status: "not-configured" } };
+    }
+    const adapter = createConfiguredTrackerAdapter(root);
+    try {
+      const tasks = await adapter.listTasks();
+      return { tasks, sourceAdapterVersion: adapter.sourceAdapterVersion, taskRead: { status: "complete" } };
+    } catch (cause) {
+      return {
+        tasks: [],
+        sourceAdapterVersion: null,
+        taskRead: { status: "unavailable", reason: taskReadFailureReason(cause, root) },
+      };
+    }
   }
   const adapter = createConfiguredTrackerAdapter(root);
-  return { tasks: await adapter.listTasks(), sourceAdapterVersion: adapter.sourceAdapterVersion };
+  return {
+    tasks: await adapter.listTasks(),
+    sourceAdapterVersion: adapter.sourceAdapterVersion,
+    taskRead: { status: "complete" },
+  };
 }
 
 /** Construct one selected tracker; configured production callers use `createConfiguredTrackerAdapter`. */

@@ -294,6 +294,12 @@ $("status-heading").textContent=SNAPSHOT.health.state==="stale"?"Stale snapshot"
 export function renderExplorerChangeArtifact(snapshotValue: unknown): string {
   const snapshot = parseExplorerChangeSnapshot(snapshotValue);
   const encoded = Buffer.from(serializeExplorerChangeSnapshot(snapshot), "utf8").toString("base64");
+  // Static text beside the change count, present only when a side was retained without tasks (OCTX-960).
+  const unread = snapshot.mode === "comparison" ? snapshot.comparison.tasksComparison : undefined;
+  const unreadSentence =
+    unread === undefined
+      ? ""
+      : `<p id="tasks-comparison">Task records and task links are not counted: ${escapeHtml(unread.message)}</p>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -308,7 +314,7 @@ export function renderExplorerChangeArtifact(snapshotValue: unknown): string {
 </head>
 <body>
 <a class="skip" href="#records">Skip to retained records</a>
-<header><h1>Lore retained snapshot explorer</h1><p id="scope" class="muted"></p><p id="status" role="status" aria-live="polite"></p><p id="announcement" class="sr-only" role="status" aria-live="polite"></p></header>
+<header><h1>Lore retained snapshot explorer</h1><p id="scope" class="muted"></p><p id="status" role="status" aria-live="polite"></p>${unreadSentence}<p id="announcement" class="sr-only" role="status" aria-live="polite"></p></header>
 <main class="layout">
 <section class="panel controls" aria-labelledby="filters-title"><h2 id="filters-title">Filter evidence</h2><label for="search">Search</label><input id="search" type="search" autocomplete="off" aria-controls="items"><label for="kind">Fact kind</label><select id="kind"><option value="">All kinds</option><option>concept</option><option>task</option><option>edge</option></select><fieldset><legend>Change classification</legend><div id="change-filters" class="checks"></div></fieldset></section>
 <section id="records" class="panel" tabindex="-1" aria-labelledby="records-title"><h2 id="records-title">Retained records</h2><p id="counts" class="muted"></p><ul id="items" role="listbox" aria-label="Retained snapshot records" aria-describedby="counts"></ul></section>
@@ -332,6 +338,10 @@ $("scope").textContent=SNAPSHOT.mode+" · "+SNAPSHOT.from.snapshotKey+(SNAPSHOT.
 </body>
 </html>
 `;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function explorerArtifactDigest(html: string): string {

@@ -100,11 +100,15 @@ export async function loadWorkspaceProjection(
             (link) => !skippedIds.has(link.from.memberId) && !skippedIds.has(link.to.memberId),
           ),
         };
+  const projection = buildWorkspaceProjection(effectiveManifest, members);
+  for (const unresolved of projection.unresolvedLinks) {
+    options.warnings?.add(unresolved.reason);
+  }
   return {
     manifestPath,
     manifest,
     members,
-    projection: buildWorkspaceProjection(effectiveManifest, members),
+    projection,
     skippedMembers,
   };
 }

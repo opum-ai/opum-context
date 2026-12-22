@@ -194,7 +194,7 @@ describe("Quest 0.2 tracker adapter", () => {
     expect(error).toBeInstanceOf(LoreError);
     const loreError = error as LoreError;
     expect(loreError.type).toBe("validation");
-    expect(loreError.hint).toBe("run `quest init`");
+    expect(loreError.hint).toBe("run `opum-tasks init`");
     expect(loreError.input).toEqual({
       code: "quest.workspace-not-initialized",
       workspace: join("/repo", ".opum/tasks", "workspace.toml"),

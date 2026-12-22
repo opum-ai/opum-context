@@ -31,6 +31,7 @@ import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
+import { taskReadFingerprint, taskReadFromFingerprint } from "../adapters/tracker";
 import { LoreError, type WarningCollector } from "../errors";
 import {
   EXPECTED_LADYBUG_STORAGE_VERSION,
@@ -80,6 +81,7 @@ export interface LadybugControlManifest {
   readonly taskSnapshotDigest: string;
   readonly sourceFingerprint: string;
   readonly inputFingerprint: string;
+  readonly taskRead: string;
   readonly warnings: readonly string[];
   readonly warningsComplete: boolean;
   readonly sourceRecordsDigest: string;
@@ -808,6 +810,7 @@ function sourceFromControl(control: LadybugControlManifest): LadybugProjectionSo
     recordKeysDigest: control.recordKeysDigest,
     sourceFingerprint: control.sourceFingerprint,
     inputFingerprint: control.inputFingerprint,
+    taskRead: taskReadFromFingerprint(control.taskRead),
     warnings: control.warnings,
     warningsComplete: control.warningsComplete,
     generationKey: control.sourceFingerprint.replace(/^sha256:/, ""),
@@ -956,6 +959,7 @@ function classifyControlCompatibility(value: unknown, source: LadybugProjectionS
     [value.sourceRecordsDigest, source.sourceRecordsDigest, "source records"],
     [value.recordKeysDigest, source.recordKeysDigest, "record keys"],
     [value.inputFingerprint, source.inputFingerprint, "input fingerprint"],
+    [value.taskRead, taskReadFingerprint(source.taskRead), "task read"],
     [value.recordCount, source.trailer.recordCount, "record count"],
     [value.counts.concepts, source.counts.concepts, "concept count"],
     [value.counts.tasks, source.counts.tasks, "task count"],
@@ -991,6 +995,7 @@ function controlManifest(
     taskSnapshotDigest: source.taskSnapshotDigest,
     sourceFingerprint: source.sourceFingerprint,
     inputFingerprint: source.inputFingerprint,
+    taskRead: taskReadFingerprint(source.taskRead),
     warnings: source.warnings,
     warningsComplete: source.warningsComplete,
     sourceRecordsDigest: source.sourceRecordsDigest,
@@ -1386,6 +1391,7 @@ function isControlManifest(value: unknown): value is LadybugControlManifest {
     typeof value.taskSnapshotDigest === "string" &&
     typeof value.sourceFingerprint === "string" &&
     typeof value.inputFingerprint === "string" &&
+    typeof value.taskRead === "string" &&
     Array.isArray(value.warnings) &&
     value.warnings.every((warning) => typeof warning === "string") &&
     typeof value.warningsComplete === "boolean" &&

@@ -1,11 +1,16 @@
 /** `lore provenance`: exact retained-snapshot record evidence. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
-import { findRetainedProvenance, type ProvenanceResult, type RetainedFactKind } from "../core/snapshot";
+import {
+  findRetainedProvenance,
+  type ProvenanceResult,
+  type RetainedFactKind,
+  retainedTasksUnavailableReason,
+} from "../core/snapshot";
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
 import { loadSnapshot } from "../core/snapshot-store";
-import { WarningCollector, type Writer } from "../errors";
+import { singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, requiredChoice, requiredOptionValue, usage, workspaceSelection } from "./args";
 
@@ -55,8 +60,10 @@ function provenanceRenderable(data: ProvenanceResult): Renderable<ProvenanceResu
 
 function renderProvenance(data: ProvenanceResult): string {
   const source = data.fact.provenance;
+  const unread = retainedTasksUnavailableReason(data.snapshot);
   return [
     `${data.fact.kind} ${data.fact.id} @ ${data.snapshot.snapshotKey}`,
+    ...(unread === undefined ? [] : [`tasks were not readable when this snapshot was made: ${singleLine(unread)}`]),
     `repository ${source.memberId ?? source.repositoryScopeKey}`,
     `commit ${source.gitCommit ?? "uncommitted"}`,
     `export ${source.exportDigest}`,

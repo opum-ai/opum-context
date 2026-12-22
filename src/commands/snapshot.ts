@@ -10,7 +10,7 @@ import {
 } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
 import { deleteSnapshots, listSnapshots, retainSnapshot } from "../core/snapshot-store";
-import { WarningCollector, type Writer } from "../errors";
+import { singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertFlagAtMostOnce, parseCommandArgs, singleOptionValue, usage } from "./args";
 
@@ -121,10 +121,14 @@ function renderSnapshot(data: SnapshotCommandResult): string {
       ? `0 retained snapshots (maximum ${data.maximum})`
       : [
           `${data.retained} retained snapshots (maximum ${data.maximum})`,
-          ...data.snapshots.map(
-            (snapshot) =>
-              `${snapshot.snapshotKey} ${snapshot.scopeKind} ${snapshot.repositories.map((repository) => repository.gitCommit ?? "uncommitted").join(",")}`,
-          ),
+          ...data.snapshots.map((snapshot) => {
+            const line = `${snapshot.snapshotKey} ${snapshot.scopeKind} ${snapshot.repositories.map((repository) => repository.gitCommit ?? "uncommitted").join(",")}`;
+            if (snapshot.tasksUnavailable !== true) return line;
+            const reason = singleLine(
+              snapshot.tasksUnavailableReason ?? "Opum Tasks could not be read when this snapshot was retained",
+            );
+            return `${line} tasks could not be compared: ${reason}`;
+          }),
         ].join("\n");
   }
   if (data.action === "deleted")

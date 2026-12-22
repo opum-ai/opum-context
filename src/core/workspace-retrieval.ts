@@ -95,6 +95,7 @@ export async function loadWorkspaceRetrievalGraph(options: LoadWorkspaceRetrieva
       // Announced like any other fallback (LCLI-498): this route returned silently, so its silence
       // was indistinguishable from the indexed path succeeding.
       const reference = referenceFromProjection(select(latest, options.selection.memberIds), options.includeTraversal);
+      copyWarnings(latestWarnings, options.warnings);
       warnReferenceFallback(options.warnings, "generation-unavailable");
       return reference;
     }

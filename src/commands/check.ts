@@ -1177,13 +1177,50 @@ async function computeDriftFindings(
         // failure within it (still findings alongside it either way)
       }
     } else if (error === null) {
-      error = result.reason; // this root's own scan failed, or gatherReconciliation itself rejected for
-      // it (a missing task, a bad status-flow config) -- that root's findings are unrecoverable at this
-      // granularity, same as before; every OTHER root's findings (and this one's own
-      // reconcileDriftFindings partial results, when IT throws instead) are still preserved above.
+      error = annotateUncheckedTaskLinks(result.reason); // this root's own scan failed, or the task
+      // links could not be read (OCTX-960: say so, keeping the same error type and exit code) -- that
+      // root's findings are unrecoverable at this granularity, same as before; every OTHER root's
+      // findings (and this one's own reconcileDriftFindings partial results, when IT throws instead)
+      // are still preserved above.
     }
   }
   return { findings, error };
+}
+
+/**
+ * Name the unchecked links when reconciliation failed before any task could be read (OCTX-960),
+ * preserving the original error type, hint and input so the exit code does not move. A genuinely
+ * missing linked task (`input.taskId`) WAS checked and is left as it was.
+ */
+function annotateUncheckedTaskLinks(error: unknown): unknown {
+  if (!(error instanceof LoreError)) return error;
+  if (isMissingLinkedTaskFailure(error) || isReconcileConfigFailure(error)) {
+    return error;
+  }
+  return new LoreError(error.type, `task links were not checked: ${error.message}`, error.hint, error.input);
+}
+
+function isMissingLinkedTaskFailure(error: LoreError): boolean {
+  return (
+    error.type === "not_found" &&
+    typeof error.input === "object" &&
+    error.input !== null &&
+    typeof (error.input as { taskId?: unknown }).taskId === "string"
+  );
+}
+
+/**
+ * A reconcile config/classification failure IS the checked answer, not an unchecked task read:
+ * a bad `[reconcile.overrides]` entry or a status absent from the status flow must not be prefixed
+ * "task links were not checked" (OCTX-960).
+ */
+function isReconcileConfigFailure(error: LoreError): boolean {
+  if (error.message.startsWith("cannot reconcile status:")) return true;
+  if (typeof error.input !== "object" || error.input === null) return false;
+  const input = error.input as Record<string, unknown>;
+  if (typeof input.key === "string" && (input.key === "reconcile" || input.key.startsWith("reconcile."))) return true;
+  if (typeof input.path === "string" && input.path.endsWith("config.toml")) return true;
+  return "statusFlow" in input || ("status" in input && "target" in input);
 }
 
 /**

@@ -24,6 +24,8 @@ import {
   hasFile,
   QUEST_BOTH_PRESENT_READ_NOTICE,
   QUEST_DATA_DIRECTORIES,
+  QUEST_LEGACY_DATA_DIRECTORY,
+  QUEST_NEW_DATA_DIRECTORY,
   type QuestDataDirectoryKind,
   questWorkspaceMarker,
   resolveQuestDataDirectory,
@@ -446,9 +448,10 @@ export const TRACKER_UNAVAILABLE_CODE = "tracker.unavailable";
 
 /**
  * Whether `error` is the tracker-unavailable refusal {@link TRACKER_UNAVAILABLE_CODE} marks.
- * Compared on the structured code, never on message text: a caller deciding "no such task" versus
- * "the tracker cannot be run" must not let a disappeared binary be misread as a missing record
- * (OCTX-961).
+ * Compared on the structured code, never on message text. The refusal is also `not_found`, so a
+ * caller deciding "no such task" versus "the tracker cannot be run" must ask this first: a missing
+ * binary must not be misread as a missing record (OCTX-961), and Context works without Tasks, so a
+ * not-installed tracker is named as such and costs only the task links (OCTX-960).
  */
 export function isTrackerUnavailable(error: unknown): boolean {
   return (
@@ -497,7 +500,10 @@ export function resolveTrackerBinary(
 function notInitializedHint(kind: QuestDataDirectoryKind, binary: string): string {
   if (kind === "legacy") return `run \`${binary} migrate\` here to move .quest/ to .opum/tasks/`;
   if (kind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ into .opum/tasks/ by hand";
-  return "run `quest init`";
+  if (kind === "broken") {
+    return `replace the broken ${QUEST_NEW_DATA_DIRECTORY}/ or ${QUEST_LEGACY_DATA_DIRECTORY}/ path with a real directory, then rerun`;
+  }
+  return "run `opum-tasks init`";
 }
 
 /**
@@ -543,11 +549,16 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     let kind: QuestDataDirectoryKind;
     try {
       kind = resolveQuestDataDirectory(root);
-      if (!workspaceInitialized(root))
-        throw new LoreError("validation", "Quest workspace is not initialized", notInitializedHint(kind, binary), {
+      if (!workspaceInitialized(root)) {
+        const message =
+          kind === "broken"
+            ? `the Quest data directory is broken: ${QUEST_NEW_DATA_DIRECTORY}/ or ${QUEST_LEGACY_DATA_DIRECTORY}/ is not a real directory`
+            : "Quest workspace is not initialized";
+        throw new LoreError("validation", message, notInitializedHint(kind, binary), {
           code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
           workspace: join(root, questWorkspaceMarker(kind)),
         });
+      }
     } catch (cause) {
       // N1 (OCTX-899): the classifier's non-ENOENT stat errors and any injected readiness
       // failure become a LoreError here; only a LoreError already thrown above passes through.

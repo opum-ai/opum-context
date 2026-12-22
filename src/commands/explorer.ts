@@ -17,7 +17,8 @@ import { loadLadybugProjectionSource } from "../core/ladybug-source";
 import type { RetainedSnapshot } from "../core/snapshot";
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import { loadSnapshot as loadStoredSnapshot } from "../core/snapshot-store";
-import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
+import { TASK_READ_WARNING_KIND } from "../core/task-read";
+import { EXIT_OK, LoreError, singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertFlagAtMostOnce, parseCommandArgs, singleOptionValue, usage, workspaceSelection } from "./args";
 import { assertNoSymlinkInPath, classifyExistingFile, ensureDir, writeFileAtomic } from "./fswrite";
@@ -90,6 +91,8 @@ export async function runExplorer(options: ExplorerCommandOptions): Promise<numb
       mode: parsed.snapshot !== undefined ? "snapshot" : "comparison",
       repositories: parsed.workspace?.memberIds ?? [],
     });
+    const unread = retained.mode === "comparison" ? retained.comparison.tasksComparison : undefined;
+    if (unread !== undefined) warnings.add(singleLine(unread.message), TASK_READ_WARNING_KIND);
     html = renderExplorerChangeArtifact(retained);
     schemaVersion = retained.schemaVersion;
     snapshotKey = retained.to.snapshotKey;
