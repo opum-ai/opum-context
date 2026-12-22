@@ -17,6 +17,8 @@ env:
   CONTEXT_REPO: opum-ai/opum-context
   CONTEXT_RUN_ID: "50682842972"
   CONTEXT_SHA: "2a511d9181ba505c21ac6b4a9de1db7263f8bd33"
+  CONTEXT_BUN_VERSION: "1.3.14" # .bun-version at CONTEXT_SHA
+  CONTEXT_BUN_TARGET: "bun-linux-x64-baseline" # linux-x64 in release.yml's matrix
   CONTEXT_TARBALL: "opum-ai-context-1.0.0.tgz"
   CONTEXT_TARBALL_SHA512: "sha512-MysiPKJ1Q1EHTN/bYtysMgcuFsFfMQxASMSwJ7D9onGaerwkNboM0R1Xf7xd40BEjvrloluGcCCh2mROXzaqqg=="
   CONTEXT_PLATFORM_TARBALL: "opum-ai-context-linux-x64-1.0.0.tgz"
@@ -220,6 +222,8 @@ jobs:
             if (Array.isArray(res.childHits) && res.childHits.length > 0) reasons.push("child-eexist");
             if (res.detector && res.detector.ok === false) reasons.push("detector-failed");
             if (res.eexistControl && res.eexistControl.ok === false) reasons.push("eexist-control-failed");
+            if (res.formMutants && res.formMutants.ok === false) reasons.push("form-mutant-missed");
+            if (res.runtimeControl && res.runtimeControl.ok === false) reasons.push("control-form-missing");
             if (res.hold && res.hold.ok === false) reasons.push("hold-failed");
             if (res.mutant && res.mutant.ok === false) reasons.push("checker-blind");
             if (Number(res.realSurvivors ?? 0) > 0) reasons.push("control-survivor");
@@ -446,14 +450,125 @@ jobs:
               child.once("error", () => finish(true));
             });
           }
-          function countEexistLines(file) {
-            try {
-              return readFileSync(file, "utf8")
-                .split(/\r?\n/)
-                .filter((line) => line.includes("EEXIST")).length;
-            } catch {
-              return 0;
+          // A log that cannot be read is not a log with zero hits.
+          function readLog(path, read = () => readFileSync(path, "utf8")) {
+            try { return read(); } catch (e) {
+              throw Object.assign(new Error(`log-unreadable ${path}: ${e?.code ?? e}`), { fatal: "log-unreadable" });
             }
+          }
+          function logLines(file) {
+            return readLog(file).split(/\r?\n/).filter((line) => line.trim() !== "");
+          }
+          const countEexistLines = (file) => logLines(file).filter((line) => line.includes("EEXIST")).length;
+          // Successful calls are recorded too, so that the maker of a descriptor is in the trace.
+          const TRACED = "epoll_ctl,epoll_create,epoll_create1,eventfd,eventfd2,timerfd_create,socket,socketpair,pipe,pipe2,open,openat,openat2,creat,dup,dup2,dup3,fcntl,close,close_range,accept,accept4,pidfd_open,signalfd4,memfd_create,inotify_init1,io_uring_setup,clone,clone3,execve";
+          const traceArgs = (prefix) => ["-f", "-q", "-ttt", "-y", "-e", `trace=${TRACED}`, "-ff", "-o", prefix];
+          const MAKERS = /^(epoll_create1?|eventfd2?|timerfd_create|socket|open|openat2?|creat|dup[23]?|accept4?|pidfd_open|signalfd4|memfd_create|inotify_init1|io_uring_setup)$/;
+          // Threads share descriptors: join the thread files by process, in time order.
+          export function readProcesses(texts) {
+            const creator = new Map();
+            for (const [tid, text] of texts) for (const made of text.matchAll(/ clone3?\(.*CLONE_THREAD.*\)\s+= (\d+)/g)) creator.set(Number(made[1]), tid);
+            const procs = new Map();
+            for (const [tid, text] of texts) {
+              let leader = tid;
+              while (creator.has(leader)) leader = creator.get(leader);
+              if (!procs.has(leader)) procs.set(leader, { leader, tids: [], events: [] });
+              const p = procs.get(leader);
+              p.tids.push(tid);
+              for (const line of text.split("\n")) {
+                const m = /^(\d+\.\d+) (.*)$/.exec(line);
+                if (m) p.events.push({ at: Number(m[1]), tid, line: m[2] });
+              }
+            }
+            for (const p of procs.values()) {
+              let fds = new Map();
+              p.calls = [];
+              p.exits = new Map();
+              for (const { tid, line } of p.events.sort((a, b) => a.at - b.at)) {
+                const end = /^\+\+\+ (.*) \+\+\+$/.exec(line);
+                if (end) p.exits.set(tid, end[1]);
+                const m = /^(\w+)\((.*)\)\s+= (-?\d+)/.exec(line);
+                if (!m) continue;
+                const [, name, args, ret] = m;
+                if (name === "epoll_ctl" && line.includes("= -1 EEXIST")) {
+                  const c = /^\d+(?:<[^>]*>)?, (EPOLL_CTL_\w+), (\d+)(?:<([^>]*)>)?, \{events=([^,}]+), data=(.+)\}$/.exec(args);
+                  p.calls.push(c ? { tid, op: c[1], fd: Number(c[2]), kind: c[3], events: c[4], data: c[5], maker: fds.get(Number(c[2])) } : { tid });
+                } else if (Number(ret) < 0) {
+                  continue;
+                } else if (name === "execve") {
+                  fds = new Map();
+                  p.calls = [];
+                } else if (name === "close") {
+                  fds.delete(parseInt(args, 10));
+                } else if (name === "close_range" && !args.includes("CLOEXEC")) {
+                  const [from, to] = args.split(",").map((a) => parseInt(a, 10));
+                  for (const fd of fds.keys()) if (fd >= from && !(fd > to)) fds.delete(fd);
+                } else if (name === "pipe" || name === "pipe2" || name === "socketpair") {
+                  const pair = /\[(\d+)(?:<[^>]*>)?, (\d+)/.exec(args);
+                  if (pair) fds.set(Number(pair[1]), name).set(Number(pair[2]), name);
+                } else if (MAKERS.test(name) || (name === "fcntl" && args.includes("F_DUPFD"))) {
+                  fds.set(Number(ret), name);
+                }
+              }
+            }
+            return [...procs.values()];
+          }
+          // Ruling of 2026-12-22: the accepted form, for one process. The control and our programs use it alike.
+          export function judgeForm(p, stderrCount) {
+            const calls = p?.calls ?? [];
+            const no = (reason) => ({ accepted: false, reason, count: calls.length });
+            if (calls.length === 0) return no("no-eexist");
+            if (stderrCount !== 0) return no("stderr");
+            const normal = (how) => how === "exited with 0" || how === "killed by SIGKILL";
+            if (!p.exits.has(p.leader) || ![...p.exits.values()].every(normal)) return no("abnormal-exit");
+            const first = new Map();
+            for (const c of calls) {
+              if (c.op !== "EPOLL_CTL_ADD") return no("not-add");
+              if (c.fd <= 2) return no("stream");
+              if (!/^(eventfd2?|timerfd_create)$/.test(c.maker ?? "") || !/^anon_inode:\[(eventfd|timerfd)\]$/.test(c.kind ?? "")) return no("not-wakeup");
+              const f = first.get(c.tid) ?? c;
+              first.set(c.tid, f);
+              if (f.fd !== c.fd) return no("second-descriptor");
+              if (f.events !== c.events) return no("other-events");
+              if (f.data !== c.data) return no("other-data");
+            }
+            const fds = [...first].map(([tid, f]) => `${tid}:${f.fd}`).join(",");
+            return { accepted: true, reason: null, count: calls.length, threads: first.size, fds };
+          }
+          // Only the compiled Bun programs can be excused, and only if this run's control showed the form.
+          export function excusedTids(texts, tidMap, stderrCount, controlShown, log = () => {}) {
+            const out = new Set();
+            for (const p of readProcesses(texts)) {
+              if (p.calls.length === 0) continue;
+              const cls = [p.leader, ...p.tids].map((t) => tidMap.get(t)?.class).find(Boolean) ?? "CHILD:unmapped";
+              const v = judgeForm(p, stderrCount);
+              const native = cls === "CHILD:native-lore" || cls === "CHILD:native-quest";
+              const ok = v.accepted && native && controlShown;
+              const reason = v.reason ?? (native ? (controlShown ? "none" : "control-void") : "not-a-bun-program");
+              log(`EEXIST_FORM class=${cls} pid=${p.leader} count=${v.count} fds=${v.fds ?? "na"} accepted=${ok} reason=${reason}`);
+              if (ok) for (const t of p.tids) out.add(t);
+            }
+            return out;
+          }
+          // Mutants of ruling 5: made-up traces in strace's format; the unchanged form must pass, each change must not.
+          export function formMutants(arm) {
+            const made = (fd) => `1.1 eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK) = ${fd}<anon_inode:[eventfd]>`;
+            const add = (fd, data = "0x1") => `1.2 epoll_ctl(5<anon_inode:[eventpoll]>, EPOLL_CTL_ADD, ${fd}<anon_inode:[eventfd]>, {events=EPOLLIN, data=${data}}) = -1 EEXIST (File exists)`;
+            const cases = [
+              ["unchanged", [made(8), add(8), add(8)], 0, null],
+              ["stream-descriptor", [made(2), add(2)], 0, "stream"],
+              ["second-descriptor", [made(8), made(9), add(8), add(9)], 0, "second-descriptor"],
+              ["other-data", [made(8), add(8), add(8, "0x2")], 0, "other-data"],
+              ["stderr-line", [made(8), add(8)], 1, "stderr"],
+            ];
+            const one = (lines) => readProcesses(new Map([[7, [...lines, "1.9 +++ exited with 0 +++"].join("\n")]]))[0];
+            const results = cases.map(([name, lines, stderrCount, want]) => mutantLine(arm, name, judgeForm(one(lines), stderrCount), want));
+            return { ok: results.every(Boolean) };
+          }
+          function mutantLine(arm, name, v, want) {
+            const caught = v.reason === want;
+            process.stdout.write(`FORM_MUTANT arm=${arm} name=${name} accepted=${v.accepted} reason=${v.reason ?? "none"} ${caught ? "OK" : "FAIL"}\n`);
+            return caught;
           }
           function copyWorkspace(template, dest) {
             const r = spawnSync("cp", ["-a", template, dest], { encoding: "utf8" });
@@ -472,43 +587,40 @@ jobs:
               `EEXIST_CHILD_HIT run=${runId} arm=${arm} job_key=${jobKey} worker=${workerId} iteration=${iteration} layer=${hit.layer} class=${hit.class} thread=${hit.thread ?? "na"} count=${hit.count}\n`,
             );
           }
-          function parseTraceDir(logsDir, prefixBase, tidMap, loreTids) {
-            const counts = {};
-            const hits = new Map();
-            let files = 0;
-            let loreSeen = false;
-            let entries = [];
-            try {
-              entries = readdirSync(logsDir);
-            } catch {}
-            for (const name of entries) {
+          function readTraces(logsDir, prefixBase) {
+            const texts = new Map();
+            for (const name of readLog(logsDir, () => readdirSync(logsDir))) {
               if (!name.startsWith(`${prefixBase}.`)) continue;
               const suffix = name.slice(prefixBase.length + 1);
-              if (!/^\d+$/.test(suffix)) continue;
-              files++;
-              const tid = Number(suffix);
+              if (/^\d+$/.test(suffix)) texts.set(Number(suffix), readLog(join(logsDir, name)));
+            }
+            return texts;
+          }
+          function parseTraceDir(logsDir, prefixBase, tidMap, loreTids, excuse = () => new Set()) {
+            const counts = {};
+            const hits = new Map();
+            let loreSeen = false;
+            let excused = 0;
+            const texts = readTraces(logsDir, prefixBase);
+            const excusedSet = excuse(texts);
+            for (const [tid, text] of texts) {
               if (loreTids.has(tid)) loreSeen = true;
               const entry = tidMap.get(tid);
               const cls = entry?.class ?? "CHILD:unmapped";
               const thread = entry?.thread ?? "unknown";
-              let text = "";
-              try {
-                text = readFileSync(join(logsDir, name), "utf8");
-              } catch {
-                continue;
-              }
               const n = countTraceEexist(text);
               if (n > 0) {
                 const key = `${cls}|${thread}`;
                 counts[key] = (counts[key] ?? 0) + n;
-                if (cls.startsWith("CHILD:")) {
+                if (excusedSet.has(tid)) excused += n;
+                else if (cls.startsWith("CHILD:")) {
                   const h = hits.get(key) ?? { layer: "syscall", class: cls, thread, count: 0 };
                   h.count += n;
                   hits.set(key, h);
                 }
               }
             }
-            return { counts, hits: [...hits.values()], files, loreSeen };
+            return { counts, hits: [...hits.values()], files: texts.size, loreSeen, excused };
           }
           // Cleanup: prove no recorded chain process or workspace outlives an iteration.
           async function cleanupChain(child, chain, ws) {
@@ -620,6 +732,7 @@ jobs:
           // Control iterations are outside the arm counts, but what they find counts for the arm.
           export function tallyControl(into, res, expectedPid) {
             into.childHits.push(...(res.childHits ?? []));
+            into.excused = (into.excused ?? 0) + (res.excused ?? 0);
             for (const [k, v] of Object.entries(res.surfaced ?? {})) into.surfaced[k] = (into.surfaced[k] ?? 0) + v;
             for (const [k, v] of Object.entries(res.syscallCounts ?? {})) into.syscall[k] = (into.syscall[k] ?? 0) + v;
             if (res.traceMissing) into.traceMissing++;
@@ -701,7 +814,7 @@ jobs:
             const py = "import os,select\nep=select.epoll()\nr,w=os.pipe()\nep.register(r)\nprint(os.getpid(),flush=True)\ntry:\n ep.register(r)\nexcept FileExistsError:\n pass\n";
             const r = spawnSync(
               "strace",
-              ["-f", "-qq", "-e", "trace=epoll_ctl", "-e", "status=failed", "-ff", "-o", join(dir, "trace"), "python3", "-c", py],
+              [...traceArgs(join(dir, "trace")), "python3", "-c", py],
               { encoding: "utf8" },
             );
             const pid = Number((r.stdout ?? "").trim().split(/\s+/)[0]);
@@ -715,7 +828,30 @@ jobs:
             process.stdout.write(
               `EEXIST_CONTROL arm=${arm} files=${parsed.files} count=${check.total} class=CONTROL:python-eexist ${ok ? "OK" : `FAIL reason=${reason}`}\n`,
             );
-            return { ok, files: parsed.files, total: check.total, reason };
+            // The real mutant: the same script adds a pipe twice, so the form must refuse it for that.
+            const piped = readProcesses(readTraces(dir, "trace")).find((p) => p.leader === pid);
+            const mutantOk = mutantLine(arm, "real-pipe", judgeForm(piped, (r.stderr ?? "").trim() === "" ? 0 : 1), "not-wakeup");
+            return { ok, files: parsed.files, total: check.total, reason, mutantOk };
+          }
+          // The control: a program without our code, built like the candidate, traced like our programs.
+          async function runtimeControl(arm, paths) {
+            const dir = join(paths.out, "runtime-control");
+            mkdirSync(dir, { recursive: true });
+            const stderrPath = join(dir, "stderr");
+            const fd = openSync(stderrPath, "w");
+            const child = spawn("strace", [...traceArgs(join(dir, "trace")), join(paths.base, "control", "a62-control")], { stdio: ["ignore", "pipe", fd, "pipe"] });
+            closeSync(fd);
+            let out = "";
+            child.stdout?.on("data", (chunk) => (out += chunk));
+            const ended = await waitChild(child, 60000);
+            if (!ended) child.kill("SIGKILL");
+            const pid = Number(out.trim().split(/\s+/)[0]);
+            const p = readProcesses(readTraces(dir, "trace")).find((x) => x.leader === pid);
+            const v = judgeForm(p, logLines(stderrPath).length);
+            const ok = v.accepted && ended && child.exitCode === 0;
+            const reason = ok ? "none" : (v.reason ?? `status-${child.exitCode}`);
+            process.stdout.write(`RUNTIME_CONTROL arm=${arm} count=${v.count} threads=${v.threads ?? 0} fds=${v.fds ?? "na"} ${ok ? "OK" : "FAIL"} reason=${reason}\n`);
+            return { ok, count: v.count, reason };
           }
           // Counted iteration: prove a SIGKILL of native lore leaves no Tasks launcher or native quest.
           async function runIteration(arm, cfg, paths, workerId, i, logsDir, workDir, opts = {}) {
@@ -756,7 +892,7 @@ jobs:
             const tracePrefixBase = `trace-${arm}-${i}`;
             const tracePrefix = join(logsDir, tracePrefixBase);
             const args = cfg.traced
-              ? ["-f", "-qq", "-e", "trace=epoll_ctl", "-e", "status=failed", "-ff", "-o", tracePrefix, process.execPath, paths.contextLauncher, "orphans", "--tasks-only"]
+              ? [...traceArgs(tracePrefix), process.execPath, paths.contextLauncher, "orphans", "--tasks-only"]
               : [paths.contextLauncher, "orphans", "--tasks-only"];
             let child = null;
             const spawnAt = performance.now();
@@ -865,7 +1001,10 @@ jobs:
               printChildHit(arm, workerId, res.iter, hit);
             }
             if (cfg.traced) {
-              const parsed = parseTraceDir(logsDir, tracePrefixBase, tidMap, loreTids);
+              const log = (line) => process.stdout.write(`${line} arm=${arm} iter=${res.iter}\n`);
+              const excuse = (texts) => excusedTids(texts, tidMap, logLines(stderrPath).length, process.env.A62_FORM_SHOWN === "1", log);
+              const parsed = parseTraceDir(logsDir, tracePrefixBase, tidMap, loreTids, excuse);
+              res.excused = parsed.excused;
               res.syscallCounts = parsed.counts;
               for (const hit of parsed.hits) {
                 res.childHits.push(hit);
@@ -908,6 +1047,7 @@ jobs:
             let attempts = 0;
             let exeMismatch = 0;
             let traceMissing = 0;
+            let excused = 0;
             let fatal = null;
             const latencies = [];
             const byDelay = {};
@@ -947,6 +1087,7 @@ jobs:
               }
               if (res.exeMismatch) exeMismatch++;
               if (res.traceMissing) traceMissing++;
+              excused += res.excused ?? 0;
               if (typeof res.latency_ms === "number") latencies.push(res.latency_ms);
               if (typeof res.delay_ms === "number") {
                 const b = (byDelay[res.delay_ms] ??= { valid: 0, failures: 0, latencies: [] });
@@ -970,7 +1111,7 @@ jobs:
                 break;
               }
             }
-            const summary = { worker: workerId, attempted: attempts, valid, invalid, failures, latencies, byDelay, surfaced, syscall, childHits, exeMismatch, traceMissing, fatal, eaccesEnded: eaccesEndedCount() };
+            const summary = { worker: workerId, attempted: attempts, valid, invalid, failures, latencies, byDelay, surfaced, syscall, childHits, exeMismatch, traceMissing, excused, fatal, eaccesEnded: eaccesEndedCount() };
             writeFileSync(join(paths.out, `worker-${workerId}.json`), `${JSON.stringify(summary)}\n`);
             return summary;
           }
@@ -1021,6 +1162,8 @@ jobs:
             const steps = {
               detector: { ok: false },
               eexistControl: cfg.traced ? { ok: false } : null,
+              formMutants: cfg.traced ? { ok: false } : null,
+              runtimeControl: cfg.traced ? { ok: false } : null,
               hold: { ok: false },
               mutant: { ok: false },
               trace: { ok: !cfg.traced },
@@ -1046,6 +1189,11 @@ jobs:
               if (!fatal && cfg.traced) {
                 steps.eexistControl = await eexistControl(arm, paths);
                 if (!steps.eexistControl.ok) fatal = "eexist-control-failed";
+              }
+              if (!fatal && cfg.traced) {
+                steps.formMutants = { ok: formMutants(arm).ok && steps.eexistControl.mutantOk };
+                steps.runtimeControl = await runtimeControl(arm, paths);
+                process.env.A62_FORM_SHOWN = steps.runtimeControl.ok ? "1" : "0";
               }
               if (!fatal) {
                 steps.hold = await holdControl(arm, cfg, paths, found);
@@ -1083,6 +1231,7 @@ jobs:
             let exeMismatch = 0;
             let traceMissing = found.traceMissing;
             let eaccesEnded = eaccesEndedCount();
+            let excused = found.excused ?? 0;
             const allLats = [];
             const byDelay = {};
             const surfaced = { ...found.surfaced };
@@ -1098,6 +1247,7 @@ jobs:
               exeMismatch += Number(s.exeMismatch ?? 0);
               traceMissing += Number(s.traceMissing ?? 0);
               eaccesEnded += Number(s.eaccesEnded ?? 0);
+              excused += Number(s.excused ?? 0);
               for (const v of s.latencies ?? []) allLats.push(v);
               for (const [d, b] of Object.entries(s.byDelay ?? {})) {
                 const acc = (byDelay[d] ??= { valid: 0, failures: 0, latencies: [] });
@@ -1118,7 +1268,8 @@ jobs:
                 traceMissing: Number(s.traceMissing ?? 0),
               });
             }
-            const runnerEexist = countEexistLines(join(paths.out, "runner.stderr"));
+            let runnerEexist = 0;
+            try { runnerEexist = countEexistLines(join(paths.out, "runner.stderr")); } catch (error) { fatal = fatal ?? error.fatal; }
             if (runnerEexist > 0) surfaced.RUNNER = runnerEexist;
             if (cfg.traced) steps.trace = { ok: traceMissing === 0, missing: traceMissing };
             const st = latencyStats(allLats);
@@ -1136,6 +1287,9 @@ jobs:
               byDelay,
               detector: steps.detector,
               eexistControl: steps.eexistControl,
+              formMutants: steps.formMutants,
+              runtimeControl: steps.runtimeControl,
+              excused,
               hold: steps.hold,
               mutant: steps.mutant,
               trace: steps.trace,
@@ -1188,7 +1342,9 @@ jobs:
               const ls = latencyStats(b.latencies);
               lines.push(`A62 DELAY arm=${arm} delay_ms=${d} valid=${Number(b.valid ?? 0)} failures=${Number(b.failures ?? 0)} latency_ms_p50=${ls.p50} p95=${ls.p95} max=${ls.max}`);
             }
-            lines.push("NOTE libuv itself can handle some epoll_ctl EEXIST answers, so an EEXIST count above 0 in the traced arm is reported and is not by itself a failure of the soak; ruling 5 still fails the run on any child-attributed EEXIST.");
+            if (cfg.traced) lines.push(`EEXIST_ACCEPTED arm=${arm} count=${excused} control_count=${steps.runtimeControl.count ?? 0} control=${steps.runtimeControl.ok ? "OK" : "VOID"}`);
+            if (found.realSurvivors > 0) lines.push(`STOP_RULE arm=${arm} reason=control-survivor real_tasks_survivors=${found.realSurvivors}: a Tasks process outlived the kill in a control iteration; failures= does not count it; stop as for a property failure.`);
+            lines.push("NOTE a child-attributed epoll_ctl EEXIST fails the run, except in a native Bun program when its process has the accepted form (ADD; one eventfd or timerfd per thread, made by that process, not 0-2; same mask and data; no stderr; exit 0 or SIGKILL) and this run's runtime control showed the same form. The class counts include accepted answers. An EEXIST line on stderr always fails.");
             const line = armLine(arm, result);
             const ev = evaluateArm(arm, result);
             result.line = line;
@@ -1440,6 +1596,46 @@ jobs:
           test -p "$T/.opum/tasks/tasks/T-999.json" || { echo "TEMPLATE FAIL no FIFO"; exit 1; }
           echo "TEMPLATE ok fifo=$T/.opum/tasks/tasks/T-999.json"
           chmod -R a-w "$P"
+
+      - name: Set up the candidate's Bun for the runtime control
+        if: matrix.arm == 'traced'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.CONTEXT_BUN_VERSION }}
+
+      - name: Compile the runtime control and compare Bun revisions
+        if: matrix.arm == 'traced'
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/a62-$ARM"
+          mkdir -p "$BASE/control"
+          cd "$BASE/control"
+          cat > control.mjs <<'CONTROL_EOF'
+          import { spawn } from "node:child_process";
+          import { readFile } from "node:fs/promises";
+          const churn = `for (let i = 0; i < 20; i++) { await readFile("/proc/self/stat"); await new Promise((r) => setTimeout(r, 5)); await new Promise((r) => spawn("true", [], { stdio: "ignore" }).on("close", r)); }`;
+          const source = `import { spawn } from "node:child_process"; import { createReadStream } from "node:fs"; import { readFile } from "node:fs/promises";
+          createReadStream("", { fd: 3 }).on("data", () => {}).on("error", () => {}); ${churn} postMessage("done");`;
+          const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+          const done = new Promise((r) => (worker.onmessage = r));
+          await new (async () => {}).constructor("spawn", "readFile", churn)(spawn, readFile);
+          await done; // both threads have finished
+          process.stdout.write(`${process.pid}\n`);
+          process.exit(0);
+          CONTROL_EOF
+          cat > build.mjs <<'BUILD_EOF'
+          const result = await Bun.build({
+            entrypoints: [`${process.cwd()}/control.mjs`],
+            compile: { target: process.env.CONTEXT_BUN_TARGET, outfile: `${process.cwd()}/a62-control` },
+          });
+          if (!result.success) throw new Error(result.logs.join("\n"));
+          BUILD_EOF
+          bun build.mjs
+          CONTROL_REV="$(BUN_BE_BUN=1 ./a62-control --revision)"
+          CANDIDATE_REV="$(BUN_BE_BUN=1 "$BASE/prefix/node_modules/@opum-ai/context-linux-x64/bin/opum-context" --revision)"
+          TASKS_REV="$(BUN_BE_BUN=1 "$BASE/prefix/node_modules/@opum-ai/tasks-linux-x64/bin/opum-tasks" --revision || echo unreadable)"
+          echo "BUN_REVISION control=$CONTROL_REV candidate=$CANDIDATE_REV tasks=$TASKS_REV"
+          [[ "$CONTROL_REV" == "$CONTEXT_BUN_VERSION"+* && "$CONTROL_REV" == "$CANDIDATE_REV" ]] || { echo "BUN_REVISION FAIL"; exit 1; }
 
       - name: Run arm harness
         run: |
