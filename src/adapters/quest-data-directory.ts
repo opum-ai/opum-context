@@ -16,7 +16,7 @@
  * Pure on purpose: the filesystem probe lives in {@link resolveQuestDataDirectory}, so the
  * policy is testable without a directory.
  */
-import { statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const QUEST_NEW_DATA_DIRECTORY = ".opum/tasks";
@@ -25,24 +25,40 @@ export const QUEST_LEGACY_DATA_DIRECTORY = ".quest";
 /** Declared data directories, newest first: the preference the classifier applies. */
 export const QUEST_DATA_DIRECTORIES = [QUEST_NEW_DATA_DIRECTORY, QUEST_LEGACY_DATA_DIRECTORY] as const;
 
-export type QuestDataDirectoryKind = "new" | "legacy" | "both" | "none";
+export type QuestDataDirectoryKind = "new" | "legacy" | "both" | "none" | "broken";
 
 export function classifyQuestDataDirectory(presence: {
   readonly hasNew: boolean;
   readonly hasLegacy: boolean;
+  readonly broken?: boolean;
 }): QuestDataDirectoryKind {
+  if (presence.broken === true) return "broken";
   if (presence.hasNew) return presence.hasLegacy ? "both" : "new";
   return presence.hasLegacy ? "legacy" : "none";
 }
 
-function isDirectory(path: string): boolean {
+type DataDirectoryProbe = "directory" | "absent" | "broken";
+
+function probeDataDirectory(path: string): DataDirectoryProbe {
   try {
-    return statSync(path).isDirectory();
+    return statSync(path).isDirectory() ? "directory" : "broken";
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // Only a definite "not there" reads as absent; a permission or I/O error must surface
     // rather than classify a workspace as uninitialised.
-    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    if (code === "ENOENT") {
+      // `stat` follows symlinks, so a dangling symlink throws ENOENT even though something is
+      // planted at the path. `lstat` still sees the link itself, which is a broken data folder.
+      try {
+        lstatSync(path);
+        return "broken";
+      } catch (linkError) {
+        const linkCode = (linkError as NodeJS.ErrnoException).code;
+        if (linkCode === "ENOENT" || linkCode === "ENOTDIR") return "absent";
+        throw linkError;
+      }
+    }
+    if (code === "ENOTDIR") return "absent";
     throw error;
   }
 }
@@ -66,9 +82,12 @@ export function hasFile(path: string): boolean {
 
 /** Classify `root`'s Quest data directory from what is on disk (mirrors opum-tasks). */
 export function resolveQuestDataDirectory(root: string): QuestDataDirectoryKind {
+  const newProbe = probeDataDirectory(join(root, QUEST_NEW_DATA_DIRECTORY));
+  const legacyProbe = probeDataDirectory(join(root, QUEST_LEGACY_DATA_DIRECTORY));
   return classifyQuestDataDirectory({
-    hasNew: isDirectory(join(root, QUEST_NEW_DATA_DIRECTORY)),
-    hasLegacy: isDirectory(join(root, QUEST_LEGACY_DATA_DIRECTORY)),
+    hasNew: newProbe === "directory",
+    hasLegacy: legacyProbe === "directory",
+    broken: newProbe === "broken" || legacyProbe === "broken",
   });
 }
 

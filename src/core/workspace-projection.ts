@@ -3,7 +3,7 @@
 import type { TaskReadState } from "../adapters/tracker";
 import { LoreError } from "../errors";
 import { VERSION } from "../meta";
-import type { BundleGraph, Edge, EdgeKind } from "./bundle";
+import { type BundleGraph, type Edge, type EdgeKind, toRefList } from "./bundle";
 import type { Concept } from "./concept";
 import { EXPECTED_LADYBUG_STORAGE_VERSION, EXPECTED_LADYBUG_VERSION } from "./ladybug-native";
 import {
@@ -22,6 +22,7 @@ import {
   type ProjectionRecord,
   projectionStreamHash,
 } from "./projection";
+import { taskReadUnavailableReason } from "./task-read";
 import {
   buildWorkspaceIdentity,
   namespaceWorkspaceRecord,
@@ -47,6 +48,11 @@ export interface WorkspaceProjectedLink {
   readonly to: WorkspaceRecordProvenance;
 }
 
+export interface WorkspaceUnresolvedLink {
+  readonly linkId: string;
+  readonly reason: string;
+}
+
 export interface WorkspaceProjection {
   readonly identity: WorkspaceIdentity;
   readonly scope: WorkspaceResultScope;
@@ -54,6 +60,9 @@ export interface WorkspaceProjection {
   readonly provenanceById: ReadonlyMap<string, WorkspaceRecordProvenance>;
   readonly taskProvenanceById: ReadonlyMap<string, WorkspaceRecordProvenance>;
   readonly links: readonly WorkspaceProjectedLink[];
+  readonly unresolvedLinks: readonly WorkspaceUnresolvedLink[];
+  /** Why task facts could not be captured for this workspace, when a member's tracker was unreadable. */
+  readonly tasksUnavailableReason?: string;
   readonly ladybugSource: LadybugProjectionSource;
 }
 
@@ -63,6 +72,7 @@ export function buildWorkspaceProjection(
   members: readonly WorkspaceMemberSource[],
 ): WorkspaceProjection {
   const ordered = [...members].sort((a, b) => compare(a.memberId, b.memberId));
+  const tasksUnavailableReason = workspaceTasksUnavailableReason(ordered, manifest);
   const identity = buildWorkspaceIdentity(
     manifest,
     ordered.map(({ memberId, source }) => ({
@@ -72,6 +82,7 @@ export function buildWorkspaceProjection(
       gitCommit: source.manifest.bundle.gitCommit,
       exportDigest: source.exportDigest,
     })),
+    tasksUnavailableReason === undefined ? {} : { tasksUnavailableReason },
   );
   const repositoryByMember = new Map(identity.repositories.map((repository) => [repository.memberId, repository]));
   const conceptKeyByMemberSource = new Map<string, string>();
@@ -165,20 +176,53 @@ export function buildWorkspaceProjection(
   }
 
   const links: WorkspaceProjectedLink[] = [];
+  const unresolvedLinks: WorkspaceUnresolvedLink[] = [];
+  const sourceByMember = new Map(ordered.map((member) => [member.memberId, member.source]));
   for (const link of identity.links) {
     const fromMap = link.source.from.kind === "concept" ? conceptProvenanceByMemberId : taskProvenanceByMemberId;
     const toMap = link.source.to.kind === "concept" ? conceptProvenanceByMemberId : taskProvenanceByMemberId;
     const from = fromMap.get(memberRecordKey(link.source.from.memberId, link.source.from.id));
     const to = toMap.get(memberRecordKey(link.source.to.memberId, link.source.to.id));
-    if (from === undefined || to === undefined) {
-      invalidWorkspace(`explicit link ${link.linkId} names an endpoint absent from the selected exports`);
+    const unresolved: string[] = [];
+    if (from === undefined) {
+      const reason = unresolvedTaskEndpointReason(link.source.from, sourceByMember);
+      if (reason === undefined) {
+        invalidWorkspace(`explicit link ${link.linkId} names an endpoint absent from the selected exports`);
+      }
+      unresolved.push(
+        `task ${qualifyWorkspaceId(link.source.from.memberId, link.source.from.id)} could not be resolved: ${reason}`,
+      );
     }
-    links.push({ linkId: link.linkId, kind: link.source.kind, recordKey: link.workspaceLinkKey, from, to });
+    if (to === undefined) {
+      const reason = unresolvedTaskEndpointReason(link.source.to, sourceByMember);
+      if (reason === undefined) {
+        invalidWorkspace(`explicit link ${link.linkId} names an endpoint absent from the selected exports`);
+      }
+      unresolved.push(
+        `task ${qualifyWorkspaceId(link.source.to.memberId, link.source.to.id)} could not be resolved: ${reason}`,
+      );
+    }
+    if (unresolved.length > 0) {
+      unresolvedLinks.push({
+        linkId: link.linkId,
+        reason: `explicit workspace link ${link.linkId} was not resolved: ${unresolved.join("; ")}`,
+      });
+      continue;
+    }
+    const resolvedFrom = from as WorkspaceRecordProvenance;
+    const resolvedTo = to as WorkspaceRecordProvenance;
+    links.push({
+      linkId: link.linkId,
+      kind: link.source.kind,
+      recordKey: link.workspaceLinkKey,
+      from: resolvedFrom,
+      to: resolvedTo,
+    });
     authoredEdges.push({
       record: "edge",
       key: link.workspaceLinkKey,
-      from: from.recordKey,
-      to: to.recordKey,
+      from: resolvedFrom.recordKey,
+      to: resolvedTo.recordKey,
       kind: link.source.to.kind === "task" ? "task" : "link",
       target: qualifyWorkspaceId(link.source.to.memberId, link.source.to.id),
       ordinal: authoredEdges.length,
@@ -250,6 +294,8 @@ export function buildWorkspaceProjection(
     provenanceById,
     taskProvenanceById,
     links,
+    unresolvedLinks,
+    ...(tasksUnavailableReason === undefined ? {} : { tasksUnavailableReason }),
     ladybugSource,
   };
 }
@@ -405,6 +451,43 @@ function workspaceTaskRead(members: readonly WorkspaceMemberSource[]): TaskReadS
     if (member.source.taskRead?.status === "not-configured") return { status: "not-configured" };
   }
   return undefined;
+}
+
+/**
+ * Why a workspace snapshot cannot claim to hold every task fact: a member whose tracker failed, or
+ * a member with no Tasks workspace yet that some task link (page or manifest) would need (OCTX-960).
+ */
+function workspaceTasksUnavailableReason(
+  members: readonly WorkspaceMemberSource[],
+  manifest: WorkspaceManifest,
+): string | undefined {
+  const reasons: string[] = [];
+  for (const member of members) {
+    const linksPresent =
+      member.source.concepts.some((record) => toRefList(record.frontmatter.tasks).length > 0) ||
+      manifest.links.some(
+        (link) =>
+          (link.from.memberId === member.memberId && link.from.kind === "task") ||
+          (link.to.memberId === member.memberId && link.to.kind === "task"),
+      );
+    const reason = taskReadUnavailableReason(member.source.taskRead, linksPresent);
+    if (reason !== undefined) reasons.push(`${member.memberId}: ${reason}`);
+  }
+  return reasons.length === 0 ? undefined : reasons.join("; ");
+}
+
+/**
+ * Why a manifest link's task endpoint is absent: only a task whose member's tasks could not be read
+ * is excused, with that member's own tracker reason (OCTX-960). A readable tracker's missing task is
+ * still an invalid manifest endpoint.
+ */
+function unresolvedTaskEndpointReason(
+  endpoint: { readonly memberId: string; readonly kind: "concept" | "task"; readonly id: string },
+  sourceByMember: ReadonlyMap<string, LadybugProjectionSource>,
+): string | undefined {
+  if (endpoint.kind !== "task") return undefined;
+  const taskRead = sourceByMember.get(endpoint.memberId)?.taskRead;
+  return taskReadUnavailableReason(taskRead, true);
 }
 
 function invalidWorkspace(message: string): never {

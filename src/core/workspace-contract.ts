@@ -306,7 +306,11 @@ export function serializeWorkspaceManifest(value: unknown): string {
  * Build locator-free workspace identities from a complete set of validated
  * repository export observations.
  */
-export function buildWorkspaceIdentity(manifestValue: unknown, sourceValues: readonly unknown[]): WorkspaceIdentity {
+export function buildWorkspaceIdentity(
+  manifestValue: unknown,
+  sourceValues: readonly unknown[],
+  options: { readonly tasksUnavailableReason?: string } = {},
+): WorkspaceIdentity {
   const manifest = parseWorkspaceManifest(manifestValue);
   const sources = sourceValues.map((value) => workspaceSourceSnapshotSchema.parse(value));
   assertSortedUnique(sources, (source) => source.memberId, "workspace sources");
@@ -353,6 +357,9 @@ export function buildWorkspaceIdentity(manifestValue: unknown, sourceValues: rea
         workspaceLinkKey: link.workspaceLinkKey,
         source: link.source,
       })),
+      ...(options.tasksUnavailableReason === undefined
+        ? {}
+        : { tasksUnavailable: true, tasksUnavailableReason: options.tasksUnavailableReason }),
     })}`,
   );
   return { schemaVersion: WORKSPACE_IDENTITY_SCHEMA_VERSION, workspaceKey, snapshotKey, repositories, links };

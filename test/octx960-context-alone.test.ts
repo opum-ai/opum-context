@@ -6,9 +6,10 @@
  * snapshot built without tasks is never kept as if it were complete once the tracker answers.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveQuestDataDirectory } from "../src/adapters/quest-data-directory";
 import { listTasksWithSource } from "../src/adapters/tracker";
 import { buildGraph } from "../src/core/bundle";
 import { parseConcept } from "../src/core/concept";
@@ -223,10 +224,14 @@ function writeStory(fx: Fixture, contents: string): string {
   return path;
 }
 
-function writeTaskWorkspace(fx: Fixture): void {
-  const tasks = join(fx.root, ".opum", "tasks");
+function writeTaskWorkspaceAt(root: string): void {
+  const tasks = join(root, ".opum", "tasks");
   mkdirSync(tasks, { recursive: true });
   writeFileSync(join(tasks, "workspace.toml"), "schemaVersion = 1\n");
+}
+
+function writeTaskWorkspace(fx: Fixture): void {
+  writeTaskWorkspaceAt(fx.root);
 }
 
 function initBare(fx: Fixture): void {
@@ -248,12 +253,24 @@ function expectWarningWithReason(stderr: string, reason: string): void {
   expect(countOccurrences(stderr, "Opum Tasks could not be read")).toBe(1);
 }
 
+function expectNamedQueryBackend(query: { readonly stdout: string; readonly stderr: string }): string {
+  const envelope = JSON.parse(query.stdout) as { kind?: string; data: { backend: string } };
+  if (envelope.kind !== undefined) expect(envelope.kind).toBe("query.results");
+  if (query.stderr.includes("OpenSSL 3")) {
+    expect(query.stderr).toContain("using the in-memory reference backend");
+    expect(envelope.data.backend).toBe("reference");
+  } else {
+    expect(envelope.data.backend).toBe("indexed");
+  }
+  return envelope.data.backend;
+}
+
 function expectReadingCommandsWork(fx: Fixture, expectLinksWarning: boolean): void {
   const query = runCli(fx, ["query", "--json"]);
   expect(query.code).toBe(0);
   const queryEnvelope = JSON.parse(query.stdout) as { kind: string; data: { backend: string } };
   expect(queryEnvelope.kind).toBe("query.results");
-  expect(["indexed", "reference"]).toContain(queryEnvelope.data.backend);
+  expectNamedQueryBackend(query);
   if (queryEnvelope.data.backend === "reference") {
     expect(query.stderr).toContain("using the in-memory reference backend");
     expect(query.stderr).not.toContain("indexed retrieval failed before it could start");
@@ -337,7 +354,7 @@ posixDescribe("OCTX-960 — with Tasks", () => {
 
     const query = runCli(fx, ["query", "--json"]);
     expect(query.code).toBe(0);
-    expect(["indexed", "reference"]).toContain(JSON.parse(query.stdout).data.backend);
+    expectNamedQueryBackend(query);
     expect(query.stderr).not.toContain("task links could not be resolved");
 
     for (const args of [
@@ -406,6 +423,8 @@ posixDescribe("OCTX-960 — links with no tracker", () => {
     expect(JSON.parse(check.stdout).data.complete).toBe(false);
     expect(check.stderr).toContain("task links were not checked");
     expect(check.stderr).toContain("Quest workspace is not initialized");
+    expect(check.stderr).toContain("opum-tasks init");
+    expect(check.stderr).not.toContain("run `quest init`");
 
     const bytes = readFileSync(storyPath, "utf8");
     const sync = runCli(fx, ["sync", "--json"]);
@@ -512,6 +531,331 @@ posixDescribe("OCTX-960 — a task folder with a broken tracker", () => {
     expect(exported.code).toBe(0);
     expectWarningWithReason(exported.stderr, "pair version requirement is not met");
     expect(exported.stderr).not.toContain("task links could not be resolved");
+  }, 60_000);
+});
+
+posixDescribe("OCTX-960 — workspace of a member without Tasks and a member with a broken tracker", () => {
+  interface WorkspaceScenario {
+    readonly fx: Fixture;
+    readonly alpha: string;
+    readonly beta: string;
+    readonly trackerReason: string;
+  }
+
+  function writeWorkspaceManifest(path: string, links: readonly Record<string, unknown>[]): void {
+    writeFileSync(
+      path,
+      `${JSON.stringify(
+        {
+          schemaVersion: "lore-workspace-manifest/1",
+          workspaceId: "fixture",
+          members: [
+            { memberId: "alpha", locator: "members/alpha", displayName: "Alpha", expectedRef: null },
+            { memberId: "beta", locator: "members/beta", displayName: "Beta", expectedRef: null },
+          ],
+          links,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  }
+
+  function workspaceScenario(): WorkspaceScenario {
+    const fx = fixture();
+    initBare(fx);
+    const alpha = join(fx.root, "members", "alpha");
+    const beta = join(fx.root, "members", "beta");
+    for (const root of [alpha, beta]) {
+      mkdirSync(join(root, "docs", "stories"), { recursive: true });
+      gitRun(root, ["init", "-q"]);
+    }
+    writeFileSync(join(alpha, "docs", "stories", "work.md"), arcDoc(["A-1"], "in-progress"));
+    writeFileSync(join(beta, "docs", "stories", "work.md"), arcDoc(["T-1"], "in-progress"));
+    writeTaskWorkspaceAt(beta);
+    writeWrongVersionTracker(fx.bin);
+    writeWorkspaceManifest(join(fx.root, "workspace.json"), [
+      {
+        linkId: "alpha-concept-to-alpha-task",
+        kind: "blocks",
+        from: { memberId: "alpha", kind: "concept", id: "stories/work" },
+        to: { memberId: "alpha", kind: "task", id: "A-1" },
+      },
+      {
+        linkId: "alpha-concept-to-beta-task",
+        kind: "blocks",
+        from: { memberId: "alpha", kind: "concept", id: "stories/work" },
+        to: { memberId: "beta", kind: "task", id: "T-1" },
+      },
+    ]);
+    const agents = join(fx.root, ".opum", "context", "agents");
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(
+      join(agents, "workspace.toml"),
+      'schema_version = 1\nname = "workspace"\ndescription = "Workspace test."\nkind = "specialist"\nmax_tokens = 4000\npinned = ["alpha::stories/work"]\nsources = ["beta::stories/work"]\n',
+    );
+    return { fx, alpha, beta, trackerReason: "pair version requirement is not met" };
+  }
+
+  function healTracker(scenario: WorkspaceScenario): void {
+    writeHealthyTracker(scenario.fx.bin, [
+      healthyTask("A-1", "Alpha task", "In Progress"),
+      healthyTask("T-1", "Beta task", "In Progress"),
+    ]);
+    writeTaskWorkspaceAt(scenario.alpha);
+  }
+
+  test("query, graph, impact, snapshot and agent context all work; links name the tracker's reason", () => {
+    const scenario = workspaceScenario();
+    const { fx, trackerReason } = scenario;
+
+    const query = runCli(fx, ["query", "work", "--workspace", "workspace.json", "--json"]);
+    expect(query.code).toBe(0);
+    const queryEnvelope = JSON.parse(query.stdout) as {
+      kind: string;
+      data: { backend: string; hits: Array<{ id: string }> };
+    };
+    expect(queryEnvelope.kind).toBe("query.results");
+    expectNamedQueryBackend(query);
+    expect(queryEnvelope.data.hits.map((hit) => hit.id)).toContain("alpha::stories/work");
+    expect(query.stderr).toContain("was not resolved");
+    expect(query.stderr).toContain(trackerReason);
+    expect(query.stderr).toContain("no Opum Tasks workspace is present");
+
+    const graph = runCli(fx, ["graph", "--workspace", "workspace.json", "--json"]);
+    expect(graph.code).toBe(0);
+    expect(JSON.parse(graph.stdout).kind).toBe("graph.export");
+    expect(graph.stderr).toContain("was not resolved");
+    expect(graph.stderr).toContain(trackerReason);
+
+    const impact = runCli(fx, [
+      "impact",
+      "alpha::stories/work",
+      "--kind",
+      "concept",
+      "--direction",
+      "either",
+      "--workspace",
+      "workspace.json",
+      "--json",
+    ]);
+    expect(impact.code).toBe(0);
+    expect(JSON.parse(impact.stdout).kind).toBe("impact.result");
+    expect(impact.stderr).toContain("was not resolved");
+
+    const agent = runCli(fx, [
+      "agent",
+      "context",
+      "workspace",
+      "--task",
+      "work",
+      "--workspace",
+      "workspace.json",
+      "--json",
+    ]);
+    expect(agent.code).toBe(0);
+    expect(JSON.parse(agent.stdout).kind).toBe("agent.context.export");
+
+    const retained = runCli(fx, ["snapshot", "retain", "--workspace", "workspace.json", "--json"]);
+    expect(retained.code).toBe(0);
+    const retainedEnvelope = JSON.parse(retained.stdout) as {
+      kind: string;
+      data: {
+        action: string;
+        snapshot: {
+          snapshotKey: string;
+          scopeKind: string;
+          tasksUnavailable?: boolean;
+          tasksUnavailableReason?: string;
+        };
+      };
+    };
+    expect(retainedEnvelope.kind).toBe("snapshot.result");
+    expect(retainedEnvelope.data.action).toBe("retained");
+    expect(retainedEnvelope.data.snapshot.scopeKind).toBe("workspace");
+    expect(retainedEnvelope.data.snapshot.tasksUnavailable).toBe(true);
+    expect(retainedEnvelope.data.snapshot.tasksUnavailableReason).toContain(trackerReason);
+    expect(retainedEnvelope.data.snapshot.tasksUnavailableReason).toContain("no Opum Tasks workspace is present");
+    const markedKey = retainedEnvelope.data.snapshot.snapshotKey;
+
+    const listMarked = runCli(fx, ["snapshot", "list", "--workspace", "workspace.json"]);
+    expect(listMarked.code).toBe(0);
+    expect(listMarked.stdout).toContain("tasks could not be compared");
+    expect(listMarked.stdout).toContain(trackerReason);
+
+    healTracker(scenario);
+    const healed = runCli(fx, ["snapshot", "retain", "--workspace", "workspace.json", "--json"]);
+    expect(healed.code).toBe(0);
+    const healedSnapshot = JSON.parse(healed.stdout).data.snapshot as {
+      snapshotKey: string;
+      tasksUnavailable?: boolean;
+    };
+    expect(healedSnapshot.snapshotKey).not.toBe(markedKey);
+    expect(healedSnapshot.tasksUnavailable).toBeUndefined();
+    const completeKey = healedSnapshot.snapshotKey;
+
+    const changed = runCli(fx, ["changed", completeKey, markedKey, "--workspace", "workspace.json", "--json"]);
+    expect(changed.code).toBe(0);
+    const changedData = JSON.parse(changed.stdout).data as {
+      changes: Array<{ change: string; recordKind: string }>;
+      tasksComparison?: { status: string; reason: string; message: string };
+    };
+    expect(changedData.changes.some((change) => change.recordKind === "task")).toBe(false);
+    expect(changedData.tasksComparison?.status).toBe("unavailable");
+    expect(changedData.tasksComparison?.reason).toContain(trackerReason);
+    expect(changedData.tasksComparison?.message).toContain("tasks could not be compared");
+
+    const changedText = runCli(fx, ["changed", completeKey, markedKey, "--workspace", "workspace.json"]);
+    expect(changedText.code).toBe(0);
+    expect(changedText.stdout).toContain("tasks could not be compared");
+    expect(changedText.stdout).toContain(trackerReason);
+
+    const reverse = runCli(fx, ["changed", markedKey, completeKey, "--workspace", "workspace.json", "--json"]);
+    expect(reverse.code).toBe(0);
+    const reverseData = JSON.parse(reverse.stdout).data as {
+      changes: Array<{ recordKind: string }>;
+      tasksComparison?: { status: string };
+    };
+    expect(reverseData.changes.some((change) => change.recordKind === "task")).toBe(false);
+    expect(reverseData.tasksComparison?.status).toBe("unavailable");
+
+    const listAfter = runCli(fx, ["snapshot", "list", "--workspace", "workspace.json"]);
+    expect(listAfter.code).toBe(0);
+    expect(listAfter.stdout).toContain("tasks could not be compared");
+    expect(listAfter.stdout).toContain(trackerReason);
+
+    writeWorkspaceManifest(join(fx.root, "workspace-missing.json"), [
+      {
+        linkId: "bad-link",
+        kind: "blocks",
+        from: { memberId: "alpha", kind: "concept", id: "stories/work" },
+        to: { memberId: "beta", kind: "task", id: "T-404" },
+      },
+    ]);
+    const refused = runCli(fx, ["query", "--workspace", "workspace-missing.json", "--json"]);
+    expect(refused.code).toBe(6);
+    expect(refused.stderr).toContain("explicit link bad-link names an endpoint absent from the selected exports");
+  }, 120_000);
+
+  test("a workspace snapshot with an unreadable tracker is marked and keyed apart even with zero tasks", () => {
+    const fx = fixture();
+    initBare(fx);
+    const alpha = join(fx.root, "members", "alpha");
+    const beta = join(fx.root, "members", "beta");
+    for (const root of [alpha, beta]) {
+      mkdirSync(join(root, "docs"), { recursive: true });
+      gitRun(root, ["init", "-q"]);
+      writeFileSync(
+        join(root, "docs", "index.md"),
+        "---\ntype: Reference\ntitle: Root\nsummary: Root.\n---\n# Root\n\nRoot.\n",
+      );
+    }
+    writeTaskWorkspaceAt(beta);
+    writeBrokenListTracker(fx.bin);
+    writeWorkspaceManifest(join(fx.root, "workspace.json"), []);
+
+    const markedResult = runCli(fx, ["snapshot", "retain", "--workspace", "workspace.json", "--json"]);
+    expect(markedResult.code).toBe(0);
+    const marked = JSON.parse(markedResult.stdout).data.snapshot as {
+      snapshotKey: string;
+      tasksUnavailable?: boolean;
+      tasksUnavailableReason?: string;
+    };
+    expect(marked.tasksUnavailable).toBe(true);
+    expect(marked.tasksUnavailableReason).toContain("did not print JSON");
+
+    writeHealthyTracker(fx.bin, []);
+    const healedResult = runCli(fx, ["snapshot", "retain", "--workspace", "workspace.json", "--json"]);
+    expect(healedResult.code).toBe(0);
+    const healed = JSON.parse(healedResult.stdout).data.snapshot as {
+      snapshotKey: string;
+      tasksUnavailable?: boolean;
+    };
+    expect(healed.tasksUnavailable).toBeUndefined();
+    expect(healed.snapshotKey).not.toBe(marked.snapshotKey);
+
+    const changed = runCli(fx, [
+      "changed",
+      healed.snapshotKey,
+      marked.snapshotKey,
+      "--workspace",
+      "workspace.json",
+      "--json",
+    ]);
+    expect(changed.code).toBe(0);
+    const changedData = JSON.parse(changed.stdout).data as {
+      changes: Array<{ recordKind: string }>;
+      tasksComparison?: { status: string; reason: string };
+    };
+    expect(changedData.changes.some((change) => change.recordKind === "task")).toBe(false);
+    expect(changedData.tasksComparison?.status).toBe("unavailable");
+    expect(changedData.tasksComparison?.reason).toContain("did not print JSON");
+  }, 60_000);
+});
+
+posixDescribe("OCTX-960 — repository snapshots and broken data directories", () => {
+  test("a repository snapshot with task links but no task folder is marked and keyed apart", () => {
+    const fx = fixture();
+    initBare(fx);
+    writeStory(fx, arcDoc(["T-1"]));
+
+    const first = runCli(fx, ["snapshot", "retain", "--json"]);
+    expect(first.code).toBe(0);
+    const marked = JSON.parse(first.stdout).data.snapshot as {
+      snapshotKey: string;
+      tasksUnavailable?: boolean;
+      tasksUnavailableReason?: string;
+    };
+    expect(marked.tasksUnavailable).toBe(true);
+    expect(marked.tasksUnavailableReason).toContain("no Opum Tasks workspace is present");
+
+    writeTaskWorkspace(fx);
+    writeHealthyTracker(fx.bin, []);
+    const second = runCli(fx, ["snapshot", "retain", "--json"]);
+    expect(second.code).toBe(0);
+    const complete = JSON.parse(second.stdout).data.snapshot as {
+      snapshotKey: string;
+      tasksUnavailable?: boolean;
+    };
+    expect(complete.tasksUnavailable).toBeUndefined();
+    expect(complete.snapshotKey).not.toBe(marked.snapshotKey);
+
+    const list = runCli(fx, ["snapshot", "list"]);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toContain("tasks could not be compared");
+    expect(list.stdout).toContain("no Opum Tasks workspace is present");
+  }, 60_000);
+
+  test("a dangling .opum/tasks symlink or a plain .quest file is broken, not none, and warns", () => {
+    const fx = fixture();
+    initBare(fx);
+    symlinkSync(join(fx.root, "missing-tasks-target"), join(fx.root, ".opum", "tasks"));
+    expect(resolveQuestDataDirectory(fx.root)).toBe("broken");
+    const dangling = runCli(fx, ["export", "--json"]);
+    expect(dangling.code).toBe(0);
+    expect(dangling.stderr).toContain("the Quest data directory is broken");
+
+    rmSync(join(fx.root, ".opum", "tasks"), { force: true });
+    writeFileSync(join(fx.root, ".quest"), "not a directory\n");
+    expect(resolveQuestDataDirectory(fx.root)).toBe("broken");
+    const plainFile = runCli(fx, ["export", "--json"]);
+    expect(plainFile.code).toBe(0);
+    expect(plainFile.stderr).toContain("the Quest data directory is broken");
+  }, 60_000);
+
+  test("a bad [reconcile.overrides] is not prefixed as unchecked task links", () => {
+    const fx = fixture();
+    writeHealthyTracker(fx.bin, [healthyTask("T-1", "First task", "In Progress")]);
+    initBare(fx);
+    writeTaskWorkspace(fx);
+    writeStory(fx, matchedStory());
+    const configPath = join(fx.root, ".opum", "context", "config.toml");
+    writeFileSync(configPath, `${readFileSync(configPath, "utf8")}\n[reconcile.overrides]\nCancelled = "bogus"\n`);
+
+    const check = runCli(fx, ["check", "--json"]);
+    expect(check.code).toBe(6);
+    expect(check.stderr).toContain("cannot reconcile status: [reconcile.overrides]");
+    expect(check.stderr).not.toContain("task links were not checked");
   }, 60_000);
 });
 

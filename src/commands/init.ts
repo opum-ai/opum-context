@@ -1675,6 +1675,9 @@ function trackerReadyAction(entry: TrackerEnvironmentEntry): string {
     if (entry.marker === undefined) return "check the permissions of .opum/tasks/ and .quest/";
     if (entry.dataDirectoryKind === "legacy") return `run \`${entry.binary} migrate\``;
     if (entry.dataDirectoryKind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ by hand";
+    if (entry.dataDirectoryKind === "broken") {
+      return "replace the broken .opum/tasks/ or .quest/ path with a real directory";
+    }
   }
   return `run \`${TRACKER_INIT_COMMANDS[entry.backend]}\``;
 }

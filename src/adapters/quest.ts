@@ -24,6 +24,8 @@ import {
   hasFile,
   QUEST_BOTH_PRESENT_READ_NOTICE,
   QUEST_DATA_DIRECTORIES,
+  QUEST_LEGACY_DATA_DIRECTORY,
+  QUEST_NEW_DATA_DIRECTORY,
   type QuestDataDirectoryKind,
   questWorkspaceMarker,
   resolveQuestDataDirectory,
@@ -491,7 +493,10 @@ export function resolveTrackerBinary(
 function notInitializedHint(kind: QuestDataDirectoryKind, binary: string): string {
   if (kind === "legacy") return `run \`${binary} migrate\` here to move .quest/ to .opum/tasks/`;
   if (kind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ into .opum/tasks/ by hand";
-  return "run `quest init`";
+  if (kind === "broken") {
+    return `replace the broken ${QUEST_NEW_DATA_DIRECTORY}/ or ${QUEST_LEGACY_DATA_DIRECTORY}/ path with a real directory, then rerun`;
+  }
+  return "run `opum-tasks init`";
 }
 
 /**
@@ -537,11 +542,16 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     let kind: QuestDataDirectoryKind;
     try {
       kind = resolveQuestDataDirectory(root);
-      if (!workspaceInitialized(root))
-        throw new LoreError("validation", "Quest workspace is not initialized", notInitializedHint(kind, binary), {
+      if (!workspaceInitialized(root)) {
+        const message =
+          kind === "broken"
+            ? `the Quest data directory is broken: ${QUEST_NEW_DATA_DIRECTORY}/ or ${QUEST_LEGACY_DATA_DIRECTORY}/ is not a real directory`
+            : "Quest workspace is not initialized";
+        throw new LoreError("validation", message, notInitializedHint(kind, binary), {
           code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
           workspace: join(root, questWorkspaceMarker(kind)),
         });
+      }
     } catch (cause) {
       // N1 (OCTX-899): the classifier's non-ENOENT stat errors and any injected readiness
       // failure become a LoreError here; only a LoreError already thrown above passes through.

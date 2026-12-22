@@ -15,7 +15,7 @@ import { resolveHeadSha } from "../adapters/git";
 import { listTasksWithSource, type TaskReadState, taskReadFingerprint } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
-import { loadBundle, walkMarkdown } from "./bundle";
+import { loadBundle, toRefList, walkMarkdown } from "./bundle";
 import { loadProfile, PROFILE_JSON_REL_PATH, PROFILE_REL_PATH } from "./profile";
 import {
   buildProjection,
@@ -27,7 +27,7 @@ import {
   READABLE_PROJECTION_SCHEMA_VERSIONS,
 } from "./projection";
 import { DOCS_DIR } from "./scaffold";
-import { addTaskReadWarning } from "./task-read";
+import { addTaskReadWarning, taskReadUnavailableReason } from "./task-read";
 
 export const LADYBUG_INDEX_FORMAT = "ladybug-projection/1";
 export const LADYBUG_INDEX_MAJOR = 1;
@@ -312,10 +312,12 @@ export function prepareLadybugProjectionSource(
   const taskRead: TaskReadState = options.taskRead ?? { status: "complete" };
   const taskReadId = taskReadFingerprint(taskRead);
   const repositoryScopeKey = digest(`lore-repository-scope/1\0${manifest.bundle.id}\0${manifest.bundle.docsRoot}`);
+  const linksPresent = concepts.some((record) => toRefList(record.frontmatter.tasks).length > 0);
+  const tasksUnavailableReason = taskReadUnavailableReason(taskRead, linksPresent);
   const snapshotKey = digest(
-    taskRead.status === "unavailable"
-      ? `lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}\0tasks-unavailable`
-      : `lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}`,
+    tasksUnavailableReason === undefined
+      ? `lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}`
+      : `lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}\0tasks-unavailable\0${tasksUnavailableReason}`,
   );
   const commitKey =
     manifest.bundle.gitCommit === null

@@ -1152,15 +1152,33 @@ async function computeDriftFindings(
  */
 function annotateUncheckedTaskLinks(error: unknown): unknown {
   if (!(error instanceof LoreError)) return error;
-  if (
+  if (isMissingLinkedTaskFailure(error) || isReconcileConfigFailure(error)) {
+    return error;
+  }
+  return new LoreError(error.type, `task links were not checked: ${error.message}`, error.hint, error.input);
+}
+
+function isMissingLinkedTaskFailure(error: LoreError): boolean {
+  return (
     error.type === "not_found" &&
     typeof error.input === "object" &&
     error.input !== null &&
     typeof (error.input as { taskId?: unknown }).taskId === "string"
-  ) {
-    return error;
-  }
-  return new LoreError(error.type, `task links were not checked: ${error.message}`, error.hint, error.input);
+  );
+}
+
+/**
+ * A reconcile config/classification failure IS the checked answer, not an unchecked task read:
+ * a bad `[reconcile.overrides]` entry or a status absent from the status flow must not be prefixed
+ * "task links were not checked" (OCTX-960).
+ */
+function isReconcileConfigFailure(error: LoreError): boolean {
+  if (error.message.startsWith("cannot reconcile status:")) return true;
+  if (typeof error.input !== "object" || error.input === null) return false;
+  const input = error.input as Record<string, unknown>;
+  if (typeof input.key === "string" && (input.key === "reconcile" || input.key.startsWith("reconcile."))) return true;
+  if (typeof input.path === "string" && input.path.endsWith("config.toml")) return true;
+  return "statusFlow" in input || ("status" in input && "target" in input);
 }
 
 /**

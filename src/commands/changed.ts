@@ -5,7 +5,7 @@ import { type ChangedResult, compareRetainedSnapshots, type RetainedFactKind } f
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
 import { loadSnapshot } from "../core/snapshot-store";
-import { WarningCollector, type Writer } from "../errors";
+import { singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { optionValues, parseCommandArgs, singleOptionValue, usage, workspaceSelection } from "./args";
 
@@ -62,9 +62,10 @@ function changedRenderable(data: ChangedResult): Renderable<ChangedResult> {
 
 function renderChanged(data: ChangedResult): string {
   const header = `changed ${data.from.snapshotKey}..${data.to.snapshotKey}: ${data.totalChanges} changes, ${data.shown} shown${data.truncated ? " (truncated)" : ""}`;
+  const comparison = data.tasksComparison === undefined ? [] : [singleLine(data.tasksComparison.message)];
   const rows = data.changes.map(
     (change) =>
       `${change.change} ${change.recordKind} ${change.id}${change.fieldsChanged.length > 0 ? ` [${change.fieldsChanged.join(",")}]` : ""}`,
   );
-  return [header, ...rows].join("\n");
+  return [header, ...comparison, ...rows].join("\n");
 }
