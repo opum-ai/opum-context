@@ -28,6 +28,7 @@ import { lstatSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { loadBundleState, walkMarkdown } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { type BundleState, LEGACY_OKF_VERSION, okfCapabilities } from "../core/okf-version";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
@@ -183,13 +184,16 @@ function parseReplaceArgs(args: readonly string[]): ReplaceArgs {
   const positionals = parsed.positionals;
   const find = positionals[0];
   if (find === undefined) {
-    throw usage("`lore replace` needs a find and a replace argument", 'run `lore replace "<find>" "<replace>"`');
+    throw usage(
+      inStartedName("`opum-context replace` needs a find and a replace argument"),
+      inStartedName('run `opum-context replace "<find>" "<replace>"`'),
+    );
   }
   const replace = positionals[1];
   if (replace === undefined) {
     throw usage(
-      "`lore replace` needs a replacement argument",
-      'pass the replacement text, e.g. `lore replace "old" "new"` (use "" to delete matches)',
+      inStartedName("`opum-context replace` needs a replacement argument"),
+      inStartedName('pass the replacement text, e.g. `opum-context replace "old" "new"` (use "" to delete matches)'),
     );
   }
   if (positionals.length > 2) {

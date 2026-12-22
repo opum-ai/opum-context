@@ -1,7 +1,7 @@
 /** Jira Cloud tracker adapter backed exclusively by the installed `jira` CLI. */
 
-import type { JiraTrackerConfig } from "../config";
-import { JIRA_STATUS_FLOW_HINTS } from "../core/reconcile";
+import { CONFIG_REL_PATH, type JiraTrackerConfig } from "../config";
+import { jiraStatusFlowHints } from "../core/reconcile";
 import { errnoCode, LoreError } from "../errors";
 import type {
   BacklogComment,
@@ -12,6 +12,7 @@ import type {
   EditTaskPatch,
   ListTasksOptions,
 } from "./backlog";
+import { dataPath } from "./data-directory";
 import type { TrackerAdapter, TrackerCapability } from "./tracker";
 
 const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init --yes` in the project root";
@@ -84,12 +85,14 @@ export function createJiraAdapter(
   config: JiraTrackerConfig,
   options: JiraAdapterOptions = {},
 ): TrackerAdapter {
-  const project = required(config.project, "tracker.jira.project");
-  const issueType = required(config.issueType, "tracker.jira.issue_type");
-  const statusFlow = nonEmptyStrings(config.statusFlow, "tracker.jira.status_flow");
-  const defaultLabels = strings(config.defaultLabels, "tracker.jira.default_labels");
+  const configPath = dataPath(root, CONFIG_REL_PATH);
+  const project = required(config.project, "tracker.jira.project", configPath);
+  const issueType = required(config.issueType, "tracker.jira.issue_type", configPath);
+  const statusFlow = nonEmptyStrings(config.statusFlow, "tracker.jira.status_flow", configPath);
+  const defaultLabels = strings(config.defaultLabels, "tracker.jira.default_labels", configPath);
   const spawn = options.spawn ?? bunJiraSpawn(root, options.binary);
-  const prefix = config.profile === undefined ? [] : ["--profile", required(config.profile, "tracker.jira.profile")];
+  const prefix =
+    config.profile === undefined ? [] : ["--profile", required(config.profile, "tracker.jira.profile", configPath)];
   let vocabulary: Promise<JiraVocabulary> | undefined;
 
   async function invoke(args: readonly string[]): Promise<JiraSpawnResult> {
@@ -262,7 +265,7 @@ export function createJiraAdapter(
 
   return {
     sourceAdapterVersion: JIRA_SOURCE_ADAPTER_VERSION,
-    statusFlowHints: JIRA_STATUS_FLOW_HINTS,
+    statusFlowHints: jiraStatusFlowHints(configPath),
     async probe(): Promise<TrackerCapability> {
       return (await ensureProbed()).capability;
     },
@@ -313,7 +316,7 @@ export function createJiraAdapter(
         "--project",
         project,
         "--summary",
-        required(input.title, "task title"),
+        required(input.title, "task title", configPath),
         "--type",
         issueType,
         "--description",
@@ -344,7 +347,7 @@ export function createJiraAdapter(
         const updateArgs = ["issue", "update", id];
         if (patch.doc !== undefined) {
           const current = parseManagedDescription(nullableString(fields.description, "jira issue description"));
-          const metadata = { ...current.metadata, documentation: strings(patch.doc, "task documentation") };
+          const metadata = { ...current.metadata, documentation: strings(patch.doc, "task documentation", configPath) };
           updateArgs.push("--description", renderManagedDescription(metadata));
         }
         if (hasLabelPatch) {
@@ -617,17 +620,17 @@ function parseJsonObject(text: string, label: string): Record<string, unknown> {
   return asRecord(value, `${label} envelope`);
 }
 
-function required(value: string | undefined, key: string): string {
+function required(value: string | undefined, key: string, configPath: string): string {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new LoreError("validation", `${key} is required for the Jira tracker`, `set ${key} in .lore/config.toml`, {
+    throw new LoreError("validation", `${key} is required for the Jira tracker`, `set ${key} in ${configPath}`, {
       key,
     });
   }
   return value.trim();
 }
 
-function nonEmptyStrings(values: readonly string[], key: string): readonly string[] {
-  const result = strings(values, key);
+function nonEmptyStrings(values: readonly string[], key: string, configPath: string): readonly string[] {
+  const result = strings(values, key, configPath);
   if (result.length === 0) {
     throw new LoreError(
       "validation",
@@ -638,9 +641,9 @@ function nonEmptyStrings(values: readonly string[], key: string): readonly strin
   return result;
 }
 
-function strings(values: readonly string[], key: string): readonly string[] {
+function strings(values: readonly string[], key: string, configPath: string): readonly string[] {
   if (!Array.isArray(values) || values.some((value) => typeof value !== "string" || value.trim() === "")) {
-    throw new LoreError("validation", `${key} must contain only non-empty strings`, `fix ${key} in .lore/config.toml`);
+    throw new LoreError("validation", `${key} must contain only non-empty strings`, `fix ${key} in ${configPath}`);
   }
   return values.map((value) => value.trim());
 }

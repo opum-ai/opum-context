@@ -22,6 +22,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripAnsiAndControls } from "../errors";
+import { inStartedName } from "./command-name";
 
 /** The agent runtimes whose marketplace plugin lore checks. Each is reached only through its own public CLI. */
 export type AgentRuntime = "claude" | "codex";
@@ -434,13 +435,13 @@ function notRunDetail(check: AgentPluginCheck, runtimeNamed: boolean): string {
   }
   if (!runtimeNamed) {
     // Rulings 25 and 27: a call naming no runtime is not consent to updating one.
-    return `this call named no runtime, so it updates none; \`lore agents --target ${check.runtime} --force\` updates this one`;
+    return `this call named no runtime, so it updates none; \`opum-context agents --target ${check.runtime} --force\` updates this one`;
   }
   switch (check.state) {
     case "disabled":
-      return "lore agents never enables a disabled plugin; enable it with the remedy, then update";
+      return "opum-context agents never enables a disabled plugin; enable it with the remedy, then update";
     case "not-installed":
-      return "lore agents never installs a plugin; install it with the remedy";
+      return "opum-context agents never installs a plugin; install it with the remedy";
     default:
       return "the plugin state could not be read, so nothing was run";
   }
@@ -505,6 +506,15 @@ function isUpdateReport(check: AgentPluginCheck | AgentPluginUpdateReport): chec
   return "update" in check;
 }
 
+/**
+ * An update report's detail as a person reads it. A `not-run` detail is our own static text, so its
+ * command is named as the CLI was started (the JSON data keeps the fixed name); a `ran` detail is
+ * the runtime CLI's own output and is never renamed.
+ */
+function printedDetail(report: AgentPluginUpdateReport, detail: string): string {
+  return report.update === "not-run" ? inStartedName(detail) : detail;
+}
+
 /** The token an update report's outcome renders as in `--plain`: `ran-ok`, `ran-failed`, or `not-run`. */
 function updateToken(report: AgentPluginUpdateReport): string {
   if (report.update === "not-run") return "not-run";
@@ -529,7 +539,8 @@ export function renderPluginPlain(check: AgentPluginCheck | AgentPluginUpdateRep
   if (check.reason !== undefined) lines.push(`plugin-${check.runtime}-reason ${check.reason}`);
   if (isUpdateReport(check)) {
     lines.push(`plugin-${check.runtime}-update ${updateToken(check)}`);
-    if (check.updateDetail !== undefined) lines.push(`plugin-${check.runtime}-update-detail ${check.updateDetail}`);
+    if (check.updateDetail !== undefined)
+      lines.push(`plugin-${check.runtime}-update-detail ${printedDetail(check, check.updateDetail)}`);
   }
   return lines;
 }
@@ -554,7 +565,9 @@ export function renderPluginPretty(check: AgentPluginCheck | AgentPluginUpdateRe
   }
   if (isUpdateReport(check)) {
     const outcome = check.update === "not-run" ? "not run" : check.updateOk ? "ran" : "FAILED";
-    lines.push(`  update ${outcome}${check.updateDetail !== undefined ? `: ${check.updateDetail}` : ""}`);
+    lines.push(
+      `  update ${outcome}${check.updateDetail !== undefined ? `: ${printedDetail(check, check.updateDetail)}` : ""}`,
+    );
   }
   return lines;
 }

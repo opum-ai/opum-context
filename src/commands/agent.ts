@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { dataPath } from "../adapters/data-directory";
 import {
   type AgentContextExport,
   compileAgentContext,
@@ -13,6 +14,7 @@ import {
   renderAgentContextMarkdown,
 } from "../core/agent-context";
 import {
+  AGENT_PROFILES_DIR,
   type AgentProfile,
   findAgentProfile,
   loadAgentProfiles,
@@ -33,6 +35,7 @@ import {
   type CompileWorkspaceAgentContextOptions,
   compileWorkspaceAgentContext,
 } from "../core/agent-workspace-context";
+import { inStartedName } from "../core/command-name";
 import { compareCodeUnits } from "../core/order";
 import { loadReferenceRetrievalGraph, type RetrievalGraphLoader } from "../core/retrieval";
 import { parseTaskContract } from "../core/task-contract";
@@ -117,6 +120,7 @@ type AgentAction =
 export async function runAgent(options: AgentCommandOptions): Promise<number> {
   const action = parseAgentArgs(options.args);
   const snapshot = loadAgentProfiles(options.root);
+  const agentProfilesDir = snapshot.agentProfilesDir ?? dataPath(options.root, AGENT_PROFILES_DIR);
   const advisories = new WarningCollector();
   const retrieval = await (options.retrieval ?? loadReferenceRetrievalGraph)({
     root: options.root,
@@ -186,6 +190,7 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
             ...snapshot.profiles,
             [action.name, missingAgentProfile(action.name, undefined, constitutionPath !== undefined)],
           ]),
+          ...(snapshot.agentProfilesDir === undefined ? {} : { agentProfilesDir: snapshot.agentProfilesDir }),
         }
       : snapshot;
     const profile = findAgentProfile(compileSnapshot, action.name);
@@ -219,7 +224,7 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
             // LCLI-682 fix: the flag is advertised command-wide, so the workspace arm must carry it.
             action.providerInputTokens,
           );
-    const markdown = renderAgentContextMarkdown(data);
+    const markdown = renderAgentContextMarkdown(data, agentProfilesDir);
     if (action.out !== undefined) {
       const target = confineOutFile(action.out, options.root);
       assertNoSymlinkInPath(options.root, target.relPath);
@@ -241,14 +246,22 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
     }
     // Emitted only once the pack compiled, so a later failure never leaves a stray warning.
     if (profileMissing) {
-      degraded.add(missingAgentProfileWarning(action.name, packPinsConstitution(data)), "agent-profile-missing");
+      degraded.add(
+        missingAgentProfileWarning(
+          action.name,
+          packPinsConstitution(data),
+          agentProfilesDir,
+          inStartedName("opum-context agent list"),
+        ),
+        "agent-profile-missing",
+      );
     }
     if (data.queryHitsSectionOmitted === true && data.queryHitsOmitted > 0) {
       // The one state where the pack itself cannot say it: no room even for the section's heading.
       degraded.add(queryHitsSectionOmittedWarning(data.queryHitsOmitted), "agent-query-hits-omitted");
     }
     degraded.flush({ color: options.output.color, stderr: options.stderr });
-    emit(contextRenderable(data), options.output, options.stdout);
+    emit(contextRenderable(data, agentProfilesDir), options.output, options.stdout);
     return EXIT_OK;
   } finally {
     await retrieval.dispose?.();
@@ -461,28 +474,35 @@ function parseAgentArgs(args: readonly string[]): AgentAction {
   const action = parsed.positionals[0];
   if (action === undefined) {
     throw usage(
-      "`lore agent` needs an action",
-      "run `lore agent list`, `lore agent show <name>`, or `lore agent context <name> --task <text>`",
+      inStartedName("`opum-context agent` needs an action"),
+      inStartedName(
+        "run `opum-context agent list`, `opum-context agent show <name>`, or `opum-context agent context <name> --task <text>`",
+      ),
     );
   }
   if (action === "list") {
-    assertArityAndNoFlags(parsed, 1, "`lore agent list` takes no arguments or command flags", "run `lore agent list`");
+    assertArityAndNoFlags(
+      parsed,
+      1,
+      inStartedName("`opum-context agent list` takes no arguments or command flags"),
+      inStartedName("run `opum-context agent list`"),
+    );
     return { kind: "list" };
   }
   if (action === "show") {
     assertArityAndNoFlags(
       parsed,
       2,
-      "`lore agent show` needs exactly one profile name",
-      "run `lore agent show <name>`",
+      inStartedName("`opum-context agent show` needs exactly one profile name"),
+      inStartedName("run `opum-context agent show <name>`"),
     );
     return { kind: "show", name: parsed.positionals[1] as string };
   }
   if (action === "project") {
     if (parsed.positionals.length !== 2) {
       throw usage(
-        "`lore agent project` needs exactly one profile name",
-        "run `lore agent project <name> --request <file>` (use --request - for stdin)",
+        inStartedName("`opum-context agent project` needs exactly one profile name"),
+        inStartedName("run `opum-context agent project <name> --request <file>` (use --request - for stdin)"),
       );
     }
     for (const flag of [
@@ -497,7 +517,10 @@ function parseAgentArgs(args: readonly string[]): AgentAction {
       "repository",
     ]) {
       if (parsed.flags.has(flag)) {
-        throw usage(`--${flag} is not a \`lore agent project\` flag`, "`lore agent project` takes only --request");
+        throw usage(
+          inStartedName(`--${flag} is not a \`opum-context agent project\` flag`),
+          inStartedName("`opum-context agent project` takes only --request"),
+        );
       }
     }
     const request = nonEmptyOption(parsed, "request");
@@ -511,7 +534,10 @@ function parseAgentArgs(args: readonly string[]): AgentAction {
     throw usage(`unknown agent action "${action}"`, "use list, show, context, or project", { action });
   }
   if (parsed.positionals.length !== 2) {
-    throw usage("`lore agent context` needs exactly one profile name", "run `lore agent context <name> --task <text>`");
+    throw usage(
+      inStartedName("`opum-context agent context` needs exactly one profile name"),
+      inStartedName("run `opum-context agent context <name> --task <text>`"),
+    );
   }
   const task = nonEmptyOption(parsed, "task");
   const taskFile = nonEmptyOption(parsed, "task-file");
@@ -742,12 +768,12 @@ function profileRenderable(data: AgentProfileResult): Renderable<AgentProfileRes
   };
 }
 
-function contextRenderable(data: AgentContextExport): Renderable<AgentContextExport> {
+function contextRenderable(data: AgentContextExport, agentProfilesDir?: string): Renderable<AgentContextExport> {
   return {
     kind: "agent.context.export",
     data,
-    pretty: renderAgentContextMarkdown,
-    plain: renderAgentContextMarkdown,
+    pretty: (value) => renderAgentContextMarkdown(value, agentProfilesDir),
+    plain: (value) => renderAgentContextMarkdown(value, agentProfilesDir),
   };
 }
 

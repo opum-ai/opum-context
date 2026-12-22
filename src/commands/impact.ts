@@ -1,6 +1,7 @@
 /** `lore impact`: bounded deterministic impact expansion across exact authored typed edges. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { inStartedName } from "../core/command-name";
 import { loadRetrievalGraph, type RetrievalGraphLoader, withRetrievalBackend } from "../core/retrieval";
 import { findImpact } from "../core/traversal";
 import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
@@ -29,7 +30,10 @@ export async function runImpact(options: ImpactCommandOptions): Promise<number> 
   const parsed = parseCommandArgs(options.args, "impact");
   const workspace = workspaceSelection(parsed);
   if (parsed.positionals.length !== 1) {
-    throw usage("impact needs exactly one <id>", "run `lore impact <id> --kind <kind> --direction <direction>`");
+    throw usage(
+      "impact needs exactly one <id>",
+      inStartedName("run `opum-context impact <id> --kind <kind> --direction <direction>`"),
+    );
   }
   const kind = parseEndpointKind(parsed, "kind");
   const flags = parseTraversalFlags(parsed);

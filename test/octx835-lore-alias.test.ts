@@ -146,8 +146,11 @@ test("context and tasks without the marker are refused exactly as unknown verbs"
       const legacy = cli([verb, "some-id", mode]);
       expect(legacy.status).not.toBe(0);
       expect(legacy.status).toBe(unknown.status);
-      expect(legacy.stdout.split(verb).join(MADE_UP_VERB)).toBe(unknown.stdout);
-      expect(legacy.stderr.split(verb).join(MADE_UP_VERB)).toBe(unknown.stderr);
+      // Replace only the standalone verb: the help hint now carries `opum-context`, whose
+      // hyphenated token also contains the substring "context".
+      const standalone = new RegExp(`(?<![\\w-])${verb}(?![\\w-])`, "g");
+      expect(legacy.stdout.replace(standalone, MADE_UP_VERB)).toBe(unknown.stdout);
+      expect(legacy.stderr.replace(standalone, MADE_UP_VERB)).toBe(unknown.stderr);
     }
   }
 });
@@ -188,8 +191,9 @@ test("no environment variable sets the marker", () => {
       const legacy = cli([verb, "some-id", "--json"], env);
       expect(legacy.status).not.toBe(0);
       expect(legacy.status).toBe(unknown.status);
-      expect(legacy.stdout.split(verb).join(MADE_UP_VERB)).toBe(unknown.stdout);
-      expect(legacy.stderr.split(verb).join(MADE_UP_VERB)).toBe(unknown.stderr);
+      const standalone = new RegExp(`(?<![\\w-])${verb}(?![\\w-])`, "g");
+      expect(legacy.stdout.replace(standalone, MADE_UP_VERB)).toBe(unknown.stdout);
+      expect(legacy.stderr.replace(standalone, MADE_UP_VERB)).toBe(unknown.stderr);
     }
   }
 });

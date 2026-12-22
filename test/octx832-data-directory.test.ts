@@ -15,7 +15,7 @@ import {
   BOTH_PRESENT_WRITE_MESSAGE,
   classifyDataDirectory,
   type DataDirectoryKind,
-  LEGACY_ONLY_WRITE_MESSAGE,
+  legacyOnlyWriteMessage,
   rebaseDataPath,
 } from "../src/core/data-directory";
 import {
@@ -181,12 +181,12 @@ describe("the classification table", () => {
 describe("the policy", () => {
   test("a write refuses on legacy-only and on both, never on new or none; a read never refuses", () => {
     const refusals = KINDS.map((kind) => legacyOnlyWriteRefusal("link", ["a", "t"], kind));
-    expect(refusals).toEqual([null, LEGACY_ONLY_WRITE_MESSAGE, BOTH_PRESENT_WRITE_MESSAGE, null]);
+    expect(refusals).toEqual([null, legacyOnlyWriteMessage(), BOTH_PRESENT_WRITE_MESSAGE, null]);
     for (const kind of KINDS) expect(legacyOnlyWriteRefusal("query", ["x"], kind)).toBeNull();
   });
 
   test("the messages name the one command, and both paths with the reconcile instruction", () => {
-    expect(LEGACY_ONLY_WRITE_MESSAGE).toContain("`opum context migrate`");
+    expect(legacyOnlyWriteMessage()).toContain("`opum-context migrate`");
     for (const message of [BOTH_PRESENT_WRITE_MESSAGE, BOTH_PRESENT_READ_NOTICE]) {
       expect(message).toContain(".lore/");
       expect(message).toContain(".opum/context/");
@@ -212,10 +212,10 @@ describe("run() with the guard on", () => {
     expect(json.code).toBe(6);
     expect(json.stdout).toBe("");
     expect(JSON.parse(json.stderr)).toMatchObject({ error_type: "drift" });
-    expect(json.stderr).toContain("opum context migrate");
+    expect(json.stderr).toContain("opum-context migrate");
     const plain = await invoke(root, ["link", "a", "t", "--plain"]);
     expect(plain.code).toBe(6);
-    expect(plain.stderr).toContain("opum context migrate");
+    expect(plain.stderr).toContain("opum-context migrate");
   });
 
   test("a write on a both-present repository exits 6 drift naming both paths, in every output mode", async () => {

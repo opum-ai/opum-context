@@ -49,6 +49,7 @@
 import { join } from "node:path";
 import { anchorResolves, regionForReference } from "../core/agent-context";
 import { conceptNotInBundle, estimateTokens, loadBundle } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { type Concept, idFromPath } from "../core/concept";
 import { renderMarkdownForTerminal, renderWidth } from "../core/markdown-render";
 import { loadProfile } from "../core/profile";
@@ -108,7 +109,7 @@ export interface ReadExport {
 export function runRead(options: ReadOptions): number {
   const parsed = parseCommandArgs(options.args, "read");
   if (parsed.positionals.length !== 1) {
-    throw usage("read needs exactly one <id>", "run `lore read <id>`");
+    throw usage("read needs exactly one <id>", inStartedName("run `opum-context read <id>`"));
   }
   // Split `<id>#<slug>` at the FIRST `#` before id normalization: `idFromPath` would otherwise carry
   // the `#<slug>` into the id as if it were part of the path. Everything after the `#` is the anchor,
@@ -118,11 +119,11 @@ export function runRead(options: ReadOptions): number {
   const idToken = (separator === -1 ? raw : raw.slice(0, separator)).trim();
   const anchor = separator === -1 ? undefined : raw.slice(separator + 1);
   if (idToken === "") {
-    throw usage("read needs a concept id", "run `lore read <id>`");
+    throw usage("read needs a concept id", inStartedName("run `opum-context read <id>`"));
   }
   const id = idFromPath(idToken);
   if (id === "") {
-    throw usage("read needs a concept id", "run `lore read <id>`");
+    throw usage("read needs a concept id", inStartedName("run `opum-context read <id>`"));
   }
   const advisories = new WarningCollector();
   const profile = loadProfile({ root: options.root });

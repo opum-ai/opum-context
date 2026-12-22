@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_REL_PATH, defaultConfig, type LoreConfig, loadConfig } from "../src/config";
+import { defaultConfig, type LoreConfig, loadConfig } from "../src/config";
 import { EXIT_CODES, exitCodeFor, LoreError } from "../src/errors";
 import { writeDataFile } from "./helpers/data-directory";
 
@@ -148,7 +148,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "reconcile must be a table",
     toml: 'reconcile = "nope"\n',
     expected: {
-      message: ".lore/config.toml: reconcile must be a table",
+      message: ".opum/context/config.toml: reconcile must be a table",
       hint: "make reconcile a TOML table ([reconcile] with key = value lines)",
       input: { key: "reconcile" },
     },
@@ -157,7 +157,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "reconcile shape failure precedes a committed-token policy failure",
     toml: 'reconcile = "nope"\n[confluence]\ntoken = "leaked-secret"\n',
     expected: {
-      message: ".lore/config.toml: reconcile must be a table",
+      message: ".opum/context/config.toml: reconcile must be a table",
       hint: "make reconcile a TOML table ([reconcile] with key = value lines)",
       input: { key: "reconcile" },
     },
@@ -167,7 +167,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "validate must be a table",
     toml: 'validate = "nope"\n',
     expected: {
-      message: ".lore/config.toml: validate must be a table",
+      message: ".opum/context/config.toml: validate must be a table",
       hint: "make validate a TOML table ([validate] with key = value lines)",
       input: { key: "validate" },
     },
@@ -176,7 +176,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "confluence must be a table",
     toml: 'confluence = "nope"\n',
     expected: {
-      message: ".lore/config.toml: confluence must be a table",
+      message: ".opum/context/config.toml: confluence must be a table",
       hint: "make confluence a TOML table ([confluence] with key = value lines)",
       input: { key: "confluence" },
     },
@@ -185,7 +185,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "external_links must be boolean",
     toml: '[validate]\nexternal_links = "yes"\n',
     expected: {
-      message: ".lore/config.toml: validate.external_links must be a boolean",
+      message: ".opum/context/config.toml: validate.external_links must be a boolean",
       hint: "set validate.external_links to true or false",
       input: { key: "validate.external_links", value: "yes" },
     },
@@ -194,7 +194,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "validate shape failure precedes a committed-token policy failure",
     toml: '[validate]\nexternal_links = "yes"\n[confluence]\ntoken = "leaked-secret"\n',
     expected: {
-      message: ".lore/config.toml: validate.external_links must be a boolean",
+      message: ".opum/context/config.toml: validate.external_links must be a boolean",
       hint: "set validate.external_links to true or false",
       input: { key: "validate.external_links", value: "yes" },
     },
@@ -204,7 +204,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "promote_portability must be boolean",
     toml: '[validate]\npromote_portability = "yes"\n',
     expected: {
-      message: ".lore/config.toml: validate.promote_portability must be a boolean",
+      message: ".opum/context/config.toml: validate.promote_portability must be a boolean",
       hint: "set validate.promote_portability to true or false",
       input: { key: "validate.promote_portability", value: "yes" },
     },
@@ -213,7 +213,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "reconcile mode stays a closed enum",
     toml: '[reconcile]\nmode = "bogus"\n',
     expected: {
-      message: '.lore/config.toml: reconcile.mode must be one of "task-rollup"',
+      message: '.opum/context/config.toml: reconcile.mode must be one of "task-rollup"',
       hint: "set reconcile.mode to one of: task-rollup",
       input: { key: "reconcile.mode", value: "bogus" },
     },
@@ -222,7 +222,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "confluence format stays a closed enum",
     toml: '[confluence]\nformat = "xml"\n',
     expected: {
-      message: '.lore/config.toml: confluence.format must be one of "storage", "adf"',
+      message: '.opum/context/config.toml: confluence.format must be one of "storage", "adf"',
       hint: "set confluence.format to one of: storage, adf",
       input: { key: "confluence.format", value: "xml" },
     },
@@ -231,7 +231,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "confluence format retains precedence over a later string field",
     toml: '[confluence]\nformat = "xml"\nbase_url = 7\n',
     expected: {
-      message: '.lore/config.toml: confluence.format must be one of "storage", "adf"',
+      message: '.opum/context/config.toml: confluence.format must be one of "storage", "adf"',
       hint: "set confluence.format to one of: storage, adf",
       input: { key: "confluence.format", value: "xml" },
     },
@@ -240,7 +240,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "confluence string field retains its exact type diagnostic",
     toml: "[confluence]\nbase_url = 7\n",
     expected: {
-      message: ".lore/config.toml: confluence.base_url must be a string",
+      message: ".opum/context/config.toml: confluence.base_url must be a string",
       hint: "quote confluence.base_url as a string",
       input: { key: "confluence.base_url", value: 7 },
     },
@@ -249,7 +249,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "override map must be a table",
     toml: '[reconcile]\noverrides = "nope"\n',
     expected: {
-      message: ".lore/config.toml: reconcile.overrides must be a table",
+      message: ".opum/context/config.toml: reconcile.overrides must be a table",
       hint: "make reconcile.overrides a TOML table ([reconcile.overrides] with key = value lines)",
       input: { key: "reconcile.overrides" },
     },
@@ -258,7 +258,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "override value must be a string",
     toml: "[reconcile.overrides]\nX = 7\n",
     expected: {
-      message: ".lore/config.toml: reconcile.overrides.X must be a string",
+      message: ".opum/context/config.toml: reconcile.overrides.X must be a string",
       hint: "quote reconcile.overrides.X as a string",
       input: { key: "reconcile.overrides.X", value: 7 },
     },
@@ -267,7 +267,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "reserved override key remains rejected",
     toml: '[reconcile.overrides]\n"__proto__" = "done"\n',
     expected: {
-      message: ".lore/config.toml: reconcile.overrides.__proto__ uses a reserved object key",
+      message: ".opum/context/config.toml: reconcile.overrides.__proto__ uses a reserved object key",
       hint: 'rename the "__proto__" entry under [reconcile.overrides] to a real status name',
       input: { key: "reconcile.overrides.__proto__", value: "done" },
     },
@@ -276,7 +276,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "reserved override policy precedes validate shape",
     toml: '[reconcile.overrides]\n"__proto__" = "done"\n[validate]\nexternal_links = "yes"\n',
     expected: {
-      message: ".lore/config.toml: reconcile.overrides.__proto__ uses a reserved object key",
+      message: ".opum/context/config.toml: reconcile.overrides.__proto__ uses a reserved object key",
       hint: 'rename the "__proto__" entry under [reconcile.overrides] to a real status name',
       input: { key: "reconcile.overrides.__proto__", value: "done" },
     },
@@ -285,7 +285,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "an earlier reserved override key precedes a later bad value",
     toml: '[reconcile.overrides]\n"__proto__" = "done"\nZ = 7\n',
     expected: {
-      message: ".lore/config.toml: reconcile.overrides.__proto__ uses a reserved object key",
+      message: ".opum/context/config.toml: reconcile.overrides.__proto__ uses a reserved object key",
       hint: 'rename the "__proto__" entry under [reconcile.overrides] to a real status name',
       input: { key: "reconcile.overrides.__proto__", value: "done" },
     },
@@ -294,7 +294,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "an earlier bad override value precedes a later reserved key",
     toml: '[reconcile.overrides]\nA = 7\n"__proto__" = "done"\n',
     expected: {
-      message: ".lore/config.toml: reconcile.overrides.A must be a string",
+      message: ".opum/context/config.toml: reconcile.overrides.A must be a string",
       hint: "quote reconcile.overrides.A as a string",
       input: { key: "reconcile.overrides.A", value: 7 },
     },
@@ -303,7 +303,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "committed token uses the credential-safe policy error",
     toml: '[confluence]\ntoken = "leaked-secret"\n',
     expected: {
-      message: ".lore/config.toml: a Confluence token must not be committed",
+      message: ".opum/context/config.toml: a Confluence token must not be committed",
       hint: "remove `token` from [confluence] and set $OPUM_CONTEXT_CONFLUENCE_TOKEN instead",
       input: { key: "confluence.token" },
     },
@@ -313,7 +313,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "committed-token policy precedes confluence generic shape errors",
     toml: '[confluence]\ntoken = "leaked-secret"\nformat = "xml"\n',
     expected: {
-      message: ".lore/config.toml: a Confluence token must not be committed",
+      message: ".opum/context/config.toml: a Confluence token must not be committed",
       hint: "remove `token` from [confluence] and set $OPUM_CONTEXT_CONFLUENCE_TOKEN instead",
       input: { key: "confluence.token" },
     },
@@ -323,7 +323,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "zero page id remains invalid",
     toml: "[confluence]\nparent_page_id = 0\n",
     expected: {
-      message: ".lore/config.toml: confluence.parent_page_id must be a positive integer page id",
+      message: ".opum/context/config.toml: confluence.parent_page_id must be a positive integer page id",
       hint: "set confluence.parent_page_id to a positive integer page id",
       input: { key: "confluence.parent_page_id", value: 0 },
     },
@@ -332,7 +332,7 @@ const REJECTED_CONFIG_CONFORMANCE_V1: ReadonlyArray<{
     name: "non-string/non-number page id remains invalid",
     toml: "[confluence]\nparent_page_id = true\n",
     expected: {
-      message: ".lore/config.toml: confluence.parent_page_id must be a positive integer page id",
+      message: ".opum/context/config.toml: confluence.parent_page_id must be a positive integer page id",
       hint: "set confluence.parent_page_id to a positive integer page id (a quoted string or an unquoted integer)",
       input: { key: "confluence.parent_page_id", value: true },
     },
@@ -613,7 +613,7 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
     // config-scoped prefix, a genuinely non-empty reason appended after it, and no leaked
     // internal class name (Bun's `BuildMessage`).
     const err = expectValidationError(() => loadConfig({ root: repoRoot("a = = 1"), env: {} }));
-    const prefix = `${CONFIG_REL_PATH} is not valid TOML: `;
+    const prefix = ".opum/context/config.toml is not valid TOML: ";
     expect(err.message.startsWith(prefix)).toBe(true);
     expect(err.message.length).toBeGreaterThan(prefix.length);
     expect(err.message).not.toContain("BuildMessage"); // never leaks Bun's internal class-name prefix
@@ -624,7 +624,7 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
     // several sub-messages (older Bun) or a single clear message (newer Bun), lore's own
     // contract is only the stable prefix plus a non-empty, single-line reason.
     const err = expectValidationError(() => loadConfig({ root: repoRoot("this is = = not ["), env: {} }));
-    const prefix = `${CONFIG_REL_PATH} is not valid TOML: `;
+    const prefix = ".opum/context/config.toml is not valid TOML: ";
     expect(err.message.startsWith(prefix)).toBe(true);
     expect(err.message.length).toBeGreaterThan(prefix.length);
     expect(err.message).not.toMatch(/[\r\n]/); // flattened to one line regardless of sub-message count
@@ -694,7 +694,7 @@ describe("loadConfig — malformed input and out-of-contract values", () => {
       // `code`, matching the shape errors.ts's ioError/readFileIfPresent emit
       // for every other denied-read site.
       const input = (thrown as LoreError).input as { path?: string; code?: string };
-      expect(input.path).toBe(CONFIG_REL_PATH);
+      expect(input.path).toBe(".opum/context/config.toml");
       expect(input.code === "EACCES" || input.code === "EPERM").toBe(true);
     } finally {
       chmodSync(path, 0o644); // restore so afterAll's rmSync can clean up
@@ -754,7 +754,7 @@ describe("loadConfig — confluence.parent_page_id accepts integers", () => {
       loadConfig({ root: repoRoot("[confluence]\nparent_page_id = 9007199254740993\n"), env: {} }),
     );
     const lorePrecisionCheck = err.hint?.includes("quote") === true;
-    const bunParseRejection = err.message.startsWith(`${CONFIG_REL_PATH} is not valid TOML: `);
+    const bunParseRejection = err.message.startsWith(".opum/context/config.toml is not valid TOML: ");
     expect(lorePrecisionCheck || bunParseRejection).toBe(true);
   });
 
@@ -794,7 +794,7 @@ describe("loadConfig — confluence.parent_page_id accepts integers", () => {
     const err = expectValidationError(() =>
       loadConfig({ root: repoRoot("[confluence]\nparent_page_id = -9007199254740993\n"), env: {} }),
     );
-    const bunParseRejection = err.message.startsWith(`${CONFIG_REL_PATH} is not valid TOML: `);
+    const bunParseRejection = err.message.startsWith(".opum/context/config.toml is not valid TOML: ");
     if (!bunParseRejection) {
       expect(err.message).toContain("positive integer page id");
       expect(err.message).not.toContain("too large");

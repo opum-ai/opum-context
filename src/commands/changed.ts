@@ -1,6 +1,7 @@
 /** `lore changed`: bounded deterministic retained-snapshot comparison. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { inStartedName } from "../core/command-name";
 import { type ChangedResult, compareRetainedSnapshots, type RetainedFactKind } from "../core/snapshot";
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
@@ -23,7 +24,10 @@ export async function runChanged(options: ChangedCommandOptions): Promise<number
   const parsed = parseCommandArgs(options.args, "changed");
   const workspace = workspaceSelection(parsed);
   if (parsed.positionals.length !== 2)
-    throw usage("changed needs exactly <from> and <to>", "run `lore changed <from> <to> [--workspace <manifest>]`");
+    throw usage(
+      "changed needs exactly <from> and <to>",
+      inStartedName("run `opum-context changed <from> <to> [--workspace <manifest>]`"),
+    );
   const limit = parseLimit(singleOptionValue(parsed, "limit"));
   const kinds = optionValues(parsed, "kind").map(parseKind);
   const advisories = new WarningCollector();

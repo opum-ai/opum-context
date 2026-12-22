@@ -2,7 +2,14 @@
 
 import { realpathSync } from "node:fs";
 import { parse, resolve, sep } from "node:path";
-import { type JiraTrackerConfig, loadConfig, type TrackerBackend, type TrackerConfig } from "../config";
+import {
+  CONFIG_REL_PATH,
+  type JiraTrackerConfig,
+  loadConfig,
+  type TrackerBackend,
+  type TrackerConfig,
+} from "../config";
+import { startedName, tasksName } from "../core/command-name";
 import type { StatusFlowHints } from "../core/reconcile";
 import { LoreError } from "../errors";
 import { resolveTrackerSelection } from "../tracker-selection";
@@ -15,6 +22,7 @@ import {
   type EditTaskPatch,
   type ListTasksOptions,
 } from "./backlog";
+import { dataPath } from "./data-directory";
 import { createJiraAdapter, type JiraAdapterOptions } from "./jira";
 import { createQuestAdapter, type QuestAdapterOptions } from "./quest";
 import { resolveQuestDataDirectory } from "./quest-data-directory";
@@ -159,7 +167,7 @@ export function createConfiguredTrackerAdapter(root: string, options: TrackerAda
     throw new LoreError(
       "validation",
       "this bundle has Backlog tasks but no explicit tracker backend",
-      "run `quest init`, then `lore init --tracker quest --migrate-backlog`; or pin Backlog with `lore init --tracker backlog`",
+      `run \`${tasksName()} init\`, then \`${startedName()} init --tracker quest --migrate-backlog\`; or pin Backlog with \`${startedName()} init --tracker backlog\``,
       { backend: selection.backend, source: selection.source },
     );
   }
@@ -168,7 +176,7 @@ export function createConfiguredTrackerAdapter(root: string, options: TrackerAda
     throw new LoreError(
       "validation",
       "this bundle has issue-tracker coupling disabled",
-      "select a tracker with `lore init --tracker quest`, `lore init --tracker backlog`, or `lore init --tracker jira`",
+      `select a tracker with \`${startedName()} init --tracker quest\`, \`${startedName()} init --tracker backlog\`, or \`${startedName()} init --tracker jira\``,
       { backend: "none" },
     );
   }
@@ -341,7 +349,7 @@ export function createTrackerAdapter(
       throw new LoreError(
         "validation",
         "tracker.jira configuration is required when the tracker backend is jira",
-        "configure [tracker.jira] in .lore/config.toml and run `jira init --yes`",
+        `configure [tracker.jira] in ${dataPath(root, CONFIG_REL_PATH)} and run \`jira init --yes\``,
         { backend },
       );
     }
@@ -351,7 +359,7 @@ export function createTrackerAdapter(
     throw new LoreError(
       "validation",
       "this bundle has issue-tracker coupling disabled",
-      "select a tracker with `lore init --tracker quest`, `lore init --tracker backlog`, or `lore init --tracker jira`",
+      `select a tracker with \`${startedName()} init --tracker quest\`, \`${startedName()} init --tracker backlog\`, or \`${startedName()} init --tracker jira\``,
       { backend },
     );
   }

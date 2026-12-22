@@ -49,12 +49,19 @@
 
 import { join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { assertWorkspaceWritable } from "../adapters/data-directory";
+import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { conceptNotInBundle, loadBundle, resolveRef, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConcept } from "../core/concept";
 import { type EditCodec, editFrontmatter, type FrontmatterEdit } from "../core/frontmatter-edit";
 import { type BundleState, okfCapabilities } from "../core/okf-version";
-import { BUILTIN_LIFECYCLE_STATUS, loadProfile, type Profile, profileForBundle } from "../core/profile";
+import {
+  BUILTIN_LIFECYCLE_STATUS,
+  loadProfile,
+  PROFILE_REL_PATH,
+  type Profile,
+  profileForBundle,
+} from "../core/profile";
 import { renderLinkTextMismatchWarning, rewriteInbound, rootPath } from "../core/rewrite";
 import { DOCS_DIR, RESERVED_STEMS } from "../core/scaffold";
 import { canonicalType } from "../core/schema";
@@ -223,7 +230,7 @@ export function runSupersede(options: SupersedeOptions): number {
   // write the invalid `status: superseded` on a 0.1 bundle — never a legal value there either, and
   // silently unchecked until the enum began running on 0.1.
   // DEC-192 (4)/(6) (LCLI-723): WHICH value is the effective enum's business, not this command's.
-  const supersededLifecycle = resolveSupersededStatus(profile, oldConcept);
+  const supersededLifecycle = resolveSupersededStatus(profile, oldConcept, options.root);
   if (oldConcept.raw !== undefined && newConcept.raw !== undefined) {
     const codec = frontmatterCodec(graph.state.okfVersion);
     const oldEdits = supersedeOldEdits(oldConcept, newConcept, supersededLifecycle);
@@ -449,7 +456,7 @@ const SUPERSEDED_STATUS = "superseded";
  * A type the profile does not declare falls back to the built-in enum, exactly as
  * `validateLifecycleStatus` judges such a concept.
  */
-function resolveSupersededStatus(profile: Profile, concept: Concept): string {
+function resolveSupersededStatus(profile: Profile, concept: Concept, root: string): string {
   const typeName = typeof concept.frontmatter.type === "string" ? concept.frontmatter.type : "";
   const compiled = profile.types.get(canonicalType(typeName, profile));
   const allowed = compiled?.lifecycleStatusEnum ?? BUILTIN_LIFECYCLE_STATUS;
@@ -463,7 +470,7 @@ function resolveSupersededStatus(profile: Profile, concept: Concept): string {
   throw new LoreError(
     "validation",
     `cannot mark "${concept.id}" superseded: the profile's lifecycle \`status\` enum for type "${typeName}" (${list}) has no "deprecated", and that type declares no \`superseded_status\``,
-    `add \`superseded_status = <one of ${list}>\` to the \`[[types]]\` table for "${typeName}" in .lore/profile.toml, or add "deprecated" to that type's \`status\` enum; nothing was written`,
+    `add \`superseded_status = <one of ${list}>\` to the \`[[types]]\` table for "${typeName}" in ${dataPath(root, PROFILE_REL_PATH)}, or add "deprecated" to that type's \`status\` enum; nothing was written`,
     { id: concept.id, type: typeName, key: "types.superseded_status" },
   );
 }
@@ -487,13 +494,16 @@ function parseSupersedeArgs(args: readonly string[]): SupersedeArgs {
 
   const oldId = positionals[0];
   if (oldId === undefined) {
-    throw usage("`lore supersede` needs an old and a new id", "run `lore supersede <oldId> <newId>`");
+    throw usage(
+      inStartedName("`opum-context supersede` needs an old and a new id"),
+      inStartedName("run `opum-context supersede <oldId> <newId>`"),
+    );
   }
   const newId = positionals[1];
   if (newId === undefined) {
     throw usage(
-      "`lore supersede` needs a successor id",
-      "pass the successor id, e.g. `lore supersede adr/0007-old adr/0012-new`",
+      inStartedName("`opum-context supersede` needs a successor id"),
+      inStartedName("pass the successor id, e.g. `opum-context supersede adr/0007-old adr/0012-new`"),
     );
   }
   if (positionals.length > 2) {

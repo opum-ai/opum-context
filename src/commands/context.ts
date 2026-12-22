@@ -33,6 +33,7 @@
 import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { loadBundle } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { idFromPath } from "../core/concept";
 import { buildContext, type ContextExport, DEFAULT_DEPTH } from "../core/context";
 import { loadProfile } from "../core/profile";
@@ -177,10 +178,16 @@ function parseContextArgs(args: readonly string[]): ContextArgs {
   const maxTokens = rawMaxTokens === undefined ? undefined : parseCount("--max-tokens", rawMaxTokens, { min: 1 });
   const depth = rawDepth === undefined ? undefined : parseCount("--depth", rawDepth, { min: 0 });
   if (positionals.length === 0) {
-    throw usage("`lore pack` needs a concept id", "give the concept to build context for, e.g. `lore pack stories/x`");
+    throw usage(
+      inStartedName("`opum-context pack` needs a concept id"),
+      inStartedName("give the concept to build context for, e.g. `opum-context pack stories/x`"),
+    );
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore pack <id> [--max-tokens <n>] [--depth <n>]`");
+    throw usage(
+      `unexpected argument "${positionals[1]}"`,
+      inStartedName("run `opum-context pack <id> [--max-tokens <n>] [--depth <n>]`"),
+    );
   }
   return {
     id: normalizeContextId(positionals[0] as string, workspace !== undefined),
@@ -262,7 +269,7 @@ function renderText(data: ContextExport): string {
     `context: ${data.root}  [${data.target.type}] — depth ${data.depth}${budget}, ~${data.tokenEstimate} tokens (chars/4)`,
     "",
     data.target.body === undefined
-      ? `[body omitted to fit the ${String(data.maxTokens)}-token budget — run \`lore read ${singleLine(data.root)}\` for the exact text]`
+      ? `[body omitted to fit the ${String(data.maxTokens)}-token budget — run \`${inStartedName("opum-context")} read ${singleLine(data.root)}\` for the exact text]`
       : data.target.body.replace(/\n+$/, ""),
     "",
     `neighbors (${data.shown} of ${data.total}):`,

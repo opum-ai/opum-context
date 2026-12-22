@@ -23,8 +23,6 @@
  *
  * {@link commandInputHash} is the hash of exactly the inputs that decide a `check`/`sync` result:
  *
- * - the name the process was started under (`opum-context` or `lore`), because hints in the
- *   output name it,
  * - the command name and its normalized arguments (a different flag is a different result),
  * - the resolved output mode and color (plain/json/pretty are byte-different outputs),
  * - the repository root relative to the git top level (a command run from a subdirectory reads a
@@ -178,7 +176,6 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { errnoCode } from "../errors";
 import { VERSION } from "../meta";
-import { startedName } from "./command-name";
 import { readModuleEnv } from "./env";
 
 /** How often a waiter re-checks the lock and the result slot. */
@@ -414,7 +411,6 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   };
   field("domain", "lore-advisory-input/2");
   field("lore", VERSION);
-  field("started-name", startedName());
   field("command", options.command);
   field("args", options.args.join("\0"));
   field("mode", options.mode);

@@ -3,6 +3,7 @@
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
+import { inStartedName } from "../core/command-name";
 import {
   buildExplorerChangeSnapshot,
   buildExplorerSnapshot,
@@ -156,7 +157,10 @@ function parseExplorerArgs(args: readonly string[]): ExplorerArgs {
   assertFlagAtMostOnce(parsed, "force");
   const workspace = workspaceSelection(parsed);
   if (parsed.positionals.length > 0) {
-    throw usage(`unexpected argument "${parsed.positionals[0]}"`, "run `lore explorer [--out <file>] [--force]`");
+    throw usage(
+      `unexpected argument "${parsed.positionals[0]}"`,
+      inStartedName("run `opum-context explorer [--out <file>] [--force]`"),
+    );
   }
   const out = singleOptionValue(parsed, "out");
   const snapshot = nonEmptySelector(singleOptionValue(parsed, "snapshot"), "snapshot");
@@ -236,7 +240,7 @@ function confineArtifactPath(path: string, root: string): { readonly absPath: st
   if (first === "docs" || first === "backlog" || first === ".git") {
     throw usage(
       `--out path "${path}" targets protected repository source`,
-      "write the derived artifact outside docs/, backlog/, and .git/, e.g. .lore/explorer/index.html",
+      `write the derived artifact outside docs/, backlog/, and .git/, e.g. ${dataPath(root, DEFAULT_EXPLORER_ARTIFACT_PATH)}`,
     );
   }
   if (!relPath.toLowerCase().endsWith(".html")) {

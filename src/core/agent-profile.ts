@@ -13,6 +13,7 @@ import { z } from "zod";
 import { dataPath } from "../adapters/data-directory";
 import { errnoCode, LoreError } from "../errors";
 import { type BundleGraph, nodeText } from "./bundle";
+import { startedName } from "./command-name";
 import { idFromPath } from "./concept";
 import { compareCodeUnits } from "./order";
 
@@ -55,6 +56,8 @@ export interface AgentProfile {
 
 export interface AgentProfileSnapshot {
   readonly profiles: ReadonlyMap<string, AgentProfile>;
+  /** The active agent-profile directory, resolved through `dataPath(root, AGENT_PROFILES_DIR)`. */
+  readonly agentProfilesDir?: string;
 }
 
 const PROFILE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -89,10 +92,11 @@ type ProfileFile = z.infer<typeof ProfileFileSchema>;
 
 /** Load every direct `.toml` profile as one validated deterministic snapshot. */
 export function loadAgentProfiles(root: string): AgentProfileSnapshot {
-  const dir = join(root, dataPath(root, AGENT_PROFILES_DIR));
-  const entries = readProfileDirectory(dir);
+  const agentProfilesDir = dataPath(root, AGENT_PROFILES_DIR);
+  const dir = join(root, agentProfilesDir);
+  const entries = readProfileDirectory(dir, agentProfilesDir);
   if (entries === undefined) {
-    return { profiles: new Map() };
+    return { profiles: new Map(), agentProfilesDir };
   }
 
   const profiles = new Map<string, AgentProfile>();
@@ -127,8 +131,8 @@ export function loadAgentProfiles(root: string): AgentProfileSnapshot {
     profiles.set(profile.name, profile);
   }
 
-  validateDelegateGraph(profiles);
-  return { profiles };
+  validateDelegateGraph(profiles, agentProfilesDir);
+  return { profiles, agentProfilesDir };
 }
 
 /** Resolve every declared concept/anchor against one verified retrieval snapshot. */
@@ -174,22 +178,23 @@ export function validateAgentProfileReferences(snapshot: AgentProfileSnapshot, g
 export function findAgentProfile(snapshot: AgentProfileSnapshot, name: string): AgentProfile {
   const profile = snapshot.profiles.get(name);
   if (profile !== undefined) return profile;
+  const agentProfilesDir = snapshot.agentProfilesDir ?? dataPath(process.cwd(), AGENT_PROFILES_DIR);
   throw new LoreError(
     "not_found",
     `agent profile "${name}" was not found`,
-    `add ${AGENT_PROFILES_DIR}/${name}.toml or run \`lore agent list\``,
+    `add ${agentProfilesDir}/${name}.toml or run \`${startedName()} agent list\``,
     { profile: name },
   );
 }
 
-function readProfileDirectory(dir: string): Dirent<string>[] | undefined {
+function readProfileDirectory(dir: string, relDir: string): Dirent<string>[] | undefined {
   try {
     const stat = lstatSync(dir);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       throw validation(
-        `${AGENT_PROFILES_DIR} must be a real directory, not a symlink or file`,
-        `replace ${AGENT_PROFILES_DIR} with a real directory`,
-        { path: AGENT_PROFILES_DIR },
+        `${relDir} must be a real directory, not a symlink or file`,
+        `replace ${relDir} with a real directory`,
+        { path: relDir },
       );
     }
     return readdirSync(dir, { withFileTypes: true });
@@ -198,18 +203,15 @@ function readProfileDirectory(dir: string): Dirent<string>[] | undefined {
     if (code === "ENOENT") return undefined;
     if (cause instanceof LoreError) throw cause;
     if (code === "EACCES" || code === "EPERM") {
-      throw new LoreError(
-        "denied",
-        `cannot read ${AGENT_PROFILES_DIR}`,
-        `check filesystem permissions on ${AGENT_PROFILES_DIR}`,
-        { path: AGENT_PROFILES_DIR, code },
-      );
+      throw new LoreError("denied", `cannot read ${relDir}`, `check filesystem permissions on ${relDir}`, {
+        path: relDir,
+        code,
+      });
     }
-    throw validation(
-      `${AGENT_PROFILES_DIR} could not be inspected`,
-      `ensure ${AGENT_PROFILES_DIR} is a readable directory`,
-      { path: AGENT_PROFILES_DIR, ...(code === undefined ? {} : { code }) },
-    );
+    throw validation(`${relDir} could not be inspected`, `ensure ${relDir} is a readable directory`, {
+      path: relDir,
+      ...(code === undefined ? {} : { code }),
+    });
   }
 }
 
@@ -439,7 +441,7 @@ function assertUniqueStrings(values: readonly string[], path: string, field: str
   }
 }
 
-function validateDelegateGraph(profiles: ReadonlyMap<string, AgentProfile>): void {
+function validateDelegateGraph(profiles: ReadonlyMap<string, AgentProfile>, agentProfilesDir: string): void {
   for (const profile of profiles.values()) {
     for (const delegate of profile.delegates) {
       if (delegate === profile.name) {
@@ -451,7 +453,7 @@ function validateDelegateGraph(profiles: ReadonlyMap<string, AgentProfile>): voi
       if (!profiles.has(delegate)) {
         throw validation(
           `${profile.path} delegates to missing profile "${delegate}"`,
-          `add ${AGENT_PROFILES_DIR}/${delegate}.toml or remove the delegate`,
+          `add ${agentProfilesDir}/${delegate}.toml or remove the delegate`,
           { path: profile.path, profile: profile.name, delegate },
         );
       }

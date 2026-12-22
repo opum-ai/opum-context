@@ -26,7 +26,10 @@
  * [ADR-0009]: ../../docs/adr/0009-story-task-coupling-reconciliation.md
  */
 
+import { dataPath } from "../adapters/data-directory";
+import { CONFIG_REL_PATH } from "../config";
 import { LoreError } from "../errors";
+import { tasksName } from "./command-name";
 
 /** The three derived rollup values (ADR-0009 §3, backlog-cli-contract.md §3.2). */
 export type ReconciledStatus = "todo" | "in-progress" | "done";
@@ -69,6 +72,8 @@ export interface StatusFlowHints {
    * {@link classify} appends the backend-independent `[reconcile.overrides]` escape hatch.
    */
   readonly statusNotInFlow: string;
+  /** Repo-relative config path for the `[reconcile.overrides]` hint, resolved through `dataPath()`. */
+  readonly configPath?: string;
 }
 
 /**
@@ -86,26 +91,27 @@ export const BACKLOG_STATUS_FLOW_HINTS: StatusFlowHints = {
 
 /**
  * Quest's hints. Quest's flow is not a file a reader edits — it comes from the workspace's own
- * lifecycle policy and is read back with `quest task status-flow` — so the advice points at that
+ * lifecycle policy and is read back with `<tasks> task status-flow` — so the advice points at that
  * command and at the `[reconcile.overrides]` escape hatch, never at a path.
  */
-export const QUEST_STATUS_FLOW_HINTS: StatusFlowHints = {
-  degenerateFlow:
-    'run `quest task status-flow` to see the workspace\'s configured statuses; quest needs at least two for lore to tell "not started" from "terminal"',
-  duplicateEntry:
-    "each status quest reports from `quest task status-flow` must be unique so its position in the flow is unambiguous",
-  statusNotInFlow: "the task's status must match one of the statuses `quest task status-flow` reports, exactly",
-};
+export function questStatusFlowHints(tasksCommand: string = tasksName(), configPath?: string): StatusFlowHints {
+  return {
+    degenerateFlow: `run \`${tasksCommand} task status-flow\` to see the workspace's configured statuses; quest needs at least two for lore to tell "not started" from "terminal"`,
+    duplicateEntry: `each status quest reports from \`${tasksCommand} task status-flow\` must be unique so its position in the flow is unambiguous`,
+    statusNotInFlow: `the task's status must match one of the statuses \`${tasksCommand} task status-flow\` reports, exactly`,
+    ...(configPath === undefined ? {} : { configPath }),
+  };
+}
 
 /** Jira's hints. Its flow is lore's own `[tracker.jira] status_flow`, not anything Jira serves. */
-export const JIRA_STATUS_FLOW_HINTS: StatusFlowHints = {
-  degenerateFlow:
-    'set `status_flow` under `[tracker.jira]` in .lore/config.toml to an ordered list of at least two statuses (e.g. ["To Do", "In Progress", "Done"])',
-  duplicateEntry:
-    "each entry in `[tracker.jira]`'s `status_flow` in .lore/config.toml must be unique so its position in the flow is unambiguous",
-  statusNotInFlow:
-    "the task's status must match one of `[tracker.jira]`'s `status_flow` entries in .lore/config.toml, exactly",
-};
+export function jiraStatusFlowHints(configPath: string): StatusFlowHints {
+  return {
+    degenerateFlow: `set \`status_flow\` under \`[tracker.jira]\` in ${configPath} to an ordered list of at least two statuses (e.g. ["To Do", "In Progress", "Done"])`,
+    duplicateEntry: `each entry in \`[tracker.jira]\`'s \`status_flow\` in ${configPath} must be unique so its position in the flow is unambiguous`,
+    statusNotInFlow: `the task's status must match one of \`[tracker.jira]\`'s \`status_flow\` entries in ${configPath}, exactly`,
+    configPath,
+  };
+}
 
 /**
  * Per-repo `[reconcile.overrides]` (`.lore/config.toml`, `config.ts`'s {@link ReconcileConfig.overrides}):
@@ -204,7 +210,7 @@ export function reconcileStatus(
       { statusFlow, terminalStatuses },
     );
   }
-  const validatedOverrides = validateOverrides(overrides);
+  const validatedOverrides = validateOverrides(overrides, hints);
   const terminalSet = terminalStatuses === undefined ? undefined : new Set(terminalStatuses);
   const positions = taskStatuses.map((status) =>
     classify(status, statusFlow, validatedOverrides, pausedStatus, hints, terminalSet),
@@ -236,7 +242,7 @@ export function validateReconcileInputs(
   hints: StatusFlowHints = BACKLOG_STATUS_FLOW_HINTS,
 ): void {
   validateStatusFlow(statusFlow, hints);
-  validateOverrides(overrides);
+  validateOverrides(overrides, hints);
 }
 
 /**
@@ -279,20 +285,26 @@ function validateStatusFlow(statusFlow: StatusFlow, hints: StatusFlowHints): voi
  *   of {@link RECONCILED_STATUSES} — `config.ts` deliberately leaves this vocabulary check to
  *   reconcile.ts (its own header comment), so a bad `.lore/config.toml` value is caught here.
  */
-function validateOverrides(overrides: StatusOverrides): ReadonlyMap<string, ReconciledStatus> {
+function validateOverrides(overrides: StatusOverrides, hints: StatusFlowHints): ReadonlyMap<string, ReconciledStatus> {
   const validated = new Map<string, ReconciledStatus>();
+  const configPath = overridesConfigPath(hints);
   for (const [status, target] of Object.entries(overrides)) {
     if (!isReconciledStatus(target)) {
       throw new LoreError(
         "validation",
         `cannot reconcile status: [reconcile.overrides] maps ${JSON.stringify(status)} to ${JSON.stringify(target)}, which is not a valid rollup status`,
-        `set [reconcile.overrides] "${status}" in .lore/config.toml to one of: ${RECONCILED_STATUSES.join(", ")}`,
+        `set [reconcile.overrides] "${status}" in ${configPath} to one of: ${RECONCILED_STATUSES.join(", ")}`,
         { status, target, valid: RECONCILED_STATUSES },
       );
     }
     validated.set(status, target);
   }
   return validated;
+}
+
+/** The repo-relative config path for the overrides hint: the caller's resolved path, else the active one. */
+function overridesConfigPath(hints: StatusFlowHints): string {
+  return hints.configPath ?? dataPath(process.cwd(), CONFIG_REL_PATH);
 }
 
 /** Narrow an override's raw string target to {@link ReconciledStatus}, for {@link validateOverrides}. */
@@ -343,7 +355,7 @@ function classify(
     throw new LoreError(
       "validation",
       `cannot reconcile status: task status ${JSON.stringify(status)} is not in the project's configured status flow (${statusFlow.map((s) => JSON.stringify(s)).join(", ")}) and has no [reconcile.overrides] entry`,
-      `${hints.statusNotInFlow}, or add a \`[reconcile.overrides]\` entry for it in .lore/config.toml`,
+      `${hints.statusNotInFlow}, or add a \`[reconcile.overrides]\` entry for it in ${overridesConfigPath(hints)}`,
       { status, statusFlow },
     );
   }

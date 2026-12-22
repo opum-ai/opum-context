@@ -34,6 +34,53 @@ export function startedName(): StartedName {
 }
 
 /**
+ * The tracker binary names, tried in order, by PRESENCE on PATH (DEC-305 (a3)(iii); pair-lock ADR
+ * clause 3). `opum-tasks` is the module Opum Tasks ships; `quest` is the alias that keeps this
+ * working through the alias window (until at least 2027-04-01).
+ *
+ * Presence decides, once. A present-but-broken `opum-tasks` is never retried as `quest`: falling
+ * back on an ERROR would let a broken newer binary silently select an older one, and the pair lock
+ * would then compare the wrong member and bless it.
+ */
+export const TRACKER_BINARY_NAMES = ["opum-tasks", "quest"] as const;
+
+/**
+ * The first of {@link TRACKER_BINARY_NAMES} present on PATH, or `undefined` when none is. A broken
+ * PATH reads as "not installed" rather than throwing, the same way `detectTrackerEnvironment` does.
+ * The default probe reads `process.env.PATH` explicitly so a PATH override is honoured without
+ * starting any process.
+ */
+export function resolveTrackerBinary(
+  which: (name: string) => string | null = (name) => Bun.which(name, { PATH: process.env.PATH ?? "" }),
+  names: readonly string[] = TRACKER_BINARY_NAMES,
+): string | undefined {
+  for (const name of names) {
+    try {
+      if (which(name) !== null) return name;
+    } catch {
+      // A PATH lookup that throws cannot tell us the binary exists; treat it as absent.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The Tasks command name for static printed text (OCTX-958): the binary that was FOUND (or just ran)
+ * when the caller has it; otherwise the existing PATH lookup ({@link resolveTrackerBinary}); and only
+ * when none is found the name paired with the started name — `opum-context` gives `opum-tasks`,
+ * `lore` gives `quest`. Pass `null` when the caller has already looked and found none, so the lookup
+ * is not repeated. Discovery is a PATH lookup, never a process start.
+ */
+export function tasksName(foundBinary?: string | null): string {
+  if (foundBinary === null) {
+    return name === "lore" ? "quest" : "opum-tasks";
+  }
+  const found = foundBinary ?? resolveTrackerBinary();
+  if (found !== undefined) return found;
+  return name === "lore" ? "quest" : "opum-tasks";
+}
+
+/**
  * The canonical command token in static text: not part of an identifier or path
  * (`/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum`,
  * `opum-context.cjs`), and not `@opum-ai/context` or `.opum/context` (which do not

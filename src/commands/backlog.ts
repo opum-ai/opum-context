@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join, posix } from "node:path";
 import { dataPath } from "../adapters/data-directory";
+import { inStartedName } from "../core/command-name";
 import { idFromPath, serializeConcept } from "../core/concept";
 import { typeDirectory } from "../core/schema";
 import { slugify } from "../core/template";
@@ -72,12 +73,15 @@ export interface BacklogOptions {
 export function runBacklog(options: BacklogOptions): number {
   const parsed = parseCommandArgs(options.args, "backlog");
   if (parsed.positionals[0] !== "adopt")
-    throw usage("backlog needs the adopt command family", "run `lore backlog adopt <preview|apply|status|rollback>`");
+    throw usage(
+      "backlog needs the adopt command family",
+      inStartedName("run `opum-context backlog adopt <preview|apply|status|rollback>`"),
+    );
   const operation = parsed.positionals[1];
   if (!["preview", "apply", "status", "rollback"].includes(operation ?? "") || parsed.positionals.length !== 2)
     throw usage(
       "backlog adopt needs preview, apply, status, or rollback",
-      "run `lore backlog adopt preview --manifest <file>`",
+      inStartedName("run `opum-context backlog adopt preview --manifest <file>`"),
     );
   // A mid-flight coordinated cutover locks the mutation half of this family (LCLI-333.1): applying
   // knowledge adoption outside the cutover's ordered legs could strand one leg applied and the
@@ -92,7 +96,7 @@ export function runBacklog(options: BacklogOptions): number {
   if (manifestPath !== undefined || approvalDigest !== undefined)
     throw usage(
       `${operation} accepts only --migration`,
-      `run \`lore backlog adopt ${operation} --migration <identity>\``,
+      `run \`${inStartedName("opum-context")} backlog adopt ${operation} --migration <identity>\``,
     );
   return operation === "status"
     ? status(options, required(migrationFlag, "--migration"))

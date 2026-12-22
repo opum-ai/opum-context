@@ -16,6 +16,7 @@ import { listTasksWithSource, type TaskReadState, taskReadFingerprint } from "..
 import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
 import { loadBundle, toRefList, walkMarkdown } from "./bundle";
+import { inStartedName } from "./command-name";
 import { loadProfile, PROFILE_JSON_REL_PATH, PROFILE_REL_PATH } from "./profile";
 import {
   buildProjection,
@@ -760,7 +761,7 @@ function invalidProjection(message: string): never {
   throw new LoreError(
     "validation",
     `Ladybug projection source is invalid: ${message}`,
-    `rebuild the source through lore export --schema-version ${PROJECTION_SCHEMA_VERSION}`,
+    inStartedName(`rebuild the source through opum-context export --schema-version ${PROJECTION_SCHEMA_VERSION}`),
   );
 }
 
