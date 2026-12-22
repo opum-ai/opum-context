@@ -411,13 +411,15 @@ export function compareRetainedSnapshots(
   const repositories = uniqueSorted(options.repositories ?? []);
   const kinds = uniqueKinds(options.kinds ?? ["concept", "task", "edge"]);
   const tasksComparison = changedTasksComparison(from, to);
-  const effectiveKinds = tasksComparison === undefined ? kinds : kinds.filter((kind) => kind !== "task");
-  const allowedKinds = new Set(effectiveKinds);
+  const tasksNotCompared = tasksComparison !== undefined;
+  const allowedKinds = new Set(kinds);
   const allowedRepositories = new Set(repositories);
   const selected = (fact: RetainedFact) =>
     allowedKinds.has(fact.kind) &&
+    !(tasksNotCompared && dependsOnTasks(fact)) &&
     (allowedRepositories.size === 0 ||
       (fact.provenance.memberId !== null && allowedRepositories.has(fact.provenance.memberId)));
+  const compared = (fact: RetainedFact) => (tasksNotCompared ? withoutTaskLookupParts(fact.value) : fact.value);
   const left = from.facts.filter(selected);
   const right = to.facts.filter(selected);
   const changes: SnapshotChange[] = [];
@@ -445,7 +447,10 @@ export function compareRetainedSnapshots(
         change = changeRow("added", null, b);
         j += 1;
       } else {
-        if (canonicalJson(a.value) !== canonicalJson(b.value)) change = changeRow("changed", a, b);
+        const before = compared(a);
+        const after = compared(b);
+        if (canonicalJson(before) !== canonicalJson(after))
+          change = changeRow("changed", a, b, changedFields(before, after));
         i += 1;
         j += 1;
       }
@@ -472,14 +477,35 @@ export function compareRetainedSnapshots(
   };
 }
 
+/** A task record, or an edge with a task at one end (page link, manifest link or dependency). */
+function dependsOnTasks(fact: RetainedFact): boolean {
+  if (fact.kind === "task") return true;
+  if (fact.kind !== "edge") return false;
+  return fact.value.kind === "task" || fact.value.workspaceFromKind === "task" || fact.value.workspaceToKind === "task";
+}
+
+/**
+ * A kept record without the parts that only reflect which task links were found. A manifest link's
+ * `ordinal` counts the links resolved before it, so an unresolved task link shifts every later one.
+ */
+function withoutTaskLookupParts(value: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  if (typeof value.workspaceLinkKind !== "string") return value;
+  const { ordinal: _ordinal, ...rest } = value;
+  return rest;
+}
+
+/** Why a retained snapshot holds no trustworthy task facts, or `undefined` when its task read was complete. */
+export function retainedTasksUnavailableReason(snapshot: RetainedSnapshotDescriptor): string | undefined {
+  if (snapshot.tasksUnavailable !== true) return undefined;
+  return snapshot.tasksUnavailableReason ?? TASKS_UNAVAILABLE_FALLBACK_REASON;
+}
+
 function changedTasksComparison(
   from: RetainedSnapshotDescriptor,
   to: RetainedSnapshotDescriptor,
 ): ChangedTasksComparison | undefined {
-  const fromReason =
-    from.tasksUnavailable === true ? (from.tasksUnavailableReason ?? TASKS_UNAVAILABLE_FALLBACK_REASON) : undefined;
-  const toReason =
-    to.tasksUnavailable === true ? (to.tasksUnavailableReason ?? TASKS_UNAVAILABLE_FALLBACK_REASON) : undefined;
+  const fromReason = retainedTasksUnavailableReason(from);
+  const toReason = retainedTasksUnavailableReason(to);
   if (fromReason === undefined && toReason === undefined) return undefined;
   const parts: string[] = [];
   if (fromReason !== undefined) parts.push(`from snapshot: ${fromReason}`);
@@ -505,8 +531,14 @@ export function findRetainedProvenance(
       (repositories.size === 0 || (fact.provenance.memberId !== null && repositories.has(fact.provenance.memberId))) &&
       (fact.id === input.id || fact.recordKey === input.id || fact.provenance.sourceRecordKey === input.id),
   );
-  if (exact.length === 0)
-    throw new LoreError("not_found", `${input.kind} ${JSON.stringify(input.id)} is not in the retained snapshot`);
+  if (exact.length === 0) {
+    const reason = input.kind === "concept" ? undefined : retainedTasksUnavailableReason(snapshot);
+    const unread = reason === undefined ? "" : `; tasks were not readable when it was made: ${reason}`;
+    throw new LoreError(
+      "not_found",
+      `${input.kind} ${JSON.stringify(input.id)} is not in the retained snapshot${unread}`,
+    );
+  }
   if (exact.length > 1) {
     throw new LoreError(
       "conflict",
@@ -779,6 +811,7 @@ function changeRow(
   change: SnapshotChange["change"],
   from: RetainedFact | null,
   to: RetainedFact | null,
+  fieldsChanged: readonly string[] = [],
 ): SnapshotChange {
   const selected = from ?? (to as RetainedFact);
   return {
@@ -787,7 +820,7 @@ function changeRow(
     recordKey: selected.recordKey,
     id: selected.id,
     relationshipDelta: selected.kind === "edge" ? change : null,
-    fieldsChanged: change === "changed" ? changedFields(from?.value ?? {}, to?.value ?? {}) : [],
+    fieldsChanged,
     from,
     to,
   };

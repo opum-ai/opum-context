@@ -6,7 +6,16 @@
  * snapshot built without tasks is never kept as if it were complete once the tracker answers.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveQuestDataDirectory } from "../src/adapters/quest-data-directory";
@@ -655,6 +664,8 @@ posixDescribe("OCTX-960 — workspace of a member without Tasks and a member wit
     ]);
     expect(agent.code).toBe(0);
     expect(JSON.parse(agent.stdout).kind).toBe("agent.context.export");
+    expect(agent.stderr).toContain("was not resolved");
+    expect(agent.stderr).toContain(trackerReason);
 
     const retained = runCli(fx, ["snapshot", "retain", "--workspace", "workspace.json", "--json"]);
     expect(retained.code).toBe(0);
@@ -700,7 +711,7 @@ posixDescribe("OCTX-960 — workspace of a member without Tasks and a member wit
       changes: Array<{ change: string; recordKind: string }>;
       tasksComparison?: { status: string; reason: string; message: string };
     };
-    expect(changedData.changes.some((change) => change.recordKind === "task")).toBe(false);
+    expect(changedData.changes).toEqual([]);
     expect(changedData.tasksComparison?.status).toBe("unavailable");
     expect(changedData.tasksComparison?.reason).toContain(trackerReason);
     expect(changedData.tasksComparison?.message).toContain("tasks could not be compared");
@@ -716,7 +727,7 @@ posixDescribe("OCTX-960 — workspace of a member without Tasks and a member wit
       changes: Array<{ recordKind: string }>;
       tasksComparison?: { status: string };
     };
-    expect(reverseData.changes.some((change) => change.recordKind === "task")).toBe(false);
+    expect(reverseData.changes).toEqual([]);
     expect(reverseData.tasksComparison?.status).toBe("unavailable");
 
     const listAfter = runCli(fx, ["snapshot", "list", "--workspace", "workspace.json"]);
@@ -735,6 +746,47 @@ posixDescribe("OCTX-960 — workspace of a member without Tasks and a member wit
     const refused = runCli(fx, ["query", "--workspace", "workspace-missing.json", "--json"]);
     expect(refused.code).toBe(6);
     expect(refused.stderr).toContain("explicit link bad-link names an endpoint absent from the selected exports");
+  }, 120_000);
+
+  test("healthy to marked and back: manifest and page task links show as neither lost nor added", () => {
+    const scenario = workspaceScenario();
+    const { fx, trackerReason } = scenario;
+    // Sorts after the two task links, so its ordinal moves when those are not resolved.
+    writeWorkspaceManifest(join(fx.root, "workspace.json"), [
+      {
+        linkId: "alpha-concept-to-alpha-task",
+        kind: "blocks",
+        from: { memberId: "alpha", kind: "concept", id: "stories/work" },
+        to: { memberId: "alpha", kind: "task", id: "A-1" },
+      },
+      {
+        linkId: "beta-task-to-alpha-concept",
+        kind: "blocks",
+        from: { memberId: "beta", kind: "task", id: "T-1" },
+        to: { memberId: "alpha", kind: "concept", id: "stories/work" },
+      },
+      {
+        linkId: "zz-concept-to-concept",
+        kind: "blocks",
+        from: { memberId: "alpha", kind: "concept", id: "stories/work" },
+        to: { memberId: "beta", kind: "concept", id: "stories/work" },
+      },
+    ]);
+
+    healTracker(scenario);
+    const good = retain(fx, ["--workspace", "workspace.json"]);
+    writeWrongVersionTracker(fx.bin);
+    const marked = retain(fx, ["--workspace", "workspace.json"]);
+    expect(marked.tasksUnavailable).toBe(true);
+    healTracker(scenario);
+
+    for (const [from, to, out] of [
+      [good.snapshotKey, marked.snapshotKey, "forward.html"],
+      [marked.snapshotKey, good.snapshotKey, "reverse.html"],
+    ] as const) {
+      expectNoChanges(fx, from, to, ["--workspace", "workspace.json"]);
+      expectExplorerSaysWhy(fx, from, to, ["--workspace", "workspace.json", "--out", out], out, trackerReason);
+    }
   }, 120_000);
 
   test("a workspace snapshot with an unreadable tracker is marked and keyed apart even with zero tasks", () => {
@@ -790,6 +842,146 @@ posixDescribe("OCTX-960 — workspace of a member without Tasks and a member wit
     expect(changedData.changes.some((change) => change.recordKind === "task")).toBe(false);
     expect(changedData.tasksComparison?.status).toBe("unavailable");
     expect(changedData.tasksComparison?.reason).toContain("did not print JSON");
+  }, 60_000);
+});
+
+interface Retained {
+  readonly snapshotKey: string;
+  readonly tasksUnavailable?: boolean;
+  readonly tasksUnavailableReason?: string;
+}
+
+function retain(fx: Fixture, extra: readonly string[] = []): Retained {
+  const result = runCli(fx, ["snapshot", "retain", ...extra, "--json"]);
+  expect(result.code).toBe(0);
+  return JSON.parse(result.stdout).data.snapshot as Retained;
+}
+
+interface ComparedData {
+  readonly changes: ReadonlyArray<{ change: string; recordKind: string }>;
+  readonly totalChanges: number;
+  readonly tasksComparison?: { status: string };
+}
+
+function compare(fx: Fixture, from: string, to: string, extra: readonly string[] = []): ComparedData {
+  const result = runCli(fx, ["changed", from, to, ...extra, "--json"]);
+  expect(result.code).toBe(0);
+  return JSON.parse(result.stdout).data as ComparedData;
+}
+
+function expectNoChanges(fx: Fixture, from: string, to: string, extra: readonly string[] = []): void {
+  const data = compare(fx, from, to, extra);
+  expect(data.changes).toEqual([]);
+  expect(data.totalChanges).toBe(0);
+  expect(data.tasksComparison?.status).toBe("unavailable");
+}
+
+function expectExplorerSaysWhy(
+  fx: Fixture,
+  from: string,
+  to: string,
+  extra: readonly string[],
+  out: string,
+  reason: string,
+): void {
+  const result = runCli(fx, ["explorer", "--from", from, "--to", to, ...extra, "--json"]);
+  expect(result.code).toBe(0);
+  expect(countOccurrences(result.stderr, "tasks could not be compared")).toBe(1);
+  expect(result.stderr).toContain(reason);
+  const html = readFileSync(join(fx.root, out), "utf8");
+  const sentence = /<p id="status"[^>]*><\/p><p id="tasks-comparison">([^<]*)<\/p>/u.exec(html)?.[1];
+  expect(sentence).toContain("tasks could not be compared");
+  expect(sentence).toContain(reason);
+  const encoded = /atob\("([A-Za-z0-9+/=]+)"\)/u.exec(html)?.[1] ?? "";
+  const embedded = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+  expect(embedded.comparison.totalChanges).toBe(0);
+}
+
+posixDescribe("OCTX-960 — comparing with a snapshot retained without tasks", () => {
+  test("healthy to marked and back: page task links show as neither lost nor added", () => {
+    const fx = fixture();
+    writeHealthyTracker(fx.bin, [healthyTask("T-1", "First task", "In Progress")]);
+    initBare(fx);
+    writeTaskWorkspace(fx);
+    writeStory(fx, matchedStory());
+
+    const good = retain(fx);
+    writeWrongVersionTracker(fx.bin);
+    const marked = retain(fx);
+    expect(marked.tasksUnavailable).toBe(true);
+
+    const task = runCli(fx, ["provenance", "T-1", "--kind", "task", "--snapshot", marked.snapshotKey]);
+    expect(task.code).not.toBe(0);
+    expect(task.stderr).toContain("tasks were not readable when it was made");
+    expect(task.stderr).toContain("pair version requirement is not met");
+    const page = runCli(fx, ["provenance", "stories/work", "--kind", "concept", "--snapshot", marked.snapshotKey]);
+    expect(page.code).toBe(0);
+    expect(page.stdout).toContain("tasks were not readable when this snapshot was made");
+
+    writeHealthyTracker(fx.bin, [healthyTask("T-1", "First task", "In Progress")]);
+    for (const [from, to, out] of [
+      [good.snapshotKey, marked.snapshotKey, "forward.html"],
+      [marked.snapshotKey, good.snapshotKey, "reverse.html"],
+    ] as const) {
+      expectNoChanges(fx, from, to);
+      expectExplorerSaysWhy(fx, from, to, ["--out", out], out, "pair version requirement is not met");
+    }
+  }, 120_000);
+
+  test("two complete snapshots still report a removed task and a removed task link", () => {
+    const fx = fixture();
+    writeHealthyTracker(fx.bin, [healthyTask("T-1", "First task", "In Progress")]);
+    initBare(fx);
+    writeTaskWorkspace(fx);
+    writeStory(fx, matchedStory());
+    const before = retain(fx);
+
+    writeHealthyTracker(fx.bin, []);
+    writeStory(fx, "---\ntype: Arc\ntitle: Work\nsummary: No tasks now.\n---\n# Work\n");
+    const after = retain(fx);
+
+    const data = compare(fx, before.snapshotKey, after.snapshotKey);
+    expect(data.tasksComparison).toBeUndefined();
+    expect(data.changes).toContainEqual(expect.objectContaining({ change: "removed", recordKind: "task" }));
+    expect(data.changes).toContainEqual(expect.objectContaining({ change: "removed", recordKind: "edge" }));
+
+    const explorer = runCli(fx, ["explorer", "--from", before.snapshotKey, "--to", after.snapshotKey, "--json"]);
+    expect(explorer.code).toBe(0);
+    expect(explorer.stderr).not.toContain("tasks could not be compared");
+    const html = readFileSync(join(fx.root, JSON.parse(explorer.stdout).data.path), "utf8");
+    expect(html).not.toContain('<p id="tasks-comparison">');
+  }, 60_000);
+
+  test("an unreadable task folder is stored relative to the repository, never as an absolute path", () => {
+    const fx = fixture();
+    initBare(fx);
+    const locked = join(tempRoot("octx960-locked-"), "locked");
+    mkdirSync(join(locked, "tasks"), { recursive: true });
+    symlinkSync(join(locked, "tasks"), join(fx.root, ".opum", "tasks"));
+    let marked: Retained;
+    let artifact: string;
+    chmodSync(locked, 0o000);
+    try {
+      marked = retain(fx);
+      const explorer = runCli(fx, ["explorer", "--snapshot", marked.snapshotKey, "--json"]);
+      expect(explorer.code).toBe(0);
+      artifact = readFileSync(join(fx.root, JSON.parse(explorer.stdout).data.path), "utf8");
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+
+    expect(marked.tasksUnavailableReason).toContain("the Quest data directory under . could not be read");
+    const stored = [...new Bun.Glob("**/snapshots/**/*.json").scanSync({ cwd: fx.root, dot: true })];
+    expect(stored).toHaveLength(1);
+    const encoded = /atob\("([A-Za-z0-9+/=]+)"\)/u.exec(artifact)?.[1] ?? "";
+    for (const bytes of [
+      readFileSync(join(fx.root, stored[0] as string), "utf8"),
+      Buffer.from(encoded, "base64").toString("utf8"),
+    ]) {
+      expect(bytes).toContain("could not be read");
+      expect(bytes).not.toContain(fx.root);
+      expect(bytes).not.toContain(realpathSync(fx.root));
+    }
   }, 60_000);
 });
 

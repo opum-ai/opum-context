@@ -189,6 +189,7 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
         }
       : snapshot;
     const profile = findAgentProfile(compileSnapshot, action.name);
+    const degraded = new WarningCollector();
     let data =
       action.workspace === undefined
         ? compileAgentContext(
@@ -210,6 +211,7 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
             {
               manifestPath: action.workspace.manifestPath,
               memberIds: action.workspace.memberIds,
+              warnings: degraded,
               ...(options.loadWorkspaceProjection === undefined
                 ? {}
                 : { loadProjection: options.loadWorkspaceProjection }),
@@ -238,7 +240,6 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
       data = { ...data, write: { path: target.relPath, action: writeAction } };
     }
     // Emitted only once the pack compiled, so a later failure never leaves a stray warning.
-    const degraded = new WarningCollector();
     if (profileMissing) {
       degraded.add(missingAgentProfileWarning(action.name, packPinsConstitution(data)), "agent-profile-missing");
     }

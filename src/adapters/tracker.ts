@@ -1,5 +1,7 @@
 /** Backend-neutral tracker contract and construction seam. */
 
+import { realpathSync } from "node:fs";
+import { parse, resolve, sep } from "node:path";
 import { type JiraTrackerConfig, loadConfig, type TrackerBackend, type TrackerConfig } from "../config";
 import type { StatusFlowHints } from "../core/reconcile";
 import { LoreError } from "../errors";
@@ -238,11 +240,28 @@ export interface TrackerTaskListing {
   readonly taskRead: TaskReadState;
 }
 
-/** The reason a failed task read reports, preferring the tracker's own diagnostic text. */
-function taskReadFailureReason(cause: unknown): string {
-  if (cause instanceof Error && cause.message.trim() !== "") return cause.message;
-  const text = String(cause);
-  return text.trim() === "" ? "unknown tracker failure" : text;
+/**
+ * The reason a failed task read reports, preferring the tracker's own diagnostic text. It is kept in
+ * snapshots, snapshot keys and explorer pages, so paths under `root` are written relative to it.
+ */
+function taskReadFailureReason(cause: unknown, root: string): string {
+  const message = cause instanceof Error && cause.message.trim() !== "" ? cause.message : String(cause);
+  if (message.trim() === "") return "unknown tracker failure";
+  return repositoryRelative(message, root);
+}
+
+function repositoryRelative(message: string, root: string): string {
+  const absolute = resolve(root);
+  if (absolute === parse(absolute).root) return message;
+  let real = absolute;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    // The spelling we were given is then the only one to remove.
+  }
+  // Longest first: one spelling can contain the other (macOS /private/var and /var).
+  const spellings = [...new Set([real, absolute])].sort((a, b) => b.length - a.length);
+  return spellings.reduce((text, path) => text.replaceAll(`${path}${sep}`, "").replaceAll(path, "."), message);
 }
 
 /**
@@ -291,7 +310,7 @@ export async function listTasksWithSource(root: string, adapterOverride?: Tracke
       return {
         tasks: [],
         sourceAdapterVersion: null,
-        taskRead: { status: "unavailable", reason: taskReadFailureReason(cause) },
+        taskRead: { status: "unavailable", reason: taskReadFailureReason(cause, root) },
       };
     }
   }
