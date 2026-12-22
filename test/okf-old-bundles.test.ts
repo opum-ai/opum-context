@@ -33,6 +33,33 @@ describe("okf-old-bundles", () => {
     }
   }
 
+  test("the recording shows rename leaving sources alone on 0.1 and none, and rewriting it on 0.2", () => {
+    const sourcesOf = (bundle: OkfOldBundle): string => {
+      const story = golden[bundle].rename["stories/bulk.md"];
+      expect(typeof story).toBe("string");
+      const match = (story as string).match(/^sources:\n(?:[ ].*\n)*/m);
+      expect(match).not.toBeNull();
+      return (match as RegExpMatchArray)[0];
+    };
+    for (const bundle of ["0.1", "none"] as const) {
+      const sources = sourcesOf(bundle);
+      expect(sources).toContain("  - resource: ../reference/orders.md\n");
+      expect(sources).not.toContain("sales-orders");
+    }
+    const sources02 = sourcesOf("0.2");
+    expect(sources02).toContain("  - resource: reference/sales-orders\n");
+    expect(sources02).not.toContain("../reference/orders.md");
+  });
+
+  test("the recording shows supersede rewriting a link on every bundle", () => {
+    for (const bundle of OKF_OLD_BUNDLES) {
+      const orders = golden[bundle].supersede["reference/orders.md"];
+      expect(typeof orders).toBe("string");
+      expect(orders as string).toContain("[the old decision](../adr/0002-new.md)");
+      expect(orders as string).not.toContain("../adr/0001-old.md");
+    }
+  });
+
   test("the recording covers 3 bundles and 5 commands and no case is empty", () => {
     expect(OKF_OLD_BUNDLES).toHaveLength(3);
     expect(OKF_OLD_COMMANDS).toHaveLength(5);

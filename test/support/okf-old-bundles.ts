@@ -94,15 +94,22 @@ const ORDERS_DOC =
   "summary: How orders are processed.\n" +
   "---\n" +
   "# Orders\n\n" +
-  "Orders are processed in batches.\n";
+  "Orders are processed in batches.\n\n" +
+  "See [the old decision](../adr/0001-old.md).\n";
 
 function storyDoc(bundle: OkfOldBundle): string {
-  // 0.2 uses the OKF 0.2 `sources` provenance family; 0.1 and an undeclared bundle use the
-  // `specs` frontmatter ref that version accepts. Both point at reference/orders.
-  const referenceLines =
-    bundle === "0.2"
-      ? "sources:\n" + "  - resource: ../reference/orders.md\n" + "    title: Orders source\n" + "    x_credit: kept\n"
-      : "specs:\n" + "  - ../reference/orders.md\n";
+  // 0.2 uses the OKF 0.2 `sources` provenance family; 0.1 and an undeclared bundle keep the
+  // `specs` frontmatter ref that version accepts. Every Story also carries the same two
+  // `sources` entries so `rename` and `supersede` are recorded against them.
+  const specsLines = bundle === "0.2" ? "" : "specs:\n" + "  - ../reference/orders.md\n";
+  const sourceLines =
+    "sources:\n" +
+    "  - resource: ../reference/orders.md\n" +
+    "    title: Orders source\n" +
+    "    x_credit: kept\n" +
+    "  - resource: ../adr/0001-old.md\n" +
+    "    title: Old decision source\n";
+  const referenceLines = specsLines + sourceLines;
   const statusLines = bundle === "0.2" ? "status: draft\nlore_task_status: todo\n" : "status: todo\n";
   return (
     "---\n" +
