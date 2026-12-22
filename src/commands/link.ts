@@ -1200,10 +1200,26 @@ function backRefRemovalNeeded(detail: BacklogTaskDetail, label: string, docPath:
 /**
  * The desired full `documentation` array after adding `docPath` (SET/REPLACE-safe: preserves every
  * other entry). Matched case-insensitively, like `removeDoc` — an existing entry differing from
- * `docPath` only by case already covers it, so it is left as-is rather than gaining a duplicate.
+ * `docPath` only by case covers it (no duplicate is appended) and is rewritten to `docPath`'s exact
+ * casing, so a case-only rename's repair moves the stored doc path to the new id's spelling
+ * (OCTX-961).
  */
 function addDoc(existing: readonly string[], docPath: string): string[] {
-  return containsCaseInsensitive(existing, docPath) ? [...existing] : [...existing, docPath];
+  const lower = docPath.toLowerCase();
+  const next: string[] = [];
+  let found = false;
+  for (const doc of existing) {
+    if (doc.toLowerCase() === lower) {
+      if (!found) {
+        next.push(docPath);
+        found = true;
+      }
+    } else {
+      next.push(doc);
+    }
+  }
+  if (!found) next.push(docPath);
+  return next;
 }
 
 /**

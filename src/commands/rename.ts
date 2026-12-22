@@ -611,6 +611,11 @@ function parseRenameArgs(args: readonly string[]): RenameArgs {
 
 // ── Output ─────────────────────────────────────────────────────────────────────
 
+/** Quote one argument for a printed shell command only when it contains shell-relevant characters. */
+function shellArg(value: string): string {
+  return /^[A-Za-z0-9_./:@%+,=-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 /**
  * The repair sentence rename prints for tasks that still name the old id (OCTX-961). It only
  * prints commands that actually work as printed: a `lore unlink`/`lore link` pair is reduced to the
@@ -627,7 +632,7 @@ function repairGuidance(
   profile: Profile,
   capitalized: boolean,
 ): string {
-  const taskList = tasks.join(" ");
+  const taskList = tasks.map(shellArg).join(" ");
   const caseOnly = oldId.toLowerCase() === newId.toLowerCase();
   const oldHasComma = oldId.includes(",");
   const newHasComma = newId.includes(",");
@@ -636,9 +641,9 @@ function repairGuidance(
   let note: string | undefined;
   if (caseOnly) {
     if (!newHasComma) {
-      commands.push(`lore unlink ${newId} ${taskList}`);
+      commands.push(`lore unlink ${shellArg(newId)} ${taskList}`);
       if (supportsTasks) {
-        commands.push(`lore link ${newId} ${taskList}`);
+        commands.push(`lore link ${shellArg(newId)} ${taskList}`);
       } else {
         note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
       }
@@ -648,9 +653,9 @@ function repairGuidance(
         "update the task's old label and doc path in the tracker by hand";
     }
   } else if (!oldHasComma) {
-    commands.push(`lore unlink ${oldId} ${taskList} --allow-missing`);
+    commands.push(`lore unlink ${shellArg(oldId)} ${taskList} --allow-missing`);
     if (supportsTasks && !newHasComma) {
-      commands.push(`lore link ${newId} ${taskList}`);
+      commands.push(`lore link ${shellArg(newId)} ${taskList}`);
     } else if (newHasComma) {
       note =
         "the new id contains a comma, so lore cannot encode a doc: label for it — rename the concept to an id without a comma, then link the tasks to it";
@@ -662,7 +667,9 @@ function repairGuidance(
       "the old id contains a comma, which lore cannot encode as a doc: label — remove the task's old label and doc path in the tracker by hand" +
       (supportsTasks && !newHasComma
         ? `, then link it to ${newId}`
-        : " and rename the concept to an id without a comma before linking it");
+        : newHasComma
+          ? " and rename the concept to an id without a comma before linking it"
+          : `, and add the new label and doc path for ${newId} by hand because the page type ${JSON.stringify(conceptType)} does not declare \`tasks\``);
   }
   const formattedNote =
     note === undefined ? undefined : capitalized ? `${note[0]?.toUpperCase()}${note.slice(1)}` : note;

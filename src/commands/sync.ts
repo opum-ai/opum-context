@@ -97,7 +97,12 @@ import { DOCS_DIR } from "../core/scaffold";
 import { EXIT_OK, LoreError, readFileIfPresent, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { type BacklogCommitResult, bunGitSpawn, type GitSpawn, renderBacklogCommitLine } from "../state";
-import { preflightTrackerPersistence, resolveSelectedBackend, sweepTrackerStorage } from "../tracker-persistence";
+import {
+  preflightTrackerPersistence,
+  resolveSelectedBackend,
+  sweepTrackerStorage,
+  type TrackerPersistenceTicket,
+} from "../tracker-persistence";
 import { parseCommandArgs } from "./args";
 import { readIndexBytes, readSource } from "./discover";
 import { type AtomicRollbackWrite, assertNoSymlinkInAnyPath, ensureDir, writeManyAtomicOrRollback } from "./fswrite";
@@ -352,20 +357,20 @@ export async function runSync(options: SyncOptions): Promise<number> {
   }
 
   let backend: TrackerBackend | undefined;
-  let gitPrefix: string | undefined;
+  let persistence: TrackerPersistenceTicket | undefined;
   if (!parsed.dryRun) {
     // Resolve the backend BEFORE any write (OCTX-961): a malformed config is knowable up front,
     // and resolving it after the docs writes left the run half-applied behind exit 6.
     backend = resolveSelectedBackend(options.root, options.backend);
-    // The Backlog sweep's first git call (`git rev-parse --show-prefix`) is knowable up front too
-    // (OCTX-961): outside a git work tree the sweep used to fail only AFTER the docs writes landed,
-    // with or without --no-index. Check it before touching disk, using the same spawn seam; the
-    // prefix it reads is handed to the sweep so git is not asked for it twice.
-    const persistence = await preflightTrackerPersistence(backend, {
+    // The Backlog sweep's git reads (`rev-parse --is-inside-work-tree --show-prefix`, then `status`)
+    // are knowable up front too (OCTX-961): outside a git work tree, or with a corrupt index, the
+    // sweep used to fail only AFTER the docs writes landed, with or without --no-index. Check them
+    // before touching disk, using the same spawn seam; the results are handed to the sweep so git is
+    // not asked for them twice.
+    persistence = await preflightTrackerPersistence(backend, {
       root: options.root,
       ...(options.gitSpawn === undefined ? {} : { gitSpawn: options.gitSpawn }),
     });
-    gitPrefix = persistence.gitPrefix;
     // Swept as a whole BEFORE any write starts (LORE-93 AC#5): ensureDir's own per-call guard
     // below is reactive — in this loop, it would only refuse once it REACHES a bad target, by
     // which point earlier targets in the same `writes` map may already be on disk. A single
@@ -408,7 +413,8 @@ export async function runSync(options: SyncOptions): Promise<number> {
       backlogCommit = await sweepTrackerStorage(backend, {
         root: options.root,
         gitSpawn: options.gitSpawn ?? bunGitSpawn(options.root),
-        ...(gitPrefix === undefined ? {} : { gitPrefix }),
+        ...(persistence?.gitPrefix === undefined ? {} : { gitPrefix: persistence.gitPrefix }),
+        ...(persistence?.gitPorcelain === undefined ? {} : { gitPorcelain: persistence.gitPorcelain }),
       });
     } else {
       backlogCommit = await sweepTrackerStorage(backend, { root: options.root });
@@ -499,8 +505,8 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
   }
   const backend = resolveSelectedBackend(root);
   // Same pre-write check as `runSync` (OCTX-961): the sweep after these writes would otherwise
-  // refuse outside a git work tree only after the pages had already been written. Its prefix is
-  // reused by the sweep below.
+  // refuse outside a git work tree, or with a corrupt index, only after the pages had already been
+  // written. Its prefix and status are reused by the sweep below.
   const persistence = await preflightTrackerPersistence(backend, { root });
   const rollbackWrites: AtomicRollbackWrite[] = [];
   for (const { write, abs, relPath, before } of pending) {
@@ -516,6 +522,7 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
           root,
           gitSpawn: bunGitSpawn(root),
           ...(persistence.gitPrefix === undefined ? {} : { gitPrefix: persistence.gitPrefix }),
+          ...(persistence.gitPorcelain === undefined ? {} : { gitPorcelain: persistence.gitPorcelain }),
         }
       : { root },
   );

@@ -331,10 +331,10 @@ describe("lore link — wiring (AC#1)", () => {
     expect(report.changed).toBe(false);
     expect(report.tasks).toEqual([{ task: "task-42", status: "already-linked", backRef: "added" }]);
     expect(readDoc("stories/x.md")).toBe(before);
-    // The label is repaired, but --doc carries exactly one entry for the doc — the pre-existing
-    // casing variant is preserved as-is, not duplicated with a freshly-cased second entry.
+    // The label is repaired, and --doc carries exactly one entry for the doc — the casing variant is
+    // normalized to the concept's exact path instead of duplicated with a freshly-cased second entry.
     expect(adapter.calls).toHaveLength(1);
-    expect(adapter.calls[0]?.patch.doc).toEqual(["docs/Stories/X.md"]);
+    expect(adapter.calls[0]?.patch.doc).toEqual(["docs/stories/x.md"]);
   });
 
   test("matches an existing id case-insensitively (ADR-0009: ids compared case-insensitively)", async () => {

@@ -141,6 +141,7 @@ export async function commitBacklogIfDirty(
   message: string = DEFAULT_COMMIT_MESSAGE,
   pathspecs: readonly string[] = [BACKLOG_DIR],
   knownPrefix?: string,
+  knownPorcelain?: PorcelainPaths,
 ): Promise<BacklogCommitResult> {
   // An empty pathspec set means "commit nothing" — never a bare `git status` (which would report the
   // WHOLE repo, not just backlog/). A caller with no files to commit ({@link commitBacklogFiles}) is
@@ -148,7 +149,7 @@ export async function commitBacklogIfDirty(
   if (pathspecs.length === 0) {
     return { committed: false, files: [] };
   }
-  const { addPaths, allPaths } = await porcelainPaths(spawn, pathspecs, knownPrefix);
+  const { addPaths, allPaths } = knownPorcelain ?? (await porcelainPaths(spawn, pathspecs, knownPrefix));
   if (allPaths.length === 0) {
     return { committed: false, files: [] };
   }
@@ -276,7 +277,7 @@ export async function commitBacklogFiles(
 }
 
 /** {@link porcelainPaths}'s result: the paths to `git add`, and the full set to scope the commit to (and report). */
-interface PorcelainPaths {
+export interface PorcelainPaths {
   /** Paths to `git add`. Excludes a staged rename/copy's OLD path — see the field below for why. */
   readonly addPaths: string[];
   /**
@@ -381,6 +382,11 @@ async function porcelainPaths(
     }
   }
   return { addPaths, allPaths };
+}
+
+/** The `backlog/` status {@link commitBacklogIfDirty} uses, read up front by sync's preflight so the sweep reuses it. */
+export async function backlogPorcelainPaths(spawn: GitSpawn, knownPrefix?: string): Promise<PorcelainPaths> {
+  return porcelainPaths(spawn, [BACKLOG_DIR], knownPrefix);
 }
 
 /** Run one `git` invocation through {@link GitSpawn}, mapping a non-zero exit to a `drift` {@link LoreError}. */

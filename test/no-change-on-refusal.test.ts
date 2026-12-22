@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type BacklogAdapter, type BacklogSpawn, createBacklogAdapter } from "../src/adapters/backlog";
+import { realGitPreflight } from "../src/adapters/git-preflight";
 import {
   createQuestAdapter,
   type QuestAdapterOptions,
@@ -257,6 +258,38 @@ function renameOptions(
   };
 }
 
+/** Split one printed command into argv, honoring shell-style quotes and backslash escapes. */
+function splitPrintedArgv(command: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string;
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (quote === '"' && ch === "\\" && i + 1 < command.length) {
+        current += command[++i] as string;
+      } else {
+        current += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "\\" && i + 1 < command.length) {
+      current += command[++i] as string;
+    } else if (/\s/.test(ch)) {
+      if (current !== "") {
+        args.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current !== "") args.push(current);
+  return args;
+}
+
 /** Extract the `lore <verb> <args…>` commands rename printed after `Run:`/`run:` (OCTX-961). */
 function printedCommands(stderrLine: string): string[][] {
   const start = stderrLine.search(/\b[Rr]un: /);
@@ -265,7 +298,7 @@ function printedCommands(stderrLine: string): string[][] {
   const body = rest.split("; ")[0] ?? "";
   return body
     .split(", then: ")
-    .map((command) => command.trim().split(/\s+/).slice(1))
+    .map((command) => splitPrintedArgv(command.trim()).slice(1))
     .filter((args) => args.length > 0);
 }
 
@@ -698,7 +731,39 @@ describe("rename checks before the page is written", () => {
     const task = await adapter.viewTask("LORE-1");
     expect(task?.labels).toContain("doc:stories/foo");
     expect(task?.labels).not.toContain("doc:stories/Foo");
+    expect(task?.documentation).toEqual(["docs/stories/foo.md"]);
     expect(readFileSync(join(root, "docs/stories/foo.md"), "utf8")).toContain("- lore-1");
+  });
+
+  test("ids with spaces are quoted so the printed repair commands run literally", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc(
+      "stories/my page.md",
+      "---\ntype: Story\ntitle: My page\nsummary: My page.\ntasks:\n  - lore-1\n---\nMy page.\n",
+    );
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:stories/my page"], documentation: ["docs/stories/my page.md"] }),
+    ]);
+    const stderr = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["stories/my page", "stories/My page"],
+      stdout: capture(),
+      stderr,
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+
+    expect(code).toBe(EXIT_OK);
+    const commands = await runPrintedCommands(stderr.lines()[0] ?? "", adapter);
+    expect(commands).toHaveLength(2);
+    const task = await adapter.viewTask("LORE-1");
+    expect(task?.labels).toContain("doc:stories/My page");
+    expect(task?.labels).not.toContain("doc:stories/my page");
+    expect(task?.documentation).toEqual(["docs/stories/My page.md"]);
+    expect(readFileSync(join(root, "docs/stories/My page.md"), "utf8")).toContain("- lore-1");
   });
 
   test("comma in the new id prints only the runnable unlink and says why no link is printed", async () => {
@@ -756,6 +821,33 @@ describe("rename checks before the page is written", () => {
     const line = stderr.lines()[0] ?? "";
     expect(printedCommands(line)).toEqual([]);
     expect(line).toContain("by hand");
+  });
+
+  test("old id with a comma and a clean new Reference id never advises renaming away a comma the new id lacks", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc(
+      "reference/orders,v1.md",
+      "---\ntype: Reference\ntitle: Orders\nsummary: Orders.\ntasks:\n  - lore-1\n---\nOrders.\n",
+    );
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders,v1"], documentation: ["docs/reference/orders,v1.md"] }),
+    ]);
+    const stderr = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders,v1", "reference/orders"],
+      stdout: capture(),
+      stderr,
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+
+    expect(code).toBe(EXIT_OK);
+    const line = stderr.lines().find((entry) => entry.includes("by hand")) ?? "";
+    expect(line).toContain("by hand");
+    expect(line).not.toContain("rename the concept to an id without a comma");
   });
 
   test("tracker none names the tasks still carrying the old id in a new JSON field", async () => {
@@ -895,6 +987,64 @@ describe("Backlog outside a git work tree is checked before writing", () => {
   });
 });
 
+describe("missing git names git, not lore init, for link, unlink and rename", () => {
+  function missingGitAdapter(stub: ReturnType<typeof backlogStub>): BacklogAdapter {
+    return createBacklogAdapter(stub.spawn, root, {
+      gitPreflight: realGitPreflight(root, () => {
+        throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
+      }),
+    });
+  }
+
+  test("link names git and never suggests lore init", async () => {
+    writeDoc("stories/x.md", "---\ntype: Story\ntitle: X\n---\nBody.\n");
+    const stub = backlogStub();
+    const before = snapshotTree();
+    const err = await expectLoreError(() =>
+      runLink(linkOptions(["stories/x", "lore-33"], missingGitAdapter(stub), "backlog")),
+    );
+    expect(err.type).toBe("not_found");
+    expect(`${err.message} ${err.hint ?? ""}`).toContain("git");
+    expect(`${err.message} ${err.hint ?? ""}`).not.toMatch(/lore init|--allow-no-git/);
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("unlink names git and never suggests lore init", async () => {
+    writeDoc("stories/x.md", "---\ntype: Story\ntasks:\n  - lore-33\n---\nBody.\n");
+    const stub = backlogStub({
+      labels: ["doc:stories/x"],
+      documentation: ["docs/stories/x.md"],
+    });
+    const before = snapshotTree();
+    const err = await expectLoreError(() =>
+      runUnlink(linkOptions(["stories/x", "lore-33"], missingGitAdapter(stub), "backlog")),
+    );
+    expect(err.type).toBe("not_found");
+    expect(`${err.message} ${err.hint ?? ""}`).toContain("git");
+    expect(`${err.message} ${err.hint ?? ""}`).not.toMatch(/lore init|--allow-no-git/);
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("rename names git and never suggests lore init", async () => {
+    writeDoc("reference/orders.md", "---\ntype: Reference\ntasks:\n  - lore-33\n---\nOrders.\n");
+    const stub = backlogStub({
+      labels: ["doc:reference/orders"],
+      documentation: ["docs/reference/orders.md"],
+    });
+    const before = snapshotTree();
+    const err = await expectLoreError(() =>
+      runRename(renameOptions(["reference/orders", "reference/sales-orders"], missingGitAdapter(stub), "backlog")),
+    );
+    expect(err.type).toBe("not_found");
+    expect(`${err.message} ${err.hint ?? ""}`).toContain("git");
+    expect(`${err.message} ${err.hint ?? ""}`).not.toMatch(/lore init|--allow-no-git/);
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+});
+
 describe("sync resolves the backend before writing", () => {
   test("malformed config leaves a stale index and every byte unchanged", async () => {
     writeFileRel(".opum/context/config.toml", "a = = 1\n");
@@ -1009,6 +1159,150 @@ describe("sync checks Backlog's git work tree before writing", () => {
     expect(err.type).toBe("drift");
     expect(err.message).toContain("not inside a git work tree");
     expect(snapshotTree()).toEqual(before);
+  });
+});
+
+describe("sync checks Backlog's work tree in a bare repository before writing", () => {
+  function setupBareBacklogSync(): BacklogAdapter {
+    gitRun(root, ["config", "core.bare", "true"]);
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "backlog"\n');
+    writeDoc("stories/x.md", storyDoc("X", ["lore-1"], "todo"));
+    return fakeAdapter([makeTask("LORE-1", { status: "Done", title: "Ship it" })]);
+  }
+
+  for (const args of [[], ["--no-index"]]) {
+    test(`refuses before writing (${args.join(" ") || "with index"})`, async () => {
+      const adapter = setupBareBacklogSync();
+      const before = snapshotTree();
+      const err = await expectLoreError(() =>
+        runSync({
+          root,
+          output: JSON_CTX,
+          args,
+          stdout: capture(),
+          stderr: capture(),
+          adapter,
+          gitAdapter: { history: () => [] },
+          resolveHead: () => FIXED_SHA,
+        }),
+      );
+      expect(err.type).toBe("drift");
+      expect(err.message).toContain("not inside a git work tree");
+      expect(snapshotTree()).toEqual(before);
+    });
+  }
+
+  test("applySyncWritePlan refuses before writing a page in a bare repository", async () => {
+    gitRun(root, ["config", "core.bare", "true"]);
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "backlog"\n');
+    const before = snapshotTree();
+    const err = await expectLoreError(() =>
+      applySyncWritePlan(root, {
+        writes: [
+          {
+            path: "stories/x.md",
+            after: "---\ntype: Reference\ntitle: X\n---\nBody.\n",
+            beforeDigest: null,
+          },
+        ],
+      }),
+    );
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
+    expect(snapshotTree()).toEqual(before);
+  });
+});
+
+describe("sync checks a corrupt git index before writing", () => {
+  function setupCorruptIndexBacklogSync(): BacklogAdapter {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "backlog"\n');
+    writeDoc("stories/x.md", storyDoc("X", ["lore-1"], "todo"));
+    writeFileSync(join(root, ".git", "index"), "this is not a git index\n");
+    return fakeAdapter([makeTask("LORE-1", { status: "Done", title: "Ship it" })]);
+  }
+
+  for (const args of [[], ["--no-index"]]) {
+    test(`sync refuses before writing (${args.join(" ") || "with index"})`, async () => {
+      const adapter = setupCorruptIndexBacklogSync();
+      const before = snapshotTree();
+      const err = await expectLoreError(() =>
+        runSync({
+          root,
+          output: JSON_CTX,
+          args,
+          stdout: capture(),
+          stderr: capture(),
+          adapter,
+          gitAdapter: { history: () => [] },
+          resolveHead: () => FIXED_SHA,
+        }),
+      );
+      expect(err.type).toBe("drift");
+      expect(snapshotTree()).toEqual(before);
+    });
+  }
+
+  test("applySyncWritePlan refuses before writing a page", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "backlog"\n');
+    writeFileSync(join(root, ".git", "index"), "this is not a git index\n");
+    const before = snapshotTree();
+    const err = await expectLoreError(() =>
+      applySyncWritePlan(root, {
+        writes: [
+          {
+            path: "stories/x.md",
+            after: "---\ntype: Reference\ntitle: X\n---\nBody.\n",
+            beforeDigest: null,
+          },
+        ],
+      }),
+    );
+    expect(err.type).toBe("drift");
+    expect(snapshotTree()).toEqual(before);
+  });
+});
+
+describe("link, unlink and rename check a corrupt git index before writing", () => {
+  function corruptIndex(): void {
+    writeFileSync(join(root, ".git", "index"), "this is not a git index\n");
+  }
+
+  test("link refuses before the page is written", async () => {
+    corruptIndex();
+    writeDoc("stories/x.md", "---\ntype: Story\ntitle: X\n---\nBody.\n");
+    const stub = backlogStub();
+    const adapter = createBacklogAdapter(stub.spawn, root);
+    const before = snapshotTree();
+    const err = await expectLoreError(() => runLink(linkOptions(["stories/x", "lore-33"], adapter, "backlog")));
+    expect(err.type).toBe("drift");
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("unlink refuses before the page is written", async () => {
+    corruptIndex();
+    writeDoc("stories/x.md", "---\ntype: Story\ntasks:\n  - lore-33\n---\nBody.\n");
+    const stub = backlogStub({ labels: ["doc:stories/x"], documentation: ["docs/stories/x.md"] });
+    const adapter = createBacklogAdapter(stub.spawn, root);
+    const before = snapshotTree();
+    const err = await expectLoreError(() => runUnlink(linkOptions(["stories/x", "lore-33"], adapter, "backlog")));
+    expect(err.type).toBe("drift");
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("rename refuses before the page is written", async () => {
+    corruptIndex();
+    writeDoc("reference/orders.md", "---\ntype: Reference\ntasks:\n  - lore-33\n---\nOrders.\n");
+    const stub = backlogStub({ labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] });
+    const adapter = createBacklogAdapter(stub.spawn, root);
+    const before = snapshotTree();
+    const err = await expectLoreError(() =>
+      runRename(renameOptions(["reference/orders", "reference/sales-orders"], adapter, "backlog")),
+    );
+    expect(err.type).toBe("drift");
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
   });
 });
 
