@@ -986,7 +986,7 @@ describe("release.yml enforces constitution Article 3 (LCLI-613)", () => {
     }
     // README.md is excluded as prose, but its quickstart block is executed, so it is scanned too.
     const quickstart = readmeQuickstartBlock(readFileSync(join(repo, "README.md"), "utf8"));
-    expect(quickstart).toContain("quest init"); // positive control: the markers were found
+    expect(quickstart).toContain("opum-tasks init"); // positive control: the markers were found
     files.push({ path: QUICKSTART_PATH, text: quickstart });
     // Positive control: the scan read every tracked non-excluded text file, the known sites' among them.
     expect(files.length).toBeGreaterThan(100);

@@ -12,15 +12,15 @@ truth — the bundle is plain markdown with YAML frontmatter that renders on
 GitHub, in Obsidian, and under MkDocs/Docusaurus, with or without `lore`
 installed.
 
-**Tracker backend is a choice, not a dependency.** `lore init --tracker
+**Tracker backend is a choice, not a dependency.** `opum-context init --tracker
 <quest|backlog|jira|none>` selects it; `quest` and `jira` are just as
 first-class as the original `backlog` integration below, each with its own
-adapter and coupling contract. `lore init`'s interactive wizard checks
+adapter and coupling contract. `opum-context init`'s interactive wizard checks
 whichever binary is on `PATH` and offers to migrate an existing Backlog.md
 project into Quest (`--migrate-backlog`) when both are present. The rest of
 this README documents the original, most-detailed integration —
 [Backlog.md](https://github.com/MrLesk/Backlog.md) — as a worked example of
-the coupling contract; see `lore init --help` for the Quest and Jira flags.
+the coupling contract; see `opum-context init --help` for the Quest and Jira flags.
 
 `lore` is **thin** and **zero-config** by design. It does not reimplement
 Backlog.md, Confluence, or the documentation consumers it scaffolds for. Its
@@ -33,7 +33,7 @@ semantic exit codes, machine-readable `--json`).
 - Published on npm as<!--lore-version:published-bullet:begin--> **`@opum-ai/context@1.0.0`** (bin `opum-context`) with six
   exact-pinned platform packages, including Windows ARM64.<!--lore-version:published-bullet:end-->
 - The agent bridge is a generated **`.claude/skills/lore/SKILL.md`** plus a tiny
-  CLAUDE.md nudge and `lore instructions`. An **MCP server is secondary and
+  CLAUDE.md nudge and `opum-context instructions`. An **MCP server is secondary and
   deferred to v2**.
 
 > **Status:<!--lore-version:status:begin--> 1.0.0 released.** Tag `v1.0.0`, the qualified workflow artifacts,
@@ -107,18 +107,27 @@ Full details: [Backlog CLI contract](docs/reference/backlog-cli-contract.md) and
 
 ## Install
 
-The package and bin are `@opum-ai/lore` and `lore`:
+The package is `@opum-ai/context` and its command is `opum-context`. The old `lore` command goes on working through the alias package `@opum-ai/lore`:
 
 ```bash
 # Node / npm
-npx @opum-ai/lore --help
+npx @opum-ai/context --help
 
 # Bun
-bunx @opum-ai/lore --help
+bunx @opum-ai/context --help
 
 # Global npm install
-npm install -g @opum-ai/lore
+npm install -g @opum-ai/context
 ```
+
+Using only `npx` or `bunx` leaves the command off `PATH`; with the new package alone,
+`npx @opum-ai/context <command>` always works, and a global install makes
+`opum-context` available by name. `lore` is only for those who have the older
+`@opum-ai/lore` package installed; with `@opum-ai/context` alone, use `opum-context`.
+
+If `opum-tasks` is not found, install it first with
+`npm install -g @opum-ai/tasks@1.0.0`. `quest` is only for those who have the older
+`@opum-ai/quest` package installed; it takes the same arguments.
 
 Starting with `0.2.0`, the launcher installs only the matching script-free
 platform package, so a current install does not require an install-script
@@ -133,17 +142,22 @@ in-memory backend, and a warning names the library and this command.
 Or add it to a project:
 
 ```bash
-bun add -d @opum-ai/lore   # or: npm i -D @opum-ai/lore
+bun add -d @opum-ai/context   # or: npm i -D @opum-ai/context
 ```
+
+After a project install, start the command from the project directory with
+`npx opum-context <command>` (or `bunx opum-context <command>`); it is on the project's
+local command lookup path, not your shell `PATH`.
 
 The npm package is a dual artifact: a Node `.cjs` launcher plus a
 per-platform compiled binary delivered as `optionalDependencies` (built with
 `bun build --compile`, `-baseline` x64 targets). In `0.2.0`, all JavaScript
 libraries became build-only and are not installed transitively with the
-launcher. You also need the CLI of the tracker you couple to on `PATH`: Quest
-for the default backend (`npm install -g @opum-ai/quest`, which the quickstart
-below uses), or a `--json`-capable Backlog.md (>=1.49.0) — e.g. `npm install -g
-backlog.md`; see the [runbook](docs/runbooks/backlog-json-patch.md).
+launcher. You also need the CLI of the tracker you couple to on `PATH`: Opum
+Tasks for the default backend (`npm install -g @opum-ai/tasks@1.0.0`, pinned to the
+version Opum Context requires and used by the quickstart below), or a `--json`-capable
+Backlog.md (>=1.49.0) — e.g. `npm install -g backlog.md`; see the
+[runbook](docs/runbooks/backlog-json-patch.md).
 
 ### Private-repository CI
 
@@ -152,22 +166,22 @@ from the private source repository through the immutable composite action:
 
 ```yaml
 - uses: actions/checkout@v6
-- uses: opum-ai/lore-cli/.github/actions/strict-check@<full-commit-sha>
+- uses: opum-ai/opum-context/.github/actions/strict-check@<full-commit-sha>
 ```
 
 The private composite action installs Bun 1.3.14 and this action revision's
 frozen dependencies, installs the published JSON-capable `backlog.md` version
-pinned by the Docker E2E harness, then runs `lore validate --strict` and `lore
-check --strict` against the caller workspace. Consumer workflows must replace
-the placeholder with the full immutable commit SHA. Private-action access
-remains limited to organization repositories.
+pinned by the Docker E2E harness, then runs `opum-context validate --strict` and
+`opum-context check --strict` against the caller workspace. Consumer workflows
+must replace the placeholder with the full immutable commit SHA. Private-action
+access remains limited to organization repositories.
 
 ---
 
 ## Quickstart (CLI-first)
 
 Every command is idempotent and emits stable exit codes. All of them are
-non-interactive by default — the one exception is `lore init`, which runs a
+non-interactive by default — the one exception is `opum-context init`, which runs a
 guided wizard on a bare, interactive-terminal invocation (detecting and offering
 Claude Code and Codex agent bridges, downstream doc-site scaffolds, and a backlog
 capability check); it is strictly TTY-gated, so a non-TTY stdin or stderr,
@@ -183,46 +197,46 @@ three modes with precedence `--json` > `--plain` > pretty:
 
 <!-- quickstart:start -->
 ```bash
-# 0. Start in a git repository (skip this inside an existing one). `lore sync`
-#    reads git history, and the default tracker's own `quest init` refuses a
+# 0. Start in a git repository (skip this inside an existing one). `opum-context sync`
+#    reads git history, and the default tracker's own `opum-tasks init` refuses a
 #    path that is not a worktree.
 git init
 
-# 1. Initialize the tracker lore couples to, BEFORE `lore init`: this
-#    quickstart assumes Quest, which `lore init` selects by default
-#    (`[tracker] backend = "quest"` in .lore/config.toml; Backlog.md and Jira
+# 1. Initialize the tracker Opum Context couples to, BEFORE `opum-context init`: this
+#    quickstart assumes Opum Tasks, which `opum-context init` selects by default
+#    (`[tracker] backend = "quest"` in .opum/context/config.toml; Backlog.md and Jira
 #    are the alternatives), and the interactive wizard refuses a Quest backend
 #    whose workspace is not initialized yet. Quest writes, including the ones
-#    lore makes for you, need an explicit actor.
-quest init --name "Orders" --task-id-prefix task --skill-source none
+#    opum-context makes for you, need an explicit actor.
+opum-tasks init --name "Orders" --task-id-prefix task --skill-source none
 export OPUM_CONTEXT_QUEST_ACTOR=jdoe OPUM_CONTEXT_QUEST_ACTOR_KIND=human
-quest task create "Bulk archive" --actor jdoe --actor-kind human   # -> task-1
-quest task create "Archive UI"   --actor jdoe --actor-kind human   # -> task-2
+opum-tasks task create "Bulk archive" --actor jdoe --actor-kind human   # -> task-1
+opum-tasks task create "Archive UI"   --actor jdoe --actor-kind human   # -> task-2
 
-# 2. Scaffold the OKF bundle (docs/, .lore/). On a bare TTY invocation this
+# 2. Scaffold the OKF bundle (docs/, .opum/context/). On a bare TTY invocation this
 #    runs a guided wizard (agent bridge, doc-site scaffolds, tracker check);
 #    off a TTY (CI, this snippet) it's exactly this — the bundle only,
 #    non-interactively. Add `--allow-no-git` for a docs-only bundle outside a
 #    repository.
-lore init
+opum-context init
 
 # 3. Create typed concepts from frontmatter templates.
-lore new story "Bulk archive completed orders"
-lore new spec  "Order archival" --summary "How completed orders are archived."
-lore new adr   "Use soft deletes"
+opum-context new story "Bulk archive completed orders"
+opum-context new spec  "Order archival" --summary "How completed orders are archived."
+opum-context new adr   "Use soft deletes"
 
 # 4. Couple the story to those tasks (writes frontmatter + a doc:<id> label).
-lore link stories/bulk-archive-completed-orders task-1 task-2
+opum-context link stories/bulk-archive-completed-orders task-1 task-2
 
 # 5. Reconcile status and rewrite the managed task block from live JSON.
-lore sync
+opum-context sync
 
 # 6. CI gate: report drift / broken links / portability issues (no writes).
-lore check
+opum-context check
 
 # 7. Retrieve: full-text search and deterministic graph-context export.
-lore query "archive" --type story
-lore pack stories/bulk-archive-completed-orders --max-tokens 4000
+opum-context query "archive" --type story
+opum-context pack stories/bulk-archive-completed-orders --max-tokens 4000
 ```
 <!-- quickstart:end -->
 
@@ -230,7 +244,7 @@ lore pack stories/bulk-archive-completed-orders --max-tokens 4000
 
 <!-- quickstart:example -->
 ```bash
-$ lore rollup stories/bulk-archive-completed-orders --plain
+$ opum-context rollup stories/bulk-archive-completed-orders --plain
 tasks: stories/bulk-archive-completed-orders — 2 tasks
   task-1  To Do  Bulk archive
   task-2  To Do  Archive UI
@@ -240,7 +254,7 @@ tasks: stories/bulk-archive-completed-orders — 2 tasks
 
 <!-- quickstart:example -->
 ```bash
-$ lore check --json
+$ opum-context check --json
 {
   "schemaVersion": 1,
   "kind": "check.report",
@@ -268,7 +282,7 @@ makes the command exit `6`:
 
 <!-- quickstart:example-skip -->
 ```bash
-$ lore validate --json && echo "conformant"   # exit 6 on validation/drift
+$ opum-context validate --json && echo "conformant"   # exit 6 on validation/drift
 ```
 
 Semantic exit codes (uniform across commands): `0` ok, `2` usage, `3`
@@ -281,13 +295,13 @@ flag.
 ### Refactoring and navigation
 
 ```bash
-lore graph --json                     # cross-link graph + token estimates
-lore graph --dot                      # Graphviz DOT
-lore export > lore-projection.jsonl   # full consumer-neutral OKF/task projection
-lore orphans                          # tasks with no owning doc; docs whose tasks vanished
-lore replace "OldName" "NewName" --in 'reference/**' --dry-run
-lore rename reference/orders reference/order-lines   # graph-aware: rewrites inbound links
-lore supersede adr/0004-foo adr/0009-bar             # sets superseded_by/supersedes/status
+opum-context graph --json                     # cross-link graph + token estimates
+opum-context graph --dot                      # Graphviz DOT
+opum-context export > lore-projection.jsonl   # full consumer-neutral OKF/task projection
+opum-context orphans                          # tasks with no owning doc; docs whose tasks vanished
+opum-context replace "OldName" "NewName" --in 'reference/**' --dry-run
+opum-context rename reference/orders reference/order-lines   # graph-aware: rewrites inbound links
+opum-context supersede adr/0004-foo adr/0009-bar             # sets superseded_by/supersedes/status
 ```
 
 `replace` skips `lore`-managed regions; `rename`/`supersede` use the bundle
@@ -300,19 +314,19 @@ graph to rewrite all inbound links and frontmatter refs.
 `lore` is CLI-first for humans **and** agents. Its agent bridges are generated,
 not bespoke:
 
-- `lore agents` emits `.claude/skills/lore/SKILL.md` — a skill that teaches
-  Claude Code when and how to drive `lore` (always with `--json` for
+- `opum-context agents` emits `.claude/skills/lore/SKILL.md` — a skill that teaches
+  Claude Code when and how to drive `opum-context` (always with `--json` for
   structured results).
-- `lore init --codex` emits `.agents/skills/lore/SKILL.md` (the repository skill path Codex reads); a managed block in
+- `opum-context init --codex` emits `.agents/skills/lore/SKILL.md` (the repository skill path Codex reads); a managed block in
   `AGENTS.md` points Codex at that skill without overwriting repository guidance.
 - A tiny managed block in `CLAUDE.md` points Claude Code at its skill.
-- `lore instructions` prints task-shaped guidance on demand for any agent or
+- `opum-context instructions` prints task-shaped guidance on demand for any agent or
   human.
 
-An agent's typical loop: read `lore pack <id> --json` to pull a concept plus
-1-line neighbor summaries within a token budget, do the work, then run
-`lore sync` and `lore check --json` to keep docs coherent — all deterministic,
-all without an LLM in `lore`'s core.
+An agent's typical loop: read `opum-context pack <id> --json` to pull a concept
+plus 1-line neighbor summaries within a token budget, do the work, then run
+`opum-context sync` and `opum-context check --json` to keep docs coherent — all
+deterministic, all without an LLM in `opum-context`'s core.
 
 See [Agent onboarding](docs/runbooks/agent-onboarding.md).
 
@@ -326,13 +340,13 @@ leading slash and no wikilinks** — the only form that resolves identically on
 **GitHub**, in **Obsidian** (graph + backlinks), under **MkDocs**, and under
 **Docusaurus**. `lore`'s portability lint warns on non-portable syntax.
 
-`lore scaffold` writes consumer configs **additively, outside `docs/`** so the
+`opum-context scaffold` writes consumer configs **additively, outside `docs/`** so the
 bundle stays clean:
 
 ```bash
-lore scaffold mkdocs        # mkdocs.yml
-lore scaffold docusaurus    # docusaurus.config + markdown.format:'detect'
-lore scaffold obsidian      # .obsidian/ vault config
+opum-context scaffold mkdocs        # mkdocs.yml
+opum-context scaffold docusaurus    # docusaurus.config + markdown.format:'detect'
+opum-context scaffold obsidian      # .obsidian/ vault config
 ```
 
 A **one-way Confluence publish** adapter (Cloud/ADF) is planned as an isolated
@@ -354,8 +368,8 @@ Tracked as Backlog.md milestones, built in order:
 | **M1** | Core + scaffolding: `init`, `new`, `validate`, concept/frontmatter lib (gray-matter + Zod), bundle walk |
 | **M2** | Backlog coupling: `link`, `sync`, `check`, managed block (remark), status reconciliation |
 | **M3** | Navigability, search & refactoring: `graph`, `orphans`, `query`, `context`, `replace`, `rename`, `supersede` |
-| **M4** | Agent bridge: generated `SKILL.md`, CLAUDE.md nudge, `lore instructions` |
-| **M5** | Browsable + graph consumers: `lore scaffold` for MkDocs/Docusaurus/Obsidian |
+| **M4** | Agent bridge: generated `SKILL.md`, CLAUDE.md nudge, `opum-context instructions` |
+| **M5** | Browsable + graph consumers: `opum-context scaffold` for MkDocs/Docusaurus/Obsidian |
 | _M6 (deferred)_ | MCP server — same core functions over a deferred transport |
 | _M7–M8 (deferred)_ | Confluence: one-way publish, then mirror |
 

@@ -6,8 +6,8 @@
     "name": "Opum AI",
     "url": "https://github.com/opum-ai"
   },
-  "homepage": "https://github.com/opum-ai/lore-cli",
-  "repository": "https://github.com/opum-ai/lore-cli",
+  "homepage": "https://github.com/opum-ai/opum-context",
+  "repository": "https://github.com/opum-ai/opum-context",
   "license": "MIT",
   "keywords": ["lore", "documentation", "okf", "docs", "cli"],
   "types": "./types/index.d.ts"

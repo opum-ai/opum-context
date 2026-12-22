@@ -53,6 +53,7 @@ import { runTasks } from "./commands/tasks";
 import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
+import { setStartedName } from "./core/command-name";
 import { readModuleEnv } from "./core/env";
 import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
 import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE } from "./core/legacy-write-guard";
@@ -203,6 +204,9 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
   // no environment variable, config or tracker value can switch the legacy verbs on.
   // See `core/legacy-alias.ts` for what it does and does not guarantee.
   const { legacy, argv: invocationArgv } = consumeLegacyMarker(argv.slice(2));
+  // The started name is set on EVERY run, before any short-circuit, so a legacy run
+  // followed by a modern one in the same process cannot leak `lore` into the second.
+  setStartedName(legacy);
   let parsed: ParsedArgs | undefined;
   const program = createProgram((invocation) => {
     parsed = invocation;

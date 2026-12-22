@@ -32,6 +32,16 @@ const path = require("node:path");
 const BINARY_NAME = process.platform === "win32" ? "opum-context.exe" : "opum-context";
 
 /**
+ * The marker the `@opum-ai/lore` alias launcher prepends as the first argument.
+ * MUST equal `LEGACY_ALIAS_MARKER` in `src/core/legacy-alias.ts`, which this plain-CJS
+ * launcher cannot import; `test/octx958-command-name.test.ts` pins the equality.
+ */
+const LEGACY_ALIAS_MARKER = "--opum-context-legacy-alias=lore";
+
+/** The name this process was started under: the legacy alias marker is the only signal. */
+const STARTED_NAME = process.argv[2] === LEGACY_ALIAS_MARKER ? "lore" : "opum-context";
+
+/**
  * The `optionalDependencies` package name for the current platform, matching
  * `process.platform`/`process.arch` directly (`darwin-arm64`, `linux-x64`, …) so the
  * mapping needs no lookup table — it must stay byte-identical to the `npm/<name>/`
@@ -93,7 +103,7 @@ function spawnWindowsBinary(binaryPath) {
   let spawnFailed = false;
   child.once("error", (err) => {
     spawnFailed = true;
-    process.stderr.write(`lore: failed to run the compiled binary at ${binaryPath}: ${err.message}\n`);
+    process.stderr.write(`${STARTED_NAME}: failed to run the compiled binary at ${binaryPath}: ${err.message}\n`);
     process.exitCode = 1;
   });
   child.once("close", (status, signal) => {
@@ -221,7 +231,7 @@ function spawnPosixBinary(binaryPath) {
 
   function failed(/** @type {Error} */ err) {
     spawnFailed = true;
-    process.stderr.write(`lore: failed to run the compiled binary at ${binaryPath}: ${err.message}\n`);
+    process.stderr.write(`${STARTED_NAME}: failed to run the compiled binary at ${binaryPath}: ${err.message}\n`);
     process.exit(1);
   }
   try {
@@ -294,15 +304,15 @@ function main() {
     binaryPath = resolveBinaryPath();
   } catch (/** @type {any} */ err) {
     process.stderr.write(
-      `lore: unexpected error resolving the compiled binary for ${platformPackageName()}: ${err.message}\n`,
+      `${STARTED_NAME}: unexpected error resolving the compiled binary for ${platformPackageName()}: ${err.message}\n`,
     );
     process.exit(1);
   }
   if (binaryPath === null) {
     process.stderr.write(
-      `lore: no compiled binary found for this platform (${process.platform}-${process.arch}).\n` +
+      `${STARTED_NAME}: no compiled binary found for this platform (${process.platform}-${process.arch}).\n` +
         `Expected the optional dependency "${platformPackageName()}" to be installed alongside\n` +
-        "@opum-ai/context, but it is missing. If your platform/architecture is one lore\n" +
+        `@opum-ai/context, but it is missing. If your platform/architecture is one ${STARTED_NAME}\n` +
         "ships (macOS x64/arm64, Linux x64/arm64, Windows x64/arm64), try reinstalling with npm;\n" +
         "otherwise this platform is not yet supported.\n",
     );

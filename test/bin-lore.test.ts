@@ -26,6 +26,7 @@ import {
 } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
 
 const LAUNCHER = join(import.meta.dir, "..", "bin", "opum-context.cjs");
 const PKG_NAME = `@opum-ai/context-${process.platform}-${process.arch}`;
@@ -147,6 +148,13 @@ describe("bin/opum-context.cjs — missing platform package", () => {
     expect(stderr).toContain(PKG_NAME);
     expect(stderr).toContain(`${process.platform}-${process.arch}`);
     expect(stderr).toContain("Windows x64/arm64");
+  });
+
+  test("names itself by the marker it was started with in its error lines", () => {
+    const direct = runLauncher(["--version"]);
+    expect(direct.stderr).toMatch(/^opum-context: no compiled binary found/);
+    const legacy = runLauncher([LEGACY_ALIAS_MARKER, "--version"]);
+    expect(legacy.stderr).toMatch(/^lore: no compiled binary found/);
   });
 });
 
@@ -501,7 +509,7 @@ describe.skipIf(process.platform === "win32")(
       );
       const { code, stderr } = runLauncher([], ["--require", preload]);
       expect(code).toBe(1);
-      expect(stderr).toContain("lore: failed to run the compiled binary");
+      expect(stderr).toContain("opum-context: failed to run the compiled binary");
       expect(stderr).toContain("E2BIG");
     });
 
@@ -510,7 +518,7 @@ describe.skipIf(process.platform === "win32")(
       chmodSync(join(nodePathDir, PKG_NAME, "bin", "opum-context"), 0o644);
       const { code, stderr } = runLauncher([]);
       expect(code).toBe(1);
-      expect(stderr).toContain("lore: failed to run the compiled binary");
+      expect(stderr).toContain("opum-context: failed to run the compiled binary");
     });
   },
 );

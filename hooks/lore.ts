@@ -36,28 +36,48 @@ type Envelope = { kind?: unknown; data?: unknown };
 
 const DETAIL_CAP = 300;
 
+// ── The CLI's name in the pane's own text (OCTX-958) ──────────────────────────
+
+/** The command name the pane prints before a probe has found the installed CLI. */
+const DEFAULT_COMMAND = "opum-context";
+
+/** The command this session's probe found; null before one is found and after session.end. */
+let foundCommandName: string | null = null;
+
+/** Remembers the command the pane found, or clears it so the default name stands again. */
+export function setCommandName(command: string | null): void {
+  foundCommandName = command;
+}
+
+/** The one helper every text the pane builds while it runs names the CLI through. */
+export function commandName(): string {
+  return foundCommandName ?? DEFAULT_COMMAND;
+}
+
 function firstLine(text: string): string {
   const line = text.split("\n").find((one) => one.trim().length > 0);
 
   return line ? line.trim().slice(0, DETAIL_CAP) : "";
 }
 
-/** A short, readable failure: lore's own words when it gave any. */
+/** A short, readable failure: the found command's own words when it gave any. */
 export function failure(run: Run, verb: string): string {
   if (run.truncated) {
-    return `${verb}: lore's output was cut off at the engine's 4 MiB cap, so this answer is incomplete; narrow the query`;
+    return `${verb}: ${commandName()}'s output was cut off at the engine's 4 MiB cap, so this answer is incomplete; narrow the query`;
   }
   if (run.timedOutMs !== undefined) {
     const seconds = Math.round(run.timedOutMs / 1000);
 
-    return `${verb}: lore did not answer within ${seconds} seconds and was killed; run it in the terminal to see why`;
+    return `${verb}: ${commandName()} did not answer within ${seconds} seconds and was killed; run it in the terminal to see why`;
   }
   const detail = firstLine(run.stderr) || firstLine(run.stdout);
   if (run.code === -1) {
-    return `${verb}: ${detail || "lore could not run (is it on PATH?)"}`;
+    return `${verb}: ${detail || `${commandName()} could not run (is it on PATH?)`}`;
   }
 
-  return detail ? `${verb} failed (lore exited ${run.code}): ${detail}` : `${verb} failed (lore exited ${run.code})`;
+  return detail
+    ? `${verb} failed (${commandName()} exited ${run.code}): ${detail}`
+    : `${verb} failed (${commandName()} exited ${run.code})`;
 }
 
 /** lore's {schemaVersion, kind, data} envelope, or a readable failure. */
@@ -73,10 +93,10 @@ function envelope(run: Run, want: string, verb: string): { data: unknown } | { e
   try {
     parsed = JSON.parse(run.stdout) as Envelope;
   } catch {
-    return { error: `${verb}: could not parse lore's JSON output` };
+    return { error: `${verb}: could not parse ${commandName()}'s JSON output` };
   }
   if (parsed.kind !== want) {
-    return { error: `${verb}: expected ${want}, lore answered ${String(parsed.kind)}` };
+    return { error: `${verb}: expected ${want}, ${commandName()} answered ${String(parsed.kind)}` };
   }
 
   return { data: parsed.data };
