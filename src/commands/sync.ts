@@ -80,17 +80,18 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { realGitAdapter, resolveHeadSha } from "../adapters/git";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, loadBundle } from "../core/bundle";
-import { type Concept, idFromPath, parseConcept, serializeConcept } from "../core/concept";
-import { generateIndexes, orphanedIndexPaths } from "../core/indexes";
+import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConcept } from "../core/concept";
+import { editFrontmatter } from "../core/frontmatter-edit";
+import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, orphanedIndexPaths } from "../core/indexes";
 import { buildLogWithStats, type GitAdapter, generateLogWithStats, type LogMergeStats } from "../core/log";
 import { regenerateTaskBlock } from "../core/managed-block";
-import { taskRollupFieldFor } from "../core/okf-version";
+import { okfCapabilities, taskRollupFieldFor } from "../core/okf-version";
 import { loadProfile, type Profile, profileForBundle } from "../core/profile";
 import { type ReconciledStatus, validateReconcileInputs } from "../core/reconcile";
 import { DOCS_DIR } from "../core/scaffold";
@@ -107,6 +108,7 @@ import { parseCommandArgs } from "./args";
 import { readIndexBytes, readSource } from "./discover";
 import { type AtomicRollbackWrite, assertNoSymlinkInAnyPath, ensureDir, writeManyAtomicOrRollback } from "./fswrite";
 import { gatherReconciliation, linkedConcepts, readReconcileConfig } from "./reconcile-shared";
+import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
 
 /** The reserved log file name, excluded from concept scanning (mirrors `rename.ts`'s index handling). */
 const LOG_FILE = "log.md";
@@ -213,6 +215,24 @@ export interface LogSummary {
   readonly carriedForward: number;
   /** Committed lines regeneration could not keep — the number to watch (see the module header). */
   readonly dropped: number;
+  /** Set on the first OKF 0.3 sync of a log that still had folder headings. */
+  readonly converted?: true;
+  /** Set when an OKF 0.3 log held a line sync did not write and was left unchanged. */
+  readonly leftAlone?: true;
+}
+
+/** Copy the log accounting onto the report without adding keys old bundles never had. */
+function logSummary(stats: LogMergeStats): LogSummary {
+  if (stats.leftAlone) {
+    // The file was left exactly as it was: nothing was added, carried forward or dropped.
+    return { added: 0, carriedForward: 0, dropped: 0, leftAlone: true };
+  }
+  return {
+    added: stats.added,
+    carriedForward: stats.carriedForward,
+    dropped: stats.dropped,
+    ...(stats.converted ? { converted: true } : {}),
+  };
 }
 
 /** The `sync.result` payload. */
@@ -273,9 +293,15 @@ export async function runSync(options: SyncOptions): Promise<number> {
     frontmatterLintByPath: lintByPath,
     profile,
   });
+  const caps = okfCapabilities(graph.state.okfVersion);
+  warnSpacedFencePages(docsRoot, graph, advisories, (rel, raw) => {
+    const isIndexWithMarkers =
+      basename(rel) === "index.md" && (raw.includes(INDEX_BLOCK_BEGIN) || raw.includes(INDEX_BLOCK_END));
+    return isIndexWithMarkers ? "so it is not a concept" : "so sync leaves it unchanged";
+  });
   advisories.flush({ color: options.output.color, stderr: options.stderr });
 
-  const scoped = scopeConcepts(graph, parsed.paths);
+  const scoped = scopeConcepts(graph, parsed.paths, docsRoot);
   // This command's precedence for when MULTIPLE local config sources are simultaneously broken:
   // a malformed .lore/profile.toml now surfaces FIRST, unconditionally — profile loads above,
   // before loadBundle, so its own parse failure throws before docsRoot is even walked (LORE-84
@@ -287,7 +313,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
   // own check) so a bundle with nothing to reconcile never pays for either. The resolved,
   // already-validated config is then passed straight into gatherReconciliation so it is never
   // read/validated a second time.
-  const eligible = linkedConcepts(scoped).length > 0;
+  const eligible = linkedConcepts(scoped, graph.state.okfVersion).length > 0;
   const config = eligible
     ? options.adapter === undefined
       ? await readReconcileConfig(options.root)
@@ -296,7 +322,15 @@ export async function runSync(options: SyncOptions): Promise<number> {
   if (config !== undefined) {
     validateReconcileInputs(config.flow, config.overrides, config.hints);
   }
-  const targets = await gatherReconciliation(options.root, scoped, options.adapter, config);
+  const targets = await gatherReconciliation(
+    options.root,
+    scoped,
+    options.adapter,
+    config,
+    undefined,
+    undefined,
+    graph.state.okfVersion,
+  );
 
   // bundle-relative path -> { before: pre-run bytes (undefined if the file didn't exist), after: new
   // bytes }. `before` is captured here, at diff time, alongside `after` — never re-derived later —
@@ -305,6 +339,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
   const writes = new Map<string, { before: string | undefined; after: string }>();
   const taskStatusField = taskRollupFieldFor(graph.state.okfVersion);
   const bundleProfile = profileForBundle(profile, graph.state);
+  const editedKeys = caps.frontmatterWrites === "edited-keys";
   for (const { concept, newTaskStatus, rows } of targets) {
     const docPath = `${DOCS_DIR}/${concept.path}`;
     const original = readSource(join(docsRoot, concept.path), docPath);
@@ -315,10 +350,20 @@ export async function runSync(options: SyncOptions): Promise<number> {
     // (LORE-119).
     const base =
       newTaskStatus !== null && newTaskStatus !== concept.frontmatter[taskStatusField]
-        ? withUpdatedTaskStatus(concept.path, original, taskStatusField, newTaskStatus, bundleProfile)
+        ? // Only a bundle that edits by keys (0.3) names the repo-relative path in a refusal; older
+          // bundles keep the text they always printed.
+          withUpdatedTaskStatus(
+            editedKeys ? docPath : concept.path,
+            original,
+            taskStatusField,
+            newTaskStatus,
+            bundleProfile,
+          )
         : original;
 
-    const final = regenerateTaskBlock(base, rows, { docPath });
+    const final = editedKeys
+      ? regenerateTaskBlockKeepingCrlf(base, rows, docPath)
+      : regenerateTaskBlock(base, rows, { docPath });
     if (final !== original) {
       writes.set(concept.path, { before: original, after: final });
     }
@@ -348,12 +393,28 @@ export async function runSync(options: SyncOptions): Promise<number> {
     // same loss twice in two shapes. Thrown HERE, where the warning is built, because this is the
     // last statement before the `!parsed.dryRun` write blocks — the refusal is structurally
     // pre-write rather than merely early (see the module header).
-    if (parsed.failOnDrop) {
-      throw droppedContentRefusal(regenerated.log);
+    const stats = regenerated.log;
+    if (caps.logFormat === "dated" && stats.leftAlone) {
+      if (parsed.failOnDrop) {
+        throw leftAloneRefusal(stats, regenerated.firstForeignLine);
+      }
+      const warnings = new WarningCollector();
+      warnings.add(leftAloneWarning(stats, regenerated.firstForeignLine));
+      warnings.flush({ color: options.output.color, stderr: options.stderr });
+    } else if (caps.logFormat === "dated") {
+      // A dated log's dropped entries are commits with no usable date, not foreign lines; they are
+      // reported but do not trip --fail-on-drop.
+      const warnings = new WarningCollector();
+      warnings.add(undatableWarning(stats));
+      warnings.flush({ color: options.output.color, stderr: options.stderr });
+    } else {
+      if (parsed.failOnDrop) {
+        throw droppedContentRefusal(stats);
+      }
+      const warnings = new WarningCollector();
+      warnings.add(droppedContentWarning(stats, parsed.dryRun));
+      warnings.flush({ color: options.output.color, stderr: options.stderr });
     }
-    const warnings = new WarningCollector();
-    warnings.add(droppedContentWarning(regenerated.log, parsed.dryRun));
-    warnings.flush({ color: options.output.color, stderr: options.stderr });
   }
 
   let backend: TrackerBackend | undefined;
@@ -428,17 +489,9 @@ export async function runSync(options: SyncOptions): Promise<number> {
     backlogCommit,
     dryRun: parsed.dryRun,
     orphanedIndexes: orphanedIndexes.map((path) => `${DOCS_DIR}/${path}`),
-    ...(regenerated === undefined
-      ? {}
-      : {
-          log: {
-            added: regenerated.log.added,
-            carriedForward: regenerated.log.carriedForward,
-            dropped: regenerated.log.dropped,
-          },
-        }),
+    ...(regenerated === undefined ? {} : { log: logSummary(regenerated.log) }),
   };
-  emit(reportRenderable(report), options.output, options.stdout);
+  emit(reportRenderable(report, caps.logFormat, regenerated?.firstConversion === true), options.output, options.stdout);
   return EXIT_OK;
 }
 
@@ -538,7 +591,7 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
  * touched. A concurrent edit to the selected rollup field is still resolved to what Backlog reports,
  * exactly as an uncontended sync would resolve it; no lifecycle/task-progress conversion exists.
  */
-function withUpdatedTaskStatus(
+export function withUpdatedTaskStatus(
   path: string,
   raw: string,
   field: "status" | "lore_task_status",
@@ -546,6 +599,15 @@ function withUpdatedTaskStatus(
   profile: Profile,
 ): string {
   const fresh = parseConcept(path, raw, { profile });
+  if (fresh.raw !== undefined) {
+    const head = editFrontmatter(
+      path,
+      fresh.raw.head,
+      [{ path: [field], value: status }],
+      frontmatterCodec(profile.okfVersion),
+    );
+    return head + fresh.raw.body;
+  }
   return serializeConcept({ ...fresh, frontmatter: { ...fresh.frontmatter, [field]: status } }, { profile });
 }
 
@@ -568,8 +630,14 @@ function regenerateIndexAndLog(
   docsRoot: string,
   graph: BundleGraph,
   writes: Map<string, { before: string | undefined; after: string }>,
-): { orphanedIndexes: readonly string[]; log: LogMergeStats } {
-  const diskIndexBytes = readIndexBytes(docsRoot);
+): {
+  orphanedIndexes: readonly string[];
+  log: LogMergeStats;
+  firstConversion: boolean;
+  firstForeignLine: number | undefined;
+} {
+  const caps = okfCapabilities(graph.state.okfVersion);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle);
   const regeneratedIndexes = generateIndexes(graph, { existing: diskIndexBytes });
   for (const [path, bytes] of regeneratedIndexes) {
     const before = diskIndexBytes.get(path);
@@ -577,7 +645,11 @@ function regenerateIndexAndLog(
       writes.set(path, { before, after: bytes });
     }
   }
-  const orphaned = orphanedIndexPaths(graph, diskIndexBytes);
+  const orphaned = orphanedIndexPaths(graph, diskIndexBytes).filter((path) => {
+    if (caps.indexWithoutMarkers !== "leave") return true;
+    const bytes = diskIndexBytes.get(path) ?? "";
+    return bytes.includes(INDEX_BLOCK_BEGIN) || bytes.includes(INDEX_BLOCK_END);
+  });
 
   // The committed log is an INPUT to regeneration, not just the thing it is compared against: any
   // entry the visible history can no longer account for is carried forward rather than destroyed
@@ -585,7 +657,7 @@ function regenerateIndexAndLog(
   // repository whose HEAD does not resolve has the emptiest possible history, so replacing there
   // would erase the whole file.
   const existingLog = readFileIfPresent(join(docsRoot, LOG_FILE), `${DOCS_DIR}/${LOG_FILE}`);
-  const logOptions = { root: DOCS_DIR, existing: existingLog };
+  const logOptions = { root: DOCS_DIR, existing: existingLog, format: caps.logFormat };
   const resolveHead = options.resolveHead ?? resolveHeadSha;
   const headSha = resolveHead(options.root);
   const regenerated =
@@ -595,7 +667,24 @@ function regenerateIndexAndLog(
   if (regenerated.bytes !== existingLog) {
     writes.set(LOG_FILE, { before: existingLog, after: regenerated.bytes });
   }
-  return { orphanedIndexes: orphaned, log: regenerated.stats };
+  const firstConversion = regenerated.stats.converted === true && !logHasDateHeading(existingLog);
+  return {
+    orphanedIndexes: orphaned,
+    log: regenerated.stats,
+    firstConversion,
+    firstForeignLine: regenerated.firstForeignLine,
+  };
+}
+
+/** Whether a committed log already held a date heading, so a later conversion is not its first. */
+function logHasDateHeading(log: string | undefined): boolean {
+  if (log === undefined) {
+    return false;
+  }
+  return log.split("\n").some((rawLine) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    return /^## \d{4}-\d{2}-\d{2}$/.test(line);
+  });
 }
 
 /**
@@ -611,6 +700,52 @@ function droppedContentWarning(stats: LogMergeStats, dryRun: boolean): string {
     `(${droppedSampleList(stats)}) — this file is generated by lore sync from git history; ` +
     "only folder headings and entry lines survive it"
   );
+}
+
+/** The single warning when an OKF 0.3 log holds a foreign line and is left unchanged. */
+function leftAloneWarning(stats: LogMergeStats, firstForeignLine: number | undefined): string {
+  const first = stats.firstForeign ?? stats.droppedSamples[0] ?? "";
+  const line = firstForeignLine === undefined ? "" : ` at line ${firstForeignLine}`;
+  return `${DOCS_DIR}/${LOG_FILE}: not updated; it holds ${droppedCount(stats)} that sync did not write (${droppedSampleList(stats)}), first ${JSON.stringify(first)}${line} — remove or move that line, then sync`;
+}
+
+/** The --fail-on-drop refusal for a 0.3 log left unchanged because it holds a foreign line. */
+function leftAloneRefusal(stats: LogMergeStats, firstForeignLine: number | undefined): LoreError {
+  const first = stats.firstForeign ?? stats.droppedSamples[0] ?? "";
+  const line = firstForeignLine === undefined ? "" : ` at line ${firstForeignLine}`;
+  return new LoreError(
+    "drift",
+    `${DOCS_DIR}/${LOG_FILE}: refusing to sync — it holds ${droppedCount(stats)} that sync did not write (${droppedSampleList(stats)}), first ${JSON.stringify(first)}${line}`,
+    "remove or move that line, then sync",
+    {
+      path: `${DOCS_DIR}/${LOG_FILE}`,
+      dropped: stats.dropped,
+      droppedSamples: [...stats.droppedSamples],
+      ...(stats.firstForeign === undefined ? {} : { firstForeign: stats.firstForeign }),
+      ...(firstForeignLine === undefined ? {} : { firstForeignLine }),
+    },
+  );
+}
+
+/** The warning for a dated log's undatable commits, which are left out rather than foreign lines. */
+function undatableWarning(stats: LogMergeStats): string {
+  const noun = stats.dropped === 1 ? "commit" : "commits";
+  const verb = stats.dropped === 1 ? "was" : "were";
+  return `${DOCS_DIR}/${LOG_FILE}: skipped ${stats.dropped} undatable ${noun} that could not be dated and ${verb} not added (${droppedSampleList(stats)})`;
+}
+
+/** Regenerate a task block on a CRLF page without turning its line endings into LF. */
+function regenerateTaskBlockKeepingCrlf(
+  base: string,
+  rows: Parameters<typeof regenerateTaskBlock>[1],
+  docPath: string,
+): string {
+  const crlf = base.includes("\r\n") && !/(?:^|[^\r])\n/.test(base) && !/\r(?!\n)/.test(base);
+  if (!crlf) {
+    return regenerateTaskBlock(base, rows, { docPath });
+  }
+  const lf = base.replace(/\r\n/g, "\n");
+  return regenerateTaskBlock(lf, rows, { docPath }).replace(/\n/g, "\r\n");
 }
 
 /**
@@ -659,7 +794,7 @@ function droppedSampleList(stats: LogMergeStats): string {
  * {@link idFromPath}, matched as an exact id or a directory prefix); an empty `paths` scopes to
  * every concept. Index/log regeneration is never scoped this way (see {@link regenerateIndexAndLog}).
  */
-function scopeConcepts(graph: BundleGraph, paths: readonly string[]): Concept[] {
+function scopeConcepts(graph: BundleGraph, paths: readonly string[], docsRoot: string): Concept[] {
   const all = [...graph.concepts.values()];
   if (paths.length === 0) {
     return all;
@@ -671,6 +806,10 @@ function scopeConcepts(graph: BundleGraph, paths: readonly string[]): Concept[] 
   const prefixes = paths.map((p) => idFromPath(p.replace(/\/+$/, "")));
   for (const prefix of prefixes) {
     if (!all.some((c) => matchesScope(c.id, prefix))) {
+      if (okfCapabilities(graph.state.okfVersion).exactFences) {
+        const spaced = spacedFenceTargetError(docsRoot, prefix);
+        if (spaced !== null) throw spaced;
+      }
       // A path/id that matches nothing (a typo, a trailing slash that still resolves to no
       // directory, a concept that was never linked) is a fail-loud usage error, not a silent
       // empty scope — matching link/unlink/rename's `conceptNotInBundle` precedent: a `lore sync`
@@ -728,8 +867,13 @@ function parseSyncArgs(args: readonly string[]): SyncArgs {
 // ── Output ─────────────────────────────────────────────────────────────────────
 
 /** The per-result-type rendering bundle for `sync` (output.ts dispatches on the mode). */
-function reportRenderable(data: SyncReport): Renderable<SyncReport> {
-  return { kind: "sync.result", data, pretty: render, plain: render };
+function reportRenderable(
+  data: SyncReport,
+  logFormat: "folder" | "dated",
+  firstConversion: boolean,
+): Renderable<SyncReport> {
+  const pretty = (report: SyncReport): string => render(report, logFormat, firstConversion);
+  return { kind: "sync.result", data, pretty, plain: pretty };
 }
 
 /**
@@ -737,23 +881,40 @@ function reportRenderable(data: SyncReport): Renderable<SyncReport> {
  * reported but not written, LORE-150), the log merge's accounting when the log was regenerated
  * (LCLI-485), the backlog-commit outcome (if any), then a summary line. (No color: no severities.)
  */
-function render(data: SyncReport): string {
+function render(data: SyncReport, logFormat: "folder" | "dated", firstConversion: boolean): string {
   const verb = data.dryRun ? "would update" : "updated";
   const lines = data.files.map((f) => `${verb} ${f.path}`);
   for (const path of data.orphanedIndexes) {
     lines.push(`orphaned index ${path} (no concepts remain under this directory; left untouched)`);
   }
   if (data.log !== undefined) {
-    // Printed on every regenerating run, not only when something was dropped: a count that appears
-    // only once it is nonzero is a count nobody is watching, and the point is that a reader notices
-    // the moment it moves. A healthy repository reads "0 entries added, 0 carried forward, 0 ...".
-    const { added, carriedForward, dropped } = data.log;
-    const entries = added === 1 ? "entry" : "entries";
-    const droppedNoun = dropped === 1 ? "line" : "lines";
-    lines.push(
-      `${DOCS_DIR}/${LOG_FILE}: ${added} ${entries} added, ${carriedForward} carried forward, ` +
-        `${dropped} unrecognized ${droppedNoun} dropped`,
-    );
+    const logPath = `${DOCS_DIR}/${LOG_FILE}`;
+    const { added, carriedForward, dropped, converted, leftAlone } = data.log;
+    const logWritten = data.files.some((f) => f.path === logPath);
+    if (logFormat === "folder") {
+      // 0.1/0.2 print exactly the base report text.
+      const entries = added === 1 ? "entry" : "entries";
+      const droppedNoun = dropped === 1 ? "line" : "lines";
+      lines.push(
+        `${logPath}: ${added} ${entries} added, ${carriedForward} carried forward, ` +
+          `${dropped} unrecognized ${droppedNoun} dropped`,
+      );
+    } else if (leftAlone) {
+      lines.push(`${logPath}: left unchanged`);
+    } else if (carriedForward > 0 && !logWritten) {
+      lines.push(`${logPath}: unchanged`);
+    } else {
+      const entries = added === 1 ? "entry" : "entries";
+      const undatableNoun = dropped === 1 ? "commit" : "commits";
+      lines.push(
+        `${logPath}: ${added} ${entries} added, ${carriedForward} carried forward, ` +
+          `${dropped} undatable ${undatableNoun} not added`,
+      );
+    }
+    if (logFormat === "dated" && !leftAlone && converted) {
+      const firstSync = firstConversion ? " (first sync in an OKF 0.3 bundle)" : "";
+      lines.push(`${logPath}: converted from folder headings to date headings${firstSync}`);
+    }
   }
   const commitLine = renderBacklogCommitLine(data.backlogCommit);
   if (commitLine !== undefined) {

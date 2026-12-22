@@ -171,16 +171,19 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
     const prose = generateLogWithStats(COMMITS, { ...DATED, existing: withProse });
     expect(prose.bytes).toBe(withProse);
     expect(prose.stats.leftAlone).toBe(true);
-    expect(prose.stats.dropped).toBe(1);
-    expect(prose.stats.firstForeign).toBe("Hand-written prose.");
+    // A title whose next non-blank line is prose is not lore's title, so both lines are foreign.
+    expect(prose.stats.dropped).toBe(2);
+    expect(prose.stats.firstForeign).toBe("# Change log");
+    expect(prose.firstForeignLine).toBe(1);
     expect(prose.stats.converted).toBeUndefined();
 
     const withFrontmatter = `---\nokf_version: "0.3"\n---\n\n${dated}`;
     const frontmatter = generateLogWithStats(COMMITS, { ...DATED, existing: withFrontmatter });
     expect(frontmatter.bytes).toBe(withFrontmatter);
     expect(frontmatter.stats.leftAlone).toBe(true);
-    expect(frontmatter.stats.dropped).toBe(4);
+    expect(frontmatter.stats.dropped).toBe(3);
     expect(frontmatter.stats.firstForeign).toBe("---");
+    expect(frontmatter.firstForeignLine).toBe(1);
 
     const impossible = [
       "# Change log",
@@ -193,8 +196,9 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
     const badDate = generateLogWithStats(COMMITS, { ...DATED, existing: impossible });
     expect(badDate.bytes).toBe(impossible);
     expect(badDate.stats.leftAlone).toBe(true);
-    expect(badDate.stats.dropped).toBe(1);
-    expect(badDate.stats.firstForeign).toBe("## 2026-02-30");
+    expect(badDate.stats.dropped).toBe(2);
+    expect(badDate.stats.firstForeign).toBe("# Change log");
+    expect(badDate.firstForeignLine).toBe(1);
   });
 
   test("B1: a non-root ## heading is foreign and leaves the log alone", () => {
@@ -224,11 +228,12 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
     expect(release.stats).toEqual({
       added: 0,
       carriedForward: 1,
-      dropped: 1,
-      droppedSamples: ["## 2026-06-22 Release 1.0"],
-      firstForeign: "## 2026-06-22 Release 1.0",
+      dropped: 2,
+      droppedSamples: ["# Change log", "## 2026-06-22 Release 1.0"],
+      firstForeign: "# Change log",
       leftAlone: true,
     });
+    expect(release.firstForeignLine).toBe(1);
 
     const withSiblingHeading = `${dated}\n## docsite\n`;
     const sibling = generateLogWithStats(COMMITS, { ...DATED, existing: withSiblingHeading });
@@ -631,13 +636,15 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
         ["user.email", "lore-test@example.com"],
         ["commit.gpgsign", "false"],
         ["diff.renames", "true"],
+        ["core.autocrlf", "false"],
       ] as const) {
         gitRun(origin, ["config", key, value]);
       }
       body(origin, (name, ...args) => {
         const target = join(base, name);
         // Git ignores `--depth` for a plain local path, but not for its file URL.
-        gitRun(base, ["clone", "-q", ...args, pathToFileURL(origin).href, target]);
+        gitRun(base, ["-c", "core.autocrlf=false", "clone", "-q", ...args, pathToFileURL(origin).href, target]);
+        gitRun(target, ["config", "core.autocrlf", "false"]);
         return target;
       });
     } finally {
@@ -1074,7 +1081,14 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
         leftAlone += 1;
         expect(first.bytes).toBe(existing);
         expect(first.stats.leftAlone).toBe(true);
-        expect(first.stats.firstForeign).toBe(lines.find((line) => inserted.has(line)) as string);
+        const firstForeign = first.stats.firstForeign as string;
+        // A foreign line placed right after the title makes the title foreign too (the line that
+        // follows it is no longer a heading lore writes), so the title at line 1 is reported first.
+        if (firstForeign === "# Change log") {
+          expect(inserted.has(lines[1] as string)).toBe(true);
+        } else {
+          expect(firstForeign).toBe(lines.find((line) => inserted.has(line)) as string);
+        }
       } else {
         written += 1;
         expect(first.stats.leftAlone).toBeUndefined();
@@ -1256,6 +1270,134 @@ describe("OCTX-954 H1 — dated log and described index lines", () => {
         expect(generateLog(COMMITS, { ...DATED, existing: first.bytes })).toBe(expected);
       }
     }
+  });
+
+  /** Write a log for `root`'s current history, transform it, commit it, and return the bytes. */
+  function commitMixedLog(
+    root: string,
+    format: "dated" | "folder",
+    existing: string | undefined,
+    crlf: boolean,
+    transform: (text: string) => string = (text) => text,
+  ): string {
+    const text =
+      format === "dated"
+        ? datedSync(root, existing).bytes
+        : generateLog(historyOf(root), existing === undefined ? undefined : { existing });
+    const transformed = transform(text);
+    const bytes = crlf ? transformed.replace(/\r?\n/g, "\r\n") : transformed.replace(/\r?\n/g, "\n");
+    commitAll(root, { "docs/log.md": bytes }, "Sync the log");
+    return bytes;
+  }
+
+  test.each([
+    "dated",
+    "folder",
+  ] as const)("mixed line endings: a union merge of %s logs becomes one dated log", (format) => {
+    withRepository((origin) => {
+      commitAll(origin, { ".gitattributes": "docs/log.md merge=union\n" }, "Set the merge attribute");
+      commitAll(origin, { "docs/adr/0001.md": "adr\n" }, "Add ADR", "2026-06-21T10:00:00Z");
+      const base = commitMixedLog(origin, format, undefined, false);
+      gitRun(origin, ["branch", "start"]);
+      for (const [branch, folder, subject, date] of [
+        ["a", "docs/stories", "Add story", "2026-06-23T10:00:00Z"],
+        ["b", "docs/guides", "Add guide", "2026-06-24T10:00:00Z"],
+      ] as const) {
+        gitRun(origin, ["checkout", "-q", "-b", branch, "start"]);
+        commitAll(origin, { [`${folder}/one.md`]: `${subject}\n` }, subject, date);
+        commitMixedLog(origin, format, base, branch === "b");
+      }
+      const results: string[] = [];
+      for (const [ours, theirs] of [
+        ["a", "b"],
+        ["b", "a"],
+      ] as const) {
+        const merged = mergedLog(origin, ours, theirs);
+        // The union merge really kept a CRLF copy and an LF copy, so the title and entries stand twice.
+        expect(merged).toContain("\r\n");
+        expect(merged.replaceAll("\r\n", "").includes("\n")).toBe(true);
+        expect(merged.split("# Change log").length - 1).toBe(2);
+        const first = datedSync(origin, merged);
+        expect(first.stats.converted).toBe(format === "folder" ? true : undefined);
+        const canonical = generateLog(historyOf(origin), DATED).replace(/\n/g, "\r\n");
+        expect(first.bytes).toBe(canonical);
+        expect(first.bytes.split("# Change log").length - 1).toBe(1);
+        const lines = entryLines(first.bytes);
+        expect(lines).toHaveLength(3);
+        expect(new Set(lines).size).toBe(3);
+        const headings = first.bytes
+          .replaceAll("\r\n", "\n")
+          .split("\n")
+          .filter((line) => line.startsWith("## "));
+        expect(headings).toEqual(["## 2026-06-24", "## 2026-06-23", "## 2026-06-21"]);
+        expect(first.bytes.replaceAll("\r\n", "").includes("\n")).toBe(false);
+        expect(first.bytes.replaceAll("\r\n", "").includes("\r")).toBe(false);
+        expect(datedSync(origin, first.bytes).bytes).toBe(first.bytes);
+        results.push(first.bytes);
+      }
+      expect(results[0]).toBe(results[1] as string);
+    });
+  });
+
+  test("mixed line endings: a foreign line leaves the merged log byte for byte, counted per occurrence", () => {
+    withRepository((origin) => {
+      commitAll(origin, { ".gitattributes": "docs/log.md merge=union\n" }, "Set the merge attribute");
+      commitAll(origin, { "docs/adr/0001.md": "adr\n" }, "Add ADR", "2026-06-21T10:00:00Z");
+      const base = commitMixedLog(origin, "dated", undefined, false);
+      gitRun(origin, ["branch", "start"]);
+      for (const [branch, folder, subject, date, crlf] of [
+        ["a", "docs/stories", "Add story", "2026-06-23T10:00:00Z", false],
+        ["b", "docs/guides", "Add guide", "2026-06-24T10:00:00Z", true],
+      ] as const) {
+        gitRun(origin, ["checkout", "-q", "-b", branch, "start"]);
+        commitAll(origin, { [`${folder}/one.md`]: `${subject}\n` }, subject, date);
+        commitMixedLog(origin, "dated", base, crlf, (text) => `${text}A person wrote this.\n`);
+      }
+      for (const [ours, theirs] of [
+        ["a", "b"],
+        ["b", "a"],
+      ] as const) {
+        const merged = mergedLog(origin, ours, theirs);
+        expect(merged).toContain("\r\n");
+        expect(merged.replaceAll("\r\n", "").includes("\n")).toBe(true);
+        const occurrences = (merged.match(/^A person wrote this\.\r?$/gm) ?? []).length;
+        expect(occurrences).toBeGreaterThan(0);
+        const result = generateLogWithStats(historyOf(origin), { ...DATED, existing: merged });
+        expect(result.bytes).toBe(merged);
+        expect(result.stats.leftAlone).toBe(true);
+        expect(result.stats.dropped).toBe(occurrences);
+        expect(result.stats.firstForeign).toBe("A person wrote this.");
+        const twice = `${merged}A person wrote this.\nA person wrote this.\n`;
+        const counted = generateLogWithStats(historyOf(origin), { ...DATED, existing: twice });
+        expect(counted.bytes).toBe(twice);
+        expect(counted.stats.dropped).toBe(occurrences + 2);
+      }
+    });
+  });
+
+  test("note 7: a title between a person's own lines stays foreign", () => {
+    const between = "A person's note.\n# Change log\nMore of the note.\n";
+    const result = generateLogWithStats(COMMITS, { ...DATED, existing: between });
+    expect(result.bytes).toBe(between);
+    expect(result.stats.leftAlone).toBe(true);
+    expect(result.stats.dropped).toBe(3);
+    expect(result.stats.firstForeign).toBe("A person's note.");
+    expect(result.firstForeignLine).toBe(1);
+
+    const otherHeading = "# Change log\n\n## Release notes\n\nA person's note.\n";
+    const headed = generateLogWithStats([], { ...DATED, existing: otherHeading });
+    expect(headed.bytes).toBe(otherHeading);
+    expect(headed.stats.leftAlone).toBe(true);
+    expect(headed.stats.dropped).toBe(3);
+    expect(headed.stats.firstForeign).toBe("# Change log");
+
+    const repeatedCopy = `${generateLog(COMMITS, DATED)}${generateLog(COMMITS, DATED)}`;
+    const twoCopies = generateLogWithStats(COMMITS, { ...DATED, existing: repeatedCopy });
+    expect(twoCopies.stats.leftAlone).toBeUndefined();
+    expect(twoCopies.bytes).toBe(DATED_OUTPUT);
+    expect(twoCopies.stats.added).toBe(0);
+    expect(twoCopies.stats.carriedForward).toBe(0);
+    expect(twoCopies.stats.dropped).toBe(0);
   });
 
   test("converting a 40-commit old log keeps every entry, is byte-stable, and one more commit adds one line", () => {

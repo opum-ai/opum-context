@@ -180,6 +180,8 @@ export interface LogRegeneration {
   readonly bytes: string;
   /** What the merge did to get there. */
   readonly stats: LogMergeStats;
+  /** The 1-based line number of {@link LogMergeStats.firstForeign}, when the log was left alone. */
+  readonly firstForeignLine?: number;
 }
 
 /** How many dropped lines {@link LogMergeStats.droppedSamples} keeps (see that field). */
@@ -515,7 +517,8 @@ function generateDatedLog(
   foreign.push(...parsed.headings.filter((heading) => !headingNames.has(heading.name)));
 
   if (foreign.length > 0) {
-    const inFileOrder = foreign.sort((a, b) => a.lineNumber - b.lineNumber).map((line) => line.text);
+    const ordered = [...foreign].sort((a, b) => a.lineNumber - b.lineNumber);
+    const inFileOrder = ordered.map((line) => line.text);
     return {
       bytes: existing,
       stats: {
@@ -526,6 +529,7 @@ function generateDatedLog(
         firstForeign: inFileOrder[0] as string,
         leftAlone: true,
       },
+      firstForeignLine: (ordered[0] as ForeignLine).lineNumber + 1,
     };
   }
   return {
@@ -787,11 +791,12 @@ function parseEntries(existing: string | undefined): ParsedLog {
 }
 
 /**
- * Dated-format parse (OKF 0.3). Only Lore's own title (`# Change log`, once, as the first non-blank
- * line), blank lines, date and old folder headings in lore's exact form, and entry lines are
- * structure; every other line of the committed log is foreign and leaves the file alone. Whether an
- * entry line or a heading is one lore would have written is judged later, by {@link generateDatedLog},
- * because that depends on the other lines and on what git knows about the commits.
+ * Dated-format parse (OKF 0.3). Lore's own title (the exact title line followed, after blank lines,
+ * by a heading lore writes or the end of the file — once per merged copy), blank lines, date and old
+ * folder headings in lore's exact form, and entry lines are structure; every other line of the
+ * committed log is foreign and leaves the file alone. Whether an entry line or a heading is one lore
+ * would have written is judged later, by {@link generateDatedLog}, because that depends on the other
+ * lines and on what git knows about the commits.
  */
 function parseDatedEntries(existing: string, root: string, title: string): ParsedDatedLog {
   const entries: CommittedEntry[] = [];
@@ -799,26 +804,52 @@ function parseDatedEntries(existing: string, root: string, title: string): Parse
   const foreignLines: ForeignLine[] = [];
   let section: string | undefined;
   let sawFolderHeading = false;
-  let sawNonBlank = false;
   const lines = existing.split("\n");
+  const lineAt = (lineNumber: number): string => {
+    const rawLine = lines[lineNumber] ?? "";
+    return rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+  };
+  const isLoreHeading = (line: string): boolean => {
+    const heading = FOLDER_HEADING.exec(line);
+    if (heading === null) {
+      return false;
+    }
+    const name = (heading[1] ?? "").trim();
+    return line === `## ${name}` && (isBundleFolder(name, root) || isOkfDate(name));
+  };
+  /**
+   * Lore's own title starts each merged copy: it is exact, and the next non-blank line is a heading
+   * lore writes, or the end of the file. Any other title line is a person's and stays foreign.
+   */
+  const isLoreTitle = (lineNumber: number): boolean => {
+    if (lineAt(lineNumber) !== `# ${title}`) {
+      return false;
+    }
+    for (let next = lineNumber + 1; next < lines.length; next += 1) {
+      const nextLine = lineAt(next);
+      if (nextLine.trim() === "") {
+        continue;
+      }
+      return isLoreHeading(nextLine);
+    }
+    return true;
+  };
   const recordForeign = (lineNumber: number, text: string): void => {
     foreignLines.push({ lineNumber, text });
   };
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
-    const rawLine = lines[lineNumber] ?? "";
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const line = lineAt(lineNumber);
     if (line.trim() === "") {
       continue;
     }
-    if (!sawNonBlank) {
-      sawNonBlank = true;
-      if (line === `# ${title}`) {
+    if (line === `# ${title}`) {
+      if (isLoreTitle(lineNumber)) {
         continue;
       }
+      recordForeign(lineNumber, line);
+      continue;
     }
     if (line.startsWith("# ")) {
-      // Only Lore's own title, once, as the first non-blank line is Lore's; any other `# ` line is
-      // foreign and leaves the log alone.
       recordForeign(lineNumber, line);
       continue;
     }

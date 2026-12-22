@@ -1,0 +1,1120 @@
+{
+  "0.2": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "docs/log.md: 0 entries added, 0 carried forward, 0 unrecognized lines dropped\n0 files changed\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[],\"filesChanged\":0,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":0,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "would update docs/adr/index.md\nwould update docs/index.md\nwould update docs/log.md\nwould update docs/reference/index.md\nwould update docs/stories/bulk.md\nwould update docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed (dry-run)\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":true,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "0.1": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "docs/log.md: 0 entries added, 0 carried forward, 0 unrecognized lines dropped\n0 files changed\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[],\"filesChanged\":0,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":0,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "would update docs/adr/index.md\nwould update docs/index.md\nwould update docs/log.md\nwould update docs/reference/index.md\nwould update docs/stories/bulk.md\nwould update docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed (dry-run)\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":true,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "none": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "docs/log.md: 0 entries added, 0 carried forward, 0 unrecognized lines dropped\n0 files changed\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[],\"filesChanged\":0,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":0,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "would update docs/adr/index.md\nwould update docs/index.md\nwould update docs/log.md\nwould update docs/reference/index.md\nwould update docs/stories/bulk.md\nwould update docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed (dry-run)\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":true,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 0 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":0,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "0.2 rewritten history": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 1 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "docs/log.md: 0 entries added, 1 carried forward, 0 unrecognized lines dropped\n0 files changed\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":1,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[],\"filesChanged\":0,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":0,\"carriedForward\":1,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "would update docs/adr/index.md\nwould update docs/index.md\nwould update docs/log.md\nwould update docs/reference/index.md\nwould update docs/stories/bulk.md\nwould update docs/stories/index.md\ndocs/log.md: 1 entry added, 1 carried forward, 0 unrecognized lines dropped\n6 files changed (dry-run)\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":true,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":1,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 1 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":1,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "0.2 shallow clone": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 2 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "docs/log.md: 0 entries added, 2 carried forward, 0 unrecognized lines dropped\n0 files changed\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":2,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        },
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[],\"filesChanged\":0,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":0,\"carriedForward\":2,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "would update docs/adr/index.md\nwould update docs/index.md\nwould update docs/log.md\nwould update docs/reference/index.md\nwould update docs/stories/bulk.md\nwould update docs/stories/index.md\ndocs/log.md: 1 entry added, 2 carried forward, 0 unrecognized lines dropped\n6 files changed (dry-run)\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":true,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":2,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "updated docs/adr/index.md\nupdated docs/index.md\nupdated docs/log.md\nupdated docs/reference/index.md\nupdated docs/stories/bulk.md\nupdated docs/stories/index.md\ndocs/log.md: 1 entry added, 2 carried forward, 0 unrecognized lines dropped\n6 files changed\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"sync.result\",\"data\":{\"files\":[{\"path\":\"docs/adr/index.md\"},{\"path\":\"docs/index.md\"},{\"path\":\"docs/log.md\"},{\"path\":\"docs/reference/index.md\"},{\"path\":\"docs/stories/bulk.md\"},{\"path\":\"docs/stories/index.md\"}],\"filesChanged\":6,\"backlogCommit\":{\"committed\":false,\"files\":[]},\"dryRun\":false,\"orphanedIndexes\":[],\"log\":{\"added\":1,\"carriedForward\":2,\"dropped\":0}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "0.1 refused ADR rollup": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "none refused ADR rollup": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid OKF lifecycle status in adr/0001-old.md: (root): Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\" (got \"done\")",
+            "hint": "set `status` to draft, stable, or deprecated; `status: superseded`, which an older `lore supersede` wrote on a 0.1 bundle, is the one-line fix in the CHANGELOG (`status: superseded` -> `status: deprecated`); Lore task progress belongs in `lore_task_status`",
+            "input": {
+              "path": "adr/0001-old.md",
+              "key": "status",
+              "issues": [
+                {
+                  "path": "",
+                  "message": "Invalid option: expected one of \"draft\"|\"stable\"|\"deprecated\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "LORE-2: tasks: added, back-ref: added\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"link.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-2\",\"status\":\"added\",\"backRef\":\"added\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "0.1 refused closed status list": {
+    "sync": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sync --dry-run": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sync --fail-on-drop": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "invalid Story frontmatter in stories/bulk.md: status: Invalid input: expected \"todo\"",
+            "hint": "fix the field(s) named above to match the type's schema, or run `lore validate`",
+            "input": {
+              "path": "stories/bulk.md",
+              "type": "Story",
+              "issues": [
+                {
+                  "path": "status",
+                  "message": "Invalid input: expected \"todo\""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "link": {
+      "plain": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "cannot link tasks to stories/bulk: type \"Story\" does not declare a `tasks` field in the active profile",
+            "hint": "link the task to a concept type whose profile schema declares `tasks` (the built-in Story type), or update the active profile before retrying",
+            "input": {
+              "id": "stories/bulk",
+              "path": "docs/stories/bulk.md",
+              "type": "Story",
+              "field": "tasks"
+            }
+          }
+        }
+      ],
+      "json": [
+        {
+          "stdout": "",
+          "stderr": "",
+          "exitCode": null,
+          "error": {
+            "type": "validation",
+            "message": "cannot link tasks to stories/bulk: type \"Story\" does not declare a `tasks` field in the active profile",
+            "hint": "link the task to a concept type whose profile schema declares `tasks` (the built-in Story type), or update the active profile before retrying",
+            "input": {
+              "id": "stories/bulk",
+              "path": "docs/stories/bulk.md",
+              "type": "Story",
+              "field": "tasks"
+            }
+          }
+        }
+      ]
+    },
+    "unlink": {
+      "plain": [
+        {
+          "stdout": "LORE-1: tasks: removed, back-ref: already-absent\ndocs/stories/bulk.md: updated\n",
+          "stderr": "warning: unknown key \"title\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"summary\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"tasks\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"specs\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ],
+      "json": [
+        {
+          "stdout": "{\"schemaVersion\":1,\"kind\":\"unlink.result\",\"data\":{\"concept\":\"docs/stories/bulk.md\",\"tasks\":[{\"task\":\"LORE-1\",\"status\":\"removed\",\"backRef\":\"already-absent\"}],\"changed\":true,\"backlogCommit\":{\"committed\":false,\"files\":[]}},\"principal\":null}\n",
+          "stderr": "warning: unknown key \"title\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"summary\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"tasks\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"specs\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"sources\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_unknown\" in stories/bulk.md; preserved but not validated\nwarning: unknown key \"x_meta\" in stories/bulk.md; preserved but not validated\n",
+          "exitCode": 0
+        }
+      ]
+    }
+  }
+}

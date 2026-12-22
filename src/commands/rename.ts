@@ -231,7 +231,7 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // back-reference move and its checks; the page still renames and says so below. Mirrors
   // link.ts's `!noBackRef` scoping.
   const oldConcept = graph.concepts.get(oldId) as Concept;
-  const linkedTasks = dedupeTaskIds(toRefList(oldConcept.frontmatter.tasks));
+  const linkedTasks = dedupeTaskIds(toRefList(oldConcept.frontmatter.tasks, graph.state.okfVersion));
   if (linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
     assertNoCommaInId(newId, "rename to");
     assertNoLabelCaseCollision(graph, newId, oldId, "rename to");
