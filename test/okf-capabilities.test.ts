@@ -59,7 +59,7 @@ describe("OKF capabilities — each OKF version selects its own rules", () => {
 
     const plan = rewriteInbound(graph, "reference/orders", "reference/sales-orders", { move: true });
     const rewritten = plan.writes.find((write) => write.path === "stories/s.md")?.bytes ?? "";
-    expect(rewritten).toContain("resource: reference/sales-orders");
+    expect(rewritten).toContain("resource: /reference/sales-orders.md");
 
     const report = checkBundle(
       [

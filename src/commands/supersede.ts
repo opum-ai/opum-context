@@ -48,11 +48,14 @@
  */
 
 import { join, posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
 import { conceptNotInBundle, loadBundle, resolveRef, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
-import { type Concept, idFromPath, serializeConcept } from "../core/concept";
+import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConcept } from "../core/concept";
+import { type EditCodec, editFrontmatter, type FrontmatterEdit } from "../core/frontmatter-edit";
+import { type BundleState, okfCapabilities } from "../core/okf-version";
 import { BUILTIN_LIFECYCLE_STATUS, loadProfile, type Profile, profileForBundle } from "../core/profile";
-import { renderLinkTextMismatchWarning, rewriteInbound } from "../core/rewrite";
+import { renderLinkTextMismatchWarning, rewriteInbound, rootPath } from "../core/rewrite";
 import { DOCS_DIR, RESERVED_STEMS } from "../core/scaffold";
 import { canonicalType } from "../core/schema";
 import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
@@ -78,6 +81,8 @@ export interface SupersedeOptions {
   stdout?: Writer;
   /** stderr sink for bundle-load advisories; defaults to `process.stderr`. */
   stderr?: Writer;
+  /** Test/CI bundle-state override; production resolves it from the bundle-root index. */
+  readonly bundleState?: BundleState;
 }
 
 /** The parsed form of `lore supersede`'s arguments. */
@@ -145,6 +150,7 @@ export function runSupersede(options: SupersedeOptions): number {
     warnings: advisories,
     frontmatterLintByPath: lintByPath,
     profile: producerProfile,
+    ...(options.bundleState !== undefined ? { state: options.bundleState } : {}),
   });
   const profile = profileForBundle(producerProfile, graph.state);
   // Flushed immediately (not at the end, as this command previously did) so a skipped-directory
@@ -162,7 +168,7 @@ export function runSupersede(options: SupersedeOptions): number {
   if (newConcept === undefined) {
     throw conceptNotInBundle(newId);
   }
-  assertNotAlreadySuperseded(oldConcept);
+  assertNotAlreadySuperseded(oldConcept, okfCapabilities(graph.state.okfVersion).pathFields === "okf-paths");
 
   // Optionally repoint inbound body links to the successor. The principals and the machine-owned
   // hubs are excluded (the engine never even parses them), and frontmatter refs are left intact —
@@ -218,10 +224,20 @@ export function runSupersede(options: SupersedeOptions): number {
   // silently unchecked until the enum began running on 0.1.
   // DEC-192 (4)/(6) (LCLI-723): WHICH value is the effective enum's business, not this command's.
   const supersededLifecycle = resolveSupersededStatus(profile, oldConcept);
-  writes.set(oldConcept.path, serializeConcept(wireOld(oldConcept, newId, supersededLifecycle), { profile }));
-  const wiredNew = wireNew(newConcept, oldId, graph);
-  if (wiredNew !== null) {
-    writes.set(newConcept.path, serializeConcept(wiredNew, { profile }));
+  if (oldConcept.raw !== undefined && newConcept.raw !== undefined) {
+    const codec = frontmatterCodec(graph.state.okfVersion);
+    const oldEdits = supersedeOldEdits(oldConcept, newConcept, supersededLifecycle);
+    writes.set(oldConcept.path, applyEditsToConcept(oldConcept, oldEdits, codec, profile, graph.state));
+    const newEdits = supersedeNewEdits(newConcept, oldId, graph);
+    if (newEdits.length > 0) {
+      writes.set(newConcept.path, applyEditsToConcept(newConcept, newEdits, codec, profile, graph.state));
+    }
+  } else {
+    writes.set(oldConcept.path, serializeConcept(wireOld(oldConcept, newId, supersededLifecycle), { profile }));
+    const wiredNew = wireNew(newConcept, oldId, graph);
+    if (wiredNew !== null) {
+      writes.set(newConcept.path, serializeConcept(wiredNew, { profile }));
+    }
   }
 
   const sorted = new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
@@ -284,6 +300,56 @@ function wireOld(concept: Concept, newId: string, lifecycleStatus: string): Conc
   };
 }
 
+/** The OKF 0.3 edits for the superseded page: `status` and the root-absolute `superseded_by` path. */
+function supersedeOldEdits(concept: Concept, successor: Concept, lifecycleStatus: string): FrontmatterEdit[] {
+  const edits: FrontmatterEdit[] = [];
+  if (!isDeepStrictEqual(concept.frontmatter.status, lifecycleStatus)) {
+    edits.push({ path: ["status"], value: lifecycleStatus });
+  }
+  const supersededBy = rootPath(successor.path);
+  if (!isDeepStrictEqual(concept.frontmatter.superseded_by, supersededBy)) {
+    edits.push({ path: ["superseded_by"], value: supersededBy });
+  }
+  return edits;
+}
+
+/** The OKF 0.3 edit for the successor page: `supersedes` appended as a bare id, or none when unchanged. */
+function supersedeNewEdits(
+  concept: Concept,
+  oldId: string,
+  graph: { concepts: ReadonlyMap<string, Concept> },
+): FrontmatterEdit[] {
+  const dir = posix.dirname(concept.path);
+  const existing = concept.frontmatter.supersedes;
+  // OKF 0.3 only: an empty string is no entry. Old bundles keep it in the list, as they always did.
+  const authored = typeof existing === "string" && existing.trim() === "" ? undefined : existing;
+  const next = appendSupersedes(authored, oldId, dir, graph.concepts);
+  if (next === existing || isDeepStrictEqual(existing, next)) {
+    return [];
+  }
+  return [{ path: ["supersedes"], value: next }];
+}
+
+/** Apply edits to the raw frontmatter left byte-for-byte alone elsewhere, then re-parse before returning. */
+function applyEditsToConcept(
+  concept: Concept,
+  edits: readonly FrontmatterEdit[],
+  codec: EditCodec,
+  profile: Profile,
+  state: BundleState,
+): string {
+  if (concept.raw === undefined) {
+    throw new Error("applyEditsToConcept needs a concept with raw bytes");
+  }
+  if (edits.length === 0) {
+    return concept.raw.head + concept.raw.body;
+  }
+  const head = editFrontmatter(`${DOCS_DIR}/${concept.path}`, concept.raw.head, edits, codec);
+  const bytes = head + concept.raw.body;
+  parseConcept(concept.path, bytes, { profile, bundleState: state });
+  return bytes;
+}
+
 /**
  * The new concept with `oldId` appended to its `supersedes`, or `null` when that is a no-op (the
  * concept already references the old one) — so an unchanged successor is neither rewritten nor
@@ -332,8 +398,8 @@ function appendSupersedes(
  * the carve-out, so such a document carrying the legacy marker still LOADS. Without this arm
  * {@link wireOld} would clobber its rollup `status` to `deprecated`.
  */
-function assertNotAlreadySuperseded(oldConcept: Concept): void {
-  if (hasRecordedSuccessor(oldConcept) || statusIsSuperseded(oldConcept)) {
+function assertNotAlreadySuperseded(oldConcept: Concept, okfPaths: boolean): void {
+  if (hasRecordedSuccessor(oldConcept, okfPaths) || statusIsSuperseded(oldConcept)) {
     throw new LoreError(
       "conflict",
       `concept "${oldConcept.id}" is already superseded`,
@@ -344,10 +410,18 @@ function assertNotAlreadySuperseded(oldConcept: Concept): void {
 }
 
 /** Whether the concept already records a successor (`superseded_by` set to a non-empty value). */
-function hasRecordedSuccessor(concept: Concept): boolean {
+function hasRecordedSuccessor(concept: Concept, okfPaths: boolean): boolean {
   const value = concept.frontmatter.superseded_by;
   if (value === undefined || value === null) {
     return false;
+  }
+  if (okfPaths) {
+    if (typeof value === "string") {
+      return value.trim() !== "";
+    }
+    if (Array.isArray(value)) {
+      return value.some((item) => typeof item === "string" && item.trim() !== "");
+    }
   }
   return !(Array.isArray(value) && value.length === 0);
 }

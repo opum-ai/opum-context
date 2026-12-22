@@ -25,9 +25,10 @@
  */
 
 import { lstatSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
-import { walkMarkdown } from "../core/bundle";
+import { loadBundleState, walkMarkdown } from "../core/bundle";
+import { type BundleState, LEGACY_OKF_VERSION, okfCapabilities } from "../core/okf-version";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
 import { EXIT_OK, LoreError, singleLine, stripAnsiAndControls, WarningCollector, type Writer } from "../errors";
@@ -51,6 +52,8 @@ export interface ReplaceOptions {
   stdout?: Writer;
   /** stderr sink for discovery advisories; defaults to `process.stderr`. */
   stderr?: Writer;
+  /** Test/CI bundle-state override; production resolves it from the bundle-root index. */
+  readonly bundleState?: BundleState;
 }
 
 /** The parsed form of `lore replace`'s arguments. */
@@ -123,7 +126,10 @@ export function runReplace(options: ReplaceOptions): number {
   assertWorkspaceWritable(options.root, "replace", options.args);
 
   const advisories = new WarningCollector();
-  const targets = discoverFiles(options.root, parsed.in, advisories);
+  const docsRoot = join(options.root, DOCS_DIR);
+  const state = options.bundleState ?? replaceBundleState(docsRoot, advisories);
+  const includeDotPaths = okfCapabilities(state.okfVersion).dotPathsAreBundle;
+  const targets = discoverFiles(options.root, parsed.in, advisories, includeDotPaths);
 
   // Phase 1 — read + replace every target into a plan. No write happens until every file has been read
   // and rewritten, so a read error or a no-match file can't leave the bundle half-rewritten.
@@ -204,6 +210,22 @@ function parseReplaceArgs(args: readonly string[]): ReplaceArgs {
 // ── File discovery ─────────────────────────────────────────────────────────────
 
 /**
+ * Resolve the bundle state `replace` needs for dot-path discovery without ever refusing a bundle:
+ * a malformed root index (broken YAML or an unquoted `okf_version`, the very text `replace` may be
+ * asked to fix) falls back to legacy semantics, where dot-paths remain part of the bundle.
+ */
+function replaceBundleState(docsRoot: string, warnings: WarningCollector): BundleState {
+  try {
+    return loadBundleState(docsRoot, warnings);
+  } catch (error) {
+    if (!(error instanceof LoreError)) {
+      throw error;
+    }
+    return { okfVersion: LEGACY_OKF_VERSION, source: "legacy-missing" };
+  }
+}
+
+/**
  * Discover the `.md` files to rewrite as canonical {@link Target}s in ascending display order. With no
  * `--in` the target is the whole `docs/` bundle, walked the same way the loader does
  * ({@link walkMarkdown} — sorted, symlink-safe, `.md`-only). With `--in`, each pattern is expanded by
@@ -212,7 +234,12 @@ function parseReplaceArgs(args: readonly string[]): ReplaceArgs {
  * paths de-duplicate by {@link canonicalIdentity}, so one physical file reached two ways (a symlink, a
  * case variant, or once directly and once via a walked directory) is rewritten exactly once.
  */
-function discoverFiles(root: string, patterns: readonly string[], warnings: WarningCollector): Target[] {
+function discoverFiles(
+  root: string,
+  patterns: readonly string[],
+  warnings: WarningCollector,
+  includeDotPaths: boolean,
+): Target[] {
   const seen = new Set<string>();
   const targets: Target[] = [];
   const add = (abs: string, display: string): void => {
@@ -224,9 +251,9 @@ function discoverFiles(root: string, patterns: readonly string[], warnings: Warn
     targets.push({ display, abs });
   };
 
+  const docsRoot = join(root, DOCS_DIR);
   if (patterns.length === 0) {
-    const docsRoot = join(root, DOCS_DIR);
-    for (const rel of walkMarkdown(docsRoot, warnings)) {
+    for (const rel of walkMarkdown(docsRoot, warnings, includeDotPaths)) {
       if (basename(rel) === GENERATED_FILE) {
         continue; // log.md is regenerated wholesale — never an author-editable target
       }
@@ -246,6 +273,10 @@ function discoverFiles(root: string, patterns: readonly string[], warnings: Warn
           warnings.add(`skipping "${match}": log.md is regenerated wholesale and is not editable via replace`);
           continue;
         }
+        if (!includeDotPaths && isDotPathUnder(docsRoot, abs)) {
+          warnings.add(`skipping "${match}": dot-paths are outside this bundle`);
+          continue;
+        }
         if (isSymlink(abs)) {
           warnings.add(`skipping symlink "${match}": symlinks are not followed (it may resolve outside the bundle)`);
           continue;
@@ -259,6 +290,15 @@ function discoverFiles(root: string, patterns: readonly string[], warnings: Warn
     }
   }
   return targets.sort((a, b) => (a.display < b.display ? -1 : a.display > b.display ? 1 : 0));
+}
+
+/** Whether `abs` lies inside `docsRoot` under a dot-prefixed path segment. */
+function isDotPathUnder(docsRoot: string, abs: string): boolean {
+  const rel = relative(docsRoot, abs);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return false;
+  }
+  return rel.split(sep).some((segment) => segment.startsWith("."));
 }
 
 /** Whether the entry at `abs` is a symlink (a vanished/unstattable entry is treated as not-a-symlink; the read raises the real error). */
