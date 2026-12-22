@@ -46,9 +46,9 @@ import { dataPath } from "../adapters/data-directory";
 import { errnoCode, LoreError } from "../errors";
 import {
   type BundleState,
-  CURRENT_OKF_VERSION,
-  LEGACY_OKF_VERSION,
+  DEFAULT_OKF_VERSION,
   type OkfVersion,
+  okfCapabilities,
   requireSupportedOkfVersion,
 } from "./okf-version";
 import {
@@ -1226,7 +1226,7 @@ const optionalStringList: FieldSpec = { required: false, kind: "list", items: { 
  * concept (none use these lifecycle keys yet). The ADR-0006 §5 summary heuristic is NOT here;
  * it stays a lore built-in in `validate.ts` for the same reason.
  */
-function storyConventionProfile(okfVersion: OkfVersion = CURRENT_OKF_VERSION): ParsedProfile {
+function storyConventionProfile(okfVersion: OkfVersion = DEFAULT_OKF_VERSION): ParsedProfile {
   return {
     name: "story-convention",
     okfVersion,
@@ -1316,15 +1316,15 @@ function storyConventionProfile(okfVersion: OkfVersion = CURRENT_OKF_VERSION): P
         fields: {},
         sections: ["Purpose", "Scope", "Rules", "Enforcement", "Exceptions", "Related"],
       },
-      ...(okfVersion === "0.2" ? [{ name: ATTESTED_COMPUTATION_TYPE, fields: {}, sections: [] }] : []),
+      ...(okfCapabilities(okfVersion).attestedComputation
+        ? [{ name: ATTESTED_COMPUTATION_TYPE, fields: {}, sections: [] }]
+        : []),
     ],
   };
 }
 
-/** Memoized compiled default — building its Zod schemas once, since the serializer reaches for it on every concept. */
-let DEFAULT_PROFILE: Profile | undefined;
-/** Memoized legacy built-in profile used only while consuming a declared OKF 0.1 bundle. */
-let LEGACY_DEFAULT_PROFILE: Profile | undefined;
+/** Compiled built-in profiles, one per OKF version, so each version builds its Zod schemas once. */
+const BUILTIN_PROFILES = new Map<OkfVersion, Profile>();
 
 /**
  * The built-in story-convention {@link Profile} {@link loadProfile} returns when no
@@ -1333,17 +1333,17 @@ let LEGACY_DEFAULT_PROFILE: Profile | undefined;
  * time would be wasted work. This is a deterministic constant, not mutable global state.
  */
 export function defaultProfile(): Profile {
-  DEFAULT_PROFILE ??= compileProfile(storyConventionProfile());
-  return DEFAULT_PROFILE;
+  return defaultProfileForVersion(DEFAULT_OKF_VERSION);
 }
 
 /** The built-in vocabulary for one consumed bundle version, keeping OKF 0.2's spec type out of 0.1. */
 function defaultProfileForVersion(okfVersion: OkfVersion): Profile {
-  if (okfVersion === CURRENT_OKF_VERSION) {
-    return defaultProfile();
+  let profile = BUILTIN_PROFILES.get(okfVersion);
+  if (profile === undefined) {
+    profile = compileProfile(storyConventionProfile(okfVersion));
+    BUILTIN_PROFILES.set(okfVersion, profile);
   }
-  LEGACY_DEFAULT_PROFILE ??= compileProfile(storyConventionProfile("0.1"));
-  return LEGACY_DEFAULT_PROFILE;
+  return profile;
 }
 
 /**
@@ -1354,7 +1354,7 @@ function defaultProfileForVersion(okfVersion: OkfVersion): Profile {
  * Constitution and Constants types are declared on both.
  */
 export function profileForBundle(profile: Profile, state: BundleState): Profile {
-  if (profile === DEFAULT_PROFILE || profile === LEGACY_DEFAULT_PROFILE) {
+  if ([...BUILTIN_PROFILES.values()].includes(profile)) {
     return defaultProfileForVersion(state.okfVersion);
   }
   return profile.okfVersion === state.okfVersion ? profile : { ...profile, okfVersion: state.okfVersion };
@@ -1375,10 +1375,12 @@ export function isBuiltinTypeDeclaration(compiled: CompiledType | undefined): bo
   if (compiled === undefined) {
     return false;
   }
-  return (
-    defaultProfile().types.get(compiled.name) === compiled ||
-    defaultProfileForVersion(LEGACY_OKF_VERSION).types.get(compiled.name) === compiled
-  );
+  for (const profile of BUILTIN_PROFILES.values()) {
+    if (profile.types.get(compiled.name) === compiled) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

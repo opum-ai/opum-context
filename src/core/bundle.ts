@@ -71,7 +71,13 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
 import { type Concept, idFromPath, serializeConcept, tryParseConcept, tryReadFrontmatter } from "./concept";
 import { decodeTarget, isExternalTarget, pathPart } from "./links";
-import { type BundleState, type BundleStateResolution, CURRENT_OKF_VERSION, resolveBundleState } from "./okf-version";
+import {
+  type BundleState,
+  type BundleStateResolution,
+  DEFAULT_OKF_VERSION,
+  okfCapabilities,
+  resolveBundleState,
+} from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { defaultProfile, type Profile, profileForBundle } from "./profile";
 import { readRelations } from "./relations";
@@ -385,7 +391,7 @@ export function effectiveProfileFor(path: string, rootIndexPath: string, profile
  */
 export function buildGraph(
   concepts: readonly Concept[],
-  state: BundleState = { okfVersion: CURRENT_OKF_VERSION, source: "declared" },
+  state: BundleState = { okfVersion: DEFAULT_OKF_VERSION, source: "declared" },
   profile: Profile = defaultProfile(),
 ): BundleGraph {
   const byId = new Map<string, Concept>();
@@ -406,7 +412,7 @@ export function buildGraph(
     const dir = posix.dirname(concept.path);
     collectFrontmatterEdges(concept, dir, byId, edges);
     collectRelationEdges(concept, dir, byId, edges);
-    if (state.okfVersion === "0.2") {
+    if (okfCapabilities(state.okfVersion).sourceReferences) {
       collectSourceEdges(concept, dir, byId, edges);
     }
     collectBodyEdges(concept, dir, byId, edges);
