@@ -77,3 +77,19 @@ defect cannot vouch for the test that catches it.
 It is vendored rather than re-resolved from git at test time on purpose: this repository's CI
 checks out at depth 1, so `git show <old sha>:<path>` fails there, and a control that skipped would
 prove nothing.
+
+## `okf-old-bundles/` — bytes old OKF bundles are written with
+
+`golden.json` records the exact `docs/` changes produced by `sync`, `rename`, `supersede`,
+`link` and `new` on OKF `0.2`, OKF `0.1` and versionless bundles. It was recorded at commit
+`5592a844632fefa60f689b5b1470110006b738cb` with `src/` unchanged, freezing the bytes old bundles
+must keep when OKF 0.3 changes how bundles are read and written.
+
+**Do not hand-edit.** Regenerate it with the recorder:
+
+```sh
+bun run test/support/record-okf-old-bundles.ts
+```
+
+A difference means the behaviour for an old bundle changed, which needs a decision and not a new
+recording.

@@ -1,0 +1,89 @@
+{
+  "0.2": {
+    "sync": {
+      "adr/index.md": "# adr\n\n<!-- lore:index:begin -->\n- [Old decision](0001-old.md)\n- [New decision](0002-new.md)\n<!-- lore:index:end -->\n",
+      "index.md": "---\ntype: Reference\ntitle: Documentation\nsummary: Root index of the test bundle.\nokf_version: \"0.2\"\n---\n# Documentation\n\n<!-- lore:index:begin -->\n- [adr](adr/index.md)\n- [reference](reference/index.md)\n- [stories](stories/index.md)\n<!-- lore:index:end -->\n",
+      "log.md": "# Change log\n\n## docs/reference\n\n- 2026-06-25T12:00:00Z abc1234 docs: add the orders reference\n",
+      "reference/index.md": "# reference\n\n<!-- lore:index:begin -->\n- [Orders](orders.md)\n<!-- lore:index:end -->\n",
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: draft\ntasks:\n  - lore-1\nlore_task_status: done\nsources:\n  - resource: ../reference/orders.md\n    title: Orders source\n    x_credit: kept\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n| Task | Title | Status |\n|---|---|---|\n| [LORE-1](../../backlog/tasks/lore-1%20-%20title.md) | Title for LORE-1 | Done |\n<!-- lore:tasks:end -->\n",
+      "stories/index.md": "# stories\n\n<!-- lore:index:begin -->\n- [Bulk orders](bulk.md)\n<!-- lore:index:end -->\n"
+    },
+    "rename": {
+      "adr/index.md": "# adr\n\n<!-- lore:index:begin -->\n- [Old decision](0001-old.md)\n- [New decision](0002-new.md)\n<!-- lore:index:end -->\n",
+      "index.md": "---\ntype: Reference\ntitle: Documentation\nsummary: Root index of the test bundle.\nokf_version: \"0.2\"\n---\n# Documentation\n\n<!-- lore:index:begin -->\n- [adr](adr/index.md)\n- [reference](reference/index.md)\n- [stories](stories/index.md)\n<!-- lore:index:end -->\n",
+      "reference/index.md": "# reference\n\n<!-- lore:index:begin -->\n- [Orders](sales-orders.md)\n<!-- lore:index:end -->\n",
+      "reference/orders.md": null,
+      "reference/sales-orders.md": "---\ntype: Reference\ntitle: Orders\nsummary: How orders are processed.\n---\n# Orders\n\nOrders are processed in batches.\n",
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: draft\ntasks:\n  - lore-1\nlore_task_status: todo\nsources:\n  - resource: reference/sales-orders\n    title: Orders source\n    x_credit: kept\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/sales-orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+      "stories/index.md": "# stories\n\n<!-- lore:index:begin -->\n- [Bulk orders](bulk.md)\n<!-- lore:index:end -->\n"
+    },
+    "supersede": {
+      "adr/0001-old.md": "---\ntype: ADR\ntitle: Old decision\nsummary: The old ADR.\nstatus: deprecated\nsuperseded_by: adr/0002-new\n---\n# Old decision\n\n## Status\n\nAccepted\n\n## Context\n\nThe old decision needs a record.\n\n## Decision\n\nRecord the decision in this ADR.\n\n## Consequences\n\nThe decision remains recorded as history.\n",
+      "adr/0002-new.md": "---\ntype: ADR\ntitle: New decision\nsummary: The new ADR.\nstatus: stable\nsupersedes: adr/0001-old\n---\n# New decision\n\n## Status\n\nAccepted\n\n## Context\n\nA newer decision replaces the old one.\n\n## Decision\n\nRecord the decision in this ADR.\n\n## Consequences\n\nThe decision remains recorded as history.\n"
+    },
+    "link": {
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: draft\ntasks:\n  - lore-1\n  - lore-2\nlore_task_status: todo\nsources:\n  - resource: ../reference/orders.md\n    title: Orders source\n    x_credit: kept\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n"
+    },
+    "new": {
+      "reference/fresh-page.md": "---\ntype: Reference\ntitle: Fresh page\nsummary: A fresh page.\ngenerated:\n  by: lore/<VERSION>\n  at: 2026-06-25T12:00:00.000Z\n---\n\n# Fresh page\n\nDescribe the subject of this reference here.\n\n## Details\n"
+    }
+  },
+  "0.1": {
+    "sync": {
+      "adr/index.md": "# adr\n\n<!-- lore:index:begin -->\n- [Old decision](0001-old.md)\n- [New decision](0002-new.md)\n<!-- lore:index:end -->\n",
+      "index.md": "---\ntype: Reference\ntitle: Documentation\nsummary: Root index of the test bundle.\nokf_version: \"0.1\"\n---\n# Documentation\n\n<!-- lore:index:begin -->\n- [adr](adr/index.md)\n- [reference](reference/index.md)\n- [stories](stories/index.md)\n<!-- lore:index:end -->\n",
+      "log.md": "# Change log\n\n## docs/reference\n\n- 2026-06-25T12:00:00Z abc1234 docs: add the orders reference\n",
+      "reference/index.md": "# reference\n\n<!-- lore:index:begin -->\n- [Orders](orders.md)\n<!-- lore:index:end -->\n",
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: done\ntasks:\n  - lore-1\nspecs:\n  - ../reference/orders.md\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n| Task | Title | Status |\n|---|---|---|\n| [LORE-1](../../backlog/tasks/lore-1%20-%20title.md) | Title for LORE-1 | Done |\n<!-- lore:tasks:end -->\n",
+      "stories/index.md": "# stories\n\n<!-- lore:index:begin -->\n- [Bulk orders](bulk.md)\n<!-- lore:index:end -->\n"
+    },
+    "rename": {
+      "adr/index.md": "# adr\n\n<!-- lore:index:begin -->\n- [Old decision](0001-old.md)\n- [New decision](0002-new.md)\n<!-- lore:index:end -->\n",
+      "index.md": "---\ntype: Reference\ntitle: Documentation\nsummary: Root index of the test bundle.\nokf_version: \"0.1\"\n---\n# Documentation\n\n<!-- lore:index:begin -->\n- [adr](adr/index.md)\n- [reference](reference/index.md)\n- [stories](stories/index.md)\n<!-- lore:index:end -->\n",
+      "reference/index.md": "# reference\n\n<!-- lore:index:begin -->\n- [Orders](sales-orders.md)\n<!-- lore:index:end -->\n",
+      "reference/orders.md": null,
+      "reference/sales-orders.md": "---\ntype: Reference\ntitle: Orders\nsummary: How orders are processed.\n---\n# Orders\n\nOrders are processed in batches.\n",
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: todo\ntasks:\n  - lore-1\nspecs:\n  - reference/sales-orders\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/sales-orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+      "stories/index.md": "# stories\n\n<!-- lore:index:begin -->\n- [Bulk orders](bulk.md)\n<!-- lore:index:end -->\n"
+    },
+    "supersede": {
+      "adr/0001-old.md": "---\ntype: ADR\ntitle: Old decision\nsummary: The old ADR.\nstatus: deprecated\nsuperseded_by: adr/0002-new\n---\n# Old decision\n\n## Status\n\nAccepted\n\n## Context\n\nThe old decision needs a record.\n\n## Decision\n\nRecord the decision in this ADR.\n\n## Consequences\n\nThe decision remains recorded as history.\n",
+      "adr/0002-new.md": "---\ntype: ADR\ntitle: New decision\nsummary: The new ADR.\nstatus: stable\nsupersedes: adr/0001-old\n---\n# New decision\n\n## Status\n\nAccepted\n\n## Context\n\nA newer decision replaces the old one.\n\n## Decision\n\nRecord the decision in this ADR.\n\n## Consequences\n\nThe decision remains recorded as history.\n"
+    },
+    "link": {
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: todo\ntasks:\n  - lore-1\n  - lore-2\nspecs:\n  - ../reference/orders.md\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n"
+    },
+    "new": {
+      "reference/fresh-page.md": "---\ntype: Reference\ntitle: Fresh page\nsummary: A fresh page.\ntimestamp: 2026-06-25T12:00:00.000Z\n---\n\n# Fresh page\n\nDescribe the subject of this reference here.\n\n## Details\n"
+    }
+  },
+  "none": {
+    "sync": {
+      "adr/index.md": "# adr\n\n<!-- lore:index:begin -->\n- [Old decision](0001-old.md)\n- [New decision](0002-new.md)\n<!-- lore:index:end -->\n",
+      "index.md": "---\ntype: Reference\ntitle: Documentation\nsummary: Root index of the test bundle.\n---\n# Documentation\n\n<!-- lore:index:begin -->\n- [adr](adr/index.md)\n- [reference](reference/index.md)\n- [stories](stories/index.md)\n<!-- lore:index:end -->\n",
+      "log.md": "# Change log\n\n## docs/reference\n\n- 2026-06-25T12:00:00Z abc1234 docs: add the orders reference\n",
+      "reference/index.md": "# reference\n\n<!-- lore:index:begin -->\n- [Orders](orders.md)\n<!-- lore:index:end -->\n",
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: done\ntasks:\n  - lore-1\nspecs:\n  - ../reference/orders.md\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n| Task | Title | Status |\n|---|---|---|\n| [LORE-1](../../backlog/tasks/lore-1%20-%20title.md) | Title for LORE-1 | Done |\n<!-- lore:tasks:end -->\n",
+      "stories/index.md": "# stories\n\n<!-- lore:index:begin -->\n- [Bulk orders](bulk.md)\n<!-- lore:index:end -->\n"
+    },
+    "rename": {
+      "adr/index.md": "# adr\n\n<!-- lore:index:begin -->\n- [Old decision](0001-old.md)\n- [New decision](0002-new.md)\n<!-- lore:index:end -->\n",
+      "index.md": "---\ntype: Reference\ntitle: Documentation\nsummary: Root index of the test bundle.\n---\n# Documentation\n\n<!-- lore:index:begin -->\n- [adr](adr/index.md)\n- [reference](reference/index.md)\n- [stories](stories/index.md)\n<!-- lore:index:end -->\n",
+      "reference/index.md": "# reference\n\n<!-- lore:index:begin -->\n- [Orders](sales-orders.md)\n<!-- lore:index:end -->\n",
+      "reference/orders.md": null,
+      "reference/sales-orders.md": "---\ntype: Reference\ntitle: Orders\nsummary: How orders are processed.\n---\n# Orders\n\nOrders are processed in batches.\n",
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: todo\ntasks:\n  - lore-1\nspecs:\n  - reference/sales-orders\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/sales-orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+      "stories/index.md": "# stories\n\n<!-- lore:index:begin -->\n- [Bulk orders](bulk.md)\n<!-- lore:index:end -->\n"
+    },
+    "supersede": {
+      "adr/0001-old.md": "---\ntype: ADR\ntitle: Old decision\nsummary: The old ADR.\nstatus: deprecated\nsuperseded_by: adr/0002-new\n---\n# Old decision\n\n## Status\n\nAccepted\n\n## Context\n\nThe old decision needs a record.\n\n## Decision\n\nRecord the decision in this ADR.\n\n## Consequences\n\nThe decision remains recorded as history.\n",
+      "adr/0002-new.md": "---\ntype: ADR\ntitle: New decision\nsummary: The new ADR.\nstatus: stable\nsupersedes: adr/0001-old\n---\n# New decision\n\n## Status\n\nAccepted\n\n## Context\n\nA newer decision replaces the old one.\n\n## Decision\n\nRecord the decision in this ADR.\n\n## Consequences\n\nThe decision remains recorded as history.\n"
+    },
+    "link": {
+      "stories/bulk.md": "---\ntype: Story\ntitle: Bulk orders\nsummary: A story about bulk orders.\nstatus: todo\ntasks:\n  - lore-1\n  - lore-2\nspecs:\n  - ../reference/orders.md\nx_unknown: kept\nx_meta:\n  x_nested: kept\n---\n# Bulk orders\n\nSee [the orders reference](../reference/orders.md).\n\n## Acceptance criteria\n\n- Orders are processed in bulk.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n"
+    },
+    "new": {
+      "reference/fresh-page.md": "---\ntype: Reference\ntitle: Fresh page\nsummary: A fresh page.\ntimestamp: 2026-06-25T12:00:00.000Z\n---\n\n# Fresh page\n\nDescribe the subject of this reference here.\n\n## Details\n"
+    }
+  }
+}
