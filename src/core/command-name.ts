@@ -10,6 +10,10 @@
  * d). The name lives in module state only for the duration of an invocation and
  * `run()` sets it on every call, so one invocation in a long-lived process cannot
  * leak its name into the next.
+ *
+ * The shipped CLI makes one `run()` call per process. The name is process-wide
+ * module state, so two overlapping async `run()` calls in one process could mix
+ * their names; callers must not rely on it for concurrent invocations.
  */
 
 /** The names this CLI can be started under. */
@@ -38,10 +42,12 @@ export function startedName(): StartedName {
 const COMMAND_TOKEN = /(^|[^\w@./:_-])opum-context(?![\w@-])(?!\/)(?!\.\w)/g;
 
 /**
- * Render static text we wrote ourselves in the started name: when the process was
- * started as the legacy alias, the command token `opum-context` becomes `lore`.
- * Only for static program text; never for document content or generated files,
- * which are fixed text and do not depend on who generated them.
+ * Render command text in the started name: when the process was started as the
+ * legacy alias, the command token `opum-context` becomes `lore`. It takes command
+ * text, not whole documents: any bare `opum-context` token in the text, including
+ * in prose such as `Run opum-context check`, is rendered. Pass only static command
+ * text we wrote ourselves — never document content or generated files, which are
+ * fixed text and do not depend on who generated them.
  *
  * Identifiers that merely contain the token are skipped: `@opum-ai/context`,
  * `/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum` and

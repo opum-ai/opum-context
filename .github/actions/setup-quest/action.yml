@@ -14,7 +14,9 @@ description: >
   instead of substituting (DEC-317 (a43)). Whatever path installed it, the
   resulting `quest` is asserted to report the expected version: the declared
   version on every path except that Windows substitution, which asserts the
-  substituted version it logged.
+  substituted version it logged. On the source path, the action also provides
+  `opum-tasks` from the `bin` map of the same checkout's package.json, and fails
+  if that package does not declare the command.
 inputs:
   version:
     description: The Quest version CLAUDE.md's managed block declares.
@@ -228,10 +230,30 @@ runs:
         # runtime's lock and fails for a reason that has nothing to do with the
         # version under test.
         (cd "$dest" && bun install --frozen-lockfile)
+        # OCTX-958: the README quickstart uses the module command `opum-tasks`, so provide
+        # it from the checkout's own package.json `bin` map instead of linking `quest`
+        # under a second name. A checkout that does not declare the command fails here,
+        # rather than passing a quest shim off as opum-tasks and letting the README check
+        # stay green for a package that would break readers.
         bin="$RUNNER_TEMP/quest-bin"
         mkdir -p "$bin"
+        opum_tasks_entry="$(BIN_MAP_PACKAGE="$dest/package.json" bun -e '
+          const pkg = require(process.env.BIN_MAP_PACKAGE);
+          const bin = pkg?.bin;
+          const entry = bin && typeof bin === "object" && !Array.isArray(bin) ? bin["opum-tasks"] : undefined;
+          if (typeof entry !== "string" || entry.trim() === "") {
+            console.error("setup-quest: the pinned opum-tasks checkout does not declare `opum-tasks` in its package.json bin map; refusing to provide a command the package does not declare.");
+            process.exit(1);
+          }
+          process.stdout.write(entry);
+        ')"
+        case "$opum_tasks_entry" in
+          /*|*..*) echo "::error::setup-quest: the opum-tasks package.json bin map points opum-tasks at '$opum_tasks_entry', which is not a relative path inside the checkout."; exit 1 ;;
+        esac
         printf '#!/usr/bin/env bash\nexec bun run "%s/src/cli/main.ts" "$@"\n' "$dest" > "$bin/quest"
         chmod +x "$bin/quest"
+        printf '#!/usr/bin/env bash\nexec bun run "%s/%s" "$@"\n' "$dest" "${opum_tasks_entry#./}" > "$bin/opum-tasks"
+        chmod +x "$bin/opum-tasks"
         # GITHUB_PATH applies to SUBSEQUENT steps, which is why the assertion is
         # its own step below rather than part of this one.
         echo "$bin" >> "$GITHUB_PATH"

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
@@ -466,6 +466,12 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(steps.some((step) => step.uses === "./.github/actions/setup-quest")).toBe(true);
   });
 
+  test("README quickstart stops without a real opum-tasks and has no quest fallback", () => {
+    const script = readFileSync(join(import.meta.dir, "..", "scripts", "readme-quickstart.sh"), "utf8");
+    expect(script).toContain("command -v opum-tasks");
+    expect(script).not.toContain("tasks_bin=$(command -v quest)");
+  });
+
   test("every quest-consuming required job resolves quest the same way (DEC-55)", () => {
     // Tracker integrity, the docs gate and compile smoke all drive the quest binary.
     // The resolution lives in one action so the three cannot drift; a fourth job that
@@ -586,7 +592,7 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(steps.every((step) => step["continue-on-error"] === undefined)).toBe(true);
   });
 
-  test("the build step puts the shim it writes onto PATH, and installs frozen", () => {
+  test("the build step puts the quest and opum-tasks shims it writes onto PATH, and installs frozen", () => {
     const run = loadSetupQuest().runs.steps[2]?.run ?? "";
     expect(run).toContain(
       'git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/opum-tasks.git "$dest"',
@@ -602,6 +608,11 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(run).toContain('bin="$RUNNER_TEMP/quest-bin"');
     expect(run).toContain('> "$bin/quest"');
     expect(run).toContain('chmod +x "$bin/quest"');
+    // OCTX-958: the README check needs the real `opum-tasks` command, taken from the
+    // checkout's package.json bin map — never linked from `quest`.
+    expect(run).toContain('bin["opum-tasks"]');
+    expect(run).toContain('> "$bin/opum-tasks"');
+    expect(run).toContain('chmod +x "$bin/opum-tasks"');
     expect(run).toContain('echo "$bin" >> "$GITHUB_PATH"');
     // The one runner whose lookup cannot resolve that shim must be refused there,
     // and only there — a wider guard would refuse a runner the shim works on.
@@ -1108,6 +1119,141 @@ describePosixSetupQuest("setup-quest installs the staged release candidate (LCLI
       expect(r.status).toBe(1);
       expect(r.out).toContain(`reports '0.15.1'`);
       expect(r.out).toContain("expected version is '1.0.0'");
+    }
+  });
+
+  // OCTX-958: the source build must provide the real `opum-tasks` command from the
+  // checkout's package.json `bin` map, not a second name linked to the `quest` shim.
+  function sourceStepScript(): string {
+    const action = yaml.load(readFileSync(SETUP_QUEST_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as {
+      runs: { steps: Array<{ if?: string; run?: string }> };
+    };
+    const run = action.runs.steps.find(
+      (step) => step.if === "steps.npm.outputs.method == 'source'" && typeof step.run === "string",
+    )?.run;
+    if (run === undefined) throw new Error("setup-quest's source build step has no run block");
+    return run;
+  }
+
+  function runSourceStep(packageJson: string): {
+    status: number | null;
+    out: string;
+    shims: Record<string, string>;
+    githubPath: string;
+  } {
+    const dir = mkdtempSync(join(tmpdir(), "lore-setup-quest-source-"));
+    try {
+      const bin = join(dir, "stubs");
+      mkdirSync(bin);
+      const fixture = join(dir, "package.json");
+      writeFileSync(fixture, packageJson);
+      const githubPath = join(dir, "github-path");
+      writeFileSync(githubPath, "");
+      writeFileSync(
+        join(bin, "git"),
+        [
+          "#!/usr/bin/env bash",
+          'if [ "$1" = "clone" ]; then',
+          '  last="${!#}"',
+          '  mkdir -p "$last"',
+          '  cp "$FIXTURE_PACKAGE_JSON" "$last/package.json"',
+          "fi",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      // `bun install` is a no-op; every other bun call (the `bun -e` bin-map read)
+      // goes to the real bun running this test.
+      writeFileSync(
+        join(bin, "bun"),
+        [
+          "#!/usr/bin/env bash",
+          'if [ "$1" = "install" ]; then exit 0; fi',
+          `exec ${JSON.stringify(process.execPath)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const result = spawnSync("bash", ["-c", sourceStepScript()], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          QUEST_SOURCE_REF: "0123456789abcdef0123456789abcdef01234567",
+          DECLARED: "1.0.0",
+          RUNNER_OS: "Linux",
+          RUNNER_TEMP: dir,
+          GITHUB_PATH: githubPath,
+          FIXTURE_PACKAGE_JSON: fixture,
+        },
+      });
+      const shimDir = join(dir, "quest-bin");
+      const shims: Record<string, string> = {};
+      if (existsSync(shimDir)) {
+        for (const name of readdirSync(shimDir)) {
+          shims[name] = readFileSync(join(shimDir, name), "utf8");
+        }
+      }
+      return {
+        status: result.status,
+        out: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+        shims,
+        githubPath: readFileSync(githubPath, "utf8"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("the source build provides opum-tasks from the checkout's package.json bin map, not a fixed link", () => {
+    const outcome = runSourceStep(
+      JSON.stringify({
+        name: "@opum-ai/tasks",
+        version: "1.0.0",
+        bin: { "opum-tasks": "src/opum-tasks-main.ts" },
+      }),
+    );
+    expect(outcome.status).toBe(0);
+    expect(Object.keys(outcome.shims).sort()).toEqual(["opum-tasks", "quest"]);
+    expect(outcome.shims["opum-tasks"]).toContain("src/opum-tasks-main.ts");
+    expect(outcome.shims["opum-tasks"]).not.toContain("src/cli/main.ts");
+    expect(outcome.shims["quest"]).toContain("src/cli/main.ts");
+    expect(outcome.githubPath.trim().endsWith("quest-bin")).toBe(true);
+  });
+
+  test("the source build refuses when the checkout's bin map does not declare opum-tasks", () => {
+    for (const packageJson of [
+      JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0", bin: { quest: "src/cli/main.ts" } }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0", bin: "src/cli/main.ts" }),
+      JSON.stringify({ name: "@opum-ai/tasks", version: "1.0.0" }),
+    ]) {
+      const outcome = runSourceStep(packageJson);
+      expect(outcome.status).toBe(1);
+      expect(outcome.out).toContain("does not declare `opum-tasks` in its package.json bin map");
+      expect(outcome.shims["opum-tasks"]).toBeUndefined();
+    }
+  });
+});
+
+const describePosixQuickstart = process.platform === "win32" ? describe.skip : describe;
+describePosixQuickstart("README quickstart script (OCTX-958)", () => {
+  test("stops with an install instruction when only quest is on PATH", () => {
+    const scriptPath = join(import.meta.dir, "..", "scripts", "readme-quickstart.sh");
+    const dir = mkdtempSync(join(tmpdir(), "octx958-quickstart-"));
+    try {
+      writeFileSync(join(dir, "opum-context"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      writeFileSync(join(dir, "quest"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      const result = spawnSync("bash", [scriptPath, join(dir, "opum-context")], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${dir}:/usr/bin:/bin` },
+      });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("opum-tasks is not on PATH");
+      expect(result.stderr).toContain("only quest");
+      expect(result.stderr).toContain("npm install -g @opum-ai/tasks@1.0.0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

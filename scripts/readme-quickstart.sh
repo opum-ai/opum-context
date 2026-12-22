@@ -10,9 +10,9 @@
 # must equal the rest of the block, compared as parsed JSON (key order ignored)
 # when the command passes --json and byte for byte otherwise.
 # `opum-context` resolves to the binary given as $1 (default: dist/opum-context, from
-# `bun run build`); `opum-tasks` and `git` resolve from PATH. When only the installed
-# `quest` alias is present (what .github/actions/setup-quest puts on PATH), the alias is
-# linked under the new name too.
+# `bun run build`); `opum-tasks` and `git` resolve from PATH. `opum-tasks` must be the
+# real Opum Tasks module command: there is no `quest` fallback, because the README uses
+# the `opum-tasks` name and a fallback would prove nothing about that package.
 #
 # Usage: scripts/readme-quickstart.sh [path/to/opum-context]
 # Exit: 0 when every command exits 0 and every example matches; 1 on an example
@@ -25,9 +25,9 @@ context_bin=$(cd "$(dirname "${1:-$repo/dist/opum-context}")" && pwd)/$(basename
 if command -v opum-tasks >/dev/null; then
   tasks_bin=$(command -v opum-tasks)
 elif command -v quest >/dev/null; then
-  tasks_bin=$(command -v quest)
+  echo "readme-quickstart: opum-tasks is not on PATH (found only quest, which is not a fallback). Install Opum Tasks with: npm install -g @opum-ai/tasks@1.0.0" >&2; exit 2
 else
-  echo "readme-quickstart: neither opum-tasks nor quest is on PATH" >&2; exit 2
+  echo "readme-quickstart: opum-tasks is not on PATH. Install Opum Tasks with: npm install -g @opum-ai/tasks@1.0.0" >&2; exit 2
 fi
 command -v jq >/dev/null || { echo "readme-quickstart: jq is not on PATH" >&2; exit 2; }
 

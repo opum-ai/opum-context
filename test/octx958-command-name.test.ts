@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { TRACKER_INSTALL_REMEDY } from "../src/adapters/quest.ts";
 import { run } from "../src/cli.ts";
 import { commandInputHash, type GitRunner } from "../src/core/advisory-lock.ts";
 import { inStartedName, setStartedName, startedName } from "../src/core/command-name.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
+import { VERSION } from "../src/meta.ts";
 
 /**
  * OCTX-958: the started name (rule b) through one helper, the exit of the legacy
@@ -61,17 +63,25 @@ test("inStartedName renders static text in the started name and leaves identifie
   expect(inStartedName(identifiers)).toBe(identifiers);
 });
 
-test("a document's own text is never changed by inStartedName", () => {
-  const document = [
-    "# lore",
-    "",
-    "A repository keeps its data in `.opum/context/` and uses the package `@opum-ai/context`.",
-    "The plugin `opum-context@opum` exposes `/opum-context:context dashboard` and the",
-    "`mcp__opum-context__dashboard` tool. Words like lore, explore and folklore are prose.",
-  ].join("\n");
-  expect(inStartedName(document)).toBe(document);
+test("inStartedName takes command text, not whole documents: a bare opum-context in prose is rewritten too", () => {
+  const identifiers = [
+    "@opum-ai/context",
+    "/opum-context:context dashboard",
+    "mcp__opum-context__dashboard",
+    "opum-context@opum",
+    ".opum/context/config.toml",
+    "opum-context.cjs",
+  ].join(" | ");
+  expect(inStartedName(identifiers)).toBe(identifiers);
   setStartedName(true);
-  expect(inStartedName(document)).toBe(document);
+  expect(startedName()).toBe("lore");
+  expect(inStartedName(identifiers)).toBe(identifiers);
+
+  const prose =
+    "Run opum-context check before merging; keep @opum-ai/context, .opum/context/ and opum-context.cjs unchanged.";
+  expect(inStartedName(prose)).toBe(
+    "Run lore check before merging; keep @opum-ai/context, .opum/context/ and opum-context.cjs unchanged.",
+  );
 });
 
 const fakeGit: GitRunner = (root, args) => {
@@ -110,17 +120,29 @@ test("the launcher repeats the legacy marker constant and chooses its name from 
   expect(launcher).toContain("process.argv[2] === LEGACY_ALIAS_MARKER");
 });
 
-test("README.md has no old package on an install line and no command line starting lore or quest", () => {
+test("README.md has no old package on an install line and no old command anywhere, including prose", () => {
   const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf8");
   const lines = readme.split("\n");
   const oldPackageInstall = lines.filter((line) => /@opum-ai\/lore/.test(line) && /\b(?:npm|npx|bunx?)\b/.test(line));
   expect(oldPackageInstall).toEqual([]);
+  const OLD_COMMAND_VERBS =
+    "agents|check|context|export|graph|help|init|instructions|link|migrate|new|orphans|pack|query|rename|replace|rollup|scaffold|supersede|sync|tasks|unlink|validate";
+  const oldCommand = new RegExp("(?:^|[\\s`'(])(?:lore|quest)\\s+(?:" + OLD_COMMAND_VERBS + ")\\b");
   const oldCommands = lines
     .map((line) => line.trim().replace(/^\$\s+/, ""))
-    .filter((line) => /^(?:lore|quest)\s/.test(line));
+    .filter((line) => /^(?:lore|quest)\s/.test(line) || oldCommand.test(line));
   expect(oldCommands).toEqual([]);
   // Positive controls: the new names are what the README actually carries.
   expect(readme).toContain("npm install -g @opum-ai/context");
   expect(lines.some((line) => line.trim() === "opum-context sync")).toBe(true);
   expect(lines.some((line) => line.trim().startsWith("opum-tasks init "))).toBe(true);
+});
+
+test("README pins the Opum Tasks install to the version the program's own hint names", () => {
+  const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf8");
+  const hintVersion = /@opum-ai\/tasks@([0-9]+\.[0-9]+\.[0-9]+)/.exec(TRACKER_INSTALL_REMEDY)?.[1];
+  expect(hintVersion).toBe(VERSION);
+  const readmeVersion = /npm install -g @opum-ai\/tasks@([0-9]+\.[0-9]+\.[0-9]+)/.exec(readme)?.[1];
+  expect(readmeVersion).toBe(hintVersion);
+  expect(readme).not.toMatch(/npm install -g @opum-ai\/tasks(?!@)/);
 });

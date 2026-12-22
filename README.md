@@ -120,10 +120,12 @@ bunx @opum-ai/context --help
 npm install -g @opum-ai/context
 ```
 
-Using only `npx` or `bunx` leaves the command off `PATH`; install globally to run
-`opum-context` by name. If `opum-context` is not found, use `lore`, the name of the
-older package, with the same arguments. If `opum-tasks` is not found, use `quest`, the
-name of the older package, with the same arguments.
+Using only `npx` or `bunx` leaves the command off `PATH`; with the new package alone,
+`npx @opum-ai/context <command>` always works, and a global install makes
+`opum-context` available by name. `lore` is only for those who have the older
+`@opum-ai/lore` package installed; with `@opum-ai/context` alone, use `opum-context`.
+If `opum-tasks` is not found, use `quest`, the name of the older package, with the
+same arguments.
 
 Starting with `0.2.0`, the launcher installs only the matching script-free
 platform package, so a current install does not require an install-script
@@ -141,14 +143,19 @@ Or add it to a project:
 bun add -d @opum-ai/context   # or: npm i -D @opum-ai/context
 ```
 
+After a project install, start the command from the project directory with
+`npx opum-context <command>` (or `bunx opum-context <command>`); it is on the project's
+local command lookup path, not your shell `PATH`.
+
 The npm package is a dual artifact: a Node `.cjs` launcher plus a
 per-platform compiled binary delivered as `optionalDependencies` (built with
 `bun build --compile`, `-baseline` x64 targets). In `0.2.0`, all JavaScript
 libraries became build-only and are not installed transitively with the
 launcher. You also need the CLI of the tracker you couple to on `PATH`: Opum
-Tasks for the default backend (`npm install -g @opum-ai/tasks`, which the
-quickstart below uses), or a `--json`-capable Backlog.md (>=1.49.0) — e.g. `npm
-install -g backlog.md`; see the [runbook](docs/runbooks/backlog-json-patch.md).
+Tasks for the default backend (`npm install -g @opum-ai/tasks@1.0.0`, pinned to the
+version Opum Context requires and used by the quickstart below), or a `--json`-capable
+Backlog.md (>=1.49.0) — e.g. `npm install -g backlog.md`; see the
+[runbook](docs/runbooks/backlog-json-patch.md).
 
 ### Private-repository CI
 
