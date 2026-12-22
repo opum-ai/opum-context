@@ -44,7 +44,7 @@ import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
 import { type Concept, idFromPath, serializeConcept, serializeConceptWithModeline } from "./concept";
 import { encodePathSegments } from "./links";
-import type { BundleState, OkfVersion } from "./okf-version";
+import { type BundleState, type OkfVersion, okfCapabilities } from "./okf-version";
 import {
   ATTESTED_COMPUTATION_TYPE,
   CONSTANTS_TYPE,
@@ -231,7 +231,7 @@ export function buildNewConcept(input: BuildNewConceptInput): BuildNewConceptRes
     title: input.title,
     summary: input.summary,
     ...seed?.frontmatter,
-    ...(profile.okfVersion === "0.2" &&
+    ...(okfCapabilities(profile.okfVersion).attestedComputation &&
     input.type === ATTESTED_COMPUTATION_TYPE &&
     profile.types.has(ATTESTED_COMPUTATION_TYPE)
       ? { runtime: "TODO" }
@@ -266,7 +266,9 @@ export function buildNewConcept(input: BuildNewConceptInput): BuildNewConceptRes
 
 /** Frontmatter provenance lore emits for one supported OKF target. */
 export function versionedProvenance(timestamp: string, okfVersion: OkfVersion): Record<string, unknown> {
-  return okfVersion === "0.2" ? { generated: { by: `lore/${VERSION}`, at: timestamp } } : { timestamp };
+  return okfCapabilities(okfVersion).generatedProvenance
+    ? { generated: { by: `lore/${VERSION}`, at: timestamp } }
+    : { timestamp };
 }
 
 /**

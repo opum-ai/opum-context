@@ -140,6 +140,8 @@ export async function commitBacklogIfDirty(
   spawn: GitSpawn,
   message: string = DEFAULT_COMMIT_MESSAGE,
   pathspecs: readonly string[] = [BACKLOG_DIR],
+  knownPrefix?: string,
+  knownPorcelain?: PorcelainPaths,
 ): Promise<BacklogCommitResult> {
   // An empty pathspec set means "commit nothing" — never a bare `git status` (which would report the
   // WHOLE repo, not just backlog/). A caller with no files to commit ({@link commitBacklogFiles}) is
@@ -147,7 +149,7 @@ export async function commitBacklogIfDirty(
   if (pathspecs.length === 0) {
     return { committed: false, files: [] };
   }
-  const { addPaths, allPaths } = await porcelainPaths(spawn, pathspecs);
+  const { addPaths, allPaths } = knownPorcelain ?? (await porcelainPaths(spawn, pathspecs, knownPrefix));
   if (allPaths.length === 0) {
     return { committed: false, files: [] };
   }
@@ -275,7 +277,7 @@ export async function commitBacklogFiles(
 }
 
 /** {@link porcelainPaths}'s result: the paths to `git add`, and the full set to scope the commit to (and report). */
-interface PorcelainPaths {
+export interface PorcelainPaths {
   /** Paths to `git add`. Excludes a staged rename/copy's OLD path — see the field below for why. */
   readonly addPaths: string[];
   /**
@@ -314,13 +316,20 @@ interface PorcelainPaths {
  * translation needed — the path from the repo's top level down to `cwd` (e.g. `"project/"`, or `""`
  * when `cwd` already is the top level) — stripped from every reported path before it is used.
  */
-async function porcelainPaths(spawn: GitSpawn, pathspecs: readonly string[]): Promise<PorcelainPaths> {
-  const prefixResult = await run(spawn, ["rev-parse", "--show-prefix"], "git rev-parse --show-prefix");
+async function porcelainPaths(
+  spawn: GitSpawn,
+  pathspecs: readonly string[],
+  knownPrefix?: string,
+): Promise<PorcelainPaths> {
+  // A caller that already ran the same read before writing (OCTX-961's sync preflight) passes its
+  // result so the sweep does not spend a second `git rev-parse --show-prefix` call.
+  const prefix =
+    knownPrefix ??
+    (await run(spawn, ["rev-parse", "--show-prefix"], "git rev-parse --show-prefix")).stdout.replace(/\r?\n$/, "");
   // `.trim()` would also strip LEADING whitespace, corrupting the prefix when the bundle sits under
   // a directory whose name begins with whitespace (e.g. " proj/\n" -> "proj/", losing the leading
   // space that `git status` still reports). Strip only the single trailing newline git terminates
   // `--show-prefix` output with.
-  const prefix = prefixResult.stdout.replace(/\r?\n$/, "");
   const cwdRelative = (path: string): string =>
     prefix !== "" && path.startsWith(prefix) ? path.slice(prefix.length) : path;
 
@@ -373,6 +382,11 @@ async function porcelainPaths(spawn: GitSpawn, pathspecs: readonly string[]): Pr
     }
   }
   return { addPaths, allPaths };
+}
+
+/** The `backlog/` status {@link commitBacklogIfDirty} uses, read up front by sync's preflight so the sweep reuses it. */
+export async function backlogPorcelainPaths(spawn: GitSpawn, knownPrefix?: string): Promise<PorcelainPaths> {
+  return porcelainPaths(spawn, [BACKLOG_DIR], knownPrefix);
 }
 
 /** Run one `git` invocation through {@link GitSpawn}, mapping a non-zero exit to a `drift` {@link LoreError}. */

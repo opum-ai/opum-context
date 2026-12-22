@@ -37,7 +37,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { z } from "zod";
 import { LoreError, type WarningCollector } from "../errors";
-import type { BundleState } from "./okf-version";
+import { type BundleState, okfCapabilities } from "./okf-version";
 import {
   ATTESTED_COMPUTATION_TYPE,
   BUILTIN_LIFECYCLE_STATUS,
@@ -109,11 +109,11 @@ function isReservedKey(
     key === "stale_after" ||
     key === "lore_task_status"
   ) {
-    return profile.okfVersion === "0.2";
+    return okfCapabilities(profile.okfVersion).provenanceFields;
   }
   if (key === "lore_adoption") return true;
   if (
-    profile.okfVersion === "0.2" &&
+    okfCapabilities(profile.okfVersion).attestedComputation &&
     compiled.name === ATTESTED_COMPUTATION_TYPE &&
     ATTESTED_COMPUTATION_FIELDS.has(key)
   ) {
@@ -480,7 +480,7 @@ function validateLifecycleStatus(
 ): void {
   if (!Object.hasOwn(fm, "status")) return;
   const canonical = canonicalType(type, profile);
-  if (profile.okfVersion !== "0.2" && canonical !== "ADR") return;
+  if (!okfCapabilities(profile.okfVersion).lifecycleStatusOnEveryType && canonical !== "ADR") return;
   // An unknown type — an OKF producer extension this profile cannot speak for — falls back to the
   // built-in triple, which is the only vocabulary available for it (and what lore has always
   // enforced there).
@@ -560,7 +560,7 @@ function validateVersionedFrontmatter(
   path: string | undefined,
   warnings: WarningCollector | undefined,
 ): void {
-  if (profile.okfVersion !== "0.2") {
+  if (!okfCapabilities(profile.okfVersion).provenanceFields) {
     return;
   }
   const canonical = canonicalType(type, profile);
@@ -943,7 +943,7 @@ export function readGeneratorStamp(contents: string): string | null {
  */
 export function schemaForVersion(type: CompiledType, profile: Profile): Record<string, unknown> {
   const schema = type.jsonSchema;
-  if (profile.okfVersion !== "0.2") {
+  if (!okfCapabilities(profile.okfVersion).provenanceFields) {
     return schema;
   }
   const properties = (schema.properties ?? {}) as Record<string, unknown>;

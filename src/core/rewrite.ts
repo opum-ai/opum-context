@@ -97,6 +97,7 @@ import {
 } from "./bundle";
 import { type Concept, idFromPath, serializeConcept } from "./concept";
 import { normalizeLink } from "./links";
+import { okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import type { Profile } from "./profile";
 import { RELATIONS_FIELD } from "./relations";
@@ -922,7 +923,7 @@ function remapFrontmatterRefs(
     }
   }
   const authoredSources = frontmatter.sources;
-  if (graph.state.okfVersion === "0.2" && Array.isArray(authoredSources)) {
+  if (okfCapabilities(graph.state.okfVersion).sourceReferences && Array.isArray(authoredSources)) {
     const sources = authoredSources.map((source) => {
       if (typeof source !== "object" || source === null || Array.isArray(source)) {
         return source;

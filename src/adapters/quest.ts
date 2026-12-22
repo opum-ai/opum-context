@@ -445,6 +445,22 @@ export const TRACKER_BINARY_NAMES = ["opum-tasks", "quest"] as const;
 export const TRACKER_UNAVAILABLE_CODE = "tracker.unavailable";
 
 /**
+ * Whether `error` is the tracker-unavailable refusal {@link TRACKER_UNAVAILABLE_CODE} marks.
+ * Compared on the structured code, never on message text: a caller deciding "no such task" versus
+ * "the tracker cannot be run" must not let a disappeared binary be misread as a missing record
+ * (OCTX-961).
+ */
+export function isTrackerUnavailable(error: unknown): boolean {
+  return (
+    error instanceof LoreError &&
+    error.type === "not_found" &&
+    typeof error.input === "object" &&
+    error.input !== null &&
+    (error.input as { code?: unknown }).code === TRACKER_UNAVAILABLE_CODE
+  );
+}
+
+/**
  * The name attempted when neither binary is present, so the refusal is produced once, at the
  * transport. It is the MODULE, not the legacy alias (F1): at 1.0.0 a new user installs Opum Tasks,
  * and the alias exists only for existing users, so naming `quest` in the refusal would send them
@@ -666,6 +682,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     },
     async viewTask(id) {
       const taskId = safe(id);
+      await ensure();
       try {
         const read = detail(await data(["task", "view", taskId, "--json"], "task view --json", "task.view"));
         // A revision is reported only when `editTask` will actually SEND it back as
@@ -676,6 +693,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
         const { revision: _unsendable, ...unguarded } = read;
         return unguarded;
       } catch (error) {
+        if (isTrackerUnavailable(error)) throw error;
         if (error instanceof LoreError && error.type === "not_found") return null;
         throw error;
       }
@@ -714,6 +732,24 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     // its own (LCLI-582). It throws exactly the error the first write would, with the same code.
     assertWriteReady() {
       resolveActor(options);
+      let kind: QuestDataDirectoryKind;
+      try {
+        kind = resolveQuestDataDirectory(root);
+      } catch (cause) {
+        throw questDataDirectoryUnreadable(root, cause);
+      }
+      if (kind === "both")
+        throw new LoreError(
+          "drift",
+          "the tracker has both .quest/ and .opum/tasks/, so it refuses every write; nothing was written",
+          notInitializedHint("both", binary),
+        );
+      if (kind === "legacy")
+        throw new LoreError(
+          "drift",
+          "This workspace still uses the legacy .quest/ directory, and this command writes",
+          notInitializedHint("legacy", binary),
+        );
     },
     async editTask(id, patch) {
       const args = ["task", "edit", safe(id), ...actorFlags(resolveActor(options))];
