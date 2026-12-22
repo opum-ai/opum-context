@@ -23,13 +23,18 @@
 # Every `# Unhandled error between tests` header is a failure of its own: in `race` mode each such
 # block must contain an accepted race line, and in default mode no header is allowed at all. A
 # named error line (`TypeError:`, `LoreError:`, or any `...Error:`) is counted as an own error.
+# Such a block ends at its closing line of dashes, so a race line printed later does not match it.
+# Only an exit status of 1 (ordinary failure) or 124 (hang guard) can be retried, in every mode and
+# on every system; any other status, or none, is a crash or an unknown outcome. A line holding
+# `panic(` or `Segmentation fault` shows a crash of bun itself and is fatal whatever the status.
 # Unless the exit status is 124 (the hang guard killed the run before bun could print its
 # summary), the log must also contain bun's `Ran ... tests across ... files.` line: a crash or an
 # early process.exit(1) must never be retried.
 #
 # Usage: ci-flake-classify.sh <log-path> <per-test-timeout-ms> [default|race] [exit-status]
 # Exit:  0 = retryable (every failure is a marker-confirmed hang; hung tests are printed to stdout)
-#        1 = fatal     (at least one failure is not a hang, or the log records no failures)
+#        1 = fatal     (at least one failure is not a hang, the log records no failures, the exit
+#                       status is not 1 or 124 or was omitted, or the log shows a crash)
 #        2 = usage error
 set -euo pipefail
 
@@ -76,8 +81,10 @@ fi
 # In `race` mode (used only for the EEXIST/exit-124 branch) the two measured race cascade lines
 # -- EEXIST itself and bun's "Cannot call X() after the test run has completed" -- are not counted
 # as own errors; every other error: line is. Each `# Unhandled error between tests` header opens a
-# block that must contain an accepted race line in race mode; default mode allows no header. A
-# named error line is an own failure in every mode. Finally, unless the exit status is 124, bun's
+# block that must contain an accepted race line in race mode; default mode allows no header. The
+# block ends at its second line of dashes, as bun prints it. A named error line is an own failure in
+# every mode. A crash line of bun, or an exit status other than 1 and 124, is fatal. Finally,
+# unless the exit status is 124, bun's
 # `Ran ... tests across ... files.` line must be present so a crash or early exit is not retried.
 # No apostrophes in these comments -- this program is inside a single-quoted shell string.
 awk -v budget="$budget" -v mode="$mode" -v status="$status" '
@@ -88,6 +95,7 @@ awk -v budget="$budget" -v mode="$mode" -v status="$status" '
     }
   }
   { sub(/\r$/, "") }
+  /panic\(|Segmentation fault/ { crashed++ }
   waiting {
     waiting = 0
     if ($0 ~ /^  \^ this test timed out after [0-9]+ms\.[ \t]*$/) { hung++; if (!seen[line]++) print line }
@@ -109,6 +117,11 @@ awk -v budget="$budget" -v mode="$mode" -v status="$status" '
     headers++
     in_block = 1
     block_matched = 0
+    dashes = 0
+    next
+  }
+  in_block && /^-------------------------------[ \t]*$/ {
+    if (++dashes == 2) finish_block()
     next
   }
   /^Ran [0-9]+ tests? across [0-9]+ files?\./ { ran++; next }
@@ -124,6 +137,8 @@ awk -v budget="$budget" -v mode="$mode" -v status="$status" '
   /^(Error|[A-Za-z_$][A-Za-z0-9_$]*Error):/ { own++; next }
   END {
     finish_block()
+    if (status != "1" && status != "124") exit 1
+    if (crashed > 0) exit 1
     if (status != "124" && ran == 0) exit 1
     if (own > 0 || hung != failures) exit 1
     if (mode != "race" && (failures == 0 || headers > 0)) exit 1

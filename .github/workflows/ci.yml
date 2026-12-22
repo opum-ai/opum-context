@@ -165,7 +165,7 @@ jobs:
       # rather than skips when shellcheck is absent, so this `if:` is the single visible
       # place that platform decision is made (LCLI-490).
       #
-      # THIS STEP IS ENFORCING. `dev`'s ruleset requires four contexts, and
+      # THIS STEP IS ENFORCING. `dev`'s ruleset requires thirteen contexts, and
       # "lint · typecheck · test (ubuntu-latest)" -- the leg this step runs in -- is one of
       # them, so a shellcheck failure blocks the merge rather than reddening a job nobody has
       # to act on. It was ADVISORY when first added (LCLI-490): the ubuntu leg was not

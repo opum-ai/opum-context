@@ -286,6 +286,62 @@ describe("LCLI-659 CI flake classifier", () => {
     expect(classify("error: EEXIST: file already exists, epoll_ctl\n", BUDGET_MS, "race", 124).status).toBe(0);
   });
 
+  test("OCTX-952: a crash status after the Ran line is never retried, in either mode", () => {
+    const hung = "(fail) t [10001.00ms]\n  ^ this test timed out after 10000ms.\n" + RAN;
+    expect(classify(hung, BUDGET_MS, "default", 139).status).toBe(1);
+    const raced = "# Unhandled error between tests\nerror: EEXIST: file already exists, epoll_ctl\n" + RAN;
+    expect(classify(raced, BUDGET_MS, "race", 139).status).toBe(1);
+    for (const status of [2, 125, 134, 137]) {
+      expect(classify(hung, BUDGET_MS, "default", status).status).toBe(1);
+      expect(classify(raced, BUDGET_MS, "race", status).status).toBe(1);
+    }
+  });
+
+  test("OCTX-952: a Windows crash code is never retried", () => {
+    // 0xC0000005, an access violation, as a shell reports it unsigned.
+    expect(classify(hang("a hung test") + RAN, BUDGET_MS, "default", 3_221_225_477).status).toBe(1);
+  });
+
+  test("OCTX-952: status 1 and 124 still retry the real fixtures", () => {
+    for (const status of [1, 124]) {
+      expect(classify(fixture("timeout.txt") + RAN, BUDGET_MS, "default", status).status).toBe(0);
+      expect(classify(fixture("eexist.txt") + RAN, BUDGET_MS, "race", status).status).toBe(0);
+    }
+  });
+
+  test("OCTX-952: an omitted or empty exit status is never retried", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lcli-659-status-"));
+    try {
+      const logPath = join(dir, "log");
+      writeFileSync(logPath, hang("x") + RAN);
+      const args = [SCRIPT, logPath, String(BUDGET_MS), "default"];
+      expect(spawnSync("bash", args, { encoding: "utf8" }).status).toBe(1);
+      expect(spawnSync("bash", [...args, ""], { encoding: "utf8" }).status).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("OCTX-952: a crash line of bun itself is fatal even with status 1 or 124", () => {
+    for (const line of ["panic(main thread): unreachable\n", "Segmentation fault at address 0x0\n"]) {
+      for (const status of [1, 124]) {
+        expect(classify(hang("a hung test") + line + RAN, BUDGET_MS, "default", status).status).toBe(1);
+        expect(classify(fixture("eexist.txt") + line + RAN, BUDGET_MS, "race", status).status).toBe(1);
+      }
+    }
+  });
+
+  test("OCTX-952: a race line printed after a block has closed does not match that header", () => {
+    const late =
+      "# Unhandled error between tests\n" +
+      "-------------------------------\n" +
+      "no error line in this block\n" +
+      "-------------------------------\n" +
+      "error: EEXIST: file already exists, epoll_ctl\n" +
+      RAN;
+    expect(classify(late, BUDGET_MS, "race").status).toBe(1);
+  });
+
   test("ci.yml actually calls the classifier, with the same budget it runs the suite with", () => {
     const testScript = readFileSync(CI_PATH, "utf8");
     // Assembled rather than written as one literal, the idiom this repository already uses for
