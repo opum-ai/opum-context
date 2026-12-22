@@ -14,7 +14,14 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CONFIG_REL_PATH } from "../config";
-import { resolveTrackerBinary, startedName, TRACKER_BINARY_NAMES, tasksName } from "../core/command-name";
+import {
+  resolveTrackerBinary,
+  startedName,
+  TRACKER_BINARY_NAMES,
+  tasksName,
+  tasksPackage,
+  tasksRunAdvice,
+} from "../core/command-name";
 
 export { resolveTrackerBinary, TRACKER_BINARY_NAMES };
 
@@ -101,7 +108,7 @@ function pairVersionMismatch(reported: string, tasksCommand: string = tasksName(
   const message = `the lore ${VERSION} / quest ${reported} pair version requirement is not met: lore ${VERSION} requires quest ${VERSION}`;
   const input = { code: QUEST_VERSION_PAIR_MISMATCH_CODE, lore: VERSION, quest: reported };
   const contextPackage = startedName() === "lore" ? "@opum-ai/lore" : "@opum-ai/context";
-  const tasksPackage = tasksCommand === "quest" ? "@opum-ai/quest" : "@opum-ai/tasks";
+  const pairedPackage = tasksPackage(tasksCommand);
   const lore = parseSemver(VERSION);
   const quest = parseSemver(reported);
   if (lore !== null && quest !== null) {
@@ -110,7 +117,7 @@ function pairVersionMismatch(reported: string, tasksCommand: string = tasksName(
       return new LoreError(
         "validation",
         message,
-        `upgrade ${tasksCommand} to ${VERSION}: npm install -g ${tasksPackage}@${VERSION}`,
+        `upgrade ${tasksCommand} to ${VERSION}: npm install -g ${pairedPackage}@${VERSION}`,
         input,
       );
     if (order > 0)
@@ -124,7 +131,7 @@ function pairVersionMismatch(reported: string, tasksCommand: string = tasksName(
   return new LoreError(
     "validation",
     message,
-    `install the exact pair: npm install -g ${tasksPackage}@${VERSION} and ${contextPackage}@${VERSION}`,
+    `install the exact pair: npm install -g ${pairedPackage}@${VERSION} and ${contextPackage}@${VERSION}`,
     input,
   );
 }
@@ -525,6 +532,14 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     });
   let capability: Promise<TrackerCapability> | undefined;
 
+  /** The printed hint when no tracker program was found: it names the install first (OCTX-960). */
+  function printedHintFor(kind: QuestDataDirectoryKind): string | undefined {
+    if (foundBinary !== undefined) return undefined;
+    return notInitializedHint(kind, tasksCommand).replace(/^run `\S+ (init|migrate)`/, (_whole, args: string) =>
+      tasksRunAdvice(args, null),
+    );
+  }
+
   function assertWorkspace(): void {
     let kind: QuestDataDirectoryKind;
     try {
@@ -534,10 +549,11 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
           kind === "broken"
             ? `the Quest data directory is broken: ${QUEST_NEW_DATA_DIRECTORY}/ or ${QUEST_LEGACY_DATA_DIRECTORY}/ is not a real directory`
             : "Quest workspace is not initialized";
-        throw new LoreError("validation", message, notInitializedHint(kind, tasksCommand), {
+        const input = {
           code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
           workspace: join(root, questWorkspaceMarker(kind)),
-        });
+        };
+        throw new LoreError("validation", message, notInitializedHint(kind, tasksCommand), input, printedHintFor(kind));
       }
     } catch (cause) {
       // N1 (OCTX-899): the classifier's non-ENOENT stat errors and any injected readiness
@@ -746,6 +762,8 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
           "drift",
           "This workspace still uses the legacy .quest/ directory, and this command writes",
           notInitializedHint("legacy", tasksCommand),
+          undefined,
+          printedHintFor("legacy"),
         );
     },
     async editTask(id, patch) {

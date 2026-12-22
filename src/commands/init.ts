@@ -128,7 +128,7 @@ import {
   renderPluginPretty,
   thenMaybe,
 } from "../core/agent-plugins";
-import { inStartedName, startedName, tasksName } from "../core/command-name";
+import { inStartedName, startedName, tasksName, tasksRunAdvice } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildScaffold, DOCS_DIR } from "../core/scaffold";
 import { ANSI, EXIT_OK, LoreError, paint, WarningCollector, type Writer } from "../errors";
@@ -1997,7 +1997,7 @@ async function probeTrackerCapability(
     return { checked: true, backend, capable: true, version: capability.version };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const hint = err instanceof LoreError ? err.hint : undefined;
+    const hint = err instanceof LoreError ? (err.printedHint ?? err.hint) : undefined;
     warnings.add(`${backend} coupling unavailable: ${message}${hint ? ` — ${hint}` : ""}`);
     return { checked: true, backend, capable: false, warning: message };
   }
@@ -2034,10 +2034,21 @@ function tasksLaterLineFor(backend: TrackerBackend, environment: TrackerEnvironm
   if (backend !== "quest") return undefined;
   const entry = trackerEntry(environment, "quest");
   if (entry?.dataDirectoryKind !== "none") return undefined;
+  return tasksLaterText(`run \`${tasksName(entry.binary ?? null)} init\``);
+}
+
+function tasksLaterText(advice: string): string {
   return (
-    `Tasks: none connected yet; run \`${tasksName(entry.binary ?? null)} init\` to create ` +
+    `Tasks: none connected yet; ${advice} to create ` +
     `${activeQuestDataDirectory("none")}/ and connect Opum Tasks later (no config edit needed)`
   );
+}
+
+/** The PRINTED form of `data.tasksLater`: with no tracker installed it names the install first. */
+function printedTasksLater(data: InitResult): string | undefined {
+  if (data.tasksLater === undefined) return undefined;
+  if (trackerEntry(data.trackerEnvironment ?? [], "quest")?.installed !== false) return data.tasksLater;
+  return tasksLaterText(tasksRunAdvice("init", null));
 }
 
 /** The inputs of the wizard's gate, all already-resolved booleans (LCLI-771). */
@@ -2584,8 +2595,9 @@ function renderPretty(data: InitResult, opts: { color: boolean }): string {
   if (data.tracker !== undefined) {
     lines.push(`tracker: ${data.tracker}`);
   }
-  if (data.tasksLater !== undefined) {
-    lines.push(data.tasksLater);
+  const tasksLater = printedTasksLater(data);
+  if (tasksLater !== undefined) {
+    lines.push(tasksLater);
   }
   if (data.migration !== undefined) {
     lines.push(
@@ -2668,8 +2680,9 @@ function renderPlain(data: InitResult): string {
   if (data.tracker !== undefined) {
     lines.push(`tracker ${data.tracker}`);
   }
-  if (data.tasksLater !== undefined) {
-    lines.push(data.tasksLater);
+  const tasksLater = printedTasksLater(data);
+  if (tasksLater !== undefined) {
+    lines.push(tasksLater);
   }
   if (data.migration !== undefined) {
     lines.push(

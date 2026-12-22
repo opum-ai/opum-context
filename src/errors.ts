@@ -78,6 +78,8 @@ export class LoreError extends Error {
     readonly hint?: string,
     /** The offending input echoed back, so a caller can diagnose without re-deriving it. */
     readonly input?: unknown,
+    /** Replaces `hint` in PRINTED text only; the `--json` envelope keeps `hint` (OCTX-960). */
+    readonly printedHint?: string,
   ) {
     super(message);
     // Set on the instance (not via an `override` field) so stack traces and
@@ -325,7 +327,7 @@ export function formatErrorText(err: LoreError, opts: { color?: boolean } = {}):
   if (!err.hint) {
     return head;
   }
-  return `${head}\n${paint("hint:", ANSI.dim, color)} ${singleLine(asText(err.hint))}`;
+  return `${head}\n${paint("hint:", ANSI.dim, color)} ${singleLine(asText(err.printedHint ?? err.hint))}`;
 }
 
 /** A minimal write sink — `process.stderr` satisfies it, and tests inject a fake. */

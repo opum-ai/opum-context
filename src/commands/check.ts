@@ -267,6 +267,7 @@ export function escalateToIndeterminate(err: unknown, unattributable: readonly s
     `${err.message} — and lore cannot judge ${unattributable.join(", ")} (an unattributable committed schema, exit 7): do NOT run \`lore schema export\` or \`lore sync\` as a repair; read \`git log\` on it`,
     err.hint,
     err.input,
+    err.printedHint,
   );
 }
 
@@ -1197,7 +1198,8 @@ function annotateUncheckedTaskLinks(error: unknown): unknown {
   if (isMissingLinkedTaskFailure(error) || isReconcileConfigFailure(error)) {
     return error;
   }
-  return new LoreError(error.type, `task links were not checked: ${error.message}`, error.hint, error.input);
+  const message = `task links were not checked: ${error.message}`;
+  return new LoreError(error.type, message, error.hint, error.input, error.printedHint);
 }
 
 function isMissingLinkedTaskFailure(error: LoreError): boolean {

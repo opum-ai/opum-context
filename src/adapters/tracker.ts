@@ -9,7 +9,7 @@ import {
   type TrackerBackend,
   type TrackerConfig,
 } from "../config";
-import { startedName, tasksName } from "../core/command-name";
+import { resolveTrackerBinary, startedName, tasksName, tasksRunAdvice } from "../core/command-name";
 import type { StatusFlowHints } from "../core/reconcile";
 import { LoreError } from "../errors";
 import { resolveTrackerSelection } from "../tracker-selection";
@@ -164,11 +164,14 @@ export interface TrackerAdapterOptions {
 export function createConfiguredTrackerAdapter(root: string, options: TrackerAdapterOptions = {}): TrackerAdapter {
   const selection = resolveTrackerSelection(root);
   if (selection.source === "legacy-backlog") {
+    const found = resolveTrackerBinary() ?? null;
+    const then = `then \`${startedName()} init --tracker quest --migrate-backlog\`; or pin Backlog with \`${startedName()} init --tracker backlog\``;
     throw new LoreError(
       "validation",
       "this bundle has Backlog tasks but no explicit tracker backend",
-      `run \`${tasksName()} init\`, then \`${startedName()} init --tracker quest --migrate-backlog\`; or pin Backlog with \`${startedName()} init --tracker backlog\``,
+      `run \`${tasksName(found)} init\`, ${then}`,
       { backend: selection.backend, source: selection.source },
+      `${tasksRunAdvice("init", found)}, ${then}`,
     );
   }
   const config: TrackerConfig = loadConfig({ root }).tracker;

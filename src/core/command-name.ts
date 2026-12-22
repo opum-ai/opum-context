@@ -16,6 +16,8 @@
  * their names; callers must not rely on it for concurrent invocations.
  */
 
+import { VERSION } from "../meta";
+
 /** The names this CLI can be started under. */
 export type StartedName = "opum-context" | "lore";
 
@@ -80,6 +82,24 @@ export function tasksName(foundBinary?: string | null): string {
   return name === "lore" ? "quest" : "opum-tasks";
 }
 
+/** The npm package that ships the Tasks command `command`. */
+export function tasksPackage(command: string): string {
+  return command === "quest" ? "@opum-ai/quest" : "@opum-ai/tasks";
+}
+
+/**
+ * PRINTED advice to run `<tasks> <args>` (OCTX-960). With no tracker program on PATH it names the
+ * install command first; with one, it is only the `run` clause. `foundBinary` is as in
+ * {@link tasksName}: `null` when the caller has already looked and found none.
+ */
+export function tasksRunAdvice(args: string, foundBinary?: string | null): string {
+  const found = foundBinary === undefined ? resolveTrackerBinary() : (foundBinary ?? undefined);
+  const command = tasksName(found ?? null);
+  const run = `run \`${command} ${args}\``;
+  if (found !== undefined) return run;
+  return `Opum Tasks is not installed: \`npm install -g ${tasksPackage(command)}@${VERSION}\`, then ${run}`;
+}
+
 /** Machine-readable `WarningCollector` kind for a degraded task read. */
 export const TASK_READ_WARNING_KIND = "task-read";
 
@@ -93,7 +113,7 @@ export const TASKS_CONNECT_ADVICE = "run `opum-tasks init` to connect Opum Tasks
  */
 export function inTasksName(message: string): string {
   if (!message.endsWith(TASKS_CONNECT_ADVICE)) return message;
-  return `${message.slice(0, -TASKS_CONNECT_ADVICE.length)}${TASKS_CONNECT_ADVICE.replace("opum-tasks", tasksName())}`;
+  return `${message.slice(0, -TASKS_CONNECT_ADVICE.length)}${tasksRunAdvice("init")} to connect Opum Tasks`;
 }
 
 /**
