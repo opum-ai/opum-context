@@ -69,7 +69,14 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
-import { type Concept, idFromPath, serializeConcept, tryParseConcept, tryReadFrontmatter } from "./concept";
+import {
+  type Concept,
+  idFromPath,
+  serializeConcept,
+  tryParseConcept,
+  tryReadFrontmatter,
+  visibleOkfVersion,
+} from "./concept";
 import { decodeTarget, isExternalTarget, pathPart } from "./links";
 import { listOf } from "./okf-fields";
 import { isReservedPath, okfPathFields, okfPathTarget } from "./okf-paths";
@@ -477,7 +484,14 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
   }
   // Keep parse failures outside the filesystem catch: malformed YAML is a validation error from
   // the concept boundary, never an I/O not_found/denied error.
-  const frontmatter = raw === undefined ? null : tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
+  let frontmatter: Record<string, unknown> | null = null;
+  try {
+    if (raw !== undefined) frontmatter = tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
+  } catch (err) {
+    // A link out of a 0.3 bundle is refused even when what it points at cannot be parsed.
+    if (raw !== undefined && visibleOkfVersion(raw) === "0.3") refuseRootIndexLinkOutOfBundle(root, rootIndex, "0.3");
+    throw err;
+  }
   const resolution = resolveBundleState(frontmatter);
   if (raw !== undefined) {
     refuseRootIndexLinkOutOfBundle(root, rootIndex, declaredVersion(frontmatter, resolution.state));

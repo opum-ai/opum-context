@@ -38,18 +38,29 @@
  * A file that is **not a concept** (no frontmatter, an empty/`null` fence, or a bare
  * scalar/list — e.g. a hand-written `index.md`/`log.md`) is **skipped**, not failed: exactly
  * the {@link tryParseConcept} distinction {@link loadBundle} draws, so a pre-commit hook that
- * globs `*.md` does not trip over a non-concept file.
+ * globs `*.md` does not trip over a non-concept file. In OKF 0.3 a reserved file is not judged as
+ * a concept (its text faults are still errors), a page without a usable `type` draws one warning,
+ * and a block that is not a YAML mapping is an error (OKF §11.1).
  */
 
+import * as nativePath from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { LoreError, singleLine, stripAnsiAndControls, WarningCollector } from "../errors";
 import { effectiveProfileFor, nodeText } from "./bundle";
-import { type Concept, hasStrayFrontmatterFence, tryParseConcept } from "./concept";
+import {
+  type Concept,
+  hasNonMappingFrontmatter,
+  hasStrayFrontmatterFence,
+  splitRawConcept,
+  tryParseConcept,
+  tryReadFrontmatter,
+} from "./concept";
 import type { Finding as BaseFinding, Severity } from "./finding";
 import { decodeTarget } from "./links";
+import { isReservedPath, isRootIndexOf } from "./okf-paths";
 import { type BundleState, type OkfVersion, okfCapabilities } from "./okf-version";
 import { defaultProfile, isBuiltinTypeDeclaration, type Profile } from "./profile";
-import { ROOT_INDEX_PATH } from "./scaffold";
+import { DOCS_DIR, ROOT_INDEX_PATH } from "./scaffold";
 import { canonicalType, isGenericSpelling, LORE_TASK_ROLLUP_KIND, requiredSectionsFor } from "./schema";
 import { expectedResource } from "./template";
 import { typeRuleFor } from "./type-rules";
@@ -67,10 +78,20 @@ export type FindingRule =
   | "quote-safety"
   | "resource"
   | "unknown-type"
-  | "type-shape";
+  | "type-shape"
+  | "not-a-concept"
+  | "opening-fence"
+  | "log-format"
+  | "index-format";
 
 /** One tiered problem found in a single file — the shared {@link BaseFinding} narrowed to `validate`'s rules. */
 export type Finding = BaseFinding<FindingRule>;
+
+/** The rules a reserved-file finding can carry; shared by `validate` and `check`. */
+export type ReservedFindingRule = "frontmatter" | "opening-fence" | "log-format" | "index-format";
+
+/** One reserved-file finding. */
+export type ReservedFinding = BaseFinding<ReservedFindingRule>;
 
 /** The validation outcome for one file. */
 export interface FileReport {
@@ -84,6 +105,18 @@ export interface FileReport {
   readonly skipped: boolean;
   /** `true` when the file carries no error-severity finding (a warning-only or clean/skipped file). */
   readonly ok: boolean;
+}
+
+/** One file to validate, with the context it is judged in when that is not the run's. */
+export interface ValidateInput {
+  readonly path: string;
+  readonly raw: string;
+  readonly profile?: Profile;
+  readonly bundleState?: BundleState;
+  /** Whether this is its own bundle's root index; by default, the docs bundle's. */
+  readonly isRootIndex?: boolean;
+  /** `false`: an `index.md` or `log.md` is skipped, because only the page rules apply here. */
+  readonly judgesReserved?: boolean;
 }
 
 /** The aggregate report across every validated file — the `validate.report` payload. */
@@ -124,8 +157,31 @@ export function validateConceptText(
   raw: string,
   profile: Profile = defaultProfile(),
   bundleState?: BundleState,
+  isRootIndex: boolean = isRootIndexOf(DOCS_DIR, path),
 ): FileReport {
+  const version = bundleState?.okfVersion ?? profile.okfVersion;
+  const caps = okfCapabilities(version);
   const effective = effectiveProfileFor(path, ROOT_INDEX_PATH, profile);
+  if (caps.typelessFile === "skip" && !caps.reservedFilesAreConcepts && isReservedPath(path, nativePath)) {
+    const findings = reservedFileFindings(path, raw, version, isRootIndex);
+    if (findings.length === 0) {
+      return { path, findings: [], skipped: true, ok: true };
+    }
+    return {
+      path,
+      findings,
+      skipped: false,
+      ok: !findings.some((finding) => finding.severity === "error"),
+    };
+  }
+  if (caps.typelessFile === "skip" && nonMappingBlock(path, raw, version)) {
+    return {
+      path,
+      findings: [{ severity: "error", rule: "frontmatter", message: `frontmatter in ${path} must be a YAML mapping` }],
+      skipped: false,
+      ok: false,
+    };
+  }
   // Parse exactly once. tryParseConcept fills the collector with tier-3 warnings, returns null for
   // a non-concept (skip), and throws a `validation` LoreError for a real-but-malformed concept —
   // so a single call draws every distinction the reporter needs without re-parsing the same bytes.
@@ -145,10 +201,18 @@ export function validateConceptText(
     // Quote-safety is a raw-text scan needing no parsed concept, so it still runs and the author
     // sees YAML hazards in the same pass; per-type section checks presuppose a parsed type/body
     // and are deferred until the frontmatter parses.
-    findings.push(...quoteSafetyFindings(raw, effective.okfVersion));
+    findings.push(...quoteSafetyFindings(raw, version));
     return { path, type: recoverType(raw), findings, skipped: false, ok: false };
   }
   if (concept === null) {
+    if (caps.typelessFile === "skip") {
+      return {
+        path,
+        findings: [{ severity: "warning", rule: "not-a-concept", message: `${path} ${notConceptReason(raw)}` }],
+        skipped: false,
+        ok: true,
+      };
+    }
     return { path, findings: [], skipped: true, ok: true };
   }
 
@@ -168,9 +232,13 @@ export function validateConceptText(
   findings.push(...requiredSectionFindings(concept.type, concept.body, effective));
   findings.push(...typeShapeFindings(concept, effective));
   findings.push(...resourceDriftFindings(path, concept, effective));
-  findings.push(...quoteSafetyFindings(raw, effective.okfVersion));
-  if (hasStrayFrontmatterFence(concept.body)) {
-    findings.push({ severity: "error", rule: "frontmatter", message: strayFenceMessage(path) });
+  findings.push(...quoteSafetyFindings(raw, version));
+  if (hasStrayFence(concept.body, version)) {
+    findings.push({
+      severity: loreRulesAdvise(version) ? "warning" : "error",
+      rule: "frontmatter",
+      message: strayFenceMessage(path),
+    });
   }
 
   return finalize(path, concept.type, findings);
@@ -186,6 +254,191 @@ export function strayFenceMessage(path: string): string {
   return `${path} contains a second frontmatter fence in its body (LCLI-372) -- likely a template that embedded its own frontmatter; remove the stray '---' block so only one frontmatter fence remains`;
 }
 
+/** Whether `raw` opens with an exact `---` fence and closes with one. */
+function hasFrontmatterFence(raw: string): boolean {
+  return splitRawConcept(raw).head !== "";
+}
+
+/**
+ * The findings for a reserved file (`index.md`, `log.md`, at any level) in OKF 0.3. Such a file is
+ * never judged as a concept, but its text is still judged: a missing closing fence, a duplicate
+ * key, broken YAML, an unparseable block, a block that is not a mapping, and frontmatter in a
+ * sub-index or log are errors; only the root index may have frontmatter (OKF §8, 8.1, 9, 11.1).
+ * `lore check` and `lore validate` both call this so they give one verdict.
+ */
+export function reservedFileFindings(
+  path: string,
+  raw: string,
+  version: OkfVersion,
+  isRootIndex: boolean,
+): ReservedFinding[] {
+  if (!isReservedPath(path, nativePath)) {
+    return [];
+  }
+  return [...reservedFrontmatterFindings(path, raw, version, isRootIndex), ...logDateFindings(path, raw)];
+}
+
+/** The reserved-file findings about the frontmatter block and the lines before it. */
+function reservedFrontmatterFindings(
+  path: string,
+  raw: string,
+  version: OkfVersion,
+  isRootIndex: boolean,
+): ReservedFinding[] {
+  if (isRootIndex) {
+    const spaced = openingFenceWithSpace(raw);
+    if (spaced !== null) {
+      return [
+        {
+          severity: "warning",
+          rule: "opening-fence",
+          message: `${path} has a ${gapKind(spaced)} after the opening --- ("${spaced}"); OKF 0.3 needs a line that is exactly ---`,
+        },
+      ];
+    }
+    if (startsWithBlankLineBeforeBlock(raw, version)) {
+      return [{ severity: "warning", rule: "opening-fence", message: "the frontmatter must start on the first line" }];
+    }
+  }
+  let parsed: Record<string, unknown> | null;
+  try {
+    parsed = tryReadFrontmatter(path, raw, version);
+  } catch (err) {
+    if (!(err instanceof LoreError)) {
+      throw err;
+    }
+    return [{ severity: "error", rule: "frontmatter", message: err.message }];
+  }
+  if (isRootIndex) {
+    if (parsed === null && hasNonMappingFrontmatterOrFalse(path, raw, version)) {
+      return [{ severity: "error", rule: "frontmatter", message: `frontmatter in ${path} must be a YAML mapping` }];
+    }
+    return [];
+  }
+  if (parsed !== null || hasNonMappingFrontmatterOrFalse(path, raw, version) || hasFrontmatterFence(raw)) {
+    const rule: ReservedFindingRule = nativePath.basename(path) === "log.md" ? "log-format" : "index-format";
+    return [{ severity: "error", rule, message: `${path} must not have frontmatter` }];
+  }
+  return [];
+}
+
+/** Whether blank lines push a real frontmatter block off the first line. */
+function startsWithBlankLineBeforeBlock(raw: string, version: OkfVersion): boolean {
+  const text = raw.replace(/^\uFEFF+/, "").replace(/\r\n?/g, "\n");
+  return /^(?:[ \t]*\n)+/.test(text) && hasStrayFence(text, version);
+}
+
+/** The OKF 0.3 date rules for a `log.md` (§9): every `##` heading is a date, newest first. */
+function logDateFindings(path: string, raw: string): ReservedFinding[] {
+  if (nativePath.basename(path) !== "log.md") {
+    return [];
+  }
+  const source = splitRawConcept(raw)
+    .body.replace(/^\uFEFF+/, "")
+    .replace(/\r\n?/g, "\n");
+  const findings: ReservedFinding[] = [];
+  const dates: string[] = [];
+  for (const node of fromMarkdown(source).children) {
+    const start = node.position?.start.offset;
+    // ATX headings only: a setext underline does not make a date heading.
+    if (node.type !== "heading" || node.depth !== 2 || start === undefined || source[start] !== "#") continue;
+    const text = nodeText(node).trim();
+    if (!isIsoCalendarDate(text)) {
+      findings.push({
+        severity: "error",
+        rule: "log-format",
+        message: `log.md heading "## ${text}" is not a date; use ## YYYY-MM-DD`,
+      });
+      continue;
+    }
+    dates.push(text);
+  }
+  for (let i = 1; i < dates.length; i++) {
+    const previous = dates[i - 1] as string;
+    const current = dates[i] as string;
+    if (current > previous) {
+      findings.push({
+        severity: "warning",
+        rule: "log-format",
+        message: `log.md date headings are not newest first: ${current} follows ${previous}`,
+      });
+      break;
+    }
+  }
+  return findings;
+}
+
+/** Validate a real UTC calendar date, not merely a date-shaped string. */
+export function isIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** Whether frontmatter is present but not a mapping; any parse failure is reported elsewhere. */
+function hasNonMappingFrontmatterOrFalse(path: string, raw: string, version: OkfVersion): boolean {
+  try {
+    return hasNonMappingFrontmatter(path, raw, version);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a 0.3 page's frontmatter block is present but not a YAML mapping; never throws. */
+function nonMappingBlock(path: string, raw: string, version: OkfVersion): boolean {
+  return hasNonMappingFrontmatterOrFalse(path, raw, version);
+}
+
+/**
+ * The first line of a file when it is an opening fence followed only by spaces or tabs, else
+ * `null`. A leading BOM and CR line endings are normalized first; a bare `---` is not a match.
+ */
+export function openingFenceWithSpace(raw: string): string | null {
+  const first =
+    raw
+      .replace(/^\uFEFF+/, "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n", 1)[0] ?? "";
+  return /^---[ \t]+$/.test(first) ? first : null;
+}
+
+/**
+ * Why a `.md` file is not a concept: a space or tab after the opening `---` is named, because
+ * OKF 0.3 needs a fence line that is exactly `---`; otherwise the file has no usable `type`.
+ */
+export function notConceptReason(raw: string): string {
+  const spaced = openingFenceWithSpace(raw);
+  if (spaced !== null) {
+    const kind = gapKind(spaced);
+    return `has a ${kind} after the opening --- ("${spaced}"), so it is not a concept; OKF 0.3 needs a line that is exactly ---`;
+  }
+  return "has no usable `type`, so it is not part of the bundle; add `type: …` or move the file";
+}
+
+/** What follows the opening `---` of {@link openingFenceWithSpace}'s line. */
+function gapKind(spaced: string): "space" | "tab" {
+  return spaced.slice(3).includes(" ") ? "space" : "tab";
+}
+
+/** Whether Lore's own rules advise rather than refuse in this OKF version. */
+function loreRulesAdvise(version: OkfVersion): boolean {
+  return okfCapabilities(version).optionalFieldProblem === "warning";
+}
+
+/** Stray frontmatter detection using the version's own fence rules. */
+function hasStrayFence(body: string, version: OkfVersion): boolean {
+  if (!okfCapabilities(version).exactFences) {
+    return hasStrayFrontmatterFence(body);
+  }
+  try {
+    return tryReadFrontmatter("<body>", body.replace(/^(?:[ \t]*\n)+/, ""), version) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Validate a list of `{ path, raw }` files into one aggregate {@link ValidateReport}, optionally
  * narrowed to a single `type`. Pure over its inputs (the command layer does the reading), so the
@@ -196,7 +449,7 @@ export function strayFenceMessage(path: string): string {
  * {@link keepForType}.
  */
 export function validateFiles(
-  files: readonly { path: string; raw: string }[],
+  files: readonly ValidateInput[],
   type?: string,
   profile: Profile = defaultProfile(),
   bundleState?: BundleState,
@@ -204,7 +457,16 @@ export function validateFiles(
   const wanted = type?.toLowerCase();
   const reports: FileReport[] = [];
   for (const file of files) {
-    const report = validateConceptText(file.path, file.raw, profile, bundleState);
+    const report: FileReport =
+      file.judgesReserved === false && isReservedPath(file.path, nativePath)
+        ? { path: file.path, findings: [], skipped: true, ok: true }
+        : validateConceptText(
+            file.path,
+            file.raw,
+            file.profile ?? profile,
+            file.bundleState ?? bundleState,
+            file.isRootIndex,
+          );
     if (wanted !== undefined && !keepForType(report, wanted)) {
       continue;
     }
@@ -471,12 +733,19 @@ const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
  * scalars are not analyzed). Returns `[]` for a file with no frontmatter fence.
  *
  * A YAML-1.1 boolean is a warning where the page's OKF version says so (0.3), an error otherwise.
+ * In OKF 0.3 an unquoted bare date is clean, because §5 accepts a YAML-native date as a string.
  */
 export function quoteSafetyFindings(raw: string, version?: OkfVersion): Finding[] {
-  const booleanIsWarning = version !== undefined && okfCapabilities(version).yaml11BooleanLint === "warning";
+  const capabilities = version === undefined ? undefined : okfCapabilities(version);
+  const booleanIsWarning = capabilities?.yaml11BooleanLint === "warning";
+  const nativeDatesAccepted = capabilities?.yamlSchema === "core";
+  const loreRulesAdvise = capabilities?.optionalFieldProblem === "warning";
   const findings: Finding[] = [];
   for (const value of topLevelScalarValues(raw)) {
-    const finding = quoteSafetyForValue(value);
+    const finding = quoteSafetyForValue(value, {
+      nativeDatesAccepted: nativeDatesAccepted === true,
+      loreRulesAdvise: loreRulesAdvise === true,
+    });
     if (finding !== null) {
       findings.push(booleanIsWarning && isYaml11BooleanFinding(finding) ? warning(finding.message) : finding);
     }
@@ -492,8 +761,22 @@ export function isYaml11BooleanFinding(finding: Finding): boolean {
   return finding.rule === "quote-safety" && finding.message.includes(YAML11_BOOLEAN_WORDS);
 }
 
+/** The words that mark the quote-safety finding for a value starting with a YAML indicator. */
+const YAML_INDICATOR_WORDS = "starts with the YAML indicator";
+
+/** Whether `finding` is the quote-safety finding for an unquoted value starting with a YAML indicator. */
+export function isYamlIndicatorFinding(finding: Finding): boolean {
+  return finding.rule === "quote-safety" && finding.message.includes(YAML_INDICATOR_WORDS);
+}
+
+/** Options for {@link quoteSafetyForValue}. */
+interface QuoteSafetyOptions {
+  readonly nativeDatesAccepted?: boolean;
+  readonly loreRulesAdvise?: boolean;
+}
+
 /** Judge one unquoted scalar value, or `null` when it is quote-safe. */
-function quoteSafetyForValue(value: string): Finding | null {
+function quoteSafetyForValue(value: string, options: QuoteSafetyOptions = {}): Finding | null {
   const first = value[0] ?? "";
   // An intentional block-scalar header (`|`, `>-`, `|2`, …) is safe; only `>foo`/`|foo` with
   // content abutting the indicator is suspect (it is not a valid header), so it falls through.
@@ -501,9 +784,8 @@ function quoteSafetyForValue(value: string): Finding | null {
     return null;
   }
   if (INDICATOR_CHARS.has(first)) {
-    return error(
-      `unquoted value starts with the YAML indicator "${first}" ("${value}"); quote it so every consumer reads a string`,
-    );
+    const message = `unquoted value starts with the YAML indicator "${first}" ("${value}"); quote it so every consumer reads a string`;
+    return options.loreRulesAdvise === true ? warning(message) : error(message);
   }
   if (YAML11_BOOLEAN.test(value)) {
     return error(`unquoted "${value}" ${YAML11_BOOLEAN_WORDS}; quote it to keep the string "${value}"`);
@@ -513,7 +795,7 @@ function quoteSafetyForValue(value: string): Finding | null {
       `unquoted value contains a colon ("${value}"); YAML reads "key: a: b" as a nested mapping — quote the value`,
     );
   }
-  if (BARE_DATE.test(value)) {
+  if (!options.nativeDatesAccepted && BARE_DATE.test(value)) {
     return warning(`unquoted "${value}" parses as a date to YAML 1.1 consumers; quote it to keep it a string`);
   }
   return null;

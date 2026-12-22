@@ -298,14 +298,14 @@ describe("OKF 0.3 rename and supersede", () => {
     expect(writesByPath(plan).get("b/y.md")).toBe(original);
   });
 
-  test("x-opum and comments survive a rename", async () => {
+  test("x-example and comments survive a rename", async () => {
     writeDoc("reference/orders.md", "---\ntype: Reference\nsummary: Orders.\n---\nOrders.\n");
     const original = [
       "---",
       "type: Story",
       "summary: Uses orders.",
       "# a comment between keys",
-      "x-opum:",
+      "x-example:",
       "  odd:   value",
       "specs:  # keep this note",
       "  - reference/orders",
@@ -317,7 +317,7 @@ describe("OKF 0.3 rename and supersede", () => {
     const { code } = await renameCmd(["reference/orders", "reference/sales-orders"]);
     expect(code).toBe(EXIT_OK);
     const after = readDoc("stories/use.md");
-    expect(after).toContain("x-opum:\n  odd:   value");
+    expect(after).toContain("x-example:\n  odd:   value");
     expect(after).toContain("# a comment between keys");
     expect(after).toContain("specs:  # keep this note");
     expect(after).toContain("  - reference/sales-orders");

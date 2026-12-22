@@ -64,11 +64,11 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import type { AgentProfileCapacity } from "./agent-context";
 import { extractLinkTargets, nodeText, resolveRef, walkMdast } from "./bundle";
 import { hasStrayFrontmatterFence, idFromPath, normalizeInput, splitRawConcept, tryReadFrontmatter } from "./concept";
-import type { Finding, Severity } from "./finding";
+import { type Finding, isAdviceOnlyFinding as isAdviceOnly, type Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
 import { decodeTarget, encodePathSegments, isExternalTarget, type LinkFinding, pathPart, validateLink } from "./links";
 import { type ManagedTaskRow, regenerateTaskBlock } from "./managed-block";
-import { isReservedPath, okfPathFields, okfPathTarget } from "./okf-paths";
+import { isReservedPath, isRootIndexOf, okfPathFields, okfPathTarget } from "./okf-paths";
 import {
   type BundleState,
   DEFAULT_OKF_VERSION,
@@ -81,7 +81,9 @@ import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeD
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
 import { claimVersion, RELATION_KINDS, readRelations, relationVersionState } from "./relations";
 import { foldSchemaName, readGeneratorStamp, typeDirectory } from "./schema";
-import { strayFenceMessage } from "./validate";
+import { isIsoCalendarDate, reservedFileFindings, strayFenceMessage } from "./validate";
+
+export { isIsoCalendarDate };
 
 /** `error` fails the gate (exit `6`); `warning` is advisory (fails only under `--strict`). The shared {@link Severity}. */
 export type CheckSeverity = Severity;
@@ -174,6 +176,7 @@ export type CheckRule =
   | "broken-path"
   | "log-format"
   | "index-format"
+  | "opening-fence"
   | "supersession"
   | "stale-after"
   | "status-drift"
@@ -194,6 +197,7 @@ export type CheckRule =
   | "relation-version-drift"
   | "agent-profile-capacity"
   | "agent-profile-pin-capacity"
+  | "agent-profile-reference"
   | "task-status-enum-inherited";
 
 /**
@@ -258,7 +262,7 @@ export interface CheckBundleOptions {
  * such a file does not affect conformance, so a conformant bundle must be able to pass `--strict`.
  */
 export function isAdviceOnlyFinding(finding: CheckFinding): boolean {
-  return finding.rule === "not-a-concept";
+  return isAdviceOnly(finding);
 }
 
 /** Whether frontmatter makes its page a concept: a `type` that is text and not empty (OKF 0.3 section 3.2). */
@@ -590,10 +594,21 @@ export function checkBundle(
   // Pass 2 — judge: per file, the link/anchor gate then the portability lint, over the one
   // shared parse. Membership is `slugsById` itself — every file id is a key.
   const findings: CheckFinding[] = [];
+  const rootIndexReservedFindings: CheckFinding[] = [];
   let skippedOutOfBundleLinkCount = 0;
   const reportsOn = options.reportsOn ?? (() => true);
   for (const { file, tree, source, id, frontmatter, lineOffset } of prepared) {
-    if (!reportsOn(file.path)) continue;
+    const reservedFindings =
+      capabilities.checksLogAndIndex && !capabilities.reservedFilesAreConcepts && isReservedPath(file.path)
+        ? reservedFileFindings(file.path, file.raw, state.okfVersion, isRootIndexOf("", file.path)).map((finding) => ({
+            ...finding,
+            file: file.path,
+          }))
+        : [];
+    if (isRootIndexOf("", file.path)) rootIndexReservedFindings.push(...reservedFindings);
+    if (!reportsOn(file.path)) {
+      continue;
+    }
     if (okfPaths && isDotPath(file.path)) continue;
     const dir = posix.dirname(file.path);
     const fm = frontmatter ?? {};
@@ -686,17 +701,15 @@ export function checkBundle(
     if (!skipPageRules) {
       findings.push(...relationFindings(file.path, dir, id, frontmatterById));
     }
-    if (capabilities.checksLogAndIndex) {
-      const hasFence = capabilities.exactFences && splitRawConcept(file.raw).head !== "";
-      findings.push(...logAndIndexFindings(file.path, tree, source, frontmatter !== null || hasFence));
-    }
+    if (!isRootIndexOf("", file.path)) findings.push(...reservedFindings);
     findings.push(...portabilityScan(tree, file.path, source));
     const stray = capabilities.exactFences
       ? hasStrayExactFrontmatter(source, state.okfVersion)
       : hasStrayFrontmatterFence(source);
     // Only a real block that the blank lines pushed off line one: a blank first line alone is fine.
     const blankBeforeFence = okfPaths && frontmatter === null && startsWithBlankLine(source) && stray;
-    if (stray || blankBeforeFence) {
+    // A root index whose first line is wrong has said so already, as `validate` does.
+    if ((stray || blankBeforeFence) && !reservedFindings.some((finding) => finding.rule === "opening-fence")) {
       findings.push({
         severity: okfPaths ? "warning" : "error",
         rule: "double-frontmatter",
@@ -719,6 +732,7 @@ export function checkBundle(
       reportsOn(finding.file),
     ),
   );
+  findings.push(...rootIndexReservedFindings);
 
   return summarize(findings, files.filter((file) => reportsOn(file.path)).length, skippedOutOfBundleLinkCount);
 }
@@ -1122,15 +1136,6 @@ function staleAfterFindings(path: string, raw: string, asOf: string, version: Ok
   ];
 }
 
-/** Validate a real UTC calendar date, not merely a date-shaped string. */
-export function isIsoCalendarDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return false;
-  }
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-}
-
 const OKF_DAY = /^(\d{4}-\d{2}-\d{2})/;
 const OKF_DATE_TIME =
   /^\d{4}-\d{2}-\d{2}[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
@@ -1257,60 +1262,6 @@ function isAtxHeading(node: Nodes, source: string): boolean {
 function isFencedCode(node: Nodes, source: string): boolean {
   const raw = rawSourceOf(node, source);
   return raw !== null && /^ {0,3}(?:`{3,}|~{3,})/.test(raw);
-}
-
-/** Log and index format checks for OKF 0.3. */
-function logAndIndexFindings(path: string, tree: Nodes, source: string, hasFrontmatter: boolean): CheckFinding[] {
-  const base = posix.basename(path);
-  const findings: CheckFinding[] = [];
-  if (base === "log.md") {
-    if (hasFrontmatter) {
-      findings.push({
-        severity: "error",
-        rule: "log-format",
-        file: path,
-        message: "log.md must not have frontmatter",
-      });
-    }
-    const dates: string[] = [];
-    const topLevel = tree.type === "root" ? tree.children : [];
-    for (const node of topLevel) {
-      if (node.type !== "heading" || node.depth !== 2 || !isAtxHeading(node, source)) continue;
-      const text = nodeText(node).trim();
-      if (!isIsoCalendarDate(text)) {
-        findings.push({
-          severity: "error",
-          rule: "log-format",
-          file: path,
-          message: `log.md heading "## ${text}" is not a date; use ## YYYY-MM-DD`,
-        });
-        continue;
-      }
-      dates.push(text);
-    }
-    for (let i = 1; i < dates.length; i++) {
-      const previous = dates[i - 1] as string;
-      const current = dates[i] as string;
-      if (current > previous) {
-        findings.push({
-          severity: "warning",
-          rule: "log-format",
-          file: path,
-          message: `log.md date headings are not newest first: ${current} follows ${previous}`,
-        });
-        break;
-      }
-    }
-  }
-  if (base === "index.md" && path !== "index.md" && hasFrontmatter) {
-    findings.push({
-      severity: "error",
-      rule: "index-format",
-      file: path,
-      message: `${path} must not have frontmatter`,
-    });
-  }
-  return findings;
 }
 
 /**

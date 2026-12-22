@@ -1182,6 +1182,28 @@ describe("OCTX-954 E1 — a reserved file is never a concept", () => {
     ]);
     expect(code).toBe(EXIT_CODES.validation);
   });
+
+  test("an unclosed fence in a sub-index or log is an error", () => {
+    for (const [path, raw] of [
+      ["adr/index.md", "---\ntitle: Sub\n"],
+      ["log.md", "---\ntitle: Log\n"],
+    ] as const) {
+      expect(check([{ path, raw }], V3).findings).toContainEqual({
+        severity: "error",
+        rule: "frontmatter",
+        file: path,
+        message: expect.stringContaining("has no closing --- line"),
+      });
+    }
+  });
+
+  test("a YAML indicator warns on a 0.3 page in check", () => {
+    const raw = "---\ntype: Reference\ntitle: &lead alice\ndescription: A page.\n---\nBody.\n";
+    const { run, strict } = runOn({ "docs/index.md": ROOT_03, "docs/page.md": raw });
+    expect(run.stdout()).toContain("warning page.md [quote-safety]");
+    expect(run.result).toBe(EXIT_OK);
+    expect(strict.result).toBe(EXIT_CODES.validation);
+  });
 });
 
 describe("OCTX-954 E1 — conformance (OKF 0.3 section 11.1)", () => {

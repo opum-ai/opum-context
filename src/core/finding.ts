@@ -29,3 +29,11 @@ export interface Finding<Rule extends string = string> {
   /** A single-line, actionable description. */
   readonly message: string;
 }
+
+/**
+ * Whether a finding is a page that is not a concept at all — OKF 0.3 §3.2 says such a page does
+ * not affect conformance, so it never fails the gate, not even under `--strict`.
+ */
+export function isAdviceOnlyFinding(finding: Finding<string>): boolean {
+  return finding.rule === "not-a-concept";
+}

@@ -21,9 +21,9 @@
  * one error seam like every command.
  *
  * Scope: bundle-scoped link/anchor validation, the informational skipped-out-of-bundle link count,
- * portability lint, and OKF 0.2 `stale_after` evaluation (now including MDX-hazard and
+ * portability lint, and OKF `stale_after` evaluation (now including MDX-hazard and
  * filename-portability findings, LORE-48) are deterministic once the command layer supplies the
- * explicit `--as-of` date or HEAD's recorded commit date.
+ * explicit `--as-of` date or date-time with an offset, or HEAD's recorded commit date.
  * Task-progress reconciliation and managed-block drift (LORE-27) reuse the exact pure
  * engines `lore sync` writes with ({@link reconcileStatus}, {@link regenerateTaskBlock}, via the
  * `commands/reconcile-shared.ts` gather shared with `sync`) but only diff against disk — this
@@ -37,8 +37,8 @@
  */
 
 import { lookup as dnsLookup } from "node:dns/promises";
-import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
 import { gitTrackedState, resolveHeadCommitDate } from "../adapters/git";
@@ -76,8 +76,8 @@ import {
   hasNonMappingFrontmatter,
   hasStrayFrontmatterFence,
   parseConcept,
-  splitRawConcept,
   tryReadFrontmatter,
+  visibleOkfVersion,
 } from "../core/concept";
 import { generateIndexes } from "../core/indexes";
 import { isReservedPath } from "../core/okf-paths";
@@ -115,7 +115,13 @@ import {
   type TypeRule,
   typeRuleFor,
 } from "../core/type-rules";
-import { isYaml11BooleanFinding, strayFenceMessage, validateConceptText } from "../core/validate";
+import {
+  isYaml11BooleanFinding,
+  isYamlIndicatorFinding,
+  notConceptReason,
+  strayFenceMessage,
+  validateConceptText,
+} from "../core/validate";
 import {
   ANSI,
   EXIT_CODES,
@@ -132,6 +138,15 @@ import { VERSION } from "../meta";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { constitutionPathFor } from "./agent-governance";
 import { parseCommandArgs, singleOptionValue } from "./args";
+import {
+  bundleOfTarget,
+  consumeDeclared03,
+  declaredVersionOf,
+  docsStateOf,
+  isOkf03State,
+  isSymlink,
+  pageStateOf,
+} from "./bundle-of";
 import { canonicalIdentity, gitIgnoredEntries, readIndexBytes, readSource, toRepoRelative } from "./discover";
 import { dedupeTaskIds, defaultAdapter } from "./link";
 import {
@@ -299,10 +314,14 @@ function checkAfterSchemaPass(
   let agentProfileCounts: AgentProfileCounts | undefined;
   const agentBundle =
     agentProfiles.profiles.size > 0 ? agentProfileBundle(options.root, profile, agentProfiles) : undefined;
-  if (agentBundle === null) {
+  if (agentBundle !== undefined && agentBundle.graph === null) {
     // Pages of a 0.3 bundle that cannot be parsed took part in this: they are reported below, one
-    // finding each, and the profiles count as not measured rather than as fitting.
+    // finding each, and the profiles count as not measured rather than as fitting. A broken
+    // profile reference is still reported, rather than hidden by those malformed pages (E1 note 1).
     agentProfileCounts = { read: 0, overCapacity: 0, unmeasurable: agentProfiles.profiles.size };
+    if (agentBundle.error !== null) {
+      agentProfileFindings.push(agentProfileReferenceFinding(agentBundle.error));
+    }
   } else if (agentBundle !== undefined) {
     const { graph, constitutionPath } = agentBundle;
     const capacities = [];
@@ -381,14 +400,14 @@ function checkAfterSchemaPass(
     throw new LoreError(
       "not_found",
       "cannot evaluate date-sensitive checks because HEAD has no commit date",
-      "commit the bundle or pass --as-of YYYY-MM-DD",
+      "commit the bundle or pass --as-of YYYY-MM-DD or a date-time with an offset",
       { ref: "HEAD" },
     );
   }
 
   const linkReport = checkBundles(bundles, asOf);
   // Only an OKF 0.3 summary counts broken links; older summaries keep their text.
-  const countBrokenLinks = bundles.some((bundle) => isOkfPathsState(bundle.state));
+  const countBrokenLinks = bundles.some((bundle) => isOkf03State(bundle.state));
 
   // Reuse the SAME already-read files (no second directory walk, no second read) to classify unknown
   // active-profile types and find `tasks:`-linked concepts per bundle root, so strict validation
@@ -529,35 +548,60 @@ function checkAfterSchemaPass(
  * The docs bundle the agent-profile pass measures against, its references validated. In an OKF 0.3
  * bundle a page that cannot be parsed is left out, so it cannot end the run before anything is
  * reported; when that is why a reference does not resolve, or the root index itself cannot be
- * parsed, the answer is `null`: not measurable now. Every other failure throws, as it does for an
+ * parsed, the graph is `null`: not measurable now, and a broken reference is carried in `error` so
+ * the caller can report it beside the malformed page. Every other failure throws, as it does for an
  * older bundle.
  */
+type AgentProfileBundle =
+  | { readonly graph: BundleGraph; readonly constitutionPath: string | undefined; readonly error: null }
+  | { readonly graph: null; readonly constitutionPath: undefined; readonly error: unknown | null };
+
 function agentProfileBundle(
   root: string,
   profile: Profile,
   agentProfiles: ReturnType<typeof loadAgentProfiles>,
-): { readonly graph: BundleGraph; readonly constitutionPath: string | undefined } | null {
+): AgentProfileBundle {
   const docsRoot = join(root, DOCS_DIR);
   if (!declaresOkf03(docsRoot)) {
     const graph = loadBundle(docsRoot, { profile });
     validateAgentProfileReferences(agentProfiles, graph);
-    return { graph, constitutionPath: constitutionPathFor(root) };
+    return { graph, constitutionPath: constitutionPathFor(root), error: null };
   }
   const malformedByPath = new Map<string, unknown>();
-  if (rootIndexParseError(docsRoot) !== null) {
-    return null;
-  }
+  const rootError = rootIndexParseError(docsRoot);
+  let graph: BundleGraph;
   try {
-    const state = consumeDeclared03(loadBundleState(docsRoot));
-    const graph = loadBundle(docsRoot, { profile, state, malformedByPath });
-    validateAgentProfileReferences(agentProfiles, graph);
-    return { graph, constitutionPath: constitutionPathFor(root) };
+    const state =
+      rootError === null
+        ? consumeDeclared03(loadBundleState(docsRoot))
+        : ({ okfVersion: "0.3", source: "declared" } as const);
+    graph = loadBundle(docsRoot, { profile, state, malformedByPath });
   } catch (err) {
-    if (malformedByPath.size > 0) {
-      return null;
+    if (malformedByPath.size > 0 || rootError !== null) {
+      return { graph: null, constitutionPath: undefined, error: null };
     }
     throw err;
   }
+  try {
+    validateAgentProfileReferences(agentProfiles, graph);
+  } catch (err) {
+    if (malformedByPath.size > 0 || rootError !== null) {
+      return { graph: null, constitutionPath: undefined, error: err };
+    }
+    throw err;
+  }
+  return { graph, constitutionPath: constitutionPathFor(root), error: null };
+}
+
+/** A broken profile reference hidden by malformed pages, reported as a gate finding. */
+function agentProfileReferenceFinding(err: unknown): CheckFinding {
+  const message = err instanceof Error ? err.message : String(err);
+  const input =
+    err instanceof LoreError && typeof err.input === "object" && err.input !== null && !Array.isArray(err.input)
+      ? (err.input as Record<string, unknown>)
+      : undefined;
+  const file = typeof input?.path === "string" ? input.path : ".lore/agents";
+  return { severity: "error", rule: "agent-profile-reference", file, message };
 }
 
 /** The best-effort outcome of the opt-in `--external` liveness probe — never a rejection, so it composes with `Promise.all` without losing `driftPromise`'s own result. */
@@ -632,16 +676,16 @@ interface BundleRuleDoc {
  * three-way disagreement ADR-0007 designed `check` to never have with the rest of the toolchain.
  *
  * **OKF 0.3** decides first whether a file is a concept at all, because only a concept is judged by
- * the rules above. A reserved file never is, whatever keys it has (section 3.1): the root index is
- * judged only for whether its frontmatter parses, and the link pass owns the rules for the others.
- * A file without a `type` is not either (section 3.2): it draws one `not-a-concept` warning and
- * nothing of it is parsed. And a page that cannot be read or parsed is a finding about that page,
- * never `error`, so one page cannot end the run.
+ * the rules above. A reserved file never is, whatever keys it has (section 3.1): `checkBundle`
+ * judges its text through {@link import("../core/validate").reservedFileFindings}, and this pass
+ * skips it. A file without a `type` is not either (section 3.2): it draws one `not-a-concept`
+ * warning and nothing of it is parsed. And a page that cannot be read or parsed is a finding about
+ * that page, never `error`, so one page cannot end the run.
  */
 export function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJudge): ConceptBundleResult {
   // A folder whose own index.md declares OKF 0.3 is judged by 0.3, whatever the docs root declares.
   // Only a root's own declaration can make its state 0.3.
-  const judgeState = isOkfPathsState(bundle.state) ? bundle.state : (judge.state ?? bundle.state);
+  const judgeState = pageStateOf(bundle.state, judge.state);
   // A scoped root has no version of its own, so lore's advisory rules follow the docs root's.
   const advisory = okfCapabilities(judgeState.okfVersion).optionalFieldProblem === "warning";
   const parseState = advisory ? judgeState : bundle.state;
@@ -665,11 +709,11 @@ export function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: Va
       continue;
     }
     const reserved = !parseRules.reservedFilesAreConcepts && isReservedPath(file.path);
-    if (reserved && file.path !== "index.md") continue;
+    if (reserved) continue;
     try {
       const raw = tryReadFrontmatter(file.path, file.raw, parseState.okfVersion);
       if (parseRules.typelessFile === "skip") {
-        // OKF 0.3 section 11.1: every frontmatter block is a mapping, the root index's too.
+        // OKF 0.3 section 11.1: every frontmatter block is a mapping.
         if (raw === null && hasNonMappingFrontmatter(file.path, file.raw, parseState.okfVersion)) {
           pageError(
             file,
@@ -677,13 +721,12 @@ export function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: Va
           );
           continue;
         }
-        if (reserved) continue;
         if (!hasConceptType(raw)) {
           findings.push({
             severity: "warning",
             rule: "not-a-concept",
             file: file.path,
-            message: "has no `type` in its frontmatter, so it is not a concept; add a `type` if it should be one",
+            message: notConceptReason(file.raw),
           });
           continue;
         }
@@ -931,43 +974,7 @@ interface ValidateJudge {
 
 /** Resolve {@link ValidateJudge} once per run. Never throws: an unusable docs-root state is `undefined`. */
 function validateJudgeFor(root: string, profile: Profile): ValidateJudge {
-  let state: BundleState | undefined;
-  try {
-    state = consumeDeclared03(loadBundleState(join(root, DOCS_DIR)));
-  } catch {
-    state = undefined;
-  }
-  return { root, profile, state };
-}
-
-/** An `okf_version` line inside frontmatter that cannot be parsed as a whole. */
-const OKF_VERSION_LINE = /^okf_version:[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)')[ \t]*(?:#.*)?$/m;
-
-/**
- * The version a root index.md declares although its frontmatter is not valid YAML, or `undefined`.
- * One bad line in the root index must not turn a 0.3 bundle into a run that ends at once.
- */
-function visibleVersion(raw: string): string | undefined {
-  const line = OKF_VERSION_LINE.exec(splitRawConcept(raw).head);
-  return line?.[1] ?? line?.[2];
-}
-
-/**
- * What a folder's own index.md declares: its `okf_version` as authored (any YAML value), or
- * `undefined` when it has none. An unreadable index declares nothing.
- */
-function declaredVersionOf(dir: string): unknown {
-  let raw: string;
-  try {
-    raw = readFileSync(join(dir, "index.md"), "utf8");
-  } catch {
-    return undefined;
-  }
-  try {
-    return tryReadFrontmatter("index.md", raw)?.okf_version;
-  } catch {
-    return visibleVersion(raw);
-  }
+  return { root, profile, state: docsStateOf(root).state };
 }
 
 /** Whether a folder's own index.md declares OKF 0.3. */
@@ -988,44 +995,6 @@ function rootIndexParseError(dir: string): unknown | null {
   } catch {
     return null;
   }
-}
-
-/**
- * The OKF 0.3 bundle a folder without a declaration of its own is part of, or `null`. In 0.3 the unit
- * is the bundle, and its root is the nearest folder above whose index.md declares a version (section
- * 2), so this walks up to that index and no further than the git repository. `dir` is a real path: a
- * folder reached through a link belongs where it really is.
- */
-function enclosingOkf03Root(dir: string): string | null {
-  for (let current = dir; ; current = dirname(current)) {
-    const declared = declaredVersionOf(current);
-    if (declared !== undefined) {
-      return declared === "0.3" && current !== dir ? current : null;
-    }
-    if (existsSync(join(current, ".git")) || dirname(current) === current) {
-      return null;
-    }
-  }
-}
-
-/** A symlink check for the root index without following it. */
-function isSymlink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Treat a declared OKF 0.3 bundle as 0.3 here while the version negotiation table still lists 0.2
- * as its newest supported version; once 0.3 is generally enabled this is a no-op.
- */
-function consumeDeclared03(state: BundleState): BundleState {
-  if (state.source === "future-best-effort" && state.declaredVersion === "0.3") {
-    return { okfVersion: "0.3", source: "declared" };
-  }
-  return state;
 }
 
 /** Apply {@link consumeDeclared03}, dropping the fallback warning for a declared 0.3 bundle. */
@@ -1092,9 +1061,18 @@ function validateRuleCheckFindings(
     if (rule === "frontmatter" && finding.message === strayFence) {
       continue; // reported once, as `double-frontmatter`, by the link pass
     }
-    // A 0.3 YAML-1.1 boolean is a warning, so it is kept too; a bare date stays unreported.
+    // A 0.3 YAML-1.1 boolean and a YAML indicator are warnings, so they are kept too; a bare date stays unreported.
     const warningBoolean = rule === "quote-safety" && finding.severity === "warning" && isYaml11BooleanFinding(finding);
-    if (rule === TYPE_SHAPE_RULE || enforcedError || warningFrontmatter || warningRequiredSection || warningBoolean) {
+    const warningIndicator =
+      rule === "quote-safety" && finding.severity === "warning" && isYamlIndicatorFinding(finding);
+    if (
+      rule === TYPE_SHAPE_RULE ||
+      enforcedError ||
+      warningFrontmatter ||
+      warningRequiredSection ||
+      warningBoolean ||
+      warningIndicator
+    ) {
       findings.push({ severity: finding.severity, rule, file: file.path, message: finding.message });
     }
   }
@@ -1146,8 +1124,11 @@ function tryIndexDriftForBundle(root: string, bundle: Bundle, profile: Profile, 
   }
   const docsRoot = join(root, DOCS_DIR);
   try {
-    const graph = loadBundle(docsRoot, { profile });
-    const existing = readIndexBytes(docsRoot);
+    const caps = okfCapabilities(bundle.state.okfVersion);
+    const graph = caps.reservedFilesAreConcepts
+      ? loadBundle(docsRoot, { profile })
+      : loadBundle(docsRoot, { profile, state: bundle.state, malformedByPath: new Map<string, unknown>() });
+    const existing = readIndexBytes(docsRoot, caps.dotPathsAreBundle);
     const regenerated = generateIndexes(graph, { existing });
     return indexDriftFindings({ existing, regenerated, fixable: true })
       .filter((finding) => reportsOn(bundle, finding.file))
@@ -1516,7 +1497,7 @@ export async function driftFindingsForBundle(
         findings.push(prefixFinding(finding, bundle.label, multi));
       }
     } catch (err) {
-      if (isOkfPathsState(bundle.state)) {
+      if (isOkf03State(bundle.state)) {
         // In 0.3 a page whose block cannot be judged is a finding about that page; the run goes on.
         const finding: CheckFinding = {
           severity: "error",
@@ -1580,7 +1561,7 @@ function parseCheckArgs(args: readonly string[]): CheckArgs {
   const asOf = singleOptionValue(parsed, "as-of");
   if (asOf !== undefined && okfInstant(asOf) === null) {
     throw usage(
-      `--as-of must be a real calendar date in YYYY-MM-DD form or a date-time with a zone; received ${JSON.stringify(asOf)}`,
+      `--as-of must be a real calendar date in YYYY-MM-DD form, or a date-time with an offset; received ${JSON.stringify(asOf)}`,
       "pass a date such as --as-of 2026-08-13 or an instant such as --as-of 2026-08-13T12:00:00Z",
     );
   }
@@ -1650,7 +1631,7 @@ function reportedFiles(bundle: Bundle): CheckInputFile[] {
  * and dedup never short-circuits {@link expandRoot}'s `not_found`/`denied` classification below.
  *
  * In OKF 0.3 the unit is the bundle, not the folder that was typed: a folder without a declaration
- * of its own inside a 0.3 bundle ({@link enclosingOkf03Root}) stands for that bundle, loaded whole
+ * of its own inside a 0.3 bundle ({@link bundleOfTarget}) stands for that bundle, loaded whole
  * once and narrowed to the folder by {@link Bundle.folders}, so its report is the whole report's
  * part about that folder.
  */
@@ -1668,8 +1649,8 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
     }
     seenRoots.add(identity);
     const allFiles = expandRoot(absRoot, bundleRoot, warnings);
-    const enclosing = enclosingOkf03Root(identity);
-    if (enclosing === null) {
+    const { dir: enclosing, folder } = bundleOfTarget(identity, root);
+    if (folder === "") {
       const index = loaded.get(identity);
       if (index === undefined) {
         loaded.set(identity, bundles.length);
@@ -1680,7 +1661,9 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
       }
       continue;
     }
-    const folder = relative(enclosing, identity).split(sep).join("/");
+    if (ignoredByGit(enclosing, folder)) {
+      warnings.add(`${bundleRoot} is git-ignored, so lore checked 0 files in it`);
+    }
     const index = loaded.get(enclosing);
     if (index !== undefined) {
       const bundle = bundles[index] as Bundle;
@@ -1698,13 +1681,30 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
   return bundles;
 }
 
-/** How a bundle root found by {@link enclosingOkf03Root} is named: as if the user had typed it. */
+/** How a bundle root found by {@link bundleOfTarget} is named: as if the user had typed it. */
 function bundleLabelFor(root: string, bundleRoot: string): string {
   if (canonicalIdentity(join(root, DOCS_DIR)) === bundleRoot) {
     return DOCS_DIR; // also when `docs` is itself a link, whose real path is spelled differently
   }
   const label = relative(canonicalIdentity(root), bundleRoot).split(sep).join("/");
   return label === "" ? "." : label;
+}
+
+/** Whether git ignores `folder`, a bundle-relative folder inside `bundleRoot`. */
+function ignoredByGit(bundleRoot: string, folder: string): boolean {
+  const ignored = gitIgnoredEntries(bundleRoot);
+  if (ignored === null) {
+    return false;
+  }
+  const parts = folder.split("/");
+  let prefix = "";
+  for (const part of parts) {
+    prefix = prefix === "" ? part : `${prefix}/${part}`;
+    if (ignored.has(prefix) || ignored.has(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Read one bundle root, whose files {@link expandRoot} has listed, into a {@link Bundle}. */
@@ -1720,7 +1720,7 @@ function readBundle(absRoot: string, label: string, allFiles: readonly string[])
     }
   });
   const version = unreadable.has("index.md") ? resolveBundleState(null) : bundleVersionOf(absRoot, files, unreadable);
-  const okfPaths = isOkfPathsState(version.state);
+  const okfPaths = isOkf03State(version.state);
   if (!okfPaths) {
     throwFirst(unreadable); // before 0.3, one unreadable page ends the run
   }
@@ -1758,7 +1758,7 @@ function bundleVersionOf(
     try {
       frontmatter = tryReadFrontmatter(rootIndex.path, rootIndex.raw);
     } catch (err) {
-      const version = visibleVersion(rootIndex.raw);
+      const version = visibleOkfVersion(rootIndex.raw);
       if (version !== "0.3") {
         throwFirst(unreadable);
         throw err;
@@ -1802,7 +1802,14 @@ function checkBundles(bundles: readonly Bundle[], asOf: string | undefined): Che
       file: "index.md",
       message: issue.message,
     }));
-    for (const finding of [...versionFindings, ...report.findings, ...bundle.filenameFindings]) {
+    for (const finding of versionFindings) {
+      if (!reportsOn(bundle, finding.file)) continue;
+      findings.push(prefixFinding(finding, bundle.label, multi));
+    }
+    for (const finding of report.findings) {
+      findings.push(prefixFinding(finding, bundle.label, multi));
+    }
+    for (const finding of bundle.filenameFindings) {
       if (!reportsOn(bundle, finding.file)) continue;
       findings.push(prefixFinding(finding, bundle.label, multi));
     }
@@ -2130,11 +2137,6 @@ function reportRenderable(data: CheckReport, countBrokenLinks: boolean): Rendera
     pretty: (report, opts) => renderReport(report, opts.color, countBrokenLinks),
     plain: (report) => renderReport(report, false, countBrokenLinks),
   };
-}
-
-/** Whether a bundle is read by the OKF 0.3 path rules. */
-function isOkfPathsState(state: BundleState): boolean {
-  return okfCapabilities(state.okfVersion).pathFields === "okf-paths";
 }
 
 /**

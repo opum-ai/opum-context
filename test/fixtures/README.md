@@ -93,3 +93,9 @@ bun run test/support/record-okf-old-bundles.ts
 
 A difference means the behaviour for an old bundle changed, which needs a decision and not a new
 recording.
+
+`bundle-table.json` records what `check` and `validate` printed on old bundles with the source of
+commit `ce91cda`, before OKF 0.3 reached their page rules: for each command, arrangement and call of
+`test/support/okf-bundle-table.ts`, one digest (`digestOf`) for each fault, in the order of `FAULTS`.
+`test/okf-bundle-table.test.ts` compares with it. A new row or fault is recorded by passing the
+commands of that commit to `runCommand`.

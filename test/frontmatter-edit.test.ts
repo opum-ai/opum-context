@@ -48,7 +48,7 @@ describe("frontmatter-edit", () => {
       "summary: >",
       "  folded",
       "  text",
-      "x-opum:",
+      "x-example:",
       "  odd:   value",
       "",
       "  keep: 'single'",
@@ -82,11 +82,13 @@ describe("frontmatter-edit", () => {
     expect(out).toBe("---\na:\n  - x\n# about b\n\nb: 2\n---\n");
   });
   test("block text containing a hash line is kept", () => {
-    const head = "---\nx-opum:\n  note: |\n    line\n    # x\ntype: Reference\n---\n";
+    const head = "---\nx-example:\n  note: |\n    line\n    # x\ntype: Reference\n---\n";
     expect(editFrontmatter("doc.md", head, [{ path: ["type"], value: "Story" }], codec)).toBe(
       head.replace("type: Reference", "type: Story"),
     );
-    expect(editFrontmatter("doc.md", head, [{ path: ["x-opum"], value: { note: "line\n# x\n" } }], codec)).toBe(head);
+    expect(editFrontmatter("doc.md", head, [{ path: ["x-example"], value: { note: "line\n# x\n" } }], codec)).toBe(
+      head,
+    );
   });
   test("a nested value changes only its own token", () => {
     const flow = "---\nsources: [{resource: b.md}]\ntype: Reference\n---\n";

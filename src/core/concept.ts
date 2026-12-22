@@ -580,6 +580,18 @@ export function hasNonMappingFrontmatter(path: string, raw: string, version: Okf
   return !split.present && split.reason === "non-mapping";
 }
 
+/** An `okf_version` line inside frontmatter that cannot be parsed as a whole. */
+const OKF_VERSION_LINE = /^okf_version:[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)')[ \t]*(?:#.*)?$/m;
+
+/**
+ * The version a root index.md declares although its frontmatter is not valid YAML, or `undefined`.
+ * One bad line in the root index must not turn a 0.3 bundle into a run that ends at once.
+ */
+export function visibleOkfVersion(raw: string): string | undefined {
+  const line = OKF_VERSION_LINE.exec(splitRawConcept(raw).head);
+  return line?.[1] ?? line?.[2];
+}
+
 /**
  * Validate a present frontmatter split against the lore profile and assemble the
  * {@link Concept}. Shared by {@link parseConcept} and {@link tryParseConcept} so

@@ -501,7 +501,11 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     flags: [
       { name: "strict", takesValue: false, summary: "Treat warnings as failures for the exit code" },
       { name: "external", takesValue: false, summary: "Also probe external-URL liveness (advisory; never gates)" },
-      { name: "as-of", takesValue: true, summary: "Pin date-sensitive checks (default: HEAD commit date)" },
+      {
+        name: "as-of",
+        takesValue: true,
+        summary: "Pin date-sensitive checks to a date or a date-time with an offset (default: HEAD commit date)",
+      },
     ],
     json: true,
     kind: "check.report",
@@ -509,7 +513,12 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     // failure, modeled explicitly rather than left to the coincidental adapter 6. extra 7 = the
     // indeterminate gate return (LCLI-565): an unattributable committed schema, never a prune.
     exitCodes: exitCodesFor(["read", "backlog"], [6, 7]),
-    examples: ["opum-context check", "opum-context check --as-of 2026-08-13", "opum-context check --external"],
+    examples: [
+      "opum-context check",
+      "opum-context check --as-of 2026-08-13",
+      "opum-context check --as-of 2026-08-13T12:00:00Z",
+      "opum-context check --external",
+    ],
   },
   {
     name: "replace",

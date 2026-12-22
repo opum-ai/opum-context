@@ -15,16 +15,25 @@
  * unreadable path) throws, funneling through the router's one error seam like every command.
  */
 
-import { statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { loadBundleState, walkMarkdown } from "../core/bundle";
-import { loadProfile, profileForBundle } from "../core/profile";
+import { existsSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { walkMarkdown } from "../core/bundle";
+import { isAdviceOnlyFinding } from "../core/finding";
+import { isRootIndexOf } from "../core/okf-paths";
+import { loadProfile, type Profile, profileForBundle } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
 import { canonicalType } from "../core/schema";
-import { type FileReport, type Finding, type ValidateReport, validateFiles } from "../core/validate";
+import {
+  type FileReport,
+  type Finding,
+  type ValidateInput,
+  type ValidateReport,
+  validateFiles,
+} from "../core/validate";
 import { ANSI, EXIT_CODES, EXIT_OK, ioError, LoreError, paint, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertFlagAtMostOnce, parseCommandArgs, singleOptionValue } from "./args";
+import { bundleOfTarget, type DocsState, docsStateOf, isSymlink, judgementOf } from "./bundle-of";
 import { canonicalIdentity, readSource, toRepoRelative } from "./discover";
 
 /** Options for {@link runValidate}; `root` and the streams are injectable for tests. */
@@ -51,12 +60,6 @@ interface ValidateArgs {
   strict: boolean;
 }
 
-/** A discovered file ready for the pure engine: its repo-relative path and raw bytes. */
-interface SourceFile {
-  path: string;
-  raw: string;
-}
-
 /**
  * Run `lore validate`: parse the arguments, discover and read the target files, validate them,
  * emit the `validate.report`, and return the exit code — `0` when clean (or warnings-only without
@@ -70,19 +73,19 @@ interface SourceFile {
 export function runValidate(options: ValidateOptions): number {
   const parsed = parseValidateArgs(options.args);
   const configuredProfile = loadProfile({ root: options.root });
-  const versionWarnings = new WarningCollector();
-  const bundleState = loadBundleState(join(options.root, DOCS_DIR), versionWarnings);
-  const profile = profileForBundle(configuredProfile, bundleState);
+  const docs = docsStateOf(options.root);
+  const profile = docs.state === undefined ? configuredProfile : profileForBundle(configuredProfile, docs.state);
   const type = parsed.type === undefined ? undefined : canonicalType(parsed.type, profile);
   const walkWarnings = new WarningCollector();
-  const files = collectFiles(options.root, parsed.paths, walkWarnings);
+  const files = collectFiles(options.root, parsed.paths, walkWarnings, docs, configuredProfile);
 
-  const report = validateFiles(files, type, profile, bundleState);
+  const report = validateFiles(files, type, profile, docs.state);
   emit(reportRenderable(report), options.output, options.stdout);
   walkWarnings.flush({ color: options.output.color, stderr: options.stderr });
-  versionWarnings.flush({ color: options.output.color, stderr: options.stderr });
+  docs.warnings.flush({ color: options.output.color, stderr: options.stderr });
 
-  const failed = report.errorCount > 0 || (parsed.strict && report.warningCount > 0);
+  const advice = report.files.reduce((count, file) => count + file.findings.filter(isAdviceOnlyFinding).length, 0);
+  const failed = report.errorCount > 0 || (parsed.strict && report.warningCount - advice > 0);
   return failed ? EXIT_CODES.validation : EXIT_OK;
 }
 
@@ -116,24 +119,73 @@ function parseValidateArgs(args: readonly string[]): ValidateArgs {
  * explicitly). Results are de-duplicated by the file's **canonical (realpath) identity**, so the
  * same physical file named twice — including via two casings on a case-insensitive filesystem, or
  * once directly and once under a walked directory — is validated and counted once.
+ *
+ * Each target stands for one bundle, and `bundle-of.ts` says which and how its files are judged, for
+ * `check` and this command alike. When a 0.3 bundle's root index is not among the files but has a
+ * fault, it is added, so a folder or a single file never passes a broken bundle.
  */
-function collectFiles(root: string, paths: readonly string[], warnings: WarningCollector): SourceFile[] {
+function collectFiles(
+  root: string,
+  paths: readonly string[],
+  warnings: WarningCollector,
+  docs: DocsState,
+  configuredProfile: Profile,
+): ValidateInput[] {
   const targets = paths.length > 0 ? paths : [DOCS_DIR];
-  const files: SourceFile[] = [];
+  const files: ValidateInput[] = [];
   const seen = new Set<string>();
+  // How the files of each 0.3 bundle some target is part of are read, by its real root folder.
+  const bundles03 = new Map<string, (absFile: string) => ValidateInput>();
   for (const target of targets) {
     const abs = resolve(root, target);
-    for (const absFile of expandTarget(abs, target, warnings)) {
+    const bundle = bundleOfTarget(canonicalIdentity(isDirectory(abs) ? abs : dirname(abs)), root);
+    const judgement = judgementOf(bundle, docs, root);
+    const read = (absFile: string): ValidateInput => {
+      const path = toRepoRelative(root, absFile);
+      const fileDir = canonicalIdentity(dirname(absFile));
+      const { state, judgesReserved } = judgement(fileDir);
+      return {
+        path,
+        raw: readSource(absFile, path),
+        profile: profileForBundle(configuredProfile, state),
+        bundleState: state,
+        isRootIndex: isRootIndexOf(bundle.dir, join(fileDir, basename(absFile))),
+        judgesReserved,
+      };
+    };
+    if (bundle.okf03) {
+      bundles03.set(bundle.dir, read);
+    }
+    for (const absFile of expandTarget(abs, target, warnings, !bundle.okf03)) {
       const identity = canonicalIdentity(absFile);
       if (seen.has(identity)) {
         continue;
       }
       seen.add(identity);
-      const repoRel = toRepoRelative(root, absFile);
-      files.push({ path: repoRel, raw: readSource(absFile, repoRel) });
+      files.push(read(absFile));
+    }
+  }
+  for (const [dir, read] of bundles03) {
+    const absIndex = resolve(root, relative(canonicalIdentity(root), join(dir, "index.md")));
+    // `check` does not judge a linked root index as a file, so it is not added here either.
+    if (!existsSync(absIndex) || isSymlink(absIndex) || seen.has(canonicalIdentity(absIndex))) {
+      continue;
+    }
+    const index = read(absIndex);
+    if (validateFiles([index]).files.some((file) => file.findings.length > 0)) {
+      files.push(index);
     }
   }
   return files;
+}
+
+/** Whether `abs` is a directory; a path that cannot be read is left for {@link expandTarget} to report. */
+function isDirectory(abs: string): boolean {
+  try {
+    return statSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -144,7 +196,7 @@ function collectFiles(root: string, paths: readonly string[], warnings: WarningC
  * validating nothing. An explicitly-named directory *is* followed through a top-level symlink
  * (the user named it); only links discovered beneath it are skipped, matching `loadBundle`.
  */
-function expandTarget(abs: string, target: string, warnings: WarningCollector): string[] {
+function expandTarget(abs: string, target: string, warnings: WarningCollector, dotPathsAreBundle: boolean): string[] {
   let stat: ReturnType<typeof statSync>;
   try {
     stat = statSync(abs);
@@ -157,7 +209,7 @@ function expandTarget(abs: string, target: string, warnings: WarningCollector): 
     });
   }
   if (stat.isDirectory()) {
-    return walkMarkdown(abs, warnings).map((rel) => join(abs, rel));
+    return walkMarkdown(abs, warnings, dotPathsAreBundle).map((rel) => join(abs, rel));
   }
   return [abs];
 }

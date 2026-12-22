@@ -9,6 +9,7 @@
  * never to a bundle path.
  */
 
+import * as nativePath from "node:path";
 import { posix } from "node:path";
 import { decodeTarget, isExternalTarget, pathPart } from "./links";
 import { ATTESTED_COMPUTATION_TYPE } from "./profile";
@@ -19,6 +20,21 @@ export interface OkfPathField {
   readonly name: string;
   readonly path: readonly [string, ...(string | number)[]];
   readonly value: string;
+}
+
+/**
+ * Whether `file` is the root index of the bundle rooted at `bundleRoot`: the `index.md` directly
+ * in that folder. Both paths are spelled the same way (both bundle- or repo-relative, or both real
+ * native paths); `bundleRoot` is `""` for bundle-relative paths. `lore check` and `lore validate`
+ * both ask this. They are compared by the running system's path rules, which on Windows read `\`
+ * and `/`, and either case of a drive letter; `path` is injectable for tests.
+ */
+export function isRootIndexOf(
+  bundleRoot: string,
+  file: string,
+  path: Pick<typeof nativePath, "relative"> = nativePath,
+): boolean {
+  return path.relative(bundleRoot, file) === "index.md";
 }
 
 /** Every OKF path field of one page that holds text, in a fixed order. */
@@ -138,7 +154,10 @@ function normalizeBundleRoot(rootName: string): string {
   return normalized.replace(/^\/+/, "").replace(/\/+$/, "");
 }
 
-/** Whether a bundle-relative path names one of the reserved files, exactly `index.md` or `log.md`. */
-export function isReservedPath(path: string): boolean {
-  return /^(?:index|log)\.md$/.test(posix.basename(path));
+/**
+ * Whether a path names one of the reserved files, exactly `index.md` or `log.md`. A bundle-relative
+ * path always has `/`; for a path of the file system pass the rules of `node:path` itself.
+ */
+export function isReservedPath(file: string, path: Pick<typeof nativePath, "basename"> = posix): boolean {
+  return /^(?:index|log)\.md$/.test(path.basename(file));
 }
