@@ -1642,7 +1642,7 @@ describe("lore rename — Backlog back-ref move", () => {
     expect(adapter.calls).toHaveLength(1); // one Backlog round trip, not two
   });
 
-  test("moveBackRefs refuses a mismatched adapter detail rather than borrowing its data into the edit (LORE-183)", async () => {
+  test("rename refuses a mismatched adapter detail before writing the page (LORE-183)", async () => {
     writeDoc("reference/orders.md", "---\ntype: Reference\ntasks:\n  - lore-1\n---\nOrders.\n");
     // A stub adapter that always answers with a DIFFERENT task's detail, regardless of what id was
     // requested — carrying the OLD label/doc so an unguarded moveBackRefs would happily compute a
@@ -1660,7 +1660,7 @@ describe("lore rename — Backlog back-ref move", () => {
     };
     const stdout = capture();
 
-    const code = await runRename({
+    const err = await runRename({
       root,
       output: JSON_CTX,
       args: ["reference/orders", "reference/sales-orders"],
@@ -1669,17 +1669,20 @@ describe("lore rename — Backlog back-ref move", () => {
       adapter: mismatched,
       gitSpawn: cleanGitSpawn(),
       backend: "backlog" as const,
-    });
-    const envelope = JSON.parse(stdout.text()) as { kind: string; data: RenameReport };
+    }).then(
+      () => null,
+      (e: unknown) => e,
+    );
 
-    expect(code).toBe(EXIT_CODES.drift);
-    expect(existsSync(join(root, "docs/reference/sales-orders.md"))).toBe(true); // the file still moved
-    expect(envelope.data.backRefs).toHaveLength(1);
-    expect(envelope.data.backRefs[0]).toMatchObject({ task: "lore-1", backRef: "failed" });
-    expect(envelope.data.backRefs[0]?.error).toContain("lore-1");
-    expect(envelope.data.backRefs[0]?.error).toContain("LORE-999");
-    // Refused before any editTask call — never borrows LORE-999's labels/documentation into an
-    // edit written under the requested "lore-1" id, which would corrupt LORE-999's own back-ref.
+    expect(err).toBeInstanceOf(LoreError);
+    expect((err as LoreError).type).toBe("not_found");
+    expect((err as LoreError).message).toContain("lore-1");
+    expect((err as LoreError).message).toContain("LORE-999");
+    // Refused before the page moved and before any editTask call — never borrows LORE-999's
+    // labels/documentation into an edit written under the requested "lore-1" id.
+    expect(stdout.text()).toBe("");
+    expect(existsSync(join(root, "docs/reference/orders.md"))).toBe(true);
+    expect(existsSync(join(root, "docs/reference/sales-orders.md"))).toBe(false);
     expect(mismatched.calls).toHaveLength(0);
   });
 

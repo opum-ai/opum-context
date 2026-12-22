@@ -1219,6 +1219,8 @@ lore rename stories/bulk-archive-orders stories/order-archival
 | **Output** | `kind: rename.result` — moved path + every link rewrite applied + every linked task's back-reference move outcome + the `backlog/` commit outcome |
 | **Exit** | `0` ok · `3` `<oldId>` not found · `5` `<newId>` already exists, or (a linked concept only) collides case-insensitively with another concept · `6` a linked task's back-reference move failed, or the `backlog/` commit failed (drift) |
 
+`rename.result` also carries `tasksStillNamingOldId`: the tasks that still name the old id after the run (all linked tasks when the tracker backend is `none`, or the tasks whose back-reference move failed).
+
 ### `supersede`
 
 Mark one concept as superseded by another:
