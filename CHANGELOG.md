@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A protection against left-over processes that did not start says so** (OCTX-953). When the watcher that ends the native binary after its launcher was killed cannot start, the command prints one warning on stderr with the reason and goes on; until now it was silent. Known and not closed: a `SIGKILL` of the native binary itself, in the few milliseconds in which it takes its descendants down, can leave them stopped.
+
 - **The release-path pair gates read Opum Tasks, not the frozen `opum-ai/quest-cli`** (OCTX-898). `version-parity` and the breaking-bump gate now read `opum-ai/opum-tasks@dev` (`@opum-ai/tasks`), the module that carries the pair's version since the 1.0.0 rename, so a 1.0.0 dispatch no longer fails against quest-cli's frozen 0.15.1 or silently misses Tasks' breaking entries. Measured: opum-tasks has no `main` branch; its default is `dev`.
 
 - **`lore init`'s readiness detection never throws on an unreadable Quest data directory** (OCTX-899). An EACCES/EPERM/EIO on `.quest/` or `.opum/tasks/` now reports the backend as not knowable instead of escaping as a raw Node error, and the Quest adapter maps the same class to a `denied`/`validation` LoreError. The both-present notice keys on the resolved root, so two spellings of one directory print it once, and its dead per-adapter latch is gone.
