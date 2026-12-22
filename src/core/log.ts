@@ -122,6 +122,11 @@ export interface GenerateLogOptions {
   /** The document's top-level heading (default `"Change log"`). */
   readonly title?: string;
   /**
+   * How sections are grouped: by folder (the legacy default) or by the first ten characters of an
+   * entry's own timestamp (OKF 0.3's dated log). Defaults to `"folder"`.
+   */
+  readonly format?: "folder" | "dated";
+  /**
    * The **committed** `log.md` bytes, when the bundle already has one. Entries in it that `commits`
    * cannot account for are carried forward rather than dropped, so regeneration is a merge and never
    * loses history lore can no longer see (see the module header). Absent or empty — a bundle with no
@@ -158,6 +163,15 @@ export interface LogMergeStats {
    * not be able to grow a diagnostic without limit (cli-contract §3).
    */
   readonly droppedSamples: readonly string[];
+  /** The first foreign line in the committed log, when there is one. */
+  readonly firstForeign?: string;
+  /** True when a folder-sectioned log was converted to the dated form. Omitted otherwise. */
+  readonly converted?: true;
+  /**
+   * True when regeneration left the committed bytes untouched because it held a line lore would not
+   * have written (dated format only).
+   */
+  readonly leftAlone?: true;
 }
 
 /** The bytes plus the accounting — what {@link generateLogWithStats} returns. */
@@ -240,6 +254,9 @@ export function generateLog(commits: readonly GitCommit[], options: GenerateLogO
 export function generateLogWithStats(commits: readonly GitCommit[], options: GenerateLogOptions = {}): LogRegeneration {
   const root = resolveRoot(options.root);
   const title = options.title ?? "Change log";
+  if (options.format === "dated") {
+    return generateDatedLog(commits, options.existing ?? "", root, title);
+  }
 
   // folder → the commits assigned to it. A commit spanning several folders is assigned only to
   // their deepest common folder, so every section truthfully contains all of its touched paths and
@@ -318,6 +335,258 @@ export function generateLogWithStats(commits: readonly GitCommit[], options: Gen
   };
 }
 
+/** An entry of the dated log together with the folder its line names. */
+interface PlacedEntry {
+  readonly folder: string;
+  readonly entry: LogEntry;
+}
+
+/**
+ * The OKF 0.3 dated log: the committed entries plus every visible commit the committed log lacks. A
+ * committed log holding any line lore would not have written is returned byte-for-byte unchanged with
+ * {@link LogMergeStats.leftAlone}. A visible commit that cannot be dated, and has no committed line,
+ * is counted as dropped, and the entries that can be dated are still written.
+ *
+ * **The folder a commit is first recorded in is the one it keeps.** Git does not give every clone the
+ * same files for one commit: at the edge of a shallow clone it lists the commit's whole tree, and
+ * `diff.renames` decides whether a rename's old path is listed. So the folder this clone derives is
+ * used only for a commit without a line. Writing it over a recorded folder would let two clones change
+ * the same line back and forth, and would lose the text of an old folder heading.
+ *
+ * **Which committed lines are lore's own.** When git knows the commit, the subject must be git's, in
+ * either form published versions wrote: raw, or (LCLI-316) in a code span (see {@link renderSubject}).
+ * The recorded folder must be one some clone could have derived. Every such folder holds a file some
+ * commit touched, so it must be among the folders the visible history touches, or a parent of one.
+ * That cannot be demanded when git shows only part of the history (the log records commits git does
+ * not know), because a deleted folder may then be out of sight. When git does not know the commit, the
+ * exact shape of the line is all there is to judge. In both cases the recorded folder is kept, so an
+ * edit that cannot be seen is not lost either.
+ *
+ * **Where a line stands does not matter.** `lore init` merges the log with `merge=union`, which keeps
+ * the lines of both branches but not their order: a line can end up under the heading of another date
+ * or folder, or a heading without lines, and a branch that still wrote the old form can leave its lines
+ * under a date, or have a dated line under a folder. A dated line says everything itself, so it is
+ * lore's wherever it stands. An old line outside a folder section has lost its folder, and is lore's
+ * when the rewritten log holds the same time, hash and subject. A heading is lore's when the rewritten
+ * log still names its date or folder, or lore derives that folder from the visible history. So no text
+ * a person added is lost.
+ */
+function generateDatedLog(
+  commits: readonly GitCommit[],
+  existing: string,
+  root: string,
+  title: string,
+): LogRegeneration {
+  const parsed = parseDatedEntries(existing, root, title);
+
+  // Several commits share a key only when their hash is abbreviated (see `identity`).
+  const visible = new Map<string, Array<{ readonly folder: string | undefined; readonly entry: LogEntry }>>();
+  const touchedFolders = new Set<string>();
+  // The dates and folders a heading may name.
+  const headingNames = new Set<string>();
+  for (const { hash, timestamp, subject: rawSubject, files } of commits) {
+    const folders = foldersTouched(files, root);
+    for (const touched of folders) {
+      for (let folder = touched; isBundleFolder(folder, root); folder = posix.dirname(folder)) {
+        touchedFolders.add(folder);
+      }
+    }
+    const subject = singleLine(rawSubject);
+    const entry = { hash, timestamp, subject, rendered: renderSubject(subject), instant: toInstant(timestamp) };
+    const key = identity(timestamp, hash);
+    const folder = commonFolder(folders);
+    visible.set(key, [...(visible.get(key) ?? []), { folder, entry }]);
+    if (folder !== undefined) {
+      headingNames.add(folder);
+    }
+  }
+  const partialHistory = parsed.entries.some(({ entry }) => !visible.has(identity(entry.timestamp, entry.hash)));
+
+  // Keyed by the line itself, so the same line never appears twice.
+  const lines = new Map<string, PlacedEntry>();
+  const place = (folder: string, entry: LogEntry): void => {
+    lines.set(datedLine(folder, entry), { folder, entry });
+    headingNames.add(folder).add(entry.timestamp.slice(0, 10));
+  };
+
+  const foreign: ForeignLine[] = [...parsed.foreignLines];
+  // A refused entry line is reported itself, so the heading it stands under is not reported too.
+  const refuse = (line: CommittedEntry): void => {
+    foreign.push(line);
+    headingNames.add(line.entry.timestamp.slice(0, 10));
+    if (line.section !== undefined) {
+      headingNames.add(line.section);
+    }
+  };
+  const committed = new Set<string>();
+  const recorded = new Set<LogEntry>();
+  const carried = new Map<string, string>();
+  const withoutFolder: CommittedEntry[] = [];
+  const hasDateHeading = parsed.headings.some((heading) => isOkfDate(heading.name));
+  const datedSubjects = new Set(
+    parsed.entries.flatMap(({ dated }) =>
+      dated === undefined ? [] : [`${identity(dated.entry.timestamp, dated.entry.hash)}\u0000${dated.entry.rendered}`],
+    ),
+  );
+  for (const line of parsed.entries) {
+    const key = identity(line.entry.timestamp, line.entry.hash);
+    committed.add(key);
+    const known = visible.get(key);
+    const matching = (reading: LogEntry | undefined) =>
+      (known ?? []).filter(({ entry }) => reading !== undefined && isSubjectOf(entry, reading.rendered));
+    // Both forms can fit one line: an old subject may start with a folder in code style. Git's subject
+    // tells which it is. Without it, the line is an old one when a dated line of the same commit has all
+    // of its text as the subject. Otherwise it is a dated one, but an old folder section can hold a dated
+    // line only in a log that also has date headings; in any other log the line is not judged.
+    const datedMatches = matching(line.dated?.entry);
+    const fitsDated =
+      known === undefined ? !datedSubjects.has(`${key}\u0000${line.entry.rendered}`) : datedMatches.length > 0;
+    const dated = fitsDated ? line.dated : undefined;
+    const matches = dated === undefined ? matching(line.entry) : datedMatches;
+    const { folder, entry } = dated ?? { folder: line.section, entry: line.entry };
+    let isLoreLine = isDatable(entry) && singleLine(entry.rendered) === entry.rendered;
+    if (dated === undefined) {
+      isLoreLine &&= line.text === `- ${entry.timestamp} ${entry.hash} ${entry.rendered}`;
+    } else if (known === undefined) {
+      isLoreLine &&= line.section === undefined || hasDateHeading;
+    }
+    if (folder === undefined) {
+      if (isLoreLine) {
+        withoutFolder.push(line);
+      } else {
+        refuse(line);
+      }
+      continue;
+    }
+    if (known !== undefined) {
+      // A commit that touched only the log itself has no folder to compare with.
+      isLoreLine &&= matches.some(
+        (commit) => commit.folder === undefined || partialHistory || touchedFolders.has(folder),
+      );
+    }
+    if (known === undefined || known.every((commit) => commit.folder === undefined)) {
+      // A carried commit recorded in two folders keeps both entries. One line cannot hold two subjects,
+      // so dropping the second of them would lose its text.
+      const carryKey = `${key}\u0000${folder}`;
+      const kept = carried.get(carryKey);
+      if (kept === undefined) {
+        carried.set(carryKey, entry.rendered);
+      } else if (known === undefined && kept !== entry.rendered) {
+        isLoreLine = false;
+      }
+    }
+    if (!isLoreLine) {
+      refuse(line);
+      continue;
+    }
+    place(folder, matches[0]?.entry ?? entry);
+    for (const commit of matches) {
+      recorded.add(commit.entry);
+    }
+  }
+
+  const undatable: string[] = [];
+  const added = new Set<string>();
+  for (const [key, group] of visible) {
+    for (const { folder, entry } of group) {
+      if (folder === undefined || recorded.has(entry)) {
+        continue;
+      }
+      if (!isDatable(entry)) {
+        undatable.push(datedLine(folder, entry));
+        continue;
+      }
+      place(folder, entry);
+      if (!committed.has(key)) {
+        added.add(key);
+      }
+    }
+  }
+
+  for (const line of withoutFolder) {
+    const { timestamp, hash, rendered } = line.entry;
+    const isKept = [...lines.values()].some(
+      ({ entry }) => entry.timestamp === timestamp && entry.hash === hash && isSubjectOf(entry, rendered),
+    );
+    if (!isKept) {
+      refuse(line);
+    }
+  }
+  foreign.push(...parsed.headings.filter((heading) => !headingNames.has(heading.name)));
+
+  if (foreign.length > 0) {
+    const inFileOrder = foreign.sort((a, b) => a.lineNumber - b.lineNumber).map((line) => line.text);
+    return {
+      bytes: existing,
+      stats: {
+        added: added.size,
+        carriedForward: carried.size,
+        dropped: inFileOrder.length,
+        droppedSamples: inFileOrder.slice(0, DROPPED_SAMPLE_LIMIT),
+        firstForeign: inFileOrder[0] as string,
+        leftAlone: true,
+      },
+    };
+  }
+  return {
+    bytes: renderDatedLog([...lines.values()], title, existing.includes("\r\n") ? "\r\n" : "\n"),
+    stats: {
+      added: added.size,
+      carriedForward: carried.size,
+      dropped: undatable.length,
+      droppedSamples: undatable.slice(0, DROPPED_SAMPLE_LIMIT),
+      ...(parsed.sawFolderHeading || withoutFolder.length > 0 ? { converted: true } : {}),
+    },
+  };
+}
+
+/**
+ * Render dated entries: grouped by the first ten characters of their own timestamp, date headings
+ * newest first, and entries newest first. The order is total and depends only on what the lines say,
+ * so every clone that holds the same lines writes the same bytes.
+ */
+function renderDatedLog(entries: readonly PlacedEntry[], title: string, eol: string): string {
+  const byDate = new Map<string, PlacedEntry[]>();
+  for (const placed of entries) {
+    const date = placed.entry.timestamp.slice(0, 10);
+    const bucket = byDate.get(date);
+    if (bucket === undefined) {
+      byDate.set(date, [placed]);
+    } else {
+      bucket.push(placed);
+    }
+  }
+  const sections = [...byDate.entries()]
+    .sort(([a], [b]) => compareCodeUnits(b, a))
+    .map(([date, items]) => {
+      const lines = items
+        .sort(
+          (a, b) =>
+            compareTimeAndHash(b.entry, a.entry) ||
+            compareCodeUnits(a.folder, b.folder) ||
+            compareCodeUnits(b.entry.rendered, a.entry.rendered),
+        )
+        .map(({ folder, entry }) => datedLine(folder, entry));
+      return `## ${date}${eol}${eol}${lines.join(eol)}${eol}`;
+    });
+  return [`# ${title}${eol}`, ...sections].join(eol);
+}
+
+/** One dated entry line: timestamp, hash, backtick-wrapped folder, and rendered subject. */
+function datedLine(folder: string, entry: LogEntry): string {
+  return `- ${entry.timestamp} ${entry.hash} \`${encodeFolder(folder)}\` ${entry.rendered}`;
+}
+
+/** Whether an entry has a fixed instant and an OKF date to be listed under. */
+function isDatable(entry: LogEntry): boolean {
+  return !Number.isNaN(entry.instant) && isOkfDate(entry.timestamp.slice(0, 10));
+}
+
+/** Whether `text` is the entry's subject in one of the two forms lore has written it in. */
+function isSubjectOf(entry: LogEntry, text: string): boolean {
+  return text === entry.subject || text === entry.rendered;
+}
+
 /**
  * A commit's identity for merge purposes: `(timestamp, hash)`. The hash alone is not enough — it may
  * be an abbreviation, and {@link generateLog} contractually keeps two distinct commits that share one
@@ -333,11 +602,48 @@ function identity(timestamp: string, hash: string): string {
 /** Matches a `log.md` folder section heading — `## docs/adr`. */
 const FOLDER_HEADING = /^## (\S.*)$/;
 
+/** Matches a dated section heading's text — an OKF 0.3 date, `YYYY-MM-DD`. */
+const DATE_HEADING = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Matches a rendered dated entry line — `- <timestamp> <hash> \`<folder>\` <subject>`. */
+const DATED_ENTRY = /^- (\S+) (\S+) `([^`]+)`(?: (.*))?$/;
+
 /** Matches a rendered `log.md` entry line — `- <timestamp> <hash> <subject>`, subject possibly empty. */
 const LOG_ENTRY = /^- (\S+) (\S+)(?: (.*))?$/;
 
+/** Escape a folder for the backtick-delimited slot in a dated entry line. */
+const encodeFolder = (f: string) => f.replace(/%/g, "%25").replace(/`/g, "%60");
+
+/** Reverse {@link encodeFolder}. */
+const decodeFolder = (f: string) => f.replace(/%60/g, "`").replace(/%25/g, "%");
+
+/** Whether `text` is a real OKF calendar date (`YYYY-MM-DD`), not merely date-shaped. */
+function isOkfDate(text: string): boolean {
+  if (!DATE_HEADING.test(text)) {
+    return false;
+  }
+  const [yearText, monthText, dayText] = text.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  if (month < 1 || month > 12 || day < 1) {
+    return false;
+  }
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= (daysInMonth[month - 1] ?? 0);
+}
+
 /** Matches the generated document title — the single level-1 ATX heading `generateLog` emits first. */
 const TITLE_HEADING = /^# \S/;
+
+/** A line of the committed log with its place in the file; one lore did not write leaves the log alone. */
+interface ForeignLine {
+  /** Zero-based line index in the committed log. */
+  readonly lineNumber: number;
+  /** The line text, with any trailing `\r` stripped. */
+  readonly text: string;
+}
 
 /** What {@link parseEntries} read out of a committed `log.md`: the legible entries, and the rest. */
 interface ParsedLog {
@@ -351,10 +657,41 @@ interface ParsedLog {
   readonly dropped: readonly string[];
 }
 
+/** One entry line of a committed log, as {@link parseDatedEntries} read it. */
+interface CommittedEntry extends ForeignLine {
+  /** The folder of the old folder section the line stands in, when it stands in one. */
+  readonly section?: string;
+  /** The line read in the old form, where everything after the hash is the subject. */
+  readonly entry: LogEntry;
+  /** The line read in the dated form, when it has exactly the bytes of one. */
+  readonly dated?: PlacedEntry;
+}
+
+/** A date or folder heading of a committed log, in the exact form lore writes. */
+interface CommittedHeading extends ForeignLine {
+  /** The date or folder it names. */
+  readonly name: string;
+}
+
+/** What {@link parseDatedEntries} read out of a committed `log.md`. */
+interface ParsedDatedLog {
+  readonly entries: readonly CommittedEntry[];
+  readonly headings: readonly CommittedHeading[];
+  /** Every line that is neither an entry nor lore's own structure. */
+  readonly foreignLines: readonly ForeignLine[];
+  /** Whether the committed log held an old folder heading, which a dated render converts. */
+  readonly sawFolderHeading: boolean;
+}
+
+/** Whether `text` is the bundle root itself or a folder under it (`docs` or `docs/...`). */
+function isBundleFolder(text: string, root: string): boolean {
+  return text === root || text.startsWith(`${root}/`);
+}
+
 /**
- * Whether `line` is **structure** of a generated `log.md` rather than content — the only two shapes
- * {@link generateLog} emits besides a folder heading and an entry line, and therefore the only two a
- * dropped-content report must stay silent about.
+ * Whether `line` is **structure** of a folder-format `log.md` rather than content — the only two
+ * shapes {@link generateLog} emits besides a folder heading and an entry line, and therefore the
+ * only two a dropped-content report must stay silent about.
  *
  * This predicate is the whole difference between a warning worth reading and one nobody reads.
  * {@link parseEntries} skips blank lines, the title, and genuinely lost prose through the same
@@ -447,6 +784,89 @@ function parseEntries(existing: string | undefined): ParsedLog {
     dropped.push(emptySection);
   }
   return { entries, dropped };
+}
+
+/**
+ * Dated-format parse (OKF 0.3). Only Lore's own title (`# Change log`, once, as the first non-blank
+ * line), blank lines, date and old folder headings in lore's exact form, and entry lines are
+ * structure; every other line of the committed log is foreign and leaves the file alone. Whether an
+ * entry line or a heading is one lore would have written is judged later, by {@link generateDatedLog},
+ * because that depends on the other lines and on what git knows about the commits.
+ */
+function parseDatedEntries(existing: string, root: string, title: string): ParsedDatedLog {
+  const entries: CommittedEntry[] = [];
+  const headings: CommittedHeading[] = [];
+  const foreignLines: ForeignLine[] = [];
+  let section: string | undefined;
+  let sawFolderHeading = false;
+  let sawNonBlank = false;
+  const lines = existing.split("\n");
+  const recordForeign = (lineNumber: number, text: string): void => {
+    foreignLines.push({ lineNumber, text });
+  };
+  for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
+    const rawLine = lines[lineNumber] ?? "";
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line.trim() === "") {
+      continue;
+    }
+    if (!sawNonBlank) {
+      sawNonBlank = true;
+      if (line === `# ${title}`) {
+        continue;
+      }
+    }
+    if (line.startsWith("# ")) {
+      // Only Lore's own title, once, as the first non-blank line is Lore's; any other `# ` line is
+      // foreign and leaves the log alone.
+      recordForeign(lineNumber, line);
+      continue;
+    }
+    const heading = FOLDER_HEADING.exec(line);
+    if (heading !== null) {
+      const name = (heading[1] ?? "").trim();
+      const isFolder = isBundleFolder(name, root);
+      section = undefined;
+      // An impossible day is not an OKF date, and any other `## ` heading is not one lore wrote.
+      if (line !== `## ${name}` || !(isFolder || isOkfDate(name))) {
+        recordForeign(lineNumber, line);
+        continue;
+      }
+      headings.push({ lineNumber, text: line, name });
+      if (isFolder) {
+        section = name;
+        sawFolderHeading = true;
+      }
+      continue;
+    }
+    const match = LOG_ENTRY.exec(line);
+    if (match === null) {
+      recordForeign(lineNumber, line);
+      continue;
+    }
+    const timestamp = match[1] as string;
+    const hash = match[2] as string;
+    const read = (rendered: string): LogEntry => ({
+      hash,
+      timestamp,
+      subject: rendered,
+      rendered,
+      instant: toInstant(timestamp),
+    });
+    entries.push({ lineNumber, text: line, section, entry: read(match[3] ?? ""), dated: readDated(line, root, read) });
+  }
+  return { entries, headings, foreignLines, sawFolderHeading };
+}
+
+/** `line` read in the dated form, or undefined when lore would not write exactly these bytes. */
+function readDated(line: string, root: string, read: (rendered: string) => LogEntry): PlacedEntry | undefined {
+  const match = DATED_ENTRY.exec(line);
+  if (match === null) {
+    return undefined;
+  }
+  const folder = decodeFolder(match[3] as string);
+  const entry = read(match[4] ?? "");
+  return isBundleFolder(folder, root) && line === datedLine(folder, entry) ? { folder, entry } : undefined;
 }
 
 /**
@@ -574,6 +994,11 @@ function toInstant(timestamp: string): number {
  * abbreviated hash from falling back to input order).
  */
 function compareEntries(a: LogEntry, b: LogEntry): number {
+  return compareTimeAndHash(a, b) || compareCodeUnits(a.subject, b.subject);
+}
+
+/** The part of {@link compareEntries} before the subject. */
+function compareTimeAndHash(a: LogEntry, b: LogEntry): number {
   const aHasInstant = !Number.isNaN(a.instant);
   const bHasInstant = !Number.isNaN(b.instant);
   if (aHasInstant && bHasInstant) {
@@ -583,9 +1008,5 @@ function compareEntries(a: LogEntry, b: LogEntry): number {
   } else if (aHasInstant !== bHasInstant) {
     return aHasInstant ? -1 : 1;
   }
-  return (
-    compareCodeUnits(a.timestamp, b.timestamp) ||
-    compareCodeUnits(a.hash, b.hash) ||
-    compareCodeUnits(a.subject, b.subject)
-  );
+  return compareCodeUnits(a.timestamp, b.timestamp) || compareCodeUnits(a.hash, b.hash);
 }

@@ -91,6 +91,7 @@ export interface OkfCapabilities {
 /**
  * One complete row per known OKF version; versions with equal behavior still spell out every field.
  * Callers choose behaviour from these named rows rather than comparing version text.
+ * Some capability rows are read only once their slice lands.
  */
 export const OKF_CAPABILITIES: Readonly<Record<OkfVersion, OkfCapabilities>> = {
   "0.1": {
