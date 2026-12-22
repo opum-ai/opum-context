@@ -460,6 +460,10 @@ jobs:
             return readLog(file).split(/\r?\n/).filter((line) => line.trim() !== "");
           }
           const countEexistLines = (file) => logLines(file).filter((line) => line.includes("EEXIST")).length;
+          // "Nothing on stderr" is the size of the file: a blank line is something.
+          export function stderrSize(path) {
+            return readLog(path, () => statSync(path).size);
+          }
           // Successful calls are recorded too, so that the maker of a descriptor is in the trace.
           const TRACED = "epoll_ctl,epoll_create,epoll_create1,eventfd,eventfd2,timerfd_create,socket,socketpair,pipe,pipe2,open,openat,openat2,creat,dup,dup2,dup3,fcntl,close,close_range,accept,accept4,pidfd_open,signalfd4,memfd_create,inotify_init1,io_uring_setup,clone,clone3,execve";
           const traceArgs = (prefix) => ["-f", "-q", "-ttt", "-y", "-e", `trace=${TRACED}`, "-ff", "-o", prefix];
@@ -480,19 +484,28 @@ jobs:
                 if (m) p.events.push({ at: Number(m[1]), tid, line: m[2] });
               }
             }
+            // Each creation of a descriptor has its own id: a closed number that is used again is another one.
+            let serial = 0;
+            const creation = (name) => ({ name, id: ++serial });
             for (const p of procs.values()) {
               let fds = new Map();
               p.calls = [];
               p.exits = new Map();
-              for (const { tid, line } of p.events.sort((a, b) => a.at - b.at)) {
+              p.sigterms = [];
+              // Every EEXIST line of the whole files, to hold against the judged calls.
+              p.counted = p.tids.reduce((n, t) => n + countTraceEexist(texts.get(t)), 0);
+              for (const { at, tid, line } of p.events.sort((a, b) => a.at - b.at)) {
                 const end = /^\+\+\+ (.*) \+\+\+$/.exec(line);
                 if (end) p.exits.set(tid, end[1]);
+                const sent = /^--- SIGTERM \{[^}]*si_pid=(\d+)/.exec(line);
+                if (sent) p.sigterms.push({ at, from: Number(sent[1]) });
                 const m = /^(\w+)\((.*)\)\s+= (-?\d+)/.exec(line);
                 if (!m) continue;
                 const [, name, args, ret] = m;
                 if (name === "epoll_ctl" && line.includes("= -1 EEXIST")) {
                   const c = /^\d+(?:<[^>]*>)?, (EPOLL_CTL_\w+), (\d+)(?:<([^>]*)>)?, \{events=([^,}]+), data=(.+)\}$/.exec(args);
-                  p.calls.push(c ? { tid, op: c[1], fd: Number(c[2]), kind: c[3], events: c[4], data: c[5], maker: fds.get(Number(c[2])) } : { tid });
+                  const made = c ? fds.get(Number(c[2])) : undefined;
+                  p.calls.push(c ? { tid, op: c[1], fd: Number(c[2]), kind: c[3], events: c[4], data: c[5], maker: made?.name, id: made?.id } : { tid });
                 } else if (Number(ret) < 0) {
                   continue;
                 } else if (name === "execve") {
@@ -505,21 +518,25 @@ jobs:
                   for (const fd of fds.keys()) if (fd >= from && !(fd > to)) fds.delete(fd);
                 } else if (name === "pipe" || name === "pipe2" || name === "socketpair") {
                   const pair = /\[(\d+)(?:<[^>]*>)?, (\d+)/.exec(args);
-                  if (pair) fds.set(Number(pair[1]), name).set(Number(pair[2]), name);
+                  if (pair) fds.set(Number(pair[1]), creation(name)).set(Number(pair[2]), creation(name));
                 } else if (MAKERS.test(name) || (name === "fcntl" && args.includes("F_DUPFD"))) {
-                  fds.set(Number(ret), name);
+                  fds.set(Number(ret), creation(name));
                 }
               }
             }
             return [...procs.values()];
           }
           // Ruling of 2026-12-22: the accepted form, for one process. The control and our programs use it alike.
-          export function judgeForm(p, stderrCount) {
+          export function judgeForm(p, stderrBytes, sweep = null) {
             const calls = p?.calls ?? [];
             const no = (reason) => ({ accepted: false, reason, count: calls.length });
             if (calls.length === 0) return no("no-eexist");
-            if (stderrCount !== 0) return no("stderr");
-            const normal = (how) => how === "exited with 0" || how === "killed by SIGKILL";
+            if (stderrBytes !== 0) return no("stderr");
+            // A call that an execve cleared was not judged, so it cannot be excused with the rest.
+            if (p.counted !== calls.length) return no("unjudged-calls");
+            // Our kill: the launcher's SIGTERM counts only for the process that got it, after our SIGKILL.
+            const swept = Boolean(sweep) && p.sigterms.some((s) => s.at >= sweep.killAt && sweep.from.has(s.from));
+            const normal = (how) => how === "exited with 0" || how === "killed by SIGKILL" || (how === "killed by SIGTERM" && swept);
             if (!p.exits.has(p.leader) || ![...p.exits.values()].every(normal)) return no("abnormal-exit");
             const first = new Map();
             for (const c of calls) {
@@ -528,41 +545,88 @@ jobs:
               if (!/^(eventfd2?|timerfd_create)$/.test(c.maker ?? "") || !/^anon_inode:\[(eventfd|timerfd)\]$/.test(c.kind ?? "")) return no("not-wakeup");
               const f = first.get(c.tid) ?? c;
               first.set(c.tid, f);
-              if (f.fd !== c.fd) return no("second-descriptor");
+              if (f.id !== c.id) return no("second-descriptor");
               if (f.events !== c.events) return no("other-events");
               if (f.data !== c.data) return no("other-data");
             }
             const fds = [...first].map(([tid, f]) => `${tid}:${f.fd}`).join(",");
-            return { accepted: true, reason: null, count: calls.length, threads: first.size, fds };
+            const main = first.has(p.leader);
+            const worker = [...first.keys()].some((tid) => tid !== p.leader);
+            return { accepted: true, reason: null, count: calls.length, threads: first.size, fds, main, worker };
+          }
+          // The control must show the form in its main thread and in its worker.
+          export function judgeControl(p, stderrBytes) {
+            const v = judgeForm(p, stderrBytes);
+            return v.accepted && !(v.main && v.worker) ? { ...v, accepted: false, reason: "one-thread-only" } : v;
+          }
+          // Native Tasks runs the control's runtime only if its Bun revision was read and is the same.
+          export function sameBun(control, tasks) {
+            return Boolean(control) && control !== "unreadable" && control === tasks;
+          }
+          export function excuseReason(v, cls, control) {
+            if (v.reason) return v.reason;
+            if (cls !== "CHILD:native-lore" && cls !== "CHILD:native-quest") return "not-a-bun-program";
+            if (!control.shown) return "control-void";
+            return cls === "CHILD:native-quest" && !control.tasksSameBun ? "tasks-bun-differs" : null;
+          }
+          // An empty trace file, or one without an end line, was not read to its end.
+          export function unendedTraces(texts) {
+            return [...texts].filter(([, text]) => !/^\d+\.\d+ \+\+\+ .* \+\+\+$/m.test(text)).map(([tid]) => tid);
           }
           // Only the compiled Bun programs can be excused, and only if this run's control showed the form.
-          export function excusedTids(texts, tidMap, stderrCount, controlShown, log = () => {}) {
+          export function excusedTids(texts, tidMap, stderrBytes, control, sweep = null, log = () => {}) {
             const out = new Set();
             for (const p of readProcesses(texts)) {
               if (p.calls.length === 0) continue;
               const cls = [p.leader, ...p.tids].map((t) => tidMap.get(t)?.class).find(Boolean) ?? "CHILD:unmapped";
-              const v = judgeForm(p, stderrCount);
-              const native = cls === "CHILD:native-lore" || cls === "CHILD:native-quest";
-              const ok = v.accepted && native && controlShown;
-              const reason = v.reason ?? (native ? (controlShown ? "none" : "control-void") : "not-a-bun-program");
-              log(`EEXIST_FORM class=${cls} pid=${p.leader} count=${v.count} fds=${v.fds ?? "na"} accepted=${ok} reason=${reason}`);
+              const v = judgeForm(p, stderrBytes, sweep);
+              const reason = excuseReason(v, cls, control);
+              const ok = reason === null;
+              log(`EEXIST_FORM class=${cls} pid=${p.leader} count=${v.count} fds=${v.fds ?? "na"} accepted=${ok} reason=${reason ?? "none"}`);
               if (ok) for (const t of p.tids) out.add(t);
             }
             return out;
           }
           // Mutants of ruling 5: made-up traces in strace's format; the unchanged form must pass, each change must not.
-          export function formMutants(arm) {
-            const made = (fd) => `1.1 eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK) = ${fd}<anon_inode:[eventfd]>`;
-            const add = (fd, data = "0x1") => `1.2 epoll_ctl(5<anon_inode:[eventpoll]>, EPOLL_CTL_ADD, ${fd}<anon_inode:[eventfd]>, {events=EPOLLIN, data=${data}}) = -1 EEXIST (File exists)`;
-            const cases = [
-              ["unchanged", [made(8), add(8), add(8)], 0, null],
-              ["stream-descriptor", [made(2), add(2)], 0, "stream"],
-              ["second-descriptor", [made(8), made(9), add(8), add(9)], 0, "second-descriptor"],
-              ["other-data", [made(8), add(8), add(8, "0x2")], 0, "other-data"],
-              ["stderr-line", [made(8), add(8)], 1, "stderr"],
-            ];
-            const one = (lines) => readProcesses(new Map([[7, [...lines, "1.9 +++ exited with 0 +++"].join("\n")]]))[0];
-            const results = cases.map(([name, lines, stderrCount, want]) => mutantLine(arm, name, judgeForm(one(lines), stderrCount), want));
+          export function formMutants(arm, dir) {
+            const made = (fd) => `eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK) = ${fd}<anon_inode:[eventfd]>`;
+            const add = (fd, data = "0x1", kind = "anon_inode:[eventfd]") => `epoll_ctl(5<anon_inode:[eventpoll]>, EPOLL_CTL_ADD, ${fd}<${kind}>, {events=EPOLLIN, data=${data}}) = -1 EEXIST (File exists)`;
+            const stamp = (lines) => lines.map((line, i) => `${100 + i}.0 ${line}`).join("\n");
+            const exited = "+++ exited with 0 +++";
+            const form = [made(8), add(8)];
+            const one = (lines, end = exited) => readProcesses(new Map([[7, stamp([...lines, end])]]))[0];
+            const results = [];
+            const expect = (name, v, want) => results.push(mutantLine(arm, name, v, want));
+            const plain = (reason) => ({ accepted: reason === null, reason });
+            expect("unchanged", judgeForm(one([...form, add(8)]), 0), null);
+            expect("stream-descriptor", judgeForm(one([made(2), add(2)]), 0), "stream");
+            expect("second-descriptor", judgeForm(one([made(8), made(9), add(8), add(9)]), 0), "second-descriptor");
+            expect("other-data", judgeForm(one([...form, add(8, "0x2")]), 0), "other-data");
+            const blank = join(dir, "mutant-stderr");
+            writeFileSync(blank, "\n");
+            expect("stderr-line-feed", judgeForm(one(form), stderrSize(blank)), "stderr");
+            const piped = ["pipe2([8<pipe:[5]>, 9<pipe:[5]>], O_CLOEXEC) = 0", add(8, "0x1", "pipe:[5]"), 'execve("/x", ["x"], 0x7ffd /* 3 vars */) = 0'];
+            expect("cleared-by-execve", judgeForm(one([...piped, ...form]), 0), "unjudged-calls");
+            expect("number-used-again", judgeForm(one([...form, "close(8<anon_inode:[eventfd]>) = 0", ...form]), 0), "second-descriptor");
+            for (const [name, tasks, want] of [["tasks-same-bun", "1.3.14+a", null], ["tasks-other-bun", "1.3.13+b", "tasks-bun-differs"], ["tasks-bun-unreadable", "unreadable", "tasks-bun-differs"]]) {
+              const control = { shown: true, tasksSameBun: sameBun("1.3.14+a", tasks) };
+              expect(name, plain(excuseReason(judgeForm(one(form), 0), "CHILD:native-quest", control)), want);
+            }
+            const thread = "clone3({flags=CLONE_VM|CLONE_THREAD, stack=0x7f} => {parent_tid=[8]}, 88) = 8";
+            const both = readProcesses(new Map([[7, stamp([thread, ...form, exited])], [8, stamp([made(9), add(9), exited])]]))[0];
+            expect("control-both-threads", judgeControl(both, 0), null);
+            expect("control-one-thread", judgeControl(one(form), 0), "one-thread-only");
+            const term = "--- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=42, si_uid=1001} ---";
+            const dead = "+++ killed by SIGTERM +++";
+            const sweep = { killAt: 50, from: new Set([42]) };
+            expect("sweep-after-kill", judgeForm(one([...form, term], dead), 0, sweep), null);
+            expect("sweep-before-kill", judgeForm(one([...form, term], dead), 0, { ...sweep, killAt: 500 }), "abnormal-exit");
+            expect("sweep-other-sender", judgeForm(one([...form, term], dead), 0, { ...sweep, from: new Set([43]) }), "abnormal-exit");
+            expect("sweep-not-sent-to-it", judgeForm(one(form, dead), 0, sweep), "abnormal-exit");
+            const read = (text) => plain(unendedTraces(new Map([[7, text]])).length > 0 ? "trace-unended" : null);
+            expect("empty-trace-file", read(""), "trace-unended");
+            expect("no-end-line", read(stamp(form)), "trace-unended");
+            expect("killed-end-line", read(stamp([...form, "+++ killed by SIGKILL +++"])), null);
             return { ok: results.every(Boolean) };
           }
           function mutantLine(arm, name, v, want) {
@@ -620,7 +684,7 @@ jobs:
                 }
               }
             }
-            return { counts, hits: [...hits.values()], files: texts.size, loreSeen, excused };
+            return { counts, hits: [...hits.values()], files: texts.size, loreSeen, excused, unended: unendedTraces(texts) };
           }
           // Cleanup: prove no recorded chain process or workspace outlives an iteration.
           async function cleanupChain(child, chain, ws) {
@@ -830,7 +894,7 @@ jobs:
             );
             // The real mutant: the same script adds a pipe twice, so the form must refuse it for that.
             const piped = readProcesses(readTraces(dir, "trace")).find((p) => p.leader === pid);
-            const mutantOk = mutantLine(arm, "real-pipe", judgeForm(piped, (r.stderr ?? "").trim() === "" ? 0 : 1), "not-wakeup");
+            const mutantOk = mutantLine(arm, "real-pipe", judgeForm(piped, (r.stderr ?? "").length), "not-wakeup");
             return { ok, files: parsed.files, total: check.total, reason, mutantOk };
           }
           // The control: a program without our code, built like the candidate, traced like our programs.
@@ -846,10 +910,12 @@ jobs:
             const ended = await waitChild(child, 60000);
             if (!ended) child.kill("SIGKILL");
             const pid = Number(out.trim().split(/\s+/)[0]);
-            const p = readProcesses(readTraces(dir, "trace")).find((x) => x.leader === pid);
-            const v = judgeForm(p, logLines(stderrPath).length);
-            const ok = v.accepted && ended && child.exitCode === 0;
-            const reason = ok ? "none" : (v.reason ?? `status-${child.exitCode}`);
+            const texts = readTraces(dir, "trace");
+            const p = readProcesses(texts).find((x) => x.leader === pid);
+            const v = judgeControl(p, stderrSize(stderrPath));
+            const whole = unendedTraces(texts).length === 0;
+            const ok = v.accepted && whole && ended && child.exitCode === 0;
+            const reason = ok ? "none" : (v.reason ?? (whole ? `status-${child.exitCode}` : "trace-unended"));
             process.stdout.write(`RUNTIME_CONTROL arm=${arm} count=${v.count} threads=${v.threads ?? 0} fds=${v.fds ?? "na"} ${ok ? "OK" : "FAIL"} reason=${reason}\n`);
             return { ok, count: v.count, reason };
           }
@@ -916,6 +982,7 @@ jobs:
             let chain = null;
             let discovered = null;
             const loreTids = new Set();
+            let killAt = null;
             try {
               discovered = await discoverChain(child.pid, paths, tidMap, procRoot);
               chain = discovered.chain;
@@ -957,7 +1024,9 @@ jobs:
                   res.valid = true;
                   let killed = false;
                   try {
+                    const sentAt = Date.now() / 1000; // the clock of strace -ttt
                     process.kill(chain.lore.pid, "SIGKILL");
+                    killAt = sentAt;
                     killed = true;
                   } catch {}
                   if (!killed) {
@@ -1002,7 +1071,10 @@ jobs:
             }
             if (cfg.traced) {
               const log = (line) => process.stdout.write(`${line} arm=${arm} iter=${res.iter}\n`);
-              const excuse = (texts) => excusedTids(texts, tidMap, logLines(stderrPath).length, process.env.A62_FORM_SHOWN === "1", log);
+              const control = { shown: process.env.A62_FORM_SHOWN === "1", tasksSameBun: sameBun(process.env.A62_CONTROL_REV, process.env.A62_TASKS_REV) };
+              // The sweep's SIGTERM comes from Context's launcher, or is forwarded by the Tasks launcher.
+              const sweep = killAt ? { killAt, from: new Set([chain.launcher.pid, chain.tasksLauncher.pid]) } : null;
+              const excuse = (texts) => excusedTids(texts, tidMap, stderrSize(stderrPath), control, sweep, log);
               const parsed = parseTraceDir(logsDir, tracePrefixBase, tidMap, loreTids, excuse);
               res.excused = parsed.excused;
               res.syscallCounts = parsed.counts;
@@ -1011,6 +1083,12 @@ jobs:
                 printChildHit(arm, workerId, res.iter, hit);
               }
               if (res.valid && (!parsed.loreSeen || parsed.files === 0)) res.traceMissing = true;
+              if (parsed.unended.length > 0) {
+                process.stdout.write(`TRACE_UNENDED arm=${arm} iter=${res.iter} tids=${parsed.unended.join(",")} FAIL\n`);
+                if (!res.failure) res.valid = false; // a property failure stays counted
+                res.invalidReason = res.invalidReason ?? "trace-unended";
+                res.fatal = res.fatal ?? "trace-unended";
+              }
             }
             return res;
           }
@@ -1191,7 +1269,7 @@ jobs:
                 if (!steps.eexistControl.ok) fatal = "eexist-control-failed";
               }
               if (!fatal && cfg.traced) {
-                steps.formMutants = { ok: formMutants(arm).ok && steps.eexistControl.mutantOk };
+                steps.formMutants = { ok: formMutants(arm, paths.out).ok && steps.eexistControl.mutantOk };
                 steps.runtimeControl = await runtimeControl(arm, paths);
                 process.env.A62_FORM_SHOWN = steps.runtimeControl.ok ? "1" : "0";
               }
@@ -1344,7 +1422,7 @@ jobs:
             }
             if (cfg.traced) lines.push(`EEXIST_ACCEPTED arm=${arm} count=${excused} control_count=${steps.runtimeControl.count ?? 0} control=${steps.runtimeControl.ok ? "OK" : "VOID"}`);
             if (found.realSurvivors > 0) lines.push(`STOP_RULE arm=${arm} reason=control-survivor real_tasks_survivors=${found.realSurvivors}: a Tasks process outlived the kill in a control iteration; failures= does not count it; stop as for a property failure.`);
-            lines.push("NOTE a child-attributed epoll_ctl EEXIST fails the run, except in a native Bun program when its process has the accepted form (ADD; one eventfd or timerfd per thread, made by that process, not 0-2; same mask and data; no stderr; exit 0 or SIGKILL) and this run's runtime control showed the same form. The class counts include accepted answers. An EEXIST line on stderr always fails.");
+            lines.push("NOTE a child-attributed epoll_ctl EEXIST fails the run, except in a native Bun program when its process has the accepted form (ADD; one eventfd or timerfd per thread, made by that process, not 0-2; same mask and data; no stderr; every EEXIST line judged; exit 0, SIGKILL, or the launcher's SIGTERM after our kill) and this run's runtime control showed the same form in both threads (native Tasks: same Bun revision too). The class counts include accepted answers. An EEXIST line on stderr always fails.");
             const line = armLine(arm, result);
             const ev = evaluateArm(arm, result);
             result.line = line;
@@ -1633,9 +1711,11 @@ jobs:
           bun build.mjs
           CONTROL_REV="$(BUN_BE_BUN=1 ./a62-control --revision)"
           CANDIDATE_REV="$(BUN_BE_BUN=1 "$BASE/prefix/node_modules/@opum-ai/context-linux-x64/bin/opum-context" --revision)"
-          TASKS_REV="$(BUN_BE_BUN=1 "$BASE/prefix/node_modules/@opum-ai/tasks-linux-x64/bin/opum-tasks" --revision || echo unreadable)"
+          TASKS_REV="$(BUN_BE_BUN=1 "$BASE/prefix/node_modules/@opum-ai/tasks-linux-x64/bin/opum-tasks" --revision)" || TASKS_REV=unreadable
           echo "BUN_REVISION control=$CONTROL_REV candidate=$CANDIDATE_REV tasks=$TASKS_REV"
           [[ "$CONTROL_REV" == "$CONTEXT_BUN_VERSION"+* && "$CONTROL_REV" == "$CANDIDATE_REV" ]] || { echo "BUN_REVISION FAIL"; exit 1; }
+          echo "A62_CONTROL_REV=$CONTROL_REV" >> "$GITHUB_ENV"
+          echo "A62_TASKS_REV=${TASKS_REV//$'\n'/ }" >> "$GITHUB_ENV"
 
       - name: Run arm harness
         run: |
