@@ -1,0 +1,12 @@
+# job: lint · typecheck · test (ubuntu-latest) (ub138.log); source lines: 5412-5417, 8366-8370; bun test v1.3.14 (0d9b296a)
+killed 1 dangling process
+(fail) scripts/promote-latest.mjs: the clean case (LCLI-621) > --promote records every prior latest first, moves six platforms by dist-tag, then publishes X --tag latest LAST [10000.39ms]
+  ^ this test timed out after 10000ms.
+killed 1 dangling process
+(fail) scripts/promote-latest.mjs: the clean case (LCLI-621) > --dry-run reads everything, runs step 6 once, prints the record and each move, and writes NOTHING [10000.20ms]
+  ^ this test timed out after 10000ms.
+7 tests failed:
+(fail) scripts/promote-latest.mjs: the clean case (LCLI-621) > --promote records every prior latest first, moves six platforms by dist-tag, then publishes X --tag latest LAST [10000.39ms]
+  ^ this test timed out after 10000ms.
+(fail) scripts/promote-latest.mjs: the clean case (LCLI-621) > --dry-run reads everything, runs step 6 once, prints the record and each move, and writes NOTHING [10000.20ms]
+  ^ this test timed out after 10000ms.

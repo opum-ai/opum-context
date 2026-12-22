@@ -7,9 +7,8 @@
 # and a retry that goes green hides both the change and the evidence for it. The ubuntu Test arm
 # retries on the LCLI-507 epoll race (`error: EEXIST: file already exists, epoll_ctl`, or the
 # hang-guard exit 124) and on the LCLI-659 per-test-hang shape, up to twice since DEC-341/OCTX-891.
-# NEITHER retry decision requires the ABSENCE of other failures, so a log carrying both a race
-# signal and a preload refusal would be retried. The ubuntu arm runs this FIRST before every retry
-# and refuses.
+# The classifier now rejects an unrelated own error line too, but this gate still runs FIRST
+# before every retry and refuses on its own anchored sentinel (failing closed on a scan error).
 #
 # IT MATCHES ONE SENTINEL, NOT A LIST OF MESSAGES. Every deliberate fatal the preload throws
 # begins with PRELOAD_FATAL_SENTINEL ("OCTX870_PRELOAD_FATAL:"). Measured on the pinned Bun 1.3.14
