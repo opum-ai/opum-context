@@ -496,7 +496,7 @@ jobs:
               p.counted = p.tids.reduce((n, t) => n + countTraceEexist(texts.get(t)), 0);
               for (const { at, tid, line } of p.events.sort((a, b) => a.at - b.at)) {
                 const end = /^\+\+\+ (.*) \+\+\+$/.exec(line);
-                if (end) p.exits.set(tid, end[1]);
+                if (end) p.exits.set(tid, { how: end[1], at });
                 const sent = /^--- SIGTERM \{[^}]*si_pid=(\d+)/.exec(line);
                 if (sent) p.sigterms.push({ at, from: Number(sent[1]) });
                 const m = /^(\w+)\((.*)\)\s+= (-?\d+)/.exec(line);
@@ -534,9 +534,11 @@ jobs:
             if (stderrBytes !== 0) return no("stderr");
             // A call that an execve cleared was not judged, so it cannot be excused with the rest.
             if (p.counted !== calls.length) return no("unjudged-calls");
-            // Our kill: the launcher's SIGTERM counts only for the process that got it, after our SIGKILL.
-            const swept = Boolean(sweep) && p.sigterms.some((s) => s.at >= sweep.killAt && sweep.from.has(s.from));
-            const normal = (how) => how === "exited with 0" || how === "killed by SIGKILL" || (how === "killed by SIGTERM" && swept);
+            // Our kill: only the last SIGTERM a process got ended it; it must be the launcher's, after our SIGKILL.
+            const last = p.sigterms.at(-1);
+            const swept = Boolean(sweep && last) && last.at >= sweep.killAt && sweep.from.has(last.from);
+            // A SIGKILL is ours only from the harness's first kill onward.
+            const normal = ({ how, at }) => how === "exited with 0" || (how === "killed by SIGKILL" && at >= sweep?.firstKill) || (how === "killed by SIGTERM" && swept);
             if (!p.exits.has(p.leader) || ![...p.exits.values()].every(normal)) return no("abnormal-exit");
             const first = new Map();
             for (const c of calls) {
@@ -571,7 +573,8 @@ jobs:
           }
           // An empty trace file, or one without an end line, was not read to its end.
           export function unendedTraces(texts) {
-            return [...texts].filter(([, text]) => !/^\d+\.\d+ \+\+\+ .* \+\+\+$/m.test(text)).map(([tid]) => tid);
+            const last = (text) => text.split("\n").filter((line) => line.trim() !== "").at(-1) ?? "";
+            return [...texts].filter(([, text]) => !/^\d+\.\d+ \+\+\+ .* \+\+\+$/.test(last(text))).map(([tid]) => tid);
           }
           // Only the compiled Bun programs can be excused, and only if this run's control showed the form.
           export function excusedTids(texts, tidMap, stderrBytes, control, sweep = null, log = () => {}) {
@@ -623,10 +626,19 @@ jobs:
             expect("sweep-before-kill", judgeForm(one([...form, term], dead), 0, { ...sweep, killAt: 500 }), "abnormal-exit");
             expect("sweep-other-sender", judgeForm(one([...form, term], dead), 0, { ...sweep, from: new Set([43]) }), "abnormal-exit");
             expect("sweep-not-sent-to-it", judgeForm(one(form, dead), 0, sweep), "abnormal-exit");
+            // Caught SIGTERM from the launcher, then another sender's SIGTERM ends the process.
+            const caughtThenOther = `${stamp(form)}\n200.0 ${term}\n201.0 ${term.replace("si_pid=42", "si_pid=999")}\n201.1 ${dead}`;
+            expect("sweep-not-last-sigterm", judgeForm(readProcesses(new Map([[7, caughtThenOther]]))[0], 0, { ...sweep, killAt: 199 }), "abnormal-exit");
+            const killed = "+++ killed by SIGKILL +++";
+            expect("sigkill-after-first-kill", judgeForm(one(form, killed), 0, { ...sweep, firstKill: 50 }), null);
+            expect("sigkill-before-first-kill", judgeForm(one(form, killed), 0, { ...sweep, firstKill: 199 }), "abnormal-exit");
+            expect("sigkill-without-kill", judgeForm(one(form, killed), 0), "abnormal-exit");
             const read = (text) => plain(unendedTraces(new Map([[7, text]])).length > 0 ? "trace-unended" : null);
             expect("empty-trace-file", read(""), "trace-unended");
             expect("no-end-line", read(stamp(form)), "trace-unended");
-            expect("killed-end-line", read(stamp([...form, "+++ killed by SIGKILL +++"])), null);
+            expect("killed-end-line", read(stamp([...form, killed])), null);
+            expect("end-line-in-mid-file", read(stamp([...form, "+++ superseded by execve in pid 9 +++", add(8)])), "trace-unended");
+            expect("end-line-then-empty-lines", read(`${stamp([...form, exited])}\n\n`), null);
             return { ok: results.every(Boolean) };
           }
           function mutantLine(arm, name, v, want) {
@@ -687,15 +699,26 @@ jobs:
             return { counts, hits: [...hits.values()], files: texts.size, loreSeen, excused, unended: unendedTraces(texts) };
           }
           // Cleanup: prove no recorded chain process or workspace outlives an iteration.
+          // Returns the time of its first SIGKILL, or null.
           async function cleanupChain(child, chain, ws) {
             const procRoot = "/proc";
             const records = chain ? [chain.lore, chain.tasksLauncher, chain.quest, chain.launcher] : [];
+            let firstKill = null;
+            const sigkill = (pid) => {
+              const at = Date.now() / 1000;
+              try {
+                process.kill(pid, "SIGKILL");
+                firstKill ??= at;
+              } catch {}
+            };
             for (const rec of records) {
-              if (rec && alive(rec.pid, rec.starttime, procRoot)) {
-                try {
-                  process.kill(rec.pid, "SIGKILL");
-                } catch {}
-              }
+              if (rec && alive(rec.pid, rec.starttime, procRoot)) sigkill(rec.pid);
+            }
+            // No records (chain-timeout): stop the traced program, not strace, so that strace writes the end lines.
+            for (let round = 0; child && records.length === 0 && round < 10; round++) {
+              if (child.exitCode !== null || child.signalCode !== null) break;
+              for (const pid of descendants(child.pid, procTable(procRoot))) sigkill(pid);
+              await waitChild(child, 300);
             }
             if (child) {
               await waitChild(child, 3000);
@@ -707,15 +730,23 @@ jobs:
               }
             }
             for (const rec of records) {
-              if (rec && alive(rec.pid, rec.starttime, procRoot)) {
-                try {
-                  process.kill(rec.pid, "SIGKILL");
-                } catch {}
-              }
+              if (rec && alive(rec.pid, rec.starttime, procRoot)) sigkill(rec.pid);
             }
             try {
               rmSync(ws, { recursive: true, force: true });
             } catch {}
+            return firstKill;
+          }
+          // The review's chain-timeout: cleanup has no process records, and the traces must still get their end lines.
+          async function cleanupMutant(arm, out) {
+            const dir = join(out, "cleanup-mutant");
+            mkdirSync(dir, { recursive: true });
+            const child = spawn("strace", [...traceArgs(join(dir, "trace")), "sh", "-c", "sleep 600 & wait"], { stdio: "ignore" });
+            await sleep(1000);
+            const firstKill = await cleanupChain(child, null, join(dir, "ws"));
+            const texts = readTraces(dir, "trace");
+            const reason = texts.size < 2 ? "trace-missing" : unendedTraces(texts).length > 0 ? "trace-unended" : firstKill === null ? "no-kill" : null;
+            return mutantLine(arm, "cleanup-without-records", { accepted: reason === null, reason }, null);
           }
           // Detector controls: prove the liveness reader tells ALIVE, reaped and zombie GONE.
           async function spawnAlive(cmd, args) {
@@ -983,6 +1014,7 @@ jobs:
             let discovered = null;
             const loreTids = new Set();
             let killAt = null;
+            let cleanupKill = null;
             try {
               discovered = await discoverChain(child.pid, paths, tidMap, procRoot);
               chain = discovered.chain;
@@ -1060,7 +1092,7 @@ jobs:
               res.invalidReason = `harness-error:${error?.message ?? error}`;
               res.fatal = error?.fatal ?? "harness-error";
             } finally {
-              await cleanupChain(child, chain ?? discovered?.seen ?? null, ws);
+              cleanupKill = await cleanupChain(child, chain ?? discovered?.seen ?? null, ws);
             }
             const surfacedCount = countEexistLines(stderrPath);
             if (surfacedCount > 0) {
@@ -1073,7 +1105,8 @@ jobs:
               const log = (line) => process.stdout.write(`${line} arm=${arm} iter=${res.iter}\n`);
               const control = { shown: process.env.A62_FORM_SHOWN === "1", tasksSameBun: sameBun(process.env.A62_CONTROL_REV, process.env.A62_TASKS_REV) };
               // The sweep's SIGTERM comes from Context's launcher, or is forwarded by the Tasks launcher.
-              const sweep = killAt ? { killAt, from: new Set([chain.launcher.pid, chain.tasksLauncher.pid]) } : null;
+              const from = new Set(killAt ? [chain.launcher.pid, chain.tasksLauncher.pid] : []);
+              const sweep = { killAt: killAt ?? Infinity, firstKill: killAt ?? cleanupKill ?? Infinity, from };
               const excuse = (texts) => excusedTids(texts, tidMap, stderrSize(stderrPath), control, sweep, log);
               const parsed = parseTraceDir(logsDir, tracePrefixBase, tidMap, loreTids, excuse);
               res.excused = parsed.excused;
@@ -1269,7 +1302,8 @@ jobs:
                 if (!steps.eexistControl.ok) fatal = "eexist-control-failed";
               }
               if (!fatal && cfg.traced) {
-                steps.formMutants = { ok: formMutants(arm, paths.out).ok && steps.eexistControl.mutantOk };
+                const cleanupOk = await cleanupMutant(arm, paths.out);
+                steps.formMutants = { ok: formMutants(arm, paths.out).ok && steps.eexistControl.mutantOk && cleanupOk };
                 steps.runtimeControl = await runtimeControl(arm, paths);
                 process.env.A62_FORM_SHOWN = steps.runtimeControl.ok ? "1" : "0";
               }
@@ -1422,7 +1456,7 @@ jobs:
             }
             if (cfg.traced) lines.push(`EEXIST_ACCEPTED arm=${arm} count=${excused} control_count=${steps.runtimeControl.count ?? 0} control=${steps.runtimeControl.ok ? "OK" : "VOID"}`);
             if (found.realSurvivors > 0) lines.push(`STOP_RULE arm=${arm} reason=control-survivor real_tasks_survivors=${found.realSurvivors}: a Tasks process outlived the kill in a control iteration; failures= does not count it; stop as for a property failure.`);
-            lines.push("NOTE a child-attributed epoll_ctl EEXIST fails the run, except in a native Bun program when its process has the accepted form (ADD; one eventfd or timerfd per thread, made by that process, not 0-2; same mask and data; no stderr; every EEXIST line judged; exit 0, SIGKILL, or the launcher's SIGTERM after our kill) and this run's runtime control showed the same form in both threads (native Tasks: same Bun revision too). The class counts include accepted answers. An EEXIST line on stderr always fails.");
+            lines.push("NOTE a child-attributed epoll_ctl EEXIST fails the run, except in a native Bun program when its process has the accepted form (ADD; one eventfd or timerfd per thread, made by that process, not 0-2; same mask and data; no stderr; every EEXIST line judged; exit 0, a SIGKILL from the harness's first kill onward, or the launcher's SIGTERM after our kill as the last one received) and this run's runtime control showed the same form in both threads (native Tasks: same Bun revision too). The class counts include accepted answers. An EEXIST line on stderr always fails.");
             const line = armLine(arm, result);
             const ev = evaluateArm(arm, result);
             result.line = line;
