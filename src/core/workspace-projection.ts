@@ -1,5 +1,6 @@
 /** Compose validated repository-local M6 exports into one namespaced workspace snapshot. */
 
+import type { TaskReadState } from "../adapters/tracker";
 import { LoreError } from "../errors";
 import { VERSION } from "../meta";
 import type { BundleGraph, Edge, EdgeKind } from "./bundle";
@@ -224,6 +225,7 @@ export function buildWorkspaceProjection(
   };
   const records = [...semanticRecords, trailer];
   const identityBytes = canonicalJson(identity);
+  const taskRead = workspaceTaskRead(ordered);
   const ladybugSource = prepareLadybugProjectionSource({
     projection: { records, jsonl: `${records.map((record) => JSON.stringify(record)).join("\n")}\n` },
     inventory: [
@@ -238,6 +240,7 @@ export function buildWorkspaceProjection(
     ladybugStorageVersion: EXPECTED_LADYBUG_STORAGE_VERSION,
     loreVersion: VERSION,
     warnings: ordered.flatMap((member) => member.source.warnings.map((warning) => `[${member.memberId}] ${warning}`)),
+    ...(taskRead === undefined ? {} : { taskRead }),
   });
   const scope = scopeFor(manifest, identity);
   return {
@@ -391,6 +394,17 @@ function memberOfQualifiedId(id: string): string {
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Aggregate member task-read state so a workspace rebuilds when a tracker recovers (OCTX-960). */
+function workspaceTaskRead(members: readonly WorkspaceMemberSource[]): TaskReadState | undefined {
+  for (const member of members) {
+    if (member.source.taskRead?.status === "unavailable") return member.source.taskRead;
+  }
+  for (const member of members) {
+    if (member.source.taskRead?.status === "not-configured") return { status: "not-configured" };
+  }
+  return undefined;
 }
 
 function invalidWorkspace(message: string): never {

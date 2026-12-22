@@ -444,6 +444,16 @@ export const TRACKER_BINARY_NAMES = ["opum-tasks", "quest"] as const;
  */
 export const TRACKER_UNAVAILABLE_CODE = "tracker.unavailable";
 
+/** Whether `error` is the tracker-unavailable refusal {@link TRACKER_UNAVAILABLE_CODE} marks. */
+export function isTrackerUnavailableFailure(error: unknown): boolean {
+  return (
+    error instanceof LoreError &&
+    typeof error.input === "object" &&
+    error.input !== null &&
+    (error.input as { code?: unknown }).code === TRACKER_UNAVAILABLE_CODE
+  );
+}
+
 /**
  * The name attempted when neither binary is present, so the refusal is produced once, at the
  * transport. It is the MODULE, not the legacy alias (F1): at 1.0.0 a new user installs Opum Tasks,
@@ -676,7 +686,12 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
         const { revision: _unsendable, ...unguarded } = read;
         return unguarded;
       } catch (error) {
-        if (error instanceof LoreError && error.type === "not_found") return null;
+        // Only a tracker that answered "no such task" reads as absent. A not-installed tracker is
+        // also `not_found` but is a refusal with its own code, and turning it into `null` made `link`
+        // report that the task does not exist instead of naming the missing tracker (OCTX-960).
+        if (error instanceof LoreError && error.type === "not_found" && !isTrackerUnavailableFailure(error)) {
+          return null;
+        }
         throw error;
       }
     },

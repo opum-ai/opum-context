@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { BacklogAdapter, BacklogTask } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
 import { resolveHeadSha } from "../adapters/git";
-import { listTasksWithSource } from "../adapters/tracker";
+import { listTasksWithSource, type TaskReadState, taskReadFingerprint } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
 import { loadBundle, walkMarkdown } from "./bundle";
@@ -27,6 +27,7 @@ import {
   READABLE_PROJECTION_SCHEMA_VERSIONS,
 } from "./projection";
 import { DOCS_DIR } from "./scaffold";
+import { addTaskReadWarning } from "./task-read";
 
 export const LADYBUG_INDEX_FORMAT = "ladybug-projection/1";
 export const LADYBUG_INDEX_MAJOR = 1;
@@ -178,6 +179,8 @@ export interface LadybugProjectionSource {
   readonly sourceFingerprint: string;
   /** Cheap exact-input identity used to reuse a generation without reparsing the bundle. */
   readonly inputFingerprint: string;
+  /** How the task list was obtained (`complete`, `not-configured`, or `unavailable` with a reason). */
+  readonly taskRead?: TaskReadState;
   /** Stable bundle warnings captured when this generation was fully built. */
   readonly warnings: readonly string[];
   /** True only when warnings came from the complete production source loader. */
@@ -197,6 +200,8 @@ export interface PrepareLadybugProjectionSourceOptions {
   readonly ladybugStorageVersion: string;
   readonly loreVersion?: string;
   readonly warnings?: readonly string[];
+  /** Defaults to `complete` for callers that build a projection without a tracker read. */
+  readonly taskRead?: TaskReadState;
 }
 
 export interface LadybugProjectionFreshness {
@@ -242,6 +247,7 @@ export async function loadLadybugProjectionSource(
       frontmatterLint: false,
     });
     const listing = await listTasksWithSource(options.root, options.adapter);
+    addTaskReadWarning(attemptWarnings, graph, listing.taskRead);
     const tasks = listing.tasks;
     const gitCommit = resolveGitCommit(options.root);
     const projection = buildProjection({
@@ -278,6 +284,7 @@ export async function loadLadybugProjectionSource(
         ladybugStorageVersion: options.ladybugStorageVersion,
         loreVersion: VERSION,
         warnings: attemptWarnings?.list() ?? [],
+        taskRead: listing.taskRead,
       });
       if (attemptWarnings !== undefined && options.warnings !== undefined) {
         options.warnings.merge(attemptWarnings);
@@ -302,8 +309,14 @@ export function prepareLadybugProjectionSource(
     invalidProjection("exporter metadata does not match the active Lore version");
   }
 
+  const taskRead: TaskReadState = options.taskRead ?? { status: "complete" };
+  const taskReadId = taskReadFingerprint(taskRead);
   const repositoryScopeKey = digest(`lore-repository-scope/1\0${manifest.bundle.id}\0${manifest.bundle.docsRoot}`);
-  const snapshotKey = digest(`lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}`);
+  const snapshotKey = digest(
+    taskRead.status === "unavailable"
+      ? `lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}\0tasks-unavailable`
+      : `lore-projection-snapshot/1\0${repositoryScopeKey}\0${trailer.streamHash}`,
+  );
   const commitKey =
     manifest.bundle.gitCommit === null
       ? null
@@ -343,6 +356,7 @@ export function prepareLadybugProjectionSource(
     inventory,
     profileInventory,
     taskSnapshot,
+    taskRead: taskReadId,
   };
   const sourceFingerprint = digest(`${LADYBUG_SOURCE_FINGERPRINT_DOMAIN}\0${canonicalJson(fingerprintFacts)}`);
   const inputFingerprint = projectionInputFingerprint({
@@ -351,6 +365,7 @@ export function prepareLadybugProjectionSource(
     gitCommit: manifest.bundle.gitCommit,
     tasks,
     sourceAdapterVersion: stampedSourceAdapterVersion(tasks.length, tasks[0]?.sourceAdapterVersion ?? null),
+    taskRead: taskReadId,
     ladybugVersion: options.ladybugVersion,
     ladybugStorageVersion: options.ladybugStorageVersion,
     loreVersion,
@@ -374,6 +389,7 @@ export function prepareLadybugProjectionSource(
     recordKeysDigest,
     sourceFingerprint,
     inputFingerprint,
+    taskRead,
     warnings: [...(options.warnings ?? [])],
     warningsComplete: options.warnings !== undefined,
     generationKey: digestHex(sourceFingerprint),
@@ -410,6 +426,7 @@ export async function loadLadybugProjectionFreshness(
       // forever on an empty tracker, and the reuse fast path would miss on every reconcile with no
       // error anywhere: exactly the failure LCLI-476 found twice.
       sourceAdapterVersion: stampedSourceAdapterVersion(tasks.length, listing.sourceAdapterVersion),
+      taskRead: taskReadFingerprint(listing.taskRead),
       ladybugVersion: options.ladybugVersion,
       ladybugStorageVersion: options.ladybugStorageVersion,
       loreVersion: VERSION,
@@ -456,6 +473,11 @@ function projectionInputFingerprint(options: {
    * LCLI-476 found twice, a cached comparison made against a value the producer had moved on from.
    */
   readonly sourceAdapterVersion: string | null;
+  /**
+   * How the task list was obtained (OCTX-960): folded into the key so an index built while the
+   * tracker was unavailable or absent is never reused once the tracker answers, even with zero tasks.
+   */
+  readonly taskRead: string;
 }): string {
   const tasks = options.tasks
     .map((task) => ({
@@ -481,6 +503,7 @@ function projectionInputFingerprint(options: {
     gitCommit: options.gitCommit,
     inventory: [...options.inventory].sort((a, b) => compareCodeUnits(a.path, b.path)),
     profileInventory: [...options.profileInventory].sort((a, b) => compareCodeUnits(a.path, b.path)),
+    taskRead: options.taskRead,
     tasks,
   };
   return digest(`${LADYBUG_INPUT_FINGERPRINT_DOMAIN}\0${canonicalJson(facts)}`);

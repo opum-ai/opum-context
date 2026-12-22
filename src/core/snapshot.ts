@@ -61,6 +61,12 @@ export interface RetainedSnapshotDescriptor {
   readonly snapshotKey: string;
   readonly repositories: readonly RetainedRepositoryProvenance[];
   readonly counts: Readonly<Record<RetainedFactKind, number>>;
+  /**
+   * Present only when this repository snapshot was captured while Opum Tasks could not be read
+   * (OCTX-960): the retained facts hold no task records because the read failed, not because none
+   * exist. Its distinct snapshot key keeps a later complete snapshot from colliding with it.
+   */
+  readonly tasksUnavailable?: true;
 }
 
 export interface RetainedSnapshot extends RetainedSnapshotDescriptor {
@@ -197,6 +203,7 @@ const snapshotSchema = z
     workspaceId: z.string().min(1).nullable(),
     snapshotKey: digestSchema,
     repositories: z.array(repositorySchema).min(1).max(256),
+    tasksUnavailable: z.literal(true).optional(),
     counts: z
       .object({
         concept: z.number().int().nonnegative(),
@@ -228,6 +235,7 @@ export function buildRepositoryRetainedSnapshot(source: LadybugProjectionSource)
     workspaceId: null,
     snapshotKey: source.snapshotKey,
     repositories: [repository],
+    ...(source.taskRead?.status === "unavailable" ? { tasksUnavailable: true as const } : {}),
     facts: [
       ...source.concepts.map((record) => repositoryConcept(record, repository)),
       ...source.tasks.map((record) => repositoryTask(record, repository)),

@@ -100,6 +100,7 @@ import {
   isQuestWorkspaceNotInitializedFailure,
   type QuestBacklogMigrationOptions,
 } from "../adapters/quest";
+import { activeQuestDataDirectory } from "../adapters/quest-data-directory";
 import { createTrackerAdapter } from "../adapters/tracker";
 import {
   detectTrackerEnvironment,
@@ -224,6 +225,8 @@ export interface InitResult {
   trackerCheck?: InitTrackerCheck;
   /** Explicit tracker choice made by the wizard or `--tracker`; absent on the legacy bare path. */
   tracker?: TrackerBackend;
+  /** One line on connecting Opum Tasks later when this repository has no task workspace yet (OCTX-960). */
+  tasksLater?: string;
   /** Quest-owned Backlog migration receipt, present only after explicit verified application. */
   migration?: TrackerMigrationResult;
   /** What happened to `backlog/` after a migration, present iff a plain `--migrate-backlog` run resolved that question (LCLI-467). */
@@ -1100,6 +1103,7 @@ function completeNonInteractive(
   // opted all the way out with `--no-tracker`. A completely bare `lore init` therefore never spawns
   // a tracker subprocess, exactly as before LORE-260.
   const backend = selectedBackendFor(parsed, priorSelection);
+  const tasksLater = tasksLaterLineFor(backend, environment);
   const shouldCheck =
     (parsed.checkTracker || parsed.agents || parsed.codex || scaffoldTargets.length > 0) &&
     !parsed.noTracker &&
@@ -1118,6 +1122,7 @@ function completeNonInteractive(
         trackerEnvironment: environment,
         trackerCheck: undefined,
         tracker: parsed.tracker,
+        ...(tasksLater !== undefined ? { tasksLater } : {}),
         migration,
         backlogRemoval,
       }),
@@ -1145,6 +1150,7 @@ function completeNonInteractive(
         trackerEnvironment: environment,
         trackerCheck,
         tracker: parsed.tracker,
+        ...(tasksLater !== undefined ? { tasksLater } : {}),
         migration,
         backlogRemoval,
       }),
@@ -1519,6 +1525,7 @@ async function runInteractiveWizard(
     tracker === "none" ? undefined : (verified ?? (await probeTrackerCapability(options, tracker, warnings)));
   warnings.flush({ color: options.output.color, stderr: options.stderr ?? process.stderr });
 
+  const tasksLater = tasksLaterLineFor(tracker, environment);
   const result: InitResult = {
     ...base,
     interactive: true,
@@ -1531,6 +1538,7 @@ async function runInteractiveWizard(
     trackerEnvironment: environment,
     trackerCheck,
     tracker,
+    ...(tasksLater !== undefined ? { tasksLater } : {}),
   };
   emit(initRenderable(result), options.output, options.stdout);
   return EXIT_OK;
@@ -1996,6 +2004,21 @@ function createConfiguredAdapterFor(root: string, backend: TrackerBackend) {
  */
 function selectedBackendFor(parsed: InitArgs, priorSelection: () => TrackerSelection): TrackerBackend {
   return parsed.tracker ?? priorSelection().backend;
+}
+
+/**
+ * One line telling the operator how to connect Opum Tasks later when this repository has no task
+ * folder yet (OCTX-960). The persisted backend stays `quest`, so adding Tasks later needs no config
+ * edit; the line names only the command to run.
+ */
+function tasksLaterLineFor(backend: TrackerBackend, environment: TrackerEnvironment): string | undefined {
+  if (backend !== "quest") return undefined;
+  const entry = trackerEntry(environment, "quest");
+  if (entry?.dataDirectoryKind !== "none") return undefined;
+  return (
+    "Tasks: none connected yet; run `opum-tasks init` to create " +
+    `${activeQuestDataDirectory("none")}/ and connect Opum Tasks later (no config edit needed)`
+  );
 }
 
 /** The inputs of the wizard's gate, all already-resolved booleans (LCLI-771). */
@@ -2542,6 +2565,9 @@ function renderPretty(data: InitResult, opts: { color: boolean }): string {
   if (data.tracker !== undefined) {
     lines.push(`tracker: ${data.tracker}`);
   }
+  if (data.tasksLater !== undefined) {
+    lines.push(data.tasksLater);
+  }
   if (data.migration !== undefined) {
     lines.push(
       `migration: ${data.migration.state}, ${data.migration.mappings.length} mapped (${data.migration.digest})`,
@@ -2622,6 +2648,9 @@ function renderPlain(data: InitResult): string {
   }
   if (data.tracker !== undefined) {
     lines.push(`tracker ${data.tracker}`);
+  }
+  if (data.tasksLater !== undefined) {
+    lines.push(data.tasksLater);
   }
   if (data.migration !== undefined) {
     lines.push(

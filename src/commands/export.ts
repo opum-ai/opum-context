@@ -14,6 +14,7 @@ import { loadBundle } from "../core/bundle";
 import { loadProfile } from "../core/profile";
 import { buildProjection, PROJECTION_SCHEMA_VERSION } from "../core/projection";
 import { DOCS_DIR } from "../core/scaffold";
+import { addTaskReadWarning } from "../core/task-read";
 import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
 import { VERSION } from "../meta";
 import { emit, type OutputContext, type Renderable } from "../output";
@@ -37,8 +38,9 @@ export async function runExport(options: ExportOptions): Promise<number> {
   const profile = loadProfile({ root: options.root });
   const warnings = new WarningCollector();
   const graph = loadBundle(join(options.root, DOCS_DIR), { warnings, frontmatterLint: false, profile });
-  warnings.flush({ color: options.output.color, stderr: options.stderr });
   const listing = await listTasksWithSource(options.root, options.adapter);
+  addTaskReadWarning(warnings, graph, listing.taskRead);
+  warnings.flush({ color: options.output.color, stderr: options.stderr });
   const gitCommit = (options.resolveGitCommit ?? resolveHeadSha)(options.root);
   const projection = buildProjection({
     graph,
