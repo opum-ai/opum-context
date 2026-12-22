@@ -6,7 +6,8 @@ import {
   serializeConceptWithModeline,
   tryParseConcept,
 } from "../src/core/concept";
-import { defaultProfile, profileForBundle } from "../src/core/profile";
+import { compileProfile, defaultProfile, parseProfile, profileForBundle } from "../src/core/profile";
+import { validateConceptText } from "../src/core/validate";
 import { LoreError, WarningCollector } from "../src/errors";
 
 /** A leading UTF-8 BOM, built ASCII-safely so there is no literal U+FEFF in source. */
@@ -518,6 +519,53 @@ describe("omitted YAML values (OCTX-955)", () => {
       const once = serializeConcept(concept);
       expect(serializeConcept(parse(once))).toBe(once);
     }
+  });
+
+  test("a hash without a space before it is refused, and a space or quotes repair it", () => {
+    expectValidation(() => read("owner:#todo\nnext: x\n"));
+    expect(read("owner: #todo\n").owner).toBeNull();
+    expect(read('owner: "#todo"\n').owner).toBe("#todo");
+  });
+
+  test("a required custom text field with an omitted value under a quoted key is refused", () => {
+    const profile = compileProfile(
+      parseProfile(
+        {
+          profile: { name: "test", okf_version: "0.1" },
+          base: { fields: { type: { required: true } } },
+          types: [{ name: "Reference", fields: { owner: { required: true } } }],
+        },
+        "test-profile",
+      ),
+    );
+    expectValidation(() => parseConcept("reference/x.md", '---\ntype: Reference\n"owner":\n---\nB\n', { profile }));
+    const concept = parseConcept("reference/x.md", '---\ntype: Reference\n"owner": x\n---\nB\n', {
+      profile,
+    });
+    expect(concept.frontmatter.owner).toBe("x");
+  });
+
+  test("omitted values in a flow mapping and under an explicit key are null", () => {
+    expect(read("a: {b: }\n").a).toEqual({ b: null });
+    expect(read("? a\n")).toEqual({ type: "Reference", a: null });
+  });
+
+  test("a second frontmatter fence with an unindented list is recognised", () => {
+    const raw =
+      "---\ntype: Reference\ntitle: Orders\nsummary: A ref.\n---\n" + "---\nNote:\n- item\n---\n# Orders\n\nbody\n";
+    const report = validateConceptText("reference/orders.md", raw);
+    expect(report.ok).toBe(false);
+    expect(report.findings.some((f) => /second frontmatter fence/.test(f.message))).toBe(true);
+  });
+
+  test("a tab-indented child stays refused", () => {
+    const mapErr = expectValidation(() => read("outer:\n\tb: 1\n"));
+    expect(mapErr.message).toContain("tab characters must not be used in indentation");
+    expectValidation(() => read("tags:\n\t- a\n"));
+  });
+
+  test("a tilde stays the text ~", () => {
+    expect(read("a: ~\n").a).toBe("~");
   });
 });
 

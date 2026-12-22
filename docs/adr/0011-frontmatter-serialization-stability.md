@@ -52,7 +52,8 @@ editing the YAML text before parsing. The load schema extends `JSON_SCHEMA` with
 omitted value (the plain empty scalar) from an explicit empty string (`""` or `''`), so the parser
 itself decides and block, quoted, and multi-line text is never rewritten on the way in. Omitted
 list items and omitted keys keep `""`: a `null` list item would fail typed string lists such as
-`tags`, and an omitted key is YAML's empty key, so a repeat is a duplicate.
+`tags`; YAML's core schema reads an omitted key as null, js-yaml gives `""` under `JSON_SCHEMA`,
+and Lore keeps that (so a repeat is still a duplicate).
 
 ## Context
 

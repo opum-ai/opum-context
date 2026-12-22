@@ -1892,10 +1892,12 @@ export function tallySeverity(findings: readonly CheckFinding[]): { errorCount: 
  * fence matters: a `#`-prefixed YAML comment inside it would otherwise parse as a phantom
  * heading.
  *
- * Reuses the concept parser's normalization and js-yaml schema so `lore check` and concept
- * parsing agree on the body boundary. Malformed YAML degrades to scanning the whole normalized
- * file; `lore validate` remains responsible for reporting the frontmatter error. A tagged,
- * unsupported fence language still fails loud (LORE-138).
+ * Reuses the concept parser's normalization and js-yaml `JSON_SCHEMA` so `lore check` and concept
+ * parsing agree on the body boundary. This is plain `JSON_SCHEMA`, without the concept parser's
+ * omitted-value tags (OCTX-955), which makes no difference here because only whether the
+ * frontmatter parses is checked, never its values. Malformed YAML degrades to scanning the whole
+ * normalized file; `lore validate` remains responsible for reporting the frontmatter error. A
+ * tagged, unsupported fence language still fails loud (LORE-138).
  *
  * A file with **no** frontmatter fence takes a separate path that skips normalizeInput's leading-`\s+`
  * strip: that strip exists only so a *whitespace-padded fence* (blank lines before `---`) still

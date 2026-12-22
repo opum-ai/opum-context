@@ -29,8 +29,8 @@
  *   requires — which is also what keeps it byte-stable and Zod-validatable. The
  *   schema is extended (OCTX-955) so an omitted mapping value reads as `null`; an
  *   omitted list item stays `""` (a null item would fail string-list fields such
- *   as `tags`) and an omitted key stays `""` (YAML's empty key, so a repeat is a
- *   duplicate).
+ *   as `tags`); YAML's core schema reads an omitted key as null, js-yaml gives
+ *   `""` under `JSON_SCHEMA`, and lore keeps that (so a repeat is a duplicate).
  * - **Canonical key order on serialize.** Known keys are emitted in a fixed order (the active
  *   profile's {@link Profile.canonicalKeyOrder}, from [core/profile.ts](./profile.ts)); unknown
  *   producer-extension keys follow in their existing order, preserved verbatim
@@ -161,8 +161,9 @@ const omittedMapTag: typeof yaml.mapTag = {
  * first char. The null tag claims an implicit `""` as {@link OMITTED} and the map
  * tag turns that into `null`; the YAML text is never edited before parsing. An
  * omitted **list item** stays `""` on purpose (as `null` it would fail
- * string-list fields such as `tags`), and an omitted **key** stays `""` (the
- * empty key YAML already gives it, so a second one is a duplicate).
+ * string-list fields such as `tags`), and an omitted **key** stays `""`: YAML's
+ * core schema reads an omitted key as `null`; js-yaml gives `""` under
+ * `JSON_SCHEMA`, and lore keeps that (so a second one is a duplicate).
  */
 const YAML_LOAD_OPTIONS: LoadOptions = Object.freeze({
   schema: yaml.JSON_SCHEMA.withTags(omittedNullTag, omittedSeqTag, omittedMapTag),
