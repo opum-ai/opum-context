@@ -8,12 +8,12 @@ on:
     # campaign). `main` stays as the cross-OS + e2e integration checkpoint
     # (dev is fast-forwarded onto main).
     #
-    # `dev` REQUIRES THIRTEEN CONTEXTS; `main` REQUIRES NONE. Measured
-    # 2026-12-11: `gh api repos/opum-ai/opum-context/rulesets` returns one active
-    # set, `dev - required checks (dec-1hqkxsq)` (id 29224569), targeting
-    # refs/heads/dev with zero bypass actors; `.../rules/branches/dev` carries its
-    # required_status_checks and `.../rules/branches/main` returns []. The
-    # contexts are the jobs this file produces, `promotion is manual` excluded:
+    # `dev` AND `main` EACH REQUIRE THE SAME THIRTEEN CONTEXTS. As of
+    # 2026-12-22 two rulesets are active, neither with a bypass actor: id
+    # 29224569, `dev - required checks (dec-1hqkxsq)`, on refs/heads/dev, and
+    # id 30258429 on refs/heads/main. A RENAMED JOB THEREFORE BLOCKS BOTH `dev`
+    # AND `main`. The contexts are the jobs this file produces, `promotion is
+    # manual` excluded:
     # compile smoke (ubuntu); config test (newest Bun); docker e2e harness (real
     # lore + backlog binaries); docusaurus scaffold smoke; explorer browser
     # qualification (chromium · firefox · webkit); ladybug benchmark smoke
