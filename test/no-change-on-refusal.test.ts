@@ -24,7 +24,7 @@ import { applySyncWritePlan, runSync } from "../src/commands/sync";
 import { EXIT_CODES, EXIT_OK, LoreError } from "../src/errors";
 import { VERSION } from "../src/meta";
 import type { OutputContext } from "../src/output";
-import { capture, cleanGitSpawn, fakeAdapter, makeTask } from "./helpers";
+import { capture, cleanGitSpawn, fakeAdapter, gitRun, makeTask, storyDoc } from "./helpers";
 
 const JSON_CTX: OutputContext = { mode: "json", color: false };
 const FIXED_CLOCK = (): Date => new Date("2026-12-22T12:00:00.000Z");
@@ -34,6 +34,11 @@ let root: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "octx961-refusal-"));
+  // OCTX-961: every snapshot compares a real git repository, so `.git/index` is included in the
+  // byte-for-byte comparison rather than being absent from the tree. Outside-git suites delete it.
+  gitRun(root, ["init", "-q"]);
+  writeFileSync(join(root, "seed.txt"), "seed\n");
+  gitRun(root, ["add", "seed.txt"]);
 });
 
 afterEach(() => {
@@ -128,7 +133,12 @@ interface QuestStub {
 }
 
 function questStub(
-  options: { version?: string; task?: Record<string, unknown> | null; missing?: boolean } = {},
+  options: {
+    version?: string;
+    task?: Record<string, unknown> | null;
+    missing?: boolean;
+    disappearOnView?: boolean;
+  } = {},
 ): QuestStub {
   const calls: string[][] = [];
   const edits: string[][] = [];
@@ -137,6 +147,9 @@ function questStub(
     const args = [...readonlyArgs];
     calls.push(args);
     if (options.missing === true) {
+      throw Object.assign(new Error("spawn opum-tasks ENOENT"), { code: "ENOENT" });
+    }
+    if (options.disappearOnView === true && args[0] === "task" && args[1] === "view") {
       throw Object.assign(new Error("spawn opum-tasks ENOENT"), { code: "ENOENT" });
     }
     if (args[0] === "--version") {
@@ -192,8 +205,16 @@ async function expectLoreError(fn: () => unknown): Promise<LoreError> {
 }
 
 async function withoutQuestActorEnv<T>(fn: () => Promise<T>): Promise<T> {
-  const keys = ["OPUM_CONTEXT_QUEST_ACTOR", "OPUM_CONTEXT_QUEST_ACTOR_KIND", "OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN"];
-  const saved = keys.map((key) => [key, process.env[key]] as const);
+  const keys = new Set([
+    "OPUM_CONTEXT_QUEST_ACTOR",
+    "OPUM_CONTEXT_QUEST_ACTOR_KIND",
+    "OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN",
+    "LORE_QUEST_ACTOR",
+    "LORE_QUEST_ACTOR_KIND",
+    "LORE_QUEST_ACCOUNTABLE_HUMAN",
+    ...Object.keys(process.env).filter((key) => key.startsWith("LORE_QUEST_ACTOR")),
+  ]);
+  const saved = [...keys].map((key) => [key, process.env[key]] as const);
   for (const [key] of saved) delete process.env[key];
   try {
     return await fn();
@@ -234,6 +255,45 @@ function renameOptions(
     gitSpawn: cleanGitSpawn(),
     backend,
   };
+}
+
+/** Extract the `lore <verb> <args…>` commands rename printed after `Run:`/`run:` (OCTX-961). */
+function printedCommands(stderrLine: string): string[][] {
+  const start = stderrLine.search(/\b[Rr]un: /);
+  if (start === -1) return [];
+  const rest = stderrLine.slice(start).replace(/^[Rr]un: /, "");
+  const body = rest.split("; ")[0] ?? "";
+  return body
+    .split(", then: ")
+    .map((command) => command.trim().split(/\s+/).slice(1))
+    .filter((args) => args.length > 0);
+}
+
+/** Run each command exactly as rename printed it, with the same adapter the rename used. */
+async function runPrintedCommands(stderrLine: string, adapter: BacklogAdapter): Promise<string[][]> {
+  const commands = printedCommands(stderrLine);
+  expect(commands.length).toBeGreaterThan(0);
+  for (const args of commands) {
+    const [verb, ...rest] = args as [string, ...string[]];
+    const options = {
+      root,
+      output: JSON_CTX,
+      args: rest,
+      stdout: capture(),
+      stderr: capture(),
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+      backend: "backlog" as const,
+    };
+    if (verb === "unlink") {
+      expect(await runUnlink(options)).toBe(EXIT_OK);
+    } else if (verb === "link") {
+      expect(await runLink(options)).toBe(EXIT_OK);
+    } else {
+      throw new Error(`unexpected printed command: ${args.join(" ")}`);
+    }
+  }
+  return commands;
 }
 
 function backlogStub(overrides: Record<string, unknown> = {}): {
@@ -315,6 +375,19 @@ describe("Quest adapter viewTask distinguishes the four answers", () => {
       workspaceInitialized: () => true,
     });
     expect(await adapter.viewTask("T-1")).toBeNull();
+  });
+
+  test("a tracker that disappears after the probe rejects as tracker.unavailable, never null", async () => {
+    const stub = questStub({ disappearOnView: true });
+    const adapter = createQuestAdapter(root, {
+      spawn: stub.spawn,
+      binary: "opum-tasks",
+      workspaceInitialized: () => true,
+    });
+    const err = await expectLoreError(() => adapter.viewTask("T-1"));
+    expect(err.type).toBe("not_found");
+    expect(err.input).toMatchObject({ code: "tracker.unavailable" });
+    expect(stub.calls.some((args) => args[0] === "task" && args[1] === "view")).toBe(true);
   });
 });
 
@@ -571,9 +644,162 @@ describe("rename checks before the page is written", () => {
       "the page was renamed, but some tasks still name the old id. Do not run rename again. Run: lore unlink reference/orders lore-2 --allow-missing, then: lore link reference/sales-orders lore-2",
     ]);
   });
+
+  test("tracker none repair omits link when the page type does not declare tasks, and the printed unlink runs", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc(
+      "reference/orders.md",
+      "---\ntype: Reference\ntitle: Orders\nsummary: Orders.\ntasks:\n  - lore-1\n---\nOrders.\n",
+    );
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] }),
+    ]);
+    const stderr = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders", "reference/sales-orders"],
+      stdout: capture(),
+      stderr,
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+
+    expect(code).toBe(EXIT_OK);
+    const line = stderr.lines().find((entry) => entry.includes("page was renamed")) ?? "";
+    expect(line).toContain("does not declare");
+    const commands = await runPrintedCommands(line, adapter);
+    expect(commands).toHaveLength(1);
+    expect((await adapter.viewTask("LORE-1"))?.labels).not.toContain("doc:reference/orders");
+  });
+
+  test("case-only rename prints repair commands that use the new id, and both run", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc("stories/Foo.md", "---\ntype: Story\ntitle: Foo\nsummary: Foo.\ntasks:\n  - lore-1\n---\nFoo.\n");
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:stories/Foo"], documentation: ["docs/stories/Foo.md"] }),
+    ]);
+    const stderr = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["stories/Foo", "stories/foo"],
+      stdout: capture(),
+      stderr,
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+
+    expect(code).toBe(EXIT_OK);
+    const commands = await runPrintedCommands(stderr.lines()[0] ?? "", adapter);
+    expect(commands).toHaveLength(2);
+    const task = await adapter.viewTask("LORE-1");
+    expect(task?.labels).toContain("doc:stories/foo");
+    expect(task?.labels).not.toContain("doc:stories/Foo");
+    expect(readFileSync(join(root, "docs/stories/foo.md"), "utf8")).toContain("- lore-1");
+  });
+
+  test("comma in the new id prints only the runnable unlink and says why no link is printed", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc(
+      "reference/orders.md",
+      "---\ntype: Story\ntitle: Orders\nsummary: Orders.\ntasks:\n  - lore-1\n---\nOrders.\n",
+    );
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] }),
+    ]);
+    const stderr = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders", "reference/orders,v2"],
+      stdout: capture(),
+      stderr,
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+
+    expect(code).toBe(EXIT_OK);
+    const line = stderr.lines()[0] ?? "";
+    expect(line).toContain("comma");
+    expect(line).not.toContain("lore link");
+    const commands = await runPrintedCommands(line, adapter);
+    expect(commands).toHaveLength(1);
+    expect((await adapter.viewTask("LORE-1"))?.labels).not.toContain("doc:reference/orders");
+  });
+
+  test("comma in the old id prints no repair command and says what to do in words", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc(
+      "reference/orders,v1.md",
+      "---\ntype: Story\ntitle: Orders\nsummary: Orders.\ntasks:\n  - lore-1\n---\nOrders.\n",
+    );
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders,v1"], documentation: ["docs/reference/orders,v1.md"] }),
+    ]);
+    const stderr = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders,v1", "reference/orders"],
+      stdout: capture(),
+      stderr,
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+
+    expect(code).toBe(EXIT_OK);
+    const line = stderr.lines()[0] ?? "";
+    expect(printedCommands(line)).toEqual([]);
+    expect(line).toContain("by hand");
+  });
+
+  test("tracker none names the tasks still carrying the old id in a new JSON field", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "none"\n');
+    writeDoc(
+      "reference/orders.md",
+      "---\ntype: Story\ntitle: Orders\nsummary: Orders.\ntasks:\n  - lore-1\n---\nOrders.\n",
+    );
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] }),
+    ]);
+    const stdout = capture();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders", "reference/sales-orders"],
+      stdout,
+      stderr: capture(),
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+    });
+    const envelope = JSON.parse(stdout.text()) as {
+      data: {
+        backRefs: unknown[];
+        backlogCommit: unknown;
+        tasksStillNamingOldId: string[];
+        filesChanged: number;
+      };
+    };
+
+    expect(code).toBe(EXIT_OK);
+    expect(envelope.data.tasksStillNamingOldId).toEqual(["lore-1"]);
+    expect(envelope.data.backRefs).toEqual([]);
+    expect(envelope.data.backlogCommit).toEqual({ committed: false, files: [] });
+    expect(envelope.data.filesChanged).toBeGreaterThan(0);
+  });
 });
 
 describe("Backlog outside a git work tree is checked before writing", () => {
+  beforeEach(() => {
+    rmSync(join(root, ".git"), { recursive: true, force: true });
+  });
+
   test("link refuses before the page is written", async () => {
     writeDoc("stories/x.md", "---\ntype: Story\ntitle: X\n---\nBody.\n");
     const stub = backlogStub();
@@ -608,6 +834,53 @@ describe("Backlog outside a git work tree is checked before writing", () => {
     const stub = backlogStub({
       labels: ["doc:reference/orders"],
       documentation: ["docs/reference/orders.md"],
+    });
+    const adapter = createBacklogAdapter(stub.spawn, root);
+    const before = snapshotTree();
+
+    const err = await expectLoreError(() =>
+      runRename(renameOptions(["reference/orders", "reference/sales-orders"], adapter, "backlog")),
+    );
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("link refuses before writing even when the task already carries the label and doc path", async () => {
+    writeDoc("stories/x.md", "---\ntype: Story\ntitle: X\n---\nBody.\n");
+    const stub = backlogStub({
+      labels: ["doc:stories/x"],
+      documentation: ["docs/stories/x.md"],
+    });
+    const adapter = createBacklogAdapter(stub.spawn, root);
+    const before = snapshotTree();
+
+    const err = await expectLoreError(() => runLink(linkOptions(["stories/x", "lore-33"], adapter, "backlog")));
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("unlink refuses before writing even when the label is already gone", async () => {
+    writeDoc("stories/x.md", "---\ntype: Story\ntasks:\n  - lore-33\n---\nBody.\n");
+    const stub = backlogStub({ labels: [], documentation: [] });
+    const adapter = createBacklogAdapter(stub.spawn, root);
+    const before = snapshotTree();
+
+    const err = await expectLoreError(() => runUnlink(linkOptions(["stories/x", "lore-33"], adapter, "backlog")));
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
+    expect(snapshotTree()).toEqual(before);
+    expect(stub.edits).toEqual([]);
+  });
+
+  test("rename refuses before writing even when the task already carries the new id", async () => {
+    writeDoc("reference/orders.md", "---\ntype: Reference\ntasks:\n  - lore-33\n---\nOrders.\n");
+    const stub = backlogStub({
+      labels: ["doc:reference/sales-orders"],
+      documentation: ["docs/reference/sales-orders.md"],
     });
     const adapter = createBacklogAdapter(stub.spawn, root);
     const before = snapshotTree();
@@ -661,6 +934,80 @@ describe("sync resolves the backend before writing", () => {
       }),
     );
     expect(err.type).toBe("validation");
+    expect(snapshotTree()).toEqual(before);
+  });
+});
+
+describe("sync checks Backlog's git work tree before writing", () => {
+  beforeEach(() => {
+    rmSync(join(root, ".git"), { recursive: true, force: true });
+  });
+
+  function setupStaleBacklogSync(): BacklogAdapter {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "backlog"\n');
+    writeDoc("stories/x.md", storyDoc("X", ["lore-1"], "todo"));
+    return fakeAdapter([makeTask("LORE-1", { status: "Done", title: "Ship it" })]);
+  }
+
+  test("refuses before writing when --no-index skips log regeneration", async () => {
+    const adapter = setupStaleBacklogSync();
+    const before = snapshotTree();
+
+    const err = await expectLoreError(() =>
+      runSync({
+        root,
+        output: JSON_CTX,
+        args: ["--no-index"],
+        stdout: capture(),
+        stderr: capture(),
+        adapter,
+        gitAdapter: { history: () => [] },
+        resolveHead: () => FIXED_SHA,
+      }),
+    );
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
+    expect(snapshotTree()).toEqual(before);
+  });
+
+  test("refuses before writing without --no-index", async () => {
+    const adapter = setupStaleBacklogSync();
+    const before = snapshotTree();
+
+    const err = await expectLoreError(() =>
+      runSync({
+        root,
+        output: JSON_CTX,
+        args: [],
+        stdout: capture(),
+        stderr: capture(),
+        adapter,
+        gitAdapter: { history: () => [] },
+        resolveHead: () => FIXED_SHA,
+      }),
+    );
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
+    expect(snapshotTree()).toEqual(before);
+  });
+
+  test("applySyncWritePlan refuses before writing a page", async () => {
+    writeFileRel(".opum/context/config.toml", '[tracker]\nbackend = "backlog"\n');
+    const before = snapshotTree();
+
+    const err = await expectLoreError(() =>
+      applySyncWritePlan(root, {
+        writes: [
+          {
+            path: "stories/x.md",
+            after: "---\ntype: Reference\ntitle: X\n---\nBody.\n",
+            beforeDigest: null,
+          },
+        ],
+      }),
+    );
+    expect(err.type).toBe("drift");
+    expect(err.message).toContain("not inside a git work tree");
     expect(snapshotTree()).toEqual(before);
   });
 });

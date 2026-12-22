@@ -270,6 +270,7 @@ export async function runLink(options: LinkOptions): Promise<number> {
     needsEdit: noBackRef
       ? () => false
       : (detail) => !hasLabel(detail, label) || !containsCaseInsensitive(detail.documentation, docPath),
+    willCommit: (detail) => backend === "backlog" && !noBackRef && commitFileFor(backend, detail.file) !== null,
   });
 
   const existingTasks = toRefList(concept.frontmatter.tasks);
@@ -405,6 +406,7 @@ export async function runUnlink(options: LinkOptions): Promise<number> {
     await preflightBackRefs(adapter, taskIds, {
       missing: "allow",
       needsEdit: (detail) => backRefRemovalNeeded(detail, label, docPath),
+      willCommit: (detail) => backend === "backlog" && commitFileFor(backend, detail.file) !== null,
     });
   }
 
@@ -897,12 +899,20 @@ export interface PreflightBackRefsOptions {
   readonly missing: "refuse" | "allow";
   /** Whether a resolved task needs a back-reference edit. Missing tasks have no detail to ask. */
   readonly needsEdit: (detail: BacklogTaskDetail) => boolean;
+  /**
+   * Whether a resolved task will be handed to the commit step even when no edit is needed — e.g.
+   * an already-right task whose file is still queued for the per-write `git status`/commit
+   * (OCTX-961). The adapter's pre-write check must run for it too, or a Backlog repository outside
+   * git fails only AFTER the page was written.
+   */
+  readonly willCommit?: (detail: BacklogTaskDetail) => boolean;
 }
 
 /**
  * Read every task through {@link verifiedViewTask} (bounded concurrency, identity-verified) before
  * any page write, throw the first rejection or — under `"refuse"` — the first missing task in
- * argument order, then run the adapter's pre-write check when any found task needs an edit.
+ * argument order, then run the adapter's pre-write check when any found task needs an edit or will
+ * reach the commit step.
  */
 export async function preflightBackRefs(
   adapter: BacklogAdapter,
@@ -938,7 +948,7 @@ export async function preflightBackRefs(
     }
     details.push(result.value);
   }
-  if (details.some(options.needsEdit)) {
+  if (details.some((detail) => options.needsEdit(detail) || options.willCommit?.(detail) === true)) {
     adapter.assertWriteReady?.();
   }
 }

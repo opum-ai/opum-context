@@ -18,7 +18,7 @@
  */
 
 import type { TrackerBackend } from "./config";
-import { LoreError } from "./errors";
+import { deriveMessage, LoreError, stderrHint } from "./errors";
 import {
   type BacklogCommitResult,
   bunGitSpawn,
@@ -85,17 +85,69 @@ export async function persistTrackerWrites(
   return NO_COMMIT;
 }
 
+/** Evidence a {@link preflightTrackerPersistence} run already read and its sweep may reuse. */
+export interface TrackerPersistenceTicket {
+  /** For `backlog`, the `--show-prefix` value read before the write; absent for other backends. */
+  readonly gitPrefix?: string;
+}
+
+/**
+ * Verify the selected backend's repository-persistence step can run before a command writes any
+ * page (OCTX-961). `backlog`'s sweep starts with `git rev-parse --show-prefix`; outside a git work
+ * tree (or when git refuses that read) the sweep would fail only AFTER the docs writes had landed.
+ * Running the same read first makes that refusal leave the repository unchanged, and the ticket it
+ * returns carries the prefix so the sweep does not read it a second time. Every other backend
+ * persists nothing through git, so this is a no-op for them.
+ */
+export async function preflightTrackerPersistence(
+  backend: TrackerBackend,
+  opts: { readonly root: string; readonly gitSpawn?: GitSpawn },
+): Promise<TrackerPersistenceTicket> {
+  if (backend !== "backlog") return {};
+  const gitSpawn = opts.gitSpawn ?? bunGitSpawn(opts.root);
+  let result: { readonly exitCode: number; readonly stdout: string; readonly stderr: string };
+  try {
+    result = await gitSpawn(["rev-parse", "--show-prefix"]);
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    throw new LoreError(
+      "not_found",
+      "could not run `git`: the binary is not installed or not on PATH",
+      "install git and rerun the command",
+      { cause: deriveMessage(cause) },
+    );
+  }
+  if (result.exitCode !== 0) {
+    if (/not a git repository/i.test(result.stderr)) {
+      throw new LoreError(
+        "drift",
+        `cannot commit backlog/ changes in ${opts.root}: it is not inside a git work tree, so lore could not commit the change`,
+        "run this command from inside the repository's git work tree, or run `git init` there first",
+        { root: opts.root },
+      );
+    }
+    throw new LoreError(
+      "drift",
+      `\`git rev-parse --show-prefix\` exited ${result.exitCode}: lore could not commit backlog/ changes`,
+      stderrHint(result.stderr) ?? "check the repository's git state (a dirty index, a rejected pre-commit hook, …)",
+      { exitCode: result.exitCode },
+    );
+  }
+  return { gitPrefix: result.stdout.replace(/\r?\n$/, "") };
+}
+
 /**
  * The catch-all post-run sweep policy: `backlog` runs {@link commitBacklogIfDirty}'s `backlog/`
  * sweep (sync's historical behavior, unchanged); every other backend is a no-op that never invokes
- * `git` at all — quest storage dirt is quest's own concern, not a lore-authored commit.
+ * `git` at all — quest storage dirt is quest's own concern, not a lore-authored commit. A `gitPrefix`
+ * already read by {@link preflightTrackerPersistence} is reused instead of spawning a second read.
  */
 export async function sweepTrackerStorage(
   backend: TrackerBackend,
-  opts: { readonly root: string; readonly gitSpawn?: GitSpawn },
+  opts: { readonly root: string; readonly gitSpawn?: GitSpawn; readonly gitPrefix?: string },
 ): Promise<BacklogCommitResult> {
   if (backend !== "backlog") {
     return NO_COMMIT;
   }
-  return commitBacklogIfDirty(opts.gitSpawn ?? bunGitSpawn(opts.root));
+  return commitBacklogIfDirty(opts.gitSpawn ?? bunGitSpawn(opts.root), undefined, undefined, opts.gitPrefix);
 }

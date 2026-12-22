@@ -49,7 +49,7 @@ import type { TrackerBackend } from "../config";
 import { type BundleGraph, buildGraph, loadBundle, toRefList, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
 import { type Concept, idFromPath, parseConcept } from "../core/concept";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "../core/indexes";
-import { loadProfile, type Profile, profileForBundle } from "../core/profile";
+import { loadProfile, type Profile, profileForBundle, profileTypeDeclaresField } from "../core/profile";
 import {
   escapesRoot,
   isDriveRelative,
@@ -129,6 +129,11 @@ export interface RenameReport {
   readonly filesChanged: number;
   /** Every linked task's back-reference move outcome (empty when the concept had no `tasks:`, or under `--dry-run`, which never attempts the Backlog move). */
   readonly backRefs: readonly MovedBackRef[];
+  /**
+   * Tasks that still name the old id after this run — all linked tasks when the tracker backend is
+   * `"none"` (nothing was moved), or the tasks whose move failed; empty otherwise (OCTX-961).
+   */
+  readonly tasksStillNamingOldId: readonly string[];
   /** The `backlog/` commit outcome — `{committed: false, files: []}` when no back-reference was moved (unlinked concept, `--dry-run`, or every task already current). */
   readonly backlogCommit: BacklogCommitResult;
   /** Whether this was a `--dry-run` (nothing was written). */
@@ -251,6 +256,10 @@ export async function runRename(options: RenameOptions): Promise<number> {
     await preflightBackRefs(adapter, linkedTasks, {
       missing: "allow",
       needsEdit: (detail) => moveState(detail, oldLabel, newLabel, oldDocPath, newDocPath) === "move",
+      willCommit: (detail) =>
+        backend === "backlog" &&
+        detail.file !== null &&
+        moveState(detail, oldLabel, newLabel, oldDocPath, newDocPath) !== "never-linked",
     });
   }
 
@@ -314,20 +323,23 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // after loadBundle (LORE-82), not repeated here (flush is non-draining — a second call would
   // re-print the same warnings).
   const stderr = options.stderr ?? process.stderr;
-  if (plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0 && backend === "none") {
+  const noneLeavesOldId = plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0 && backend === "none";
+  const failedTasks = backRefs.filter((b) => b.backRef === "failed").map((b) => b.task);
+  const tasksStillNamingOldId = noneLeavesOldId ? linkedTasks : failedTasks;
+  if (noneLeavesOldId) {
     const tasks = linkedTasks.join(" ");
     stderr.write(
-      `the page was renamed, but the tracker backend is "none", so these tasks still name the old id: ${tasks}. Once a tracker is connected, run: lore unlink ${oldId} ${tasks} --allow-missing, then: lore link ${newId} ${tasks}\n`,
+      `the page was renamed, but the tracker backend is "none", so these tasks still name the old id: ${tasks}. ` +
+        `Once a tracker is connected, ${repairGuidance(oldId, newId, linkedTasks, oldConcept.type, profile, false)}\n`,
     );
   }
-  const failedTasks = backRefs.filter((b) => b.backRef === "failed").map((b) => b.task);
   if (failedTasks.length > 0) {
-    const tasks = failedTasks.join(" ");
     stderr.write(
-      `the page was renamed, but some tasks still name the old id. Do not run rename again. Run: lore unlink ${oldId} ${tasks} --allow-missing, then: lore link ${newId} ${tasks}\n`,
+      "the page was renamed, but some tasks still name the old id. Do not run rename again. " +
+        `${repairGuidance(oldId, newId, failedTasks, oldConcept.type, profile, true)}\n`,
     );
   }
-  const report = buildReport(plan, writes, backRefs, backlogCommit, parsed.dryRun);
+  const report = buildReport(plan, writes, backRefs, backlogCommit, parsed.dryRun, tasksStillNamingOldId);
   emit(reportRenderable(report), options.output, options.stdout);
   return backRefs.some((b) => b.backRef === "failed") || backlogCommit.error !== undefined ? EXIT_CODES.drift : EXIT_OK;
 }
@@ -599,6 +611,67 @@ function parseRenameArgs(args: readonly string[]): RenameArgs {
 
 // ── Output ─────────────────────────────────────────────────────────────────────
 
+/**
+ * The repair sentence rename prints for tasks that still name the old id (OCTX-961). It only
+ * prints commands that actually work as printed: a `lore unlink`/`lore link` pair is reduced to the
+ * steps the id's guards and the page type allow, and a case-only rename (whose old id `lore unlink`
+ * refuses as a case collision) repairs through the live new id instead. When no `lore` command can
+ * do the job — a comma in the old id, which lore cannot encode as a `doc:` label — it says in words
+ * what to do rather than printing a command that would refuse.
+ */
+function repairGuidance(
+  oldId: string,
+  newId: string,
+  tasks: readonly string[],
+  conceptType: string,
+  profile: Profile,
+  capitalized: boolean,
+): string {
+  const taskList = tasks.join(" ");
+  const caseOnly = oldId.toLowerCase() === newId.toLowerCase();
+  const oldHasComma = oldId.includes(",");
+  const newHasComma = newId.includes(",");
+  const supportsTasks = profileTypeDeclaresField(conceptType, "tasks", profile);
+  const commands: string[] = [];
+  let note: string | undefined;
+  if (caseOnly) {
+    if (!newHasComma) {
+      commands.push(`lore unlink ${newId} ${taskList}`);
+      if (supportsTasks) {
+        commands.push(`lore link ${newId} ${taskList}`);
+      } else {
+        note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
+      }
+    } else {
+      note =
+        "the old and new ids differ only by case and contain a comma, which lore cannot encode as a doc: label — " +
+        "update the task's old label and doc path in the tracker by hand";
+    }
+  } else if (!oldHasComma) {
+    commands.push(`lore unlink ${oldId} ${taskList} --allow-missing`);
+    if (supportsTasks && !newHasComma) {
+      commands.push(`lore link ${newId} ${taskList}`);
+    } else if (newHasComma) {
+      note =
+        "the new id contains a comma, so lore cannot encode a doc: label for it — rename the concept to an id without a comma, then link the tasks to it";
+    } else {
+      note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
+    }
+  } else {
+    note =
+      "the old id contains a comma, which lore cannot encode as a doc: label — remove the task's old label and doc path in the tracker by hand" +
+      (supportsTasks && !newHasComma
+        ? `, then link it to ${newId}`
+        : " and rename the concept to an id without a comma before linking it");
+  }
+  const formattedNote =
+    note === undefined ? undefined : capitalized ? `${note[0]?.toUpperCase()}${note.slice(1)}` : note;
+  if (commands.length > 0) {
+    return `${capitalized ? "Run" : "run"}: ${commands.join(", then: ")}${formattedNote === undefined ? "" : `; ${formattedNote}`}`;
+  }
+  return formattedNote ?? "";
+}
+
 /** Assemble the {@link RenameReport} from the plan, the merged writes, the back-ref move outcomes, and the `backlog/` commit outcome (repo-relative display paths). */
 function buildReport(
   plan: RewritePlan,
@@ -606,6 +679,7 @@ function buildReport(
   backRefs: readonly MovedBackRef[],
   backlogCommit: BacklogCommitResult,
   dryRun: boolean,
+  tasksStillNamingOldId: readonly string[],
 ): RenameReport {
   const files = [...writes.keys()].map((path) => ({ path: `${DOCS_DIR}/${path}` }));
   return {
@@ -614,6 +688,7 @@ function buildReport(
     files,
     filesChanged: files.length,
     backRefs,
+    tasksStillNamingOldId,
     backlogCommit,
     dryRun,
   };
