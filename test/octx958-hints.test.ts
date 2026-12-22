@@ -26,10 +26,12 @@ import * as ts from "typescript";
 import { createQuestAdapter, type QuestBacklogMigration } from "../src/adapters/quest.ts";
 import { createConfiguredTrackerAdapter, createTrackerAdapter } from "../src/adapters/tracker.ts";
 import { run } from "../src/cli.ts";
+import { runAgents } from "../src/commands/agents.ts";
 import { runExplorer } from "../src/commands/explorer.ts";
 import { type InitPrompter, runInit } from "../src/commands/init.ts";
 import { resolveReconcileConfig } from "../src/commands/reconcile-shared.ts";
 import { loadConfig } from "../src/config.ts";
+import type { AgentPluginPort } from "../src/core/agent-plugins.ts";
 import { setStartedName, tasksName } from "../src/core/command-name.ts";
 import { parseExplorerSnapshot } from "../src/core/explorer-contract.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
@@ -114,6 +116,8 @@ async function withPathBins<T>(bins: readonly string[], body: () => Promise<T> |
     const file = join(dir, bin);
     writeFileSync(file, "#!/bin/sh\nexit 0\n");
     chmodSync(file, 0o755);
+    // Windows finds a program by extension, not by the execute bit; `Bun.which` resolves this one.
+    if (process.platform === "win32") writeFileSync(`${file}.cmd`, "@exit /b 0\r\n");
   }
   const previous = process.env.PATH;
   process.env.PATH = dir;
@@ -610,14 +614,30 @@ const LEGACY_PRINTED = new RegExp(
   `\\.lore\\/|\\.quest\\/|\\b(?:lore|quest)\\s+(?:(?:${SCAN_VERBS.join("|")})\\b|\\$\\{)`,
 );
 
-function legacyStringsIn(file: string): string[] {
+/**
+ * A command written with a fixed name: under the `lore` alias a person reads the wrong one unless
+ * the text passes through `inStartedName`, so a literal that is an argument of that call is skipped.
+ */
+const FIXED_PRINTED = new RegExp(
+  `\\bopum-(?:context|tasks)\\s+(?:(?:${[...SCAN_VERBS, "jira", "tracker", "version"].join("|")})\\b|\\$\\{|<|--[a-z])`,
+);
+
+function stringsIn(file: string, pattern: RegExp, skipRendered: boolean): string[] {
   const text = readFileSync(join(import.meta.dir, "..", file), "utf8");
   const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
   const check = (value: string): void => {
-    if (LEGACY_PRINTED.test(value)) found.push(value);
+    if (pattern.test(value)) found.push(value);
   };
   const visit = (node: ts.Node): void => {
+    if (
+      skipRendered &&
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "inStartedName"
+    ) {
+      return;
+    }
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       check(node.text);
       return;
@@ -752,7 +772,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/agent-bridge.ts",
-    reason: "generated file with a fixed name (Claude agent bridge template)",
+    reason: "still says lore, OCTX-958 part 4 (generated Claude agent bridge)",
     hashes: [
       "ead9ca5fa3d57b1c",
       "bb4844c6c4ef38ee",
@@ -773,7 +793,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/antigravity-bridge.ts",
-    reason: "generated file with a fixed name (Antigravity bridge template)",
+    reason: "still says lore, OCTX-958 part 4 (generated Antigravity bridge)",
     hashes: ["187fc87645783868"],
   },
   {
@@ -796,12 +816,12 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/codex-bridge.ts",
-    reason: "generated file with a fixed name (Codex bridge template)",
+    reason: "still says lore, OCTX-958 part 4 (generated Codex bridge)",
     hashes: ["a3eeb221f91936eb", "ab61b737e619d260", "3fb0b438489fc221"],
   },
   {
     file: "src/core/consumer-scaffold.ts",
-    reason: "generated file with a fixed name (scaffold file header)",
+    reason: "still says lore, OCTX-958 part 4 (generated scaffold file header)",
     hashes: ["881944de3c26ef1c"],
   },
   {
@@ -816,7 +836,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/hermes-bridge.ts",
-    reason: "generated file with a fixed name (Hermes bridge template)",
+    reason: "still says lore, OCTX-958 part 4 (generated Hermes bridge)",
     hashes: ["aa3785fa1817b7b0"],
   },
   {
@@ -952,7 +972,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/scaffold.ts",
-    reason: "generated file with a fixed name (scaffold templates and fixed paths)",
+    reason: "still says lore, OCTX-958 part 4 (generated scaffold templates; also fixed paths)",
     hashes: [
       "3fc9a725ff1c774d",
       "bbc4b4d24475e76c",
@@ -1002,17 +1022,23 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
 ];
 
-function discoverLegacyStrings(): { readonly file: string; readonly text: string }[] {
-  const files = [...new Bun.Glob("src/**/*.ts").scanSync({ cwd: join(import.meta.dir, "..") })].sort();
-  return files.flatMap((file) => legacyStringsIn(file).map((text) => ({ file, text })));
+function discoverStrings(pattern: RegExp, skipRendered: boolean): { readonly file: string; readonly text: string }[] {
+  // `Bun.Glob` yields the platform's separator; the allow-lists are written with `/`.
+  const files = [...new Bun.Glob("src/**/*.ts").scanSync({ cwd: join(import.meta.dir, "..") })]
+    .map((file) => file.replaceAll("\\", "/"))
+    .sort();
+  return files.flatMap((file) => stringsIn(file, pattern, skipRendered).map((text) => ({ file, text })));
 }
 
 function digest(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
-test("every legacy directory or command string in the source is allow-listed with a reason", () => {
-  const found = discoverLegacyStrings();
+/** Compare the strings found in src/ with an allow-list, as an exact multiset, both ways. */
+function expectAllowListed(
+  found: readonly { readonly file: string; readonly text: string }[],
+  list: readonly AllowEntry[],
+): void {
   const textsByKey = new Map<string, string>();
   const actual: string[] = [];
   for (const { file, text } of found) {
@@ -1020,7 +1046,7 @@ test("every legacy directory or command string in the source is allow-listed wit
     textsByKey.set(key, text);
     actual.push(key);
   }
-  const allowed = ALLOWED_LEGACY_STRINGS.flatMap((entry) => entry.hashes.map((hash) => `${entry.file}\0${hash}`));
+  const allowed = list.flatMap((entry) => entry.hashes.map((hash) => `${entry.file}\0${hash}`));
   const remaining = new Map<string, number>();
   for (const key of allowed) remaining.set(key, (remaining.get(key) ?? 0) + 1);
   const unexpected: string[] = [];
@@ -1035,7 +1061,7 @@ test("every legacy directory or command string in the source is allow-listed wit
   }
   const describeActual = (key: string): string => {
     const separator = key.indexOf("\0");
-    return `${key.slice(0, separator)}: ${JSON.stringify(textsByKey.get(key) ?? "")}`;
+    return `${key.slice(0, separator)} ${key.slice(separator + 1)}: ${JSON.stringify((textsByKey.get(key) ?? "").slice(0, 200))}`;
   };
   expect(unexpected.map(describeActual)).toEqual([]);
   expect(
@@ -1044,7 +1070,36 @@ test("every legacy directory or command string in the source is allow-listed wit
       return `${key.slice(0, separator)}: allow-listed string ${key.slice(separator + 1)} no longer matches`;
     }),
   ).toEqual([]);
-  expect(ALLOWED_LEGACY_STRINGS.every((entry) => entry.reason.trim() !== "")).toBe(true);
+  expect(list.every((entry) => entry.reason.trim() !== "")).toBe(true);
+}
+
+test("every legacy directory or command string in the source is allow-listed with a reason", () => {
+  expectAllowListed(discoverStrings(LEGACY_PRINTED, false), ALLOWED_LEGACY_STRINGS);
+});
+
+// Each entry says who reads the fixed name. Anything a person reads is passed through `inStartedName`.
+const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
+  {
+    file: "src/core/agent-context.ts",
+    reason:
+      "context pack text, read by the agent given the pack, so its digest never depends on the started name; " +
+      "the stderr copy of the missing-profile warning passes the started command",
+    hashes: ["0b4b83e6115fb9ca", "0ff99c06364b2a0b"],
+  },
+  {
+    file: "src/core/agent-plugins.ts",
+    reason: "JSON data (updateDetail), read by programs; plain and pretty rename it where printed",
+    hashes: ["08d92c82ba045de1", "45734d7762c1b5d7", "60e9386371ee8a5b"],
+  },
+  {
+    file: "src/core/explorer.ts",
+    reason: "generated file (the explorer HTML), read by whoever opens it, whoever generated it",
+    hashes: ["f4e7b8b989c15352"],
+  },
+];
+
+test("every fixed command name not passed through inStartedName is allow-listed with its reader", () => {
+  expectAllowListed(discoverStrings(FIXED_PRINTED, true), ALLOWED_FIXED_COMMANDS);
 });
 
 describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
@@ -1091,6 +1146,93 @@ describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
       setStartedName(true);
       expect(tasksName()).toBe("opum-tasks");
     });
+    // With both commands present the module name wins under either started name.
+    await withPathBins(["opum-tasks", "quest"], () => {
+      setStartedName(false);
+      expect(tasksName()).toBe("opum-tasks");
+      setStartedName(true);
+      expect(tasksName()).toBe("opum-tasks");
+    });
+  });
+
+  test("with neither Tasks command installed, init names one command in the git prompt and the readiness stop", async () => {
+    for (const legacy of [false, true]) {
+      const root = mkdtempSync(join(tmpdir(), "octx958-init-neither-"));
+      roots.push(root);
+      setStartedName(legacy);
+      await withPathBins([], async () => {
+        const questions: string[] = [];
+        const prompter: InitPrompter = {
+          confirm: async (question) => {
+            questions.push(question);
+            return true;
+          },
+          choose: async (_question, _choices, defaultValue) => defaultValue,
+          ask: async (_question, defaultValue) => defaultValue,
+          multiselect: async () => [],
+          close: () => {},
+        };
+        let error: unknown;
+        try {
+          await runInit({
+            root,
+            git: { isRepository: () => false, initialize: () => {} },
+            output: JSON_OUTPUT,
+            stdout: capture(),
+            stderr: capture(),
+            clock: () => new Date("2026-06-25T12:00:00Z"),
+            stdinIsTTY: true,
+            stderrIsTTY: true,
+            prompter,
+          });
+        } catch (cause) {
+          error = cause;
+        }
+        expect(error).toBeInstanceOf(LoreError);
+        const stop = `${(error as LoreError).message}\n${(error as LoreError).hint ?? ""}`;
+        const prompt = questions.find((entry) => entry.includes("git repository")) ?? "";
+        expect(prompt).toContain("`opum-tasks init`");
+        expect(stop).toContain("`opum-tasks init`");
+        expect(`${prompt}\n${stop}`).not.toContain("quest init");
+      });
+    }
+  });
+
+  test("agents prints the started name to a person and keeps the fixed name in JSON", async () => {
+    const repo = await makeRepo("new");
+    const port: AgentPluginPort = {
+      list: () => ({
+        kind: "listed",
+        plugins: [{ id: "opum-context@opum", enabled: true, version: "1.0.0", scope: "user" }],
+      }),
+      update: async () => {
+        throw new Error("a bare --force runs no update");
+      },
+    };
+    const agents = async (mode: OutputContext["mode"], legacy: boolean): Promise<string> => {
+      setStartedName(legacy);
+      const stdout = capture();
+      await runAgents({
+        root: repo.root,
+        output: { mode, color: false },
+        args: ["--force"],
+        stdout,
+        agentPlugins: port,
+      });
+      return stdout.text();
+    };
+    await agents("json", false); // writes the bridge once, so the compared runs see one repository state
+
+    const json = await agents("json", false);
+    expect(await agents("json", true)).toBe(json);
+    expect(json).toContain("`opum-context agents --target claude --force`");
+
+    for (const mode of ["plain", "pretty"] as const) {
+      expect(await agents(mode, false)).toContain("`opum-context agents --target claude --force` updates this one");
+      const legacy = await agents(mode, true);
+      expect(legacy).toContain("`lore agents --target claude --force` updates this one");
+      expect(legacy).not.toContain("`opum-context agents");
+    }
   });
 
   const startedRows = [
@@ -1327,7 +1469,14 @@ describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
     const jsonLegacy = await cli(repo.root, ["agent", "context", "ghost", "--task", "rules", "--json"], true);
     expect(jsonLegacy.code).toBe(0);
     expect(jsonLegacy.stdout).toBe(jsonModern.stdout);
-    expect(jsonLegacy.stderr).toBe(jsonModern.stderr);
+    // The data is fixed; the warning a person reads on stderr names the command they started.
+    expect(jsonModern.stderr).toContain("`opum-context agent list`");
+    expect(jsonLegacy.stderr).toContain("`lore agent list`");
+    expect(jsonLegacy.stderr).not.toContain("`opum-context agent list`");
+
+    // A profile name the user typed is never renamed, even when it spells the command.
+    const typed = await cli(repo.root, ["agent", "context", "opum-context", "--task", "rules", "--json"], true);
+    expect(typed.stderr).toContain('agent profile "opum-context" was not found');
 
     const outModern = await cli(repo.root, [
       "agent",

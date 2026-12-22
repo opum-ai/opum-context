@@ -1371,18 +1371,20 @@ async function runInteractiveWizard(
   // what makes it affordable to describe every choice rather than only the one taken.
   const environment = trackerEnvironmentFor(options);
   const questEntry = trackerEntry(environment, "quest");
-  const foundTasksBinary = questEntry?.installed === true ? questEntry.binary : null;
+  // The environment's name, not a second fallback: with neither command installed it is the same
+  // `opum-tasks` the readiness stop names below (it is what the install remedy installs).
+  const tasksBinary = questEntry?.binary ?? tasksName(null);
   try {
     // The git preflight is the wizard's FIRST question and runs before every other prompt
     // (LCLI-358.1) — a declined repository ends the run, so asking about trackers, agent bridges,
     // or doc-site scaffolds first would collect answers that are then thrown away.
     if (!parsed.allowNoGit && !git.isRepository()) {
       const wantGit = await prompter.confirm(
-        `This directory is not a git repository, which \`${startedName()} sync\` and \`${tasksName(foundTasksBinary)} init\` both require. Run \`git init\` here?`,
+        `This directory is not a git repository, which \`${startedName()} sync\` and \`${tasksBinary} init\` both require. Run \`git init\` here?`,
         true,
       );
       if (!wantGit) {
-        throw missingGitRepository(foundTasksBinary);
+        throw missingGitRepository(tasksBinary);
       }
       // Answer recorded, NOT acted on yet (LCLI-358.1 review): `git init` is itself a write, and a
       // later question can still end the run — a Ctrl-D at the tracker prompt would otherwise leave

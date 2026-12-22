@@ -246,7 +246,12 @@ export async function runAgent(options: AgentCommandOptions): Promise<number> {
     const degraded = new WarningCollector();
     if (profileMissing) {
       degraded.add(
-        missingAgentProfileWarning(action.name, packPinsConstitution(data), agentProfilesDir),
+        missingAgentProfileWarning(
+          action.name,
+          packPinsConstitution(data),
+          agentProfilesDir,
+          inStartedName("opum-context agent list"),
+        ),
         "agent-profile-missing",
       );
     }

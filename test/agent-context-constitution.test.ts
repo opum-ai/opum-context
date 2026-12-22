@@ -525,7 +525,22 @@ describe("OCTX-958 the context pack depends on its inputs, never the started nam
     const legacy = await jsonUnder(true);
     expect(legacy.code).toBe(modern.code);
     expect(legacy.stdout).toBe(modern.stdout);
-    expect(legacy.stderr).toBe(modern.stderr);
+
+    // The pack is fixed; the warning a person reads on stderr names the command they started.
+    const warningUnder = async (legacyName: boolean) => {
+      setStartedName(legacyName);
+      try {
+        return await run(["context", "no-such-profile", "--task", TASK], JSON_OUTPUT);
+      } finally {
+        setStartedName(false);
+      }
+    };
+    const modernWarning = await warningUnder(false);
+    const legacyWarning = await warningUnder(true);
+    expect(legacyWarning.stdout).toBe(modernWarning.stdout);
+    expect(modernWarning.stderr).toContain("`opum-context agent list`");
+    expect(legacyWarning.stderr).toContain("`lore agent list`");
+    expect(legacyWarning.stderr).not.toContain("`opum-context agent list`");
 
     const outUnder = async (legacy: boolean) => {
       const out = legacy ? "legacy-context.md" : "modern-context.md";

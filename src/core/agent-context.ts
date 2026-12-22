@@ -147,11 +147,14 @@ export function missingAgentProfileWarning(
   name: string,
   constitutionPinned = false,
   agentProfilesDir = dataPath(process.cwd(), AGENT_PROFILES_DIR),
+  // The pack keeps the fixed name; the caller that prints to stderr passes the started one. Only the
+  // command is replaced, so a profile name the user typed is never renamed.
+  listCommand = "opum-context agent list",
 ): string {
   const carries = constitutionPinned
     ? "the bundle-wide query hits and the auto-pinned Constitution"
     : "the bundle-wide query hits";
-  return `agent profile "${name}" was not found (${agentProfilesDir}/${name}.toml); this pack carries only ${carries} — add the profile or run \`opum-context agent list\``;
+  return `agent profile "${name}" was not found (${agentProfilesDir}/${name}.toml); this pack carries only ${carries} — add the profile or run \`${listCommand}\``;
 }
 
 /** Whether `pack` carries the bundle's auto-pinned Constitution (LCLI-609). */
