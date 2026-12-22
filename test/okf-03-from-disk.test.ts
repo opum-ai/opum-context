@@ -307,7 +307,6 @@ describe("loadBundle", () => {
     expect([...graph.concepts.keys()]).toEqual([
       "attested-computation/revenue",
       "constitution",
-      "index",
       "metric",
       "reference/generic",
       "reference/summary",
