@@ -7,8 +7,10 @@ import * as yaml from "js-yaml";
 import { VERSION } from "../src/meta.ts";
 
 const WORKFLOWS_DIR = join(import.meta.dir, "..", ".github", "workflows");
+const ACTIONS_DIR = join(import.meta.dir, "..", ".github", "actions");
 const WORKFLOW_PATH = join(WORKFLOWS_DIR, "ci.yml");
 const GUARD_WORKFLOW_PATH = join(WORKFLOWS_DIR, "main-fast-forward-guard.yml");
+const RAN = "Ran 1 test across 1 file. [0.01s]\n";
 
 interface WorkflowJob {
   env?: Record<string, string>;
@@ -159,7 +161,12 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
   });
 
   test("platform-specific concurrency and timeouts stay explicitly bounded", () => {
-    const testScript = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test")?.run ?? "";
+    const testStep = loadWorkflow().jobs.check?.steps?.find((step) => step.name === "Test");
+    const testScript = testStep?.run ?? "";
+    // OCTX-952: the run text is longer than GitHub's 21,000-character expression cap, so the
+    // matrix OS reaches the shell through env and the run text holds no expression at all.
+    expect(testStep?.env?.LORE_TEST_OS).toBe("${{ matrix.os }}");
+    expect(testScript).not.toContain("${{");
     // The windows leg's per-test budget is a single value used by the run AND by
     // the LCLI-516 classifier (scripts/ci-flake-classify.sh), so the two cannot
     // drift apart -- the same coupling LCLI-659 established for the ubuntu leg.
@@ -174,7 +181,7 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     // so the two cannot drift apart; the guard and the bound are both still asserted.
     expect(testScript).toContain("lore_per_test_ms=10000");
     // DEC-341 / OCTX-891: the silent hang is caught by the hang guard (~2.5m), and each attempt's
-    // wall backstop is min(900, the remaining 2000s step budget) so three attempts cannot outrun
+    // wall backstop is min(600, the remaining 2000s step budget) so three attempts cannot outrun
     // the job; exit 125 is never retried, and up to two race retries give three attempts.
     expect(testScript).toContain("lore_job_budget_s=2000");
     expect(testScript).toContain("lore_wall_s=$(( lore_job_budget_s - SECONDS ))");
@@ -186,24 +193,26 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     expect(testScript).toContain("lore_max_attempts=3");
     expect(testScript).toContain("reason=budget");
     expect(testScript).toContain('if [[ "${lore_bun_status}" -eq 125 ]]; then');
-    // B2 / N7 of lore-cli-review-95b: under 600s remaining refuses up front; a 125 from a clipped
+    // B2 / N7 of lore-cli-review-95b: under 180s remaining refuses up front; a 125 from a clipped
     // wall or after a retry carries the RETRY-RED reason=budget marker and summary bullet.
-    expect(testScript).toContain('if [[ "${lore_wall_s}" -lt 600 ]]; then');
-    expect(testScript).toContain('if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 900 ]]; then');
+    expect(testScript).toContain('if [[ "${lore_wall_s}" -lt 180 ]]; then');
+    expect(testScript).toContain('if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 600 ]]; then');
     expect(testScript).toContain(
-      'echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s',
+      'echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} file=${lore_file} reason=budget exit=125 wall=${lore_wall_s}s',
     );
     expect(testScript).toContain(
-      'echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"',
+      'echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} file=${lore_file} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"',
     );
     // N4 (lore-cli-review-95a): the summary is a markdown bullet list and the log lines carry the
     // same stable RETRY-RED / RETRY-GREEN markers as the summary.
     expect(testScript).toContain('echo "- OCTX-891 RETRY attempt=');
     expect(testScript).toContain('echo "::error::OCTX-891 RETRY-RED attempt=');
     expect(testScript).toContain("::warning::OCTX-891 RETRY-GREEN attempt=");
-    // DEC-341 / OCTX-891 (N3): only ubuntu-latest's timeout was raised to 35m; every other leg
-    // keeps 25m because only ubuntu-latest runs the multi-attempt loop.
-    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe("${{ matrix.os == 'ubuntu-latest' && 35 || 25 }}");
+    // DEC-341 / OCTX-891 / OCTX-952 (N3): ubuntu-latest's timeout is 35m, and macos-15's is 35m
+    // now that its per-file arm carries a 1700s budget; every other leg keeps 25m.
+    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe(
+      "${{ (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-15') && 35 || 25 }}",
+    );
     expect(testScript).toContain("error: EEXIST: file already exists, epoll_ctl");
     expect(testScript).toContain("lore_bun_status=$" + "{PIPESTATUS[0]}");
     expect(testScript).toContain('exit "$' + '{lore_bun_status}"');
@@ -219,19 +228,20 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     const arm = testScript.slice(start, end);
     // The bound: both runs go through the guard, and neither is a bare `bun test`.
     const guarded = arm.match(
-      /node scripts\/run-hang-guarded\.mjs [^\n]*-- bun test --isolate --timeout="\$\{lore_per_test_ms\}"/g,
+      /node scripts\/run-hang-guarded\.mjs [^\n]*-- bun test --isolate --timeout="\$\{lore_per_test_ms\}" "\.\/\$\{lore_file\}"/g,
     );
-    expect(guarded).toHaveLength(2);
+    expect(guarded).toHaveLength(1);
     expect(arm).toContain("lore_silence_s=120");
-    expect(arm).toContain("lore_wall_s=660");
+    expect(arm).toContain("lore_job_budget_s=1700");
+    expect(arm).toContain('bash scripts/ci-ubuntu-shards.sh > "${lore_list}"');
     expect(arm).toContain("lore_per_test_ms=10000");
     expect(arm.split("\n").filter((line) => /^\s*bun test /.test(line))).toEqual([]);
     // Hung-only retry: 124 (silent) and the LCLI-659 classifier retry; 125 and any other
-    // failure do not. Real failures keep their own status.
+    // failure do not. Real failures are collected as red files and fail the step.
     expect(arm).toContain('"$' + '{lore_bun_status}" -eq 124');
-    expect(arm).toContain('"$' + '{lore_bun_status}" -eq 125');
+    expect(arm).toContain('"$' + '{lore_bun_status}" -ne 125');
     expect(arm).toContain('scripts/ci-flake-classify.sh "$' + '{lore_bun_log}" "$' + '{lore_per_test_ms}"');
-    expect(arm).toContain('exit "$' + '{lore_bun_status}"');
+    expect(arm).toContain('lore_red+=("$' + '{lore_file}")');
     // The retry is labelled with the exact token the "note every RETRY-GREEN on main" duty greps for.
     expect(arm).toContain("::warning::RETRY-GREEN:");
     // A bound that is swallowed is not a bound.
@@ -360,7 +370,7 @@ describe("ci.yml windows per-test-hang retry (LCLI-516)", () => {
   // Runs the extracted condition in a real bash subshell against a fabricated
   // bun log, using the REAL classifier script (ci.yml invokes it by relative
   // path, so cwd is the repo root). Reports whether the retry branch fired.
-  function winRetryFires(logContents: string): boolean {
+  function winRetryFires(logContents: string, status = 1): boolean {
     const dir = mkdtempSync(join(tmpdir(), "lcli-516-retry-"));
     try {
       const logPath = join(dir, "lore-bun-test.log");
@@ -369,6 +379,7 @@ describe("ci.yml windows per-test-hang retry (LCLI-516)", () => {
       const script = `
         lore_bun_log="${logPath}"
         lore_per_test_ms=60000
+        lore_bun_status=${status}
         if ${condition}; then
           echo RETRY
         else
@@ -397,28 +408,49 @@ describe("ci.yml windows per-test-hang retry (LCLI-516)", () => {
     // The `if ...; then` framing (no redirect) is specific to the windows leg:
     // the ubuntu leg's identical classifier call is `elif ... > "${lore_hung_log}"`.
     expect(testScript).toContain(
-      'if bash scripts/ci-flake-classify.sh "$' + '{lore_bun_log}" "$' + '{lore_per_test_ms}"; then',
+      'if bash scripts/ci-flake-classify.sh "$' +
+        '{lore_bun_log}" "$' +
+        '{lore_per_test_ms}" default "$' +
+        '{lore_bun_status}"; then',
     );
   });
 
   test("retries when EVERY failing test hung at the 60000ms budget", () => {
-    expect(winRetryFires("(fail) a wizard test [60001.2ms]\n")).toBe(true);
+    expect(winRetryFires("(fail) a wizard test [60001.2ms]\n  ^ this test timed out after 60000ms.\n" + RAN)).toBe(
+      true,
+    );
   });
 
   test("retries a multi-test all-hang run, as the ubuntu arm does", () => {
-    expect(winRetryFires("(fail) wizard one [60000.5ms]\n(fail) wizard two [60002.0ms]\n")).toBe(true);
+    expect(
+      winRetryFires(
+        "(fail) wizard one [60000.5ms]\n  ^ this test timed out after 60000ms.\n" +
+          "(fail) wizard two [60002.0ms]\n  ^ this test timed out after 60000ms.\n" +
+          RAN,
+      ),
+    ).toBe(true);
   });
 
   test("stays FATAL on a sub-budget assertion failure", () => {
-    expect(winRetryFires("(fail) a real assertion [12.3ms]\n")).toBe(false);
+    expect(winRetryFires("(fail) a real assertion [12.3ms]\n" + RAN)).toBe(false);
   });
 
   test("stays FATAL on a mix of a hang and an assertion failure", () => {
-    expect(winRetryFires("(fail) a hang [60000.9ms]\n(fail) an assertion [8.1ms]\n")).toBe(false);
+    expect(
+      winRetryFires(
+        "(fail) a hang [60000.9ms]\n  ^ this test timed out after 60000ms.\n(fail) an assertion [8.1ms]\n" + RAN,
+      ),
+    ).toBe(false);
   });
 
   test("stays FATAL on a log that records no failures at all", () => {
-    expect(winRetryFires("3056 pass, 0 fail\n")).toBe(false);
+    expect(winRetryFires("3056 pass, 0 fail\n" + RAN)).toBe(false);
+  });
+
+  test("stays FATAL on a marked hang with no Ran line (a crash, exit 139)", () => {
+    expect(winRetryFires("(fail) a wizard test [60001.2ms]\n  ^ this test timed out after 60000ms.\n", 139)).toBe(
+      false,
+    );
   });
 });
 
@@ -1757,5 +1789,58 @@ describe("the test preload's CI detection has one unambiguous source (OCTX-870)"
         }
       }
     }
+  });
+});
+
+describe("workflow and action run texts stay below GitHub's expression length limit (OCTX-952)", () => {
+  const EXPRESSION = /\$\{\{/u;
+  const MAX_EXPRESSION_RUN_TEXT = 20_000;
+  const MINIMUM_RUN_TEXTS = 147;
+
+  function yamlFilePaths(dir: string): string[] {
+    const found: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        found.push(...yamlFilePaths(path));
+      } else if (/\.ya?ml$/u.test(entry.name)) {
+        found.push(path);
+      }
+    }
+    return found.sort();
+  }
+
+  function runTextsIn(value: unknown, found: string[]): void {
+    if (Array.isArray(value)) {
+      for (const item of value) runTextsIn(item, found);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (key === "run" && typeof child === "string") {
+        found.push(child);
+      } else {
+        runTextsIn(child, found);
+      }
+    }
+  }
+
+  test("every expression-bearing run text is at most 20,000 characters, and the sweep reads at least the minimum", () => {
+    const files = [...yamlFilePaths(WORKFLOWS_DIR), ...yamlFilePaths(ACTIONS_DIR)].sort();
+    expect(files.length).toBeGreaterThan(0);
+    const runs: Array<{ file: string; run: string }> = [];
+    for (const file of files) {
+      const doc = yaml.load(readFileSync(file, "utf8"), { schema: yaml.JSON_SCHEMA });
+      const found: string[] = [];
+      runTextsIn(doc, found);
+      for (const run of found) runs.push({ file, run });
+    }
+    // Positive control: this test must fail rather than pass vacuously if the sweep reads too few.
+    expect(runs.length).toBeGreaterThanOrEqual(MINIMUM_RUN_TEXTS);
+    const offenders = runs
+      .filter(({ run }) => EXPRESSION.test(run))
+      .filter(({ run }) => run.length > MAX_EXPRESSION_RUN_TEXT)
+      .map(({ file, run }) => `${file}: expression-bearing run text is ${run.length} characters`);
+    expect(offenders).toEqual([]);
   });
 });

@@ -1,0 +1,51 @@
+# job: lint · typecheck · test (ubuntu-latest) (ub138.log); source lines: 5149-5183, 5980-5999; bun test v1.3.14 (0d9b296a)
+##[group]test/constitution.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+239 |       throw @makeErrorWithCode(119, "options.flush", "boolean", flush);
+240 |     this.flush = flush;
+241 |   }
+242 |   if (this.start = start, this.pos = @undefined, this.bytesWritten = 0, start !== @undefined)
+243 |     validateInteger(start, "start", 0), this.pos = start;
+244 |     this[kWriteStreamFastPath] = fd ? Bun.file(fd).writer() : !0, this._write = underscoreWriteFast, this._writev = @undefined, this.write = writeFast;
+                                                               ^
+error: EEXIST: file already exists, epoll_ctl
+      at new WriteStream (internal:fs/streams:244:58)
+
+-------------------------------
+
+
+# Unhandled error between tests
+-------------------------------
+81 |   readonly message: string;
+82 | }
+83 |
+84 | let root: string;
+85 |
+86 | beforeEach(() => {
+     ^
+error: Cannot call beforeEach() after the test run has completed
+      at /home/runner/work/opum-context/opum-context/test/constitution.test.ts:86:1
+
+-------------------------------
+killed 1 dangling process
+(fail) CONTROL (no lifeline), own group, wrapper SIGKILL: descendants survive [30000.36ms]
+  ^ this test timed out after 30000ms.
+killed 2 dangling processes
+(fail) lifeline, own group, wrapper SIGKILL: nothing survives [60000.42ms]
+  ^ this test timed out after 60000ms.
+
+# Unhandled error between tests
+-------------------------------
+44 |   while (Date.now() < deadline) {
+45 |     const value = await probe();
+46 |     if (value !== undefined) return value;
+47 |     await sleep(25);
+48 |   }
+49 |   throw new Error(`timed out waiting for ${what}`);
+                 ^
+error: timed out waiting for native pid
+      at waitFor (/home/runner/work/opum-context/opum-context/test/octx799-lifeline.test.ts:49:13)
+      at async scenario (/home/runner/work/opum-context/opum-context/test/octx799-lifeline.test.ts:135:52)
+      at async <anonymous> (/home/runner/work/opum-context/opum-context/test/octx799-lifeline.test.ts:186:27)
