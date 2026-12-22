@@ -26,22 +26,26 @@ const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "ci.ym
 const REPO_ROOT = join(import.meta.dir, "..");
 const SHARDS_SCRIPT = join(REPO_ROOT, "scripts", "ci-ubuntu-shards.sh");
 const REAL_CLASSIFIER = join(REPO_ROOT, "scripts", "ci-flake-classify.sh");
-const START = 'elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then';
-const END = 'elif [[ "${{ matrix.os }}" == "macos-15" ]]; then';
+const START = 'elif [[ "$LORE_TEST_OS" == "ubuntu-latest" ]]; then';
+const END = 'elif [[ "$LORE_TEST_OS" == "macos-15" ]]; then';
+const MAC_START = 'elif [[ "$LORE_TEST_OS" == "macos-15" ]]; then';
+const MAC_END = 'elif [[ "$LORE_TEST_OS" == "ubuntu-24.04-arm" ]]; then';
 const GREEN = "ok\nRan 1 test across 1 file. [0.01s]\n";
+const RAN = "Ran 1 test across 1 file. [0.01s]\n";
 
-function ubuntuArm(): string {
+function armBetween(startMarker: string, endMarker: string, label: string): string {
   const doc = yaml.load(readFileSync(WORKFLOW_PATH, "utf8"), { schema: yaml.JSON_SCHEMA }) as {
     jobs: { check: { steps: Array<{ name?: string; run?: string }> } };
   };
   const script = doc.jobs.check.steps.find((step) => step.name === "Test")?.run ?? "";
-  const start = script.indexOf(START);
-  const end = script.indexOf(END);
-  if (start === -1 || end <= start) throw new Error("could not slice the ubuntu Test arm from ci.yml");
-  return script.slice(start + START.length, end);
+  const start = script.indexOf(startMarker);
+  const end = script.indexOf(endMarker);
+  if (start === -1 || end <= start) throw new Error(`could not slice the ${label} Test arm from ci.yml`);
+  return script.slice(start + startMarker.length, end);
 }
 
-const ARM = ubuntuArm();
+const ARM = armBetween(START, END, "ubuntu");
+const MAC_ARM = armBetween(MAC_START, MAC_END, "macOS");
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 interface Attempt {
@@ -60,7 +64,10 @@ interface ArmResult {
   summary: string[];
 }
 
-function runArm(attempts: Attempt[], options: { startSeconds?: number; files?: string[] } = {}): ArmResult {
+function runArm(
+  attempts: Attempt[],
+  options: { startSeconds?: number; files?: string[]; arm?: string } = {},
+): ArmResult {
   const dir = mkdtempSync(join(tmpdir(), "octx891-arm-"));
   try {
     const bin = join(dir, "bin");
@@ -120,7 +127,8 @@ exit 0
     const argvPath = join(dir, "argv.log");
     // bash's SECONDS is assignable, so a budget case can place the step clock where it needs it
     // without waiting; the arm text itself stays byte-identical.
-    const script = options.startSeconds === undefined ? ARM : `SECONDS=${options.startSeconds}\n${ARM}`;
+    const arm = options.arm ?? ARM;
+    const script = options.startSeconds === undefined ? arm : `SECONDS=${options.startSeconds}\n${arm}`;
     const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", script], {
       cwd: dir,
       encoding: "utf8",
@@ -155,12 +163,14 @@ exit 0
 
 const guardArgv = (file: string, wall = 600) =>
   `scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds ${wall} -- bun test --isolate --max-concurrency=1 --timeout=10000 ./${file}`;
+const macGuardArgv = (file: string, wall = 600) =>
+  `scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds ${wall} -- bun test --isolate --timeout=10000 ./${file}`;
 
 describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twice", () => {
   test("124 then EEXIST then green: three attempts, two visible RETRY markers and a RETRY-GREEN", () => {
     const r = runArm([
       { status: 124, output: "HUNG\n" },
-      { status: 1, output: "error: EEXIST: file already exists, epoll_ctl\n" },
+      { status: 1, output: "error: EEXIST: file already exists, epoll_ctl\n" + RAN },
       { status: 0, output: GREEN },
     ]);
     expect(r.status).toBe(0);
@@ -200,7 +210,7 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     const r = runArm([
       {
         status: 1,
-        output: "(fail) stub hung test [10001.00ms]\n  ^ this test timed out after 10000ms.\n",
+        output: "(fail) stub hung test [10001.00ms]\n  ^ this test timed out after 10000ms.\n" + RAN,
       },
       { status: 0, output: GREEN },
     ]);
@@ -403,7 +413,7 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
   test("a raced file reruns alone", () => {
     const r = runArm(
       [
-        { status: 1, output: "error: EEXIST: file already exists, epoll_ctl\n" },
+        { status: 1, output: "error: EEXIST: file already exists, epoll_ctl\n" + RAN },
         { status: 0, output: GREEN },
         { status: 0, output: GREEN },
       ],
@@ -426,7 +436,7 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
       [
         {
           status: 1,
-          output: "error: EEXIST: file already exists, epoll_ctl\nerror: timed out waiting for native pid\n",
+          output: "error: EEXIST: file already exists, epoll_ctl\n" + "error: timed out waiting for native pid\n" + RAN,
         },
         { status: 0, output: GREEN },
       ],
@@ -445,6 +455,50 @@ describePosix("OCTX-891 / DEC-341: the ubuntu Test arm retries a race up to twic
     expect(r.invocations).toEqual([guardArgv("test/a.test.ts")]);
     expect(r.summary).toEqual([]);
     expect(r.stdout).toContain("without a 'Ran ... across 1 file' line");
+  });
+
+  test("a marked fail followed by a segfault (139) without a Ran line is red and not retried", () => {
+    const r = runArm([
+      {
+        status: 139,
+        output: "(fail) stub hung test [10001.00ms]\n  ^ this test timed out after 10000ms.\n",
+      },
+      { status: 0, output: GREEN },
+    ]);
+    expect(r.status).toBe(1);
+    expect(r.invocations).toHaveLength(1);
+    expect(r.summary).toEqual([]);
+    expect(r.stdout).toContain("red test files: test/a.test.ts");
+  });
+
+  test("process.exit(1) after EEXIST without a Ran line is red and not retried", () => {
+    const r = runArm([
+      { status: 1, output: "error: EEXIST: file already exists, epoll_ctl\n" },
+      { status: 0, output: GREEN },
+    ]);
+    expect(r.status).toBe(1);
+    expect(r.invocations).toHaveLength(1);
+    expect(r.summary).toEqual([]);
+    expect(r.stdout).toContain("OCTX-952 NOT-RETRIED file=test/a.test.ts");
+  });
+});
+
+describePosix("OCTX-952: the macOS Test arm runs every listed file and goes red on a failure", () => {
+  test("a failing file makes the job red, and the later files still run", () => {
+    const r = runArm(
+      [
+        {
+          status: 1,
+          output: "(fail) product test [12.00ms]\n" + RAN,
+        },
+        { status: 0, output: GREEN },
+      ],
+      { files: ["test/a.test.ts", "test/b.test.ts"], arm: MAC_ARM },
+    );
+    expect(r.status).toBe(1);
+    expect(r.invocations).toEqual([macGuardArgv("test/a.test.ts"), macGuardArgv("test/b.test.ts")]);
+    expect(r.summary).toEqual([]);
+    expect(r.stdout).toContain("red test files: test/a.test.ts");
   });
 });
 

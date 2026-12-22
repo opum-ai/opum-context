@@ -16,27 +16,40 @@
 # above the per-test budget (OCTX-952, DEC-317 (a62)). A test killed by bun's own per-test timer
 # is reported as `(fail) <name> [<ms>ms]` followed directly by `  ^ this test timed out after
 # <N>ms.`; an assertion failure prints an `error:` block and no marker. A duration at or above the
-# budget alone is NOT a hang (job 156394407725's 15137-range assertion was scored as one), so the
+# budget alone is NOT a hang (job 156394407725's 15116ms assertion was scored as one), so the
 # marker is required as well as the budget check. Any other `error:` line makes the run fatal,
 # because an assertion failure is a product signal that a retry must not paper over.
 #
-# Usage: ci-flake-classify.sh <log-path> <per-test-timeout-ms> [race]
+# Every `# Unhandled error between tests` header is a failure of its own: in `race` mode each such
+# block must contain an accepted race line, and in default mode no header is allowed at all. A
+# named error line (`TypeError:`, `LoreError:`, or any `...Error:`) is counted as an own error.
+# Unless the exit status is 124 (the hang guard killed the run before bun could print its
+# summary), the log must also contain bun's `Ran ... tests across ... files.` line: a crash or an
+# early process.exit(1) must never be retried.
+#
+# Usage: ci-flake-classify.sh <log-path> <per-test-timeout-ms> [default|race] [exit-status]
 # Exit:  0 = retryable (every failure is a marker-confirmed hang; hung tests are printed to stdout)
 #        1 = fatal     (at least one failure is not a hang, or the log records no failures)
 #        2 = usage error
 set -euo pipefail
 
-if [[ $# -ne 2 && $# -ne 3 ]]; then
-  echo "usage: $(basename "$0") <log-path> <per-test-timeout-ms> [race]" >&2
+if [[ $# -lt 2 || $# -gt 4 ]]; then
+  echo "usage: $(basename "$0") <log-path> <per-test-timeout-ms> [default|race] [exit-status]" >&2
   exit 2
 fi
 
 log="$1"
 budget="$2"
-mode="${3:-}"
+mode="${3:-default}"
+status="${4:-}"
 
-if [[ $# -eq 3 && "$mode" != "race" ]]; then
-  echo "mode must be 'race' when supplied, got: ${mode}" >&2
+if [[ "$mode" != "default" && "$mode" != "race" ]]; then
+  echo "mode must be 'default' or 'race' when supplied, got: ${mode}" >&2
+  exit 2
+fi
+
+if [[ $# -eq 4 && ! "$status" =~ ^[0-9]+$ ]]; then
+  echo "exit status must be an integer number, got: ${status}" >&2
   exit 2
 fi
 
@@ -62,8 +75,18 @@ fi
 # appends last; the per-line CR strip at the top makes a CRLF log take the same path.
 # In `race` mode (used only for the EEXIST/exit-124 branch) the two measured race cascade lines
 # -- EEXIST itself and bun's "Cannot call X() after the test run has completed" -- are not counted
-# as own errors; every other error: line is.
-awk -v budget="$budget" -v mode="$mode" '
+# as own errors; every other error: line is. Each `# Unhandled error between tests` header opens a
+# block that must contain an accepted race line in race mode; default mode allows no header. A
+# named error line is an own failure in every mode. Finally, unless the exit status is 124, bun's
+# `Ran ... tests across ... files.` line must be present so a crash or early exit is not retried.
+# No apostrophes in these comments -- this program is inside a single-quoted shell string.
+awk -v budget="$budget" -v mode="$mode" -v status="$status" '
+  function finish_block() {
+    if (in_block) {
+      if (mode == "race" && !block_matched) unmatched++
+      in_block = 0
+    }
+  }
   { sub(/\r$/, "") }
   waiting {
     waiting = 0
@@ -81,13 +104,30 @@ awk -v budget="$budget" -v mode="$mode" '
       if (token + 0 >= budget) { waiting = 1; line = $0 }
     }
   }
+  /^# Unhandled error between tests[ \t]*$/ {
+    finish_block()
+    headers++
+    in_block = 1
+    block_matched = 0
+    next
+  }
+  /^Ran [0-9]+ tests? across [0-9]+ files?\./ { ran++; next }
   /^error: / {
     race = ($0 == "error: EEXIST: file already exists, epoll_ctl" || $0 ~ /^error: Cannot call [A-Za-z]+\(\) after the test run has completed$/)
-    if (!(mode == "race" && race)) own++
+    if (mode == "race" && race) {
+      if (in_block) block_matched = 1
+    } else {
+      own++
+    }
+    next
   }
+  /^(Error|[A-Za-z_$][A-Za-z0-9_$]*Error):/ { own++; next }
   END {
+    finish_block()
+    if (status != "124" && ran == 0) exit 1
     if (own > 0 || hung != failures) exit 1
-    if (failures == 0 && mode != "race") exit 1
+    if (mode != "race" && (failures == 0 || headers > 0)) exit 1
+    if (mode == "race" && unmatched > 0) exit 1
     exit 0
   }
 ' "$log"

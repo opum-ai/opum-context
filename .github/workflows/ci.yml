@@ -249,8 +249,13 @@ jobs:
       # theory of the failure.
       - name: Test
         shell: bash
+        env:
+          # OCTX-952: GitHub treats any run: text using expression syntax as one expression capped
+          # at 21,000 characters. This step is longer than that, so the matrix OS reaches the shell
+          # through env as an ordinary variable and the run text below holds no expression at all.
+          LORE_TEST_OS: ${{ matrix.os }}
         run: |
-          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+          if [[ "$LORE_TEST_OS" == "windows-latest" ]]; then
             # Windows runners hit FS/resource pressure under default parallelism, and
             # the pinned 700k-row Ladybug fixture can take nearly 50 seconds there.
             #
@@ -286,7 +291,7 @@ jobs:
             if [[ "${lore_bun_status}" -eq 0 ]]; then
               exit 0
             fi
-            if bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}"; then
+            if bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" default "${lore_bun_status}"; then
               echo "::warning::every failing test on attempt 1 hung at the ${lore_per_test_ms}ms per-test budget (exit ${lore_bun_status}); attempt 2 follows."
               if ! bun test --isolate --max-concurrency=4 --timeout="${lore_per_test_ms}"; then
                 echo "::error::attempt 2 ALSO failed after the per-test-hang retry. The retry count stays at one by design -- a test that hangs every time must still fail this job -- so this run belongs to whoever can measure the hang."
@@ -296,12 +301,12 @@ jobs:
             else
               exit "${lore_bun_status}"
             fi
-          elif [[ "${{ matrix.os }}" == "macos-15-intel" ]]; then
+          elif [[ "$LORE_TEST_OS" == "macos-15-intel" ]]; then
             # The 700k-row orphan-render regression takes ~30s on the slower Intel
             # hosted runner. Keep its exact-host qualification bounded without
             # weakening the ordinary matrix's per-test timeout.
             bun test --isolate --timeout=40000
-          elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+          elif [[ "$LORE_TEST_OS" == "ubuntu-latest" ]]; then
             # Bun can race Linux epoll registration when isolated files
             # concurrently construct streams over the process stdio fds. The
             # LCLI-660 two-window measurement (2026-10-06; 20 trials per pin,
@@ -457,11 +462,15 @@ jobs:
                 # budget. One assertion timeout or sub-budget failure is a product signal, and the
                 # script exits non-zero for it, so it never reaches the retry. The EEXIST/124
                 # branch also asks the classifier in race mode: an own error beside either signal
-                # makes the file red instead of retrying.
+                # makes the file red instead of retrying. The classifier also requires every
+                # `# Unhandled error between tests` header to be matched by an accepted race line
+                # (none is allowed in default mode), treats a named error between tests as an own
+                # failure, and (unless the exit status is 124) requires bun's `Ran ...` line, so a
+                # crash or early process.exit(1) is never retried.
                 lore_race_retry=false
                 lore_race_signal=""
                 if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "${lore_bun_log}" || [[ "${lore_bun_status}" -eq 124 ]]; then
-                  if bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" race > "${lore_hung_log}"; then
+                  if bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" race "${lore_bun_status}" > "${lore_hung_log}"; then
                     lore_race_retry=true
                     if grep -Fq "error: EEXIST: file already exists, epoll_ctl" "${lore_bun_log}"; then
                       lore_race_signal="eexist"
@@ -471,7 +480,7 @@ jobs:
                   else
                     echo "::error::OCTX-952 NOT-RETRIED file=${lore_file}: the log also holds a failure that is not the race."
                   fi
-                elif bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" > "${lore_hung_log}"; then
+                elif bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" default "${lore_bun_status}" > "${lore_hung_log}"; then
                   lore_race_retry=true
                   lore_race_signal="all-failing-tests-hung"
                 fi
@@ -505,7 +514,7 @@ jobs:
             done
             if [[ "${lore_done}" -ne "$(grep -c . "${lore_list}")" ]]; then echo "::error::ran ${lore_done} files, not the full list"; exit 1; fi
             if [[ "${#lore_red[@]}" -gt 0 ]]; then echo "::error::red test files: ${lore_red[*]}"; exit 1; fi
-          elif [[ "${{ matrix.os }}" == "macos-15" ]]; then
+          elif [[ "$LORE_TEST_OS" == "macos-15" ]]; then
             # LCLI-760 / DEC-236. This leg wedges: the last `(pass)` prints 2-18 s into the step,
             # then nothing for ~19.5 minutes until the then 20-minute JOB timeout (35m since
             # OCTX-952, which also gives this arm the per-file split) cancels it (13 of the last
@@ -551,9 +560,9 @@ jobs:
                   if [[ "${lore_attempt}" -eq 2 ]]; then echo "::warning::RETRY-GREEN: ${lore_file} passed on attempt 2. Note it on LCLI-760."; fi
                   break
                 fi
-                lore_mode=""
+                lore_mode=default
                 if [[ "${lore_bun_status}" -eq 124 ]]; then lore_mode=race; fi
-                if [[ "${lore_attempt}" -eq 1 && "${lore_bun_status}" -ne 0 && "${lore_bun_status}" -ne 125 ]] && bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" ${lore_mode:+"${lore_mode}"} > "${lore_hung_log}"; then
+                if [[ "${lore_attempt}" -eq 1 && "${lore_bun_status}" -ne 0 && "${lore_bun_status}" -ne 125 ]] && bash scripts/ci-flake-classify.sh "${lore_bun_log}" "${lore_per_test_ms}" "${lore_mode}" "${lore_bun_status}" > "${lore_hung_log}"; then
                   echo "::warning::LCLI-760 RETRY attempt=1 file=${lore_file} exit=${lore_bun_status}"
                   continue
                 fi
@@ -564,7 +573,7 @@ jobs:
             done
             if [[ "${lore_done}" -ne "$(grep -c . "${lore_list}")" ]]; then echo "::error::ran ${lore_done} files, not the full list"; exit 1; fi
             if [[ "${#lore_red[@]}" -gt 0 ]]; then echo "::error::red test files: ${lore_red[*]}"; exit 1; fi
-          elif [[ "${{ matrix.os }}" == "ubuntu-24.04-arm" ]]; then
+          elif [[ "$LORE_TEST_OS" == "ubuntu-24.04-arm" ]]; then
             bun test --isolate --max-concurrency=1 --timeout=10000
           else
             bun test --isolate --timeout=10000
