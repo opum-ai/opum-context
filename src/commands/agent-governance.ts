@@ -40,7 +40,7 @@ import { tryReadFrontmatter } from "../core/concept";
 import { type BundleState, resolveBundleState } from "../core/okf-version";
 import { CONSTITUTION_TYPE, loadProfile, profileForBundle } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
-import { canonicalType } from "../core/schema";
+import { canonicalType, isGenericSpelling } from "../core/schema";
 import { type AgentBlockDoc, agentBlockLines, typeRuleFor } from "../core/type-rules";
 import { LoreError, readFileIfPresent } from "../errors";
 import { readSource, walkUnignoredMarkdown } from "./discover";
@@ -84,7 +84,8 @@ export function discoverAgentGovernanceDocs(root: string): ReadonlyMap<string, A
   if (!isDirectory(docsRoot)) {
     return new Map();
   }
-  const bundleProfile = profileForBundle(loadProfile({ root }), readBundleState(docsRoot));
+  const state = readBundleState(docsRoot);
+  const bundleProfile = profileForBundle(loadProfile({ root }), state);
   const docs = new Map<string, AgentBlockDoc>();
   for (const rel of walkUnignoredMarkdown(docsRoot)) {
     const display = posix.join(DOCS_DIR, rel);
@@ -101,11 +102,14 @@ export function discoverAgentGovernanceDocs(root: string): ReadonlyMap<string, A
       continue; // unreadable, or unparseable frontmatter: `lore check` reports it; `lore agents` renders around it
     }
     const judging = effectiveProfileFor(rel, BUNDLE_ROOT_INDEX, bundleProfile);
+    if (isGenericSpelling(frontmatter.type, judging)) {
+      continue;
+    }
     const rule = typeRuleFor(canonicalType(frontmatter.type, judging), judging);
     if (rule?.agentBlock === undefined || docs.has(rule.type)) {
       continue;
     }
-    docs.set(rule.type, { path: display, frontmatter, body });
+    docs.set(rule.type, { path: display, frontmatter, body, okfVersion: state.okfVersion });
   }
   return docs;
 }

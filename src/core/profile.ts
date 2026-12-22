@@ -46,9 +46,9 @@ import { dataPath } from "../adapters/data-directory";
 import { errnoCode, LoreError } from "../errors";
 import {
   type BundleState,
-  CURRENT_OKF_VERSION,
-  LEGACY_OKF_VERSION,
+  DEFAULT_OKF_VERSION,
   type OkfVersion,
+  okfCapabilities,
   requireSupportedOkfVersion,
 } from "./okf-version";
 import {
@@ -293,6 +293,12 @@ export interface CompiledType {
    * read by {@link import("./schema").profileDigest}'s projection (LCLI-565).
    */
   readonly requiredFields: ReadonlySet<string>;
+  /**
+   * The keys whose rule was written as a field spec in the profile (`[base.fields]` or this type's
+   * `fields`). The `type` literal and the reserved validators are lore's own, so they are absent.
+   * Read it through {@link isProjectRuledKey}, which also excludes the built-in profile.
+   */
+  readonly specFields: ReadonlySet<string>;
   /**
    * Whether `lore new` may auto-stamp a `resource` URL string onto a concept of **this** type
    * (LORE-47 / AC#4). `true` unless the type **owns** a `resource` field whose shape a URL string
@@ -1012,6 +1018,7 @@ export function compileProfile(parsed: ParsedProfile): Profile {
       lifecycleStatusDeclared: merged.status?.enum !== undefined,
       declaredFields: new Set(fieldOrder),
       requiredFields: new Set(fieldOrder.filter((field) => merged[field]?.required === true)),
+      specFields: new Set(Object.keys(merged).filter((field) => field !== "type")),
       acceptsStampedResource: acceptsStampedResource(merged.resource),
       ...(type.template === undefined ? {} : { template: type.template }),
       ...(type.superseded_status === undefined ? {} : { supersededStatus: type.superseded_status }),
@@ -1226,7 +1233,7 @@ const optionalStringList: FieldSpec = { required: false, kind: "list", items: { 
  * concept (none use these lifecycle keys yet). The ADR-0006 §5 summary heuristic is NOT here;
  * it stays a lore built-in in `validate.ts` for the same reason.
  */
-function storyConventionProfile(okfVersion: OkfVersion = CURRENT_OKF_VERSION): ParsedProfile {
+function storyConventionProfile(okfVersion: OkfVersion = DEFAULT_OKF_VERSION): ParsedProfile {
   return {
     name: "story-convention",
     okfVersion,
@@ -1316,15 +1323,15 @@ function storyConventionProfile(okfVersion: OkfVersion = CURRENT_OKF_VERSION): P
         fields: {},
         sections: ["Purpose", "Scope", "Rules", "Enforcement", "Exceptions", "Related"],
       },
-      ...(okfVersion === "0.2" ? [{ name: ATTESTED_COMPUTATION_TYPE, fields: {}, sections: [] }] : []),
+      ...(okfCapabilities(okfVersion).attestedComputation
+        ? [{ name: ATTESTED_COMPUTATION_TYPE, fields: {}, sections: [] }]
+        : []),
     ],
   };
 }
 
-/** Memoized compiled default — building its Zod schemas once, since the serializer reaches for it on every concept. */
-let DEFAULT_PROFILE: Profile | undefined;
-/** Memoized legacy built-in profile used only while consuming a declared OKF 0.1 bundle. */
-let LEGACY_DEFAULT_PROFILE: Profile | undefined;
+/** Compiled built-in profiles, one per OKF version, so each version builds its Zod schemas once. */
+const BUILTIN_PROFILES = new Map<OkfVersion, Profile>();
 
 /**
  * The built-in story-convention {@link Profile} {@link loadProfile} returns when no
@@ -1333,17 +1340,17 @@ let LEGACY_DEFAULT_PROFILE: Profile | undefined;
  * time would be wasted work. This is a deterministic constant, not mutable global state.
  */
 export function defaultProfile(): Profile {
-  DEFAULT_PROFILE ??= compileProfile(storyConventionProfile());
-  return DEFAULT_PROFILE;
+  return defaultProfileForVersion(DEFAULT_OKF_VERSION);
 }
 
 /** The built-in vocabulary for one consumed bundle version, keeping OKF 0.2's spec type out of 0.1. */
 function defaultProfileForVersion(okfVersion: OkfVersion): Profile {
-  if (okfVersion === CURRENT_OKF_VERSION) {
-    return defaultProfile();
+  let profile = BUILTIN_PROFILES.get(okfVersion);
+  if (profile === undefined) {
+    profile = compileProfile(storyConventionProfile(okfVersion));
+    BUILTIN_PROFILES.set(okfVersion, profile);
   }
-  LEGACY_DEFAULT_PROFILE ??= compileProfile(storyConventionProfile("0.1"));
-  return LEGACY_DEFAULT_PROFILE;
+  return profile;
 }
 
 /**
@@ -1354,7 +1361,7 @@ function defaultProfileForVersion(okfVersion: OkfVersion): Profile {
  * Constitution and Constants types are declared on both.
  */
 export function profileForBundle(profile: Profile, state: BundleState): Profile {
-  if (profile === DEFAULT_PROFILE || profile === LEGACY_DEFAULT_PROFILE) {
+  if ([...BUILTIN_PROFILES.values()].includes(profile)) {
     return defaultProfileForVersion(state.okfVersion);
   }
   return profile.okfVersion === state.okfVersion ? profile : { ...profile, okfVersion: state.okfVersion };
@@ -1362,7 +1369,7 @@ export function profileForBundle(profile: Profile, state: BundleState): Profile 
 
 /**
  * Whether `compiled` is lore's OWN built-in declaration of its type — one of the compiled types
- * of the built-in profile on either OKF version — rather than a same-named type a project declared
+ * of the built-in profile on any compiled OKF version — rather than a same-named type a project declared
  * in its own `.lore/profile.toml`. Decided by object identity: {@link profileForBundle} hands a
  * default-profile bundle these very objects, while a loaded profile replaces the built-in
  * vocabulary wholesale and compiles its own, so it can never share one.
@@ -1375,10 +1382,20 @@ export function isBuiltinTypeDeclaration(compiled: CompiledType | undefined): bo
   if (compiled === undefined) {
     return false;
   }
-  return (
-    defaultProfile().types.get(compiled.name) === compiled ||
-    defaultProfileForVersion(LEGACY_OKF_VERSION).types.get(compiled.name) === compiled
-  );
+  for (const profile of BUILTIN_PROFILES.values()) {
+    if (profile.types.get(compiled.name) === compiled) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the project itself wrote the rule for `key` in this type. Everything else that can refuse
+ * a value is lore's own rule, also inside a project's type.
+ */
+export function isProjectRuledKey(compiled: CompiledType | undefined, key: string): boolean {
+  return compiled !== undefined && !isBuiltinTypeDeclaration(compiled) && compiled.specFields.has(key);
 }
 
 /**

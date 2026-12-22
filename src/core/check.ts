@@ -68,7 +68,7 @@ import type { Finding, Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
 import { decodeTarget, isExternalTarget, pathPart, validateLink } from "./links";
 import { type ManagedTaskRow, regenerateTaskBlock } from "./managed-block";
-import { type BundleState, CURRENT_OKF_VERSION, LEGACY_OKF_VERSION, type TaskRollupField } from "./okf-version";
+import { type BundleState, DEFAULT_OKF_VERSION, okfCapabilities, type TaskRollupField } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeDeclaresField } from "./profile";
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
@@ -234,7 +234,7 @@ export interface CheckBundleOptions {
 
 /** Whether this bundle contains a currently implemented rule that needs an evaluation date. */
 export function hasDateSensitiveCheckRules(files: readonly CheckInputFile[], state: BundleState): boolean {
-  if (state.okfVersion !== "0.2") {
+  if (!okfCapabilities(state.okfVersion).staleAfter) {
     return false;
   }
   return files.some((file) => {
@@ -499,7 +499,7 @@ const BLOCKED_ADDRESS_RANGES: readonly AddressRange[] = [
  */
 export function checkBundle(
   files: readonly CheckInputFile[],
-  state: BundleState = { okfVersion: CURRENT_OKF_VERSION, source: "declared" },
+  state: BundleState = { okfVersion: DEFAULT_OKF_VERSION, source: "declared" },
   options: CheckBundleOptions = {},
 ): CheckReport {
   const availablePaths = options.availablePaths ?? new Set(files.map((file) => file.path));
@@ -542,7 +542,8 @@ export function checkBundle(
         findings.push({ severity: "warning", rule: "portability", file: file.path, message: finding.message });
       }
     }
-    if (state.okfVersion === "0.2") {
+    const capabilities = okfCapabilities(state.okfVersion);
+    if (capabilities.sourceReferences) {
       for (const target of sourceResourceTargets(file.path, file.raw)) {
         for (const finding of linkFindings(target, file.path, dir, id, slugsById)) {
           findings.push({
@@ -553,10 +554,12 @@ export function checkBundle(
           });
         }
       }
+    }
+    if (capabilities.attestedComputation) {
       findings.push(...computationResourceFindings(file.path, file.raw, availablePaths));
-      if (options.asOf !== undefined) {
-        findings.push(...staleAfterFindings(file.path, file.raw, options.asOf));
-      }
+    }
+    if (capabilities.staleAfter && options.asOf !== undefined) {
+      findings.push(...staleAfterFindings(file.path, file.raw, options.asOf));
     }
     findings.push(...relationFindings(file.path, dir, id, frontmatterById));
     findings.push(...portabilityScan(tree, file.path, source));
@@ -1310,7 +1313,7 @@ export function taskStatusEnumInheritedFindings(
   for (const state of bundleStates) {
     // The bundle's semantics, not the producer's — see the docstring above.
     const effective = profileForBundle(profile, state);
-    if (effective.okfVersion !== LEGACY_OKF_VERSION) {
+    if (okfCapabilities(effective.okfVersion).taskRollupField !== "status") {
       continue;
     }
     for (const type of effective.types.values()) {

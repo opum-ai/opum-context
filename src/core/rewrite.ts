@@ -82,6 +82,7 @@
  */
 
 import { posix, win32 } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { LoreError } from "../errors";
@@ -95,8 +96,12 @@ import {
   resolveRef,
   walkMdast,
 } from "./bundle";
-import { type Concept, idFromPath, serializeConcept } from "./concept";
-import { normalizeLink } from "./links";
+import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConcept, splitRawConcept } from "./concept";
+import { editFrontmatter, type FrontmatterEdit } from "./frontmatter-edit";
+import { INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "./indexes";
+import { decodeTarget, encodePathSegments, isExternalTarget, normalizeLink, pathPart } from "./links";
+import { okfPathFields, okfPathTarget } from "./okf-paths";
+import { okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import type { Profile } from "./profile";
 import { RELATIONS_FIELD } from "./relations";
@@ -147,6 +152,24 @@ export function renderLinkTextMismatchWarning(m: LinkTextMismatch): string {
 }
 
 /**
+ * An OKF 0.3 path-field value a move left as authored because it is not clear whether it is a path
+ * at all: the author has to judge it.
+ */
+export interface UnclearPathValue {
+  /** Bundle-relative path of the page holding the value (the moved page carries its **new** path). */
+  readonly path: string;
+  /** The frontmatter field, e.g. `sources[0].resource`. */
+  readonly field: string;
+  /** The value, trimmed. */
+  readonly value: string;
+}
+
+/** The stderr warning line for one {@link UnclearPathValue}. */
+export function renderUnclearPathWarning(u: UnclearPathValue): string {
+  return `${DOCS_DIR}/${u.path}: ${u.field} "${u.value}" not changed: it is not clear whether this is a path`;
+}
+
+/**
  * The result of {@link rewriteInbound}: the optional file move and every file whose bytes change.
  * `rename` is non-null only in `move` mode — it tells the command which file to write at the new
  * path and delete at the old; the moved file's new bytes are in `writes` under its new path.
@@ -163,10 +186,17 @@ export interface RewritePlan {
    * common case, so an ordinary rewrite carries no advisory data at all.
    */
   readonly textMismatches: readonly LinkTextMismatch[];
+  /** Every value left as authored because it may not be a path, ascending by page (OKF 0.3 only). */
+  readonly unclearValues: readonly UnclearPathValue[];
 }
 
 /** Options for {@link rewriteInbound}. */
 export interface RewriteInboundOptions {
+  /**
+   * Whether a bundle-relative path names an existing file or folder, assets included. The graph
+   * holds concepts only, so a caller with a filesystem supplies this; the default knows concepts.
+   */
+  readonly targetExists?: (bundlePath: string) => boolean;
   /**
    * Whether the renamed concept **relocates** (`lore rename`): its file moves `fromId`→`toId`,
    * its own outbound links are recomputed, and `toId` must not already exist. When `false`
@@ -209,6 +239,9 @@ export interface RewriteInboundOptions {
 
 /** The shared empty exclude set, so the common (no-exclude) path allocates nothing. */
 const NO_EXCLUDE: ReadonlySet<string> = new Set();
+
+/** An OKF 0.3 bundle-root path, with every path segment percent-encoded. */
+export const rootPath = (path: string): string => `/${encodePathSegments(path)}`;
 
 /**
  * Compute the {@link RewritePlan} to repoint every reference to `fromId` onto `toId`.
@@ -266,6 +299,9 @@ export function rewriteInbound(
 
   const writes: RewriteWrite[] = [];
   const textMismatches: LinkTextMismatch[] = [];
+  const unclearValues: UnclearPathValue[] = [];
+  const targetExists =
+    options.targetExists ?? ((path: string) => path.endsWith(".md") && graph.concepts.has(path.slice(0, -3)));
   for (const id of affected) {
     if (exclude.has(id)) {
       continue; // the caller rewrites this file itself — never parse, serialize, or plan it here
@@ -275,11 +311,15 @@ export function rewriteInbound(
       continue; // an edge's `from` is always a real concept; this is unreachable belt-and-braces
     }
     const isMoved = move && id === from;
-    const rewritten = rewriteConcept(concept, graph, { from, to, fromPath, toPath, isMoved, rewriteRefs }, profile);
+    const ctx: RewriteContext = { from, to, fromPath, toPath, isMoved, rewriteRefs, targetExists };
+    const rewritten = rewriteConcept(concept, graph, ctx, profile);
+    unclearValues.push(...rewritten.unclearValues);
     if (rewritten.bytes === null && !isMoved) {
       continue; // nothing changed in this file and it does not move — leave it untouched
     }
-    const bytes = rewritten.bytes ?? serializeConcept(concept, { profile });
+    const bytes =
+      rewritten.bytes ??
+      (concept.raw !== undefined ? concept.raw.head + concept.raw.body : serializeConcept(concept, { profile }));
     writes.push({ path: isMoved ? toPath : concept.path, bytes });
     textMismatches.push(...rewritten.textMismatches);
   }
@@ -287,12 +327,55 @@ export function rewriteInbound(
   writes.sort((a, b) => compareCodeUnits(a.path, b.path));
   // Stable sort: each file's own mismatches keep the document order they were collected in.
   textMismatches.sort((a, b) => compareCodeUnits(a.path, b.path));
+  unclearValues.sort((a, b) => compareCodeUnits(a.path, b.path));
   // `rename` must only claim the move when the source's own rewrite actually ran: if `exclude`
   // contains `from`, the loop above `continue`d past it before ever pushing its destination write
   // (the exclude contract — never parsed, serialized, or planned here), so a `rename` announcing the
   // move would leave `writes` with no entry at `toPath` for a caller to act on (LORE-164).
   const rename = move && !exclude.has(from) ? { from: fromPath, to: toPath } : null;
-  return { rename, writes, textMismatches };
+  return { rename, writes, textMismatches, unclearValues };
+}
+
+/** The result of {@link repointIndexLinks}: the new bytes plus any link-text mismatches. */
+export interface RepointIndexLinksResult {
+  readonly bytes: string;
+  readonly textMismatches: readonly LinkTextMismatch[];
+}
+
+/**
+ * Repoint body links to `fromId` in one reserved `index.md` file, carrying its raw frontmatter and
+ * every other byte through unchanged. Returns `null` when no link changed.
+ */
+export function repointIndexLinks(
+  raw: string,
+  path: string,
+  graph: BundleGraph,
+  fromId: string,
+  toId: string,
+): RepointIndexLinksResult | null {
+  const from = idFromPath(fromId);
+  const to = idFromPath(toId);
+  const fromPath = graph.concepts.get(from)?.path ?? `${from}.md`;
+  const ctx: RewriteContext = {
+    from,
+    to,
+    fromPath,
+    toPath: `${to}.md`,
+    isMoved: false,
+    rewriteRefs: false,
+    targetExists: () => true, // body links only: no frontmatter value is judged
+  };
+  const { head, body } = splitRawConcept(raw);
+  const okfPaths = okfCapabilities(graph.state.okfVersion).pathFields === "okf-paths";
+  const parsedBody = stripBom(body);
+  // A generated listing block is machine-authored: repoint its links, but never tell the author to
+  // review prose they did not write.
+  const generatedBlock = locateManagedBlock(parsedBody, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END);
+  const { edits, textMismatches } = computeBodyEdits(body, path, ctx, graph.concepts, okfPaths, generatedBlock);
+  if (edits.length === 0) {
+    return null;
+  }
+  return { bytes: head + applyBodyEdits(body, edits), textMismatches };
 }
 
 /**
@@ -414,12 +497,15 @@ interface RewriteContext {
   readonly isMoved: boolean;
   /** Whether to repoint concept-valued frontmatter refs, including OKF sources (false for `lore supersede`). */
   readonly rewriteRefs: boolean;
+  /** See {@link RewriteInboundOptions.targetExists}. */
+  readonly targetExists: (bundlePath: string) => boolean;
 }
 
-/** {@link rewriteConcept}'s result: the new bytes (`null` when nothing changed) plus any {@link LinkTextMismatch}es found. */
+/** {@link rewriteConcept}'s result: the new bytes (`null` when nothing changed) plus what to warn about. */
 interface ConceptRewrite {
   readonly bytes: string | null;
   readonly textMismatches: readonly LinkTextMismatch[];
+  readonly unclearValues: readonly UnclearPathValue[];
 }
 
 /**
@@ -435,7 +521,27 @@ function rewriteConcept(
   profile: Profile | undefined,
 ): ConceptRewrite {
   const dir = posix.dirname(concept.path);
-  const { edits, textMismatches } = computeBodyEdits(concept.body, concept.path, ctx, graph.concepts);
+  const okfPaths = okfCapabilities(graph.state.okfVersion).pathFields === "okf-paths";
+  if (concept.raw !== undefined) {
+    const raw = concept.raw;
+    const body = raw.body;
+    const { edits, textMismatches } = computeBodyEdits(body, concept.path, ctx, graph.concepts, okfPaths);
+    const newBody = applyBodyEdits(body, edits);
+    const { edits: fmEdits, unclearValues } = ctx.rewriteRefs
+      ? okfRefEdits(concept, dir, graph, ctx)
+      : { edits: [], unclearValues: [] };
+    const newHead =
+      fmEdits.length === 0
+        ? raw.head
+        : editFrontmatter(`${DOCS_DIR}/${concept.path}`, raw.head, fmEdits, frontmatterCodec(graph.state.okfVersion));
+    if (newHead === raw.head && newBody === body) {
+      return { bytes: null, textMismatches: [], unclearValues };
+    }
+    const bytes = newHead + newBody;
+    parseConcept(ctx.isMoved ? ctx.toPath : concept.path, bytes, { profile, bundleState: graph.state });
+    return { bytes, textMismatches, unclearValues };
+  }
+  const { edits, textMismatches } = computeBodyEdits(concept.body, concept.path, ctx, graph.concepts, okfPaths);
   const newBody = applyBodyEdits(concept.body, edits);
 
   // `lore supersede` (rewriteRefs=false) preserves the old file, so a third party's frontmatter ref
@@ -444,14 +550,122 @@ function rewriteConcept(
   const frontmatterChanged = newFrontmatter !== null;
 
   if (newBody === concept.body && !frontmatterChanged) {
-    return { bytes: null, textMismatches: [] };
+    return { bytes: null, textMismatches: [], unclearValues: [] };
   }
   const next: Concept = {
     ...concept,
     frontmatter: frontmatterChanged ? newFrontmatter : concept.frontmatter,
     body: newBody,
   };
-  return { bytes: serializeConcept(next, { profile }), textMismatches };
+  return { bytes: serializeConcept(next, { profile }), textMismatches, unclearValues: [] };
+}
+
+/** Read one nested frontmatter value by path. */
+function valueAtPath(frontmatter: Record<string, unknown>, path: readonly (string | number)[]): unknown {
+  let current: unknown = frontmatter;
+  for (const step of path) {
+    if (typeof step === "number") {
+      if (!Array.isArray(current)) return undefined;
+      current = current[step];
+    } else {
+      if (typeof current !== "object" || current === null || Array.isArray(current)) return undefined;
+      current = (current as Record<string, unknown>)[step];
+    }
+  }
+  return current;
+}
+
+/** Build the OKF 0.3 frontmatter edits: path fields first, then Lore's bare-id reference fields. */
+function okfRefEdits(
+  concept: Concept,
+  dir: string,
+  graph: BundleGraph,
+  ctx: RewriteContext,
+): { edits: FrontmatterEdit[]; unclearValues: UnclearPathValue[] } {
+  const edits: FrontmatterEdit[] = [];
+  const unclearValues: UnclearPathValue[] = [];
+  const newDir = ctx.isMoved ? posix.dirname(ctx.toPath) : dir;
+  for (const field of okfPathFields(concept.frontmatter)) {
+    const authored = field.value.trim();
+    const target = okfPathTarget(field.value, dir);
+    if (isUnclearPath(field.name, authored, target, ctx)) {
+      // A URL, another scheme and a `/` value stay without a word. A page that does not move is
+      // only concerned with a value that points at the renamed page.
+      const quiet = isExternalTarget(authored) || authored.startsWith("/");
+      if (!quiet && (ctx.isMoved || target === ctx.fromPath)) {
+        const path = ctx.isMoved ? ctx.toPath : concept.path;
+        unclearValues.push({ path, field: field.name, value: authored });
+      }
+      continue;
+    }
+    let path: string;
+    if (target !== null) {
+      const next = target === ctx.fromPath ? ctx.toPath : target;
+      if (okfPathTarget(field.value, newDir) === next) continue; // still right: keep the bytes
+      path = rootPath(next);
+    } else {
+      // External or leaving the bundle. On a move, a relative path leaving it is repaired exactly as
+      // a body link is (the target is never read); everything else comes back `null` and stays.
+      const moved = ctx.isMoved ? newOkfDestPathFor(field.value.trim(), concept.path, ctx) : null;
+      if (moved === null) continue;
+      path = moved;
+    }
+    const value = path + sourceSuffix(field.value.trim());
+    if (isDeepStrictEqual(valueAtPath(concept.frontmatter, field.path), value)) continue;
+    edits.push({ path: field.path, value });
+  }
+  for (const name of ["specs", "supersedes"] as const) {
+    const value = concept.frontmatter[name];
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index++) {
+        const item = value[index];
+        const mapped = remapRefItem(item, dir, graph, ctx);
+        if (mapped === item) continue;
+        if (isDeepStrictEqual(valueAtPath(concept.frontmatter, [name, index]), mapped)) continue;
+        edits.push({ path: [name, index], value: mapped });
+      }
+    } else {
+      const mapped = remapRefItem(value, dir, graph, ctx);
+      if (mapped === value) continue;
+      if (isDeepStrictEqual(valueAtPath(concept.frontmatter, [name]), mapped)) continue;
+      edits.push({ path: [name], value: mapped });
+    }
+  }
+  const authoredRelations = concept.frontmatter[RELATIONS_FIELD];
+  if (Array.isArray(authoredRelations)) {
+    for (let index = 0; index < authoredRelations.length; index++) {
+      const relation = authoredRelations[index];
+      if (typeof relation !== "object" || relation === null || Array.isArray(relation)) continue;
+      const target = (relation as Record<string, unknown>).target;
+      const mapped = remapRefItem(target, dir, graph, ctx);
+      if (mapped === target) continue;
+      const path: [string, number, string] = [RELATIONS_FIELD, index, "target"];
+      if (isDeepStrictEqual(valueAtPath(concept.frontmatter, path), mapped)) continue;
+      edits.push({ path, value: mapped });
+    }
+  }
+  return { edits, unclearValues };
+}
+
+/**
+ * Whether a path-field value may be a description rather than a path, so a rename must not rewrite
+ * it. `resource` and `sources[].resource` are unclear with white space or `*`, or when relative and
+ * naming nothing inside the bundle; `executor.resource` and `attester.resource` with white space.
+ * A path leading outside the bundle (`target` is `null`) is never looked up.
+ */
+function isUnclearPath(name: string, value: string, target: string | null, ctx: RewriteContext): boolean {
+  const spaced = /\s/.test(value);
+  if (name === "executor.resource" || name === "attester.resource") {
+    return spaced;
+  }
+  if (name !== "resource" && !name.startsWith("sources")) {
+    return false;
+  }
+  if (spaced || value.includes("*")) {
+    return true;
+  }
+  return !value.startsWith("/") && target !== null && !ctx.targetExists(target.replace(/\/$/, ""));
 }
 
 // ── Body link rewriting ──────────────────────────────────────────────────────────
@@ -491,7 +705,12 @@ function computeBodyEdits(
   conceptPath: string,
   ctx: RewriteContext,
   byId: ReadonlyMap<string, Concept>,
+  okfPaths: boolean,
+  suppressMismatchRange: ByteRange | null = null,
 ): BodyEditsResult {
+  const source = stripBom(body);
+  // Parse the original body: micromark skips one leading BOM itself, so every node offset already
+  // counts from `source` (the body minus that one BOM), not from the BOM-prefixed text.
   const tree = fromMarkdown(body);
   const links: Nodes[] = [];
   const usedIdentifiers = new Set<string>();
@@ -503,14 +722,17 @@ function computeBodyEdits(
   // below, but cheap to always collect).
   const linkRefText = new Map<string, string>();
   walkMdast(tree, (node) => {
-    if (node.type === "link") {
+    // Old bundles never had images repaired, so only OKF 0.3 does.
+    if (node.type === "link" || (node.type === "image" && ctx.isMoved && okfPaths)) {
       links.push(node);
     } else if (node.type === "linkReference") {
       usedIdentifiers.add(node.identifier);
       if (!linkRefText.has(node.identifier)) {
         linkRefText.set(node.identifier, nodeText(node));
       }
-    } else if (node.type === "definition") {
+    } else if (node.type === "definition" && !(okfPaths && node.identifier.startsWith("^"))) {
+      // In OKF 0.3 a `[^label]:` definition is a footnote: its text is prose, never a destination.
+      // Older bundles keep reading it as a definition, as the graph and `check` do.
       allDefinitions.push(node);
       if (!firstDefinition.has(node.identifier)) {
         firstDefinition.set(node.identifier, node); // first definition wins, as CommonMark resolves
@@ -546,25 +768,25 @@ function computeBodyEdits(
   const edits: BodyEdit[] = [];
   const textMismatches: LinkTextMismatch[] = [];
   for (const { node, isDefinition } of candidates) {
-    const newPath = newDestPathFor((node as { url: string }).url, conceptPath, ctx, byId);
+    const newPath = newDestPathFor((node as { url: string }).url, conceptPath, ctx, byId, okfPaths);
     if (newPath === null) {
       continue; // external/non-.md, or (inbound) not a link to the renamed concept
     }
-    const range = isDefinition ? destRangeForDefinition(body, node) : destRangeForLink(body, node);
+    const range = isDefinition ? destRangeForDefinition(source, node) : destRangeForLink(source, node);
     if (range === null) {
       continue; // defensive: a well-formed link/definition always locates, but never corrupt on a miss
     }
     // Append the destination's #fragment/?query taken from the **source** bytes (not the decoded
     // node.url), so an authored fragment — even one carrying escapes — is preserved byte-for-byte
     // (AC#3); only the path portion is replaced with the canonical form.
-    const src = body.slice(range.start, range.end);
+    const src = source.slice(range.start, range.end);
     const newDest = newPath + sourceSuffix(src);
     if (src === newDest) {
       continue; // already the canonical bytes — no edit (the move left this link in place)
     }
     edits.push({ start: range.start, end: range.end, dest: newDest });
 
-    if (oldIdCandidates !== null) {
+    if (oldIdCandidates !== null && !inRange(node, suppressMismatchRange)) {
       // Reference-style: the visible text is the linkReference's, looked up by identifier — a
       // definition candidate here always has one (only *used* definitions are candidates when
       // `!ctx.isMoved`), so this lookup cannot miss. Inline: the text lives on the link node itself.
@@ -575,6 +797,20 @@ function computeBodyEdits(
     }
   }
   return { edits, textMismatches };
+}
+
+/** A body minus the one leading BOM micromark skips before assigning node offsets. */
+function stripBom(body: string): string {
+  return body.startsWith("\uFEFF") ? body.slice(1) : body;
+}
+
+/** Whether a node starts inside `range` (used to silence mismatch warnings in generated index entries). */
+function inRange(node: Nodes, range: ByteRange | null): boolean {
+  if (range === null) {
+    return false;
+  }
+  const span = positionOf(node);
+  return span !== null && span.start >= range.start && span.start < range.end;
 }
 
 /**
@@ -648,7 +884,11 @@ function newDestPathFor(
   conceptPath: string,
   ctx: RewriteContext,
   byId: ReadonlyMap<string, Concept>,
+  okfPaths: boolean,
 ): string | null {
+  if (okfPaths) {
+    return newOkfDestPathFor(url, conceptPath, ctx);
+  }
   const decoded = internalTarget(url);
   if (decoded === null) {
     return null; // external, anchor-only, or non-.md — not an internal concept link
@@ -697,6 +937,127 @@ function newDestPathFor(
 }
 
 /**
+ * A destination classified in repository space (the bundle root is `docs/`), whether or not it
+ * stays inside the bundle. `null` for external, anchor-only, or empty destinations.
+ */
+interface OkfRepoDestination {
+  readonly rootAbsolute: boolean;
+  readonly decodedPath: string;
+  readonly repoPath: string;
+}
+
+function okfRepoDestination(url: string, dir: string): OkfRepoDestination | null {
+  const trimmed = url.trim();
+  if (isExternalTarget(trimmed)) {
+    return null;
+  }
+  const pathOnly = pathPart(trimmed);
+  if (pathOnly === "" || isExternalTarget(pathOnly)) {
+    return null;
+  }
+  const decodedPath = decodeTarget(pathOnly);
+  if (decodedPath === "") {
+    return null;
+  }
+  const rootAbsolute = decodedPath.startsWith("/");
+  const place = rootAbsolute ? `${DOCS_DIR}/${decodedPath.slice(1)}` : `${DOCS_DIR}/${dir}/${decodedPath}`;
+  return { rootAbsolute, decodedPath, repoPath: posix.normalize(place) };
+}
+
+/** The bundle-relative path of a repo path inside `docs/`, or `null` when it leaves the bundle. */
+function bundlePathFromRepo(repoPath: string): string | null {
+  const prefix = `${DOCS_DIR}/`;
+  if (!repoPath.startsWith(prefix)) {
+    return null;
+  }
+  const relative = repoPath.slice(prefix.length);
+  return relative === "" ? null : relative;
+}
+
+/** Resolve a relative destination from `dir` (bundle-relative) to a normalized repository path. */
+function okfRepoPathFrom(dir: string, decodedPath: string): string {
+  return posix.normalize(`${DOCS_DIR}/${dir}/${decodedPath}`);
+}
+
+/** Split a relative POSIX path into normalized segments, keeping leading `..` steps intact. */
+function relativePathParts(path: string): string[] {
+  const parts: string[] = [];
+  for (const segment of path.split("/")) {
+    if (segment === "" || segment === ".") {
+      continue;
+    }
+    if (segment === "..") {
+      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
+        parts.pop();
+      } else {
+        parts.push("..");
+      }
+    } else {
+      parts.push(segment);
+    }
+  }
+  return parts;
+}
+
+/** Compute the relative POSIX path from directory `from` to `to`, both in repository space. */
+function relativeRepoPath(from: string, to: string): string {
+  const fromParts = relativePathParts(from);
+  const toParts = relativePathParts(to);
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
+    common++;
+  }
+  const ups = fromParts.length - common;
+  return [...Array.from({ length: ups }, () => ".."), ...toParts.slice(common)].join("/");
+}
+
+/**
+ * OKF 0.3 body-link destination: a leading `/` is a bundle-root path and stays root-absolute when
+ * repaired; a relative link stays relative. On a move every relative path is recomputed against the
+ * new directory — pages, assets and paths leaving the bundle alike — and a link that still resolves
+ * to the same target from its new location keeps its authored bytes.
+ */
+function newOkfDestPathFor(url: string, conceptPath: string, ctx: RewriteContext): string | null {
+  const dir = posix.dirname(conceptPath);
+  const dest = okfRepoDestination(url, dir);
+  if (dest === null) {
+    return null;
+  }
+  if (dest.rootAbsolute) {
+    const target = okfPathTarget(url, dir);
+    if (target === null) {
+      return null; // external or outside the bundle: root resolution never changes on a move
+    }
+    if (ctx.isMoved) {
+      const targetNext = target === ctx.fromPath ? ctx.toPath : target;
+      return targetNext === target ? null : rootPath(targetNext);
+    }
+    return target === ctx.fromPath ? rootPath(ctx.toPath) : null;
+  }
+  const bundleTarget = bundlePathFromRepo(dest.repoPath);
+  if (!ctx.isMoved) {
+    if (bundleTarget !== ctx.fromPath) {
+      return null;
+    }
+    return normalizeLink(`${DOCS_DIR}/${conceptPath}`, `${DOCS_DIR}/${ctx.toPath}`);
+  }
+  const newDir = posix.dirname(ctx.toPath);
+  const targetNextRepo = bundleTarget === ctx.fromPath ? `${DOCS_DIR}/${ctx.toPath}` : dest.repoPath;
+  if (okfRepoPathFrom(newDir, dest.decodedPath) === targetNextRepo) {
+    return null; // still resolves to the same target after the move: keep its bytes
+  }
+  const relative = relativeRepoPath(`${DOCS_DIR}/${newDir}`, targetNextRepo);
+  // An empty relative path is the page's own folder: `./`, never an empty destination or `/`.
+  const path = relative === "" ? "./" : decodedPathEndsWithSlash(dest.decodedPath) ? `${relative}/` : relative;
+  return encodePathSegments(path);
+}
+
+/** Whether a decoded destination names a directory (its trailing slash must survive a repair). */
+function decodedPathEndsWithSlash(decodedPath: string): boolean {
+  return decodedPath.endsWith("/");
+}
+
+/**
  * The `#fragment`/`?query` suffix of a source destination token, preserved verbatim: the
  * angle-bracket `<…>` wrapper (which the canonical form drops) is stripped, then everything from
  * the first `#`/`?` onward is returned — the authored bytes, never the decoded `node.url`.
@@ -715,12 +1076,14 @@ function applyBodyEdits(body: string, edits: BodyEdit[]): string {
   if (edits.length === 0) {
     return body;
   }
+  const bomOffset = body.startsWith("\uFEFF") ? 1 : 0;
+  const source = body.slice(bomOffset);
   const ordered = [...edits].sort((a, b) => b.start - a.start);
-  let result = body;
+  let result = source;
   for (const edit of ordered) {
     result = result.slice(0, edit.start) + edit.dest + result.slice(edit.end);
   }
-  return result;
+  return body.slice(0, bomOffset) + result;
 }
 
 // ── Destination range location (structural, not a text search) ─────────────────────
@@ -738,13 +1101,41 @@ function destRangeForLink(body: string, node: Nodes): ByteRange | null {
   if (span === null) {
     return null;
   }
-  // End of the label content: the last child's end offset, or just past `[` for an empty label.
-  const contentEnd = maxChildEnd(node) ?? span.start + 1;
-  const rb = body.indexOf("]", contentEnd); // the label's closing `]`
+  let rb: number;
+  if (node.type === "image") {
+    // An image node carries its alt text as a string, not children, so locate its closing `]`
+    // with an escape- and nesting-aware bracket scan starting just after `![`.
+    rb = findBracketClose(body, span.start + 2, span.end);
+  } else {
+    // End of the label content: the last child's end offset, or just past `[` for an empty label.
+    const contentEnd = maxChildEnd(node) ?? span.start + 1;
+    rb = body.indexOf("]", contentEnd); // the label's closing `]`
+  }
   if (rb === -1 || body[rb + 1] !== "(") {
     return null;
   }
   return scanDestination(body, rb + 2, span.end, true);
+}
+
+/** The closing `]` for a label starting after `from`, honoring `\` escapes and nested brackets. */
+function findBracketClose(body: string, from: number, end: number): number {
+  let depth = 0;
+  for (let i = from; i < end; i++) {
+    const c = body[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === "[") {
+      depth++;
+    } else if (c === "]") {
+      if (depth === 0) {
+        return i;
+      }
+      depth--;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -922,7 +1313,7 @@ function remapFrontmatterRefs(
     }
   }
   const authoredSources = frontmatter.sources;
-  if (graph.state.okfVersion === "0.2" && Array.isArray(authoredSources)) {
+  if (okfCapabilities(graph.state.okfVersion).sourceReferences && Array.isArray(authoredSources)) {
     const sources = authoredSources.map((source) => {
       if (typeof source !== "object" || source === null || Array.isArray(source)) {
         return source;

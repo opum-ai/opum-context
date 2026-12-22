@@ -49,12 +49,16 @@ import type { TrackerBackend } from "../config";
 import { type BundleGraph, buildGraph, loadBundle, toRefList, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
 import { type Concept, idFromPath, parseConcept } from "../core/concept";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "../core/indexes";
-import { loadProfile, type Profile, profileForBundle } from "../core/profile";
+import { type BundleState, okfCapabilities } from "../core/okf-version";
+import { loadProfile, type Profile, profileForBundle, profileTypeDeclaresField } from "../core/profile";
 import {
   escapesRoot,
   isDriveRelative,
+  type LinkTextMismatch,
   type RewritePlan,
   renderLinkTextMismatchWarning,
+  renderUnclearPathWarning,
+  repointIndexLinks,
   resolvesToRoot,
   rewriteInbound,
 } from "../core/rewrite";
@@ -69,10 +73,13 @@ import { assertNoSymlinkInAnyPath, ensureDir, moveFile, writeFileOverwriting } f
 import {
   assertNoCommaInId,
   assertNoLabelCaseCollision,
+  backRefLabel,
   dedupeTaskIds,
   defaultAdapter,
   type MovedBackRef,
   moveBackRefs,
+  moveState,
+  preflightBackRefs,
 } from "./link";
 
 /** The reserved index file name, regenerated from the post-rename graph rather than spliced as a link. */
@@ -96,6 +103,8 @@ export interface RenameOptions {
   gitSpawn?: GitSpawn;
   /** Explicit tracker-backend override (LCLI-333.1); production resolves via `resolveTrackerSelection`. Test/CI pin only — never a runtime fallback. */
   backend?: TrackerBackend;
+  /** Test/CI bundle-state override; production resolves it from the bundle-root index. */
+  readonly bundleState?: BundleState;
 }
 
 /** The parsed form of `lore rename`'s arguments. */
@@ -126,6 +135,11 @@ export interface RenameReport {
   readonly filesChanged: number;
   /** Every linked task's back-reference move outcome (empty when the concept had no `tasks:`, or under `--dry-run`, which never attempts the Backlog move). */
   readonly backRefs: readonly MovedBackRef[];
+  /**
+   * Tasks that still name the old id after this run — all linked tasks when the tracker backend is
+   * `"none"` (nothing was moved), or the tasks whose move failed; empty otherwise (OCTX-961).
+   */
+  readonly tasksStillNamingOldId: readonly string[];
   /** The `backlog/` commit outcome — `{committed: false, files: []}` when no back-reference was moved (unlinked concept, `--dry-run`, or every task already current). */
   readonly backlogCommit: BacklogCommitResult;
   /** Whether this was a `--dry-run` (nothing was written). */
@@ -178,6 +192,7 @@ export async function runRename(options: RenameOptions): Promise<number> {
     warnings: advisories,
     frontmatterLintByPath: lintByPath,
     profile: producerProfile,
+    ...(options.bundleState !== undefined ? { state: options.bundleState } : {}),
   });
   const profile = profileForBundle(producerProfile, graph.state);
   // Flushed immediately (not at the end, as this command previously did) so a skipped-directory
@@ -200,13 +215,29 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // Plan the move + inbound rewrite (throws not_found if oldId is absent / conflict if newId is a
   // concept), then regenerate the index hubs against the post-rename graph and merge them over the
   // plan's writes (index regen wins).
-  const plan = rewriteInbound(graph, oldId, newId, { move: true, profile });
+  const targetExists = (path: string) => existsSync(join(docsRoot, path));
+  const plan = rewriteInbound(graph, oldId, newId, { move: true, profile, targetExists });
   // The engine's conflict check is graph-only; guard the filesystem too, so a target that collides
   // with a NON-concept file (a hand-written index, a doc with no/invalid frontmatter) or with a
   // concept differing only in case (which a case-sensitive `Map.has` misses) is never overwritten.
   // A target resolving to the *same* inode as the source is a legitimate case-only rename, allowed.
   assertTargetFree(plan, docsRoot);
 
+  // The Backlog back-ref move's own preconditions, checked up front (before any write) — but only
+  // when the move will actually be attempted: a linked concept (an unlinked rename never touches
+  // Backlog) that isn't a `--dry-run` (which previews the file-level plan only and never attempts
+  // the Backlog-side move either — see below). A tracker explicitly set to `none` skips both the
+  // back-reference move and its checks; the page still renames and says so below. Mirrors
+  // link.ts's `!noBackRef` scoping.
+  const oldConcept = graph.concepts.get(oldId) as Concept;
+  const linkedTasks = dedupeTaskIds(toRefList(oldConcept.frontmatter.tasks));
+  if (linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
+    assertNoCommaInId(newId, "rename to");
+    assertNoLabelCaseCollision(graph, newId, oldId, "rename to");
+  }
+
+  const merged = mergeIndexWrites(plan, graph, docsRoot, profile, oldId, newId);
+  const writes = merged.writes;
   // Every retargeted inbound link is still repointed exactly as before (LORE-262 AC#2 — no
   // regression); a link whose visible text still names the OLD id is additionally called out as a
   // stderr warning so the author can review the prose, rather than the mismatch shipping silently
@@ -215,26 +246,32 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // text. A FRESH collector, not `advisories` — that one was already flushed above (LORE-82's
   // ordering), and `flush()` is non-draining, so reusing it here would re-print the earlier
   // bundle-load warnings a second time.
-  if (plan.textMismatches.length > 0) {
-    const mismatchWarnings = new WarningCollector();
-    for (const mismatch of plan.textMismatches) {
-      mismatchWarnings.add(renderLinkTextMismatchWarning(mismatch));
-    }
-    mismatchWarnings.flush({ color: options.output.color, stderr: options.stderr });
+  const mismatches = [...plan.textMismatches, ...merged.textMismatches];
+  const planWarnings = new WarningCollector();
+  for (const mismatch of mismatches) {
+    planWarnings.add(renderLinkTextMismatchWarning(mismatch));
   }
-
-  // The Backlog back-ref move's own preconditions, checked up front (before any write) — but only
-  // when the move will actually be attempted: a linked concept (an unlinked rename never touches
-  // Backlog) that isn't a `--dry-run` (which previews the file-level plan only and never attempts
-  // the Backlog-side move either — see below). Mirrors link.ts's `!noBackRef` scoping.
-  const oldConcept = graph.concepts.get(oldId) as Concept;
-  const linkedTasks = dedupeTaskIds(toRefList(oldConcept.frontmatter.tasks));
-  if (linkedTasks.length > 0 && !parsed.dryRun) {
-    assertNoCommaInId(newId, "rename to");
-    assertNoLabelCaseCollision(graph, newId, oldId, "rename to");
+  for (const unclear of plan.unclearValues) {
+    planWarnings.add(renderUnclearPathWarning(unclear));
   }
+  planWarnings.flush({ color: options.output.color, stderr: options.stderr });
 
-  const writes = mergeIndexWrites(plan, graph, docsRoot, profile);
+  let adapter: BacklogAdapter | undefined;
+  if (plan.rename !== null && linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
+    const oldDocPath = `${DOCS_DIR}/${plan.rename.from}`;
+    const newDocPath = `${DOCS_DIR}/${plan.rename.to}`;
+    const oldLabel = backRefLabel(oldId);
+    const newLabel = backRefLabel(newId);
+    adapter = options.adapter ?? defaultAdapter(options.root);
+    await preflightBackRefs(adapter, linkedTasks, {
+      missing: "allow",
+      needsEdit: (detail) => moveState(detail, oldLabel, newLabel, oldDocPath, newDocPath) === "move",
+      willCommit: (detail) =>
+        backend === "backlog" &&
+        detail.file !== null &&
+        moveState(detail, oldLabel, newLabel, oldDocPath, newDocPath) !== "never-linked",
+    });
+  }
 
   if (!parsed.dryRun) {
     commitWrites(writes, plan, docsRoot, options.root);
@@ -263,10 +300,10 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // `move: true` — but the check is kept (mirrors `assertTargetFree`'s identical guard) so this
   // stays correct by construction rather than by the caller's current behavior, should a future
   // change ever make `move` conditional in this function.
-  if (plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0) {
-    const adapter = options.adapter ?? defaultAdapter(options.root);
+  if (plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0 && backend !== "none") {
+    const moveAdapter = adapter ?? options.adapter ?? defaultAdapter(options.root);
     const moved = await moveBackRefs(
-      adapter,
+      moveAdapter,
       linkedTasks,
       oldId,
       newId,
@@ -295,7 +332,24 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // (previously it threw here, dropping the report). Load advisories were already flushed right
   // after loadBundle (LORE-82), not repeated here (flush is non-draining — a second call would
   // re-print the same warnings).
-  const report = buildReport(plan, writes, backRefs, backlogCommit, parsed.dryRun);
+  const stderr = options.stderr ?? process.stderr;
+  const noneLeavesOldId = plan.rename !== null && !parsed.dryRun && linkedTasks.length > 0 && backend === "none";
+  const failedTasks = backRefs.filter((b) => b.backRef === "failed").map((b) => b.task);
+  const tasksStillNamingOldId = noneLeavesOldId ? linkedTasks : failedTasks;
+  if (noneLeavesOldId) {
+    const tasks = linkedTasks.join(" ");
+    stderr.write(
+      `the page was renamed, but the tracker backend is "none", so these tasks still name the old id: ${tasks}. ` +
+        `Once a tracker is connected, ${repairGuidance(oldId, newId, linkedTasks, oldConcept.type, profile, false)}\n`,
+    );
+  }
+  if (failedTasks.length > 0) {
+    stderr.write(
+      "the page was renamed, but some tasks still name the old id. Do not run rename again. " +
+        `${repairGuidance(oldId, newId, failedTasks, oldConcept.type, profile, true)}\n`,
+    );
+  }
+  const report = buildReport(plan, writes, backRefs, backlogCommit, parsed.dryRun, tasksStillNamingOldId);
   emit(reportRenderable(report), options.output, options.stdout);
   return backRefs.some((b) => b.backRef === "failed") || backlogCommit.error !== undefined ? EXIT_CODES.drift : EXIT_OK;
 }
@@ -396,13 +450,29 @@ function mergeIndexWrites(
   graph: BundleGraph,
   docsRoot: string,
   profile: Profile,
-): Map<string, string> {
+  oldId: string,
+  newId: string,
+): { readonly writes: Map<string, string>; readonly textMismatches: readonly LinkTextMismatch[] } {
   const planByPath = new Map(plan.writes.map((w) => [w.path, w.bytes] as const));
 
   // Current on-disk bytes of every index file, the determinism seam generateIndexes splices into —
   // overridden by the plan's rewritten bytes where a (concept) index was already repointed.
-  const diskIndexBytes = readIndexBytes(docsRoot);
+  const caps = okfCapabilities(graph.state.okfVersion);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.reservedFilesAreConcepts);
   const existing = new Map(diskIndexBytes);
+  const writes = new Map(planByPath);
+  const textMismatches: LinkTextMismatch[] = [];
+  if (!caps.reservedFilesAreConcepts) {
+    for (const [path, raw] of diskIndexBytes) {
+      const repointed = repointIndexLinks(raw, path, graph, oldId, newId);
+      if (repointed === null) {
+        continue;
+      }
+      existing.set(path, repointed.bytes);
+      writes.set(path, repointed.bytes);
+      textMismatches.push(...repointed.textMismatches);
+    }
+  }
   for (const [path, bytes] of planByPath) {
     if (posix.basename(path) === INDEX_FILE) {
       existing.set(path, bytes);
@@ -414,7 +484,6 @@ function mergeIndexWrites(
 
   // Start from the plan's writes, then let index regeneration win for any index path. An index
   // whose regenerated bytes equal what is already on disk is a no-op and is skipped.
-  const writes = new Map(planByPath);
   for (const [path, bytes] of regenerated) {
     if (bytes === diskIndexBytes.get(path)) {
       writes.delete(path); // unchanged hub — drop a plan entry too (none expected) and don't write
@@ -434,13 +503,17 @@ function mergeIndexWrites(
       if (disk === undefined || regenerated.has(indexPath)) {
         continue; // no such index, or it was already regenerated (the dir still has concepts)
       }
-      const emptied = spliceEmptyListing(disk);
+      const base = existing.get(indexPath) ?? disk;
+      const emptied = spliceEmptyListing(base);
       if (emptied !== disk) {
         writes.set(indexPath, emptied);
       }
     }
   }
-  return new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
+  return {
+    writes: new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))),
+    textMismatches,
+  };
 }
 
 /**
@@ -485,7 +558,7 @@ function spliceEmptyListing(content: string): string {
  * carried over verbatim. The plan's bytes came from a validating serialize against `profile` — the
  * SAME profile passed here (LORE-88) — so re-parse cannot fail.
  */
-function buildPostRenameGraph(graph: BundleGraph, plan: RewritePlan, profile: Profile): BundleGraph {
+export function buildPostRenameGraph(graph: BundleGraph, plan: RewritePlan, profile: Profile): BundleGraph {
   const newBytesByPath = new Map(plan.writes.map((w) => [w.path, w.bytes] as const));
   const movedFrom = plan.rename?.from;
   const movedTo = plan.rename?.to;
@@ -493,13 +566,17 @@ function buildPostRenameGraph(graph: BundleGraph, plan: RewritePlan, profile: Pr
   const concepts: Concept[] = [];
   for (const concept of graph.concepts.values()) {
     if (concept.path === movedFrom && movedTo !== undefined) {
-      concepts.push(parseConcept(movedTo, newBytesByPath.get(movedTo) ?? "", { profile })); // moved → new path/id
+      concepts.push(parseConcept(movedTo, newBytesByPath.get(movedTo) ?? "", { profile, bundleState: graph.state })); // moved → new path/id
     } else {
       const rewritten = newBytesByPath.get(concept.path);
-      concepts.push(rewritten === undefined ? concept : parseConcept(concept.path, rewritten, { profile }));
+      concepts.push(
+        rewritten === undefined
+          ? concept
+          : parseConcept(concept.path, rewritten, { profile, bundleState: graph.state }),
+      );
     }
   }
-  return buildGraph(concepts);
+  return buildGraph(concepts, graph.state, profile);
 }
 
 // ── Argument parsing ───────────────────────────────────────────────────────────
@@ -567,6 +644,74 @@ function parseRenameArgs(args: readonly string[]): RenameArgs {
 
 // ── Output ─────────────────────────────────────────────────────────────────────
 
+/** Quote one argument for a printed shell command only when it contains shell-relevant characters. */
+function shellArg(value: string): string {
+  return /^[A-Za-z0-9_./:@%+,=-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The repair sentence rename prints for tasks that still name the old id (OCTX-961). It only
+ * prints commands that actually work as printed: a `lore unlink`/`lore link` pair is reduced to the
+ * steps the id's guards and the page type allow, and a case-only rename (whose old id `lore unlink`
+ * refuses as a case collision) repairs through the live new id instead. When no `lore` command can
+ * do the job — a comma in the old id, which lore cannot encode as a `doc:` label — it says in words
+ * what to do rather than printing a command that would refuse.
+ */
+function repairGuidance(
+  oldId: string,
+  newId: string,
+  tasks: readonly string[],
+  conceptType: string,
+  profile: Profile,
+  capitalized: boolean,
+): string {
+  const taskList = tasks.map(shellArg).join(" ");
+  const caseOnly = oldId.toLowerCase() === newId.toLowerCase();
+  const oldHasComma = oldId.includes(",");
+  const newHasComma = newId.includes(",");
+  const supportsTasks = profileTypeDeclaresField(conceptType, "tasks", profile);
+  const commands: string[] = [];
+  let note: string | undefined;
+  if (caseOnly) {
+    if (!newHasComma) {
+      commands.push(`lore unlink ${shellArg(newId)} ${taskList}`);
+      if (supportsTasks) {
+        commands.push(`lore link ${shellArg(newId)} ${taskList}`);
+      } else {
+        note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
+      }
+    } else {
+      note =
+        "the old and new ids differ only by case and contain a comma, which lore cannot encode as a doc: label — " +
+        "update the task's old label and doc path in the tracker by hand";
+    }
+  } else if (!oldHasComma) {
+    commands.push(`lore unlink ${shellArg(oldId)} ${taskList} --allow-missing`);
+    if (supportsTasks && !newHasComma) {
+      commands.push(`lore link ${shellArg(newId)} ${taskList}`);
+    } else if (newHasComma) {
+      note =
+        "the new id contains a comma, so lore cannot encode a doc: label for it — rename the concept to an id without a comma, then link the tasks to it";
+    } else {
+      note = `the page type ${JSON.stringify(conceptType)} does not declare \`tasks\`, so no new doc: back-reference can be added`;
+    }
+  } else {
+    note =
+      "the old id contains a comma, which lore cannot encode as a doc: label — remove the task's old label and doc path in the tracker by hand" +
+      (supportsTasks && !newHasComma
+        ? `, then link it to ${newId}`
+        : newHasComma
+          ? " and rename the concept to an id without a comma before linking it"
+          : `, and add the new label and doc path for ${newId} by hand because the page type ${JSON.stringify(conceptType)} does not declare \`tasks\``);
+  }
+  const formattedNote =
+    note === undefined ? undefined : capitalized ? `${note[0]?.toUpperCase()}${note.slice(1)}` : note;
+  if (commands.length > 0) {
+    return `${capitalized ? "Run" : "run"}: ${commands.join(", then: ")}${formattedNote === undefined ? "" : `; ${formattedNote}`}`;
+  }
+  return formattedNote ?? "";
+}
+
 /** Assemble the {@link RenameReport} from the plan, the merged writes, the back-ref move outcomes, and the `backlog/` commit outcome (repo-relative display paths). */
 function buildReport(
   plan: RewritePlan,
@@ -574,6 +719,7 @@ function buildReport(
   backRefs: readonly MovedBackRef[],
   backlogCommit: BacklogCommitResult,
   dryRun: boolean,
+  tasksStillNamingOldId: readonly string[],
 ): RenameReport {
   const files = [...writes.keys()].map((path) => ({ path: `${DOCS_DIR}/${path}` }));
   return {
@@ -582,6 +728,7 @@ function buildReport(
     files,
     filesChanged: files.length,
     backRefs,
+    tasksStillNamingOldId,
     backlogCommit,
     dryRun,
   };

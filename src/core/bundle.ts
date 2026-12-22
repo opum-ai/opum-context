@@ -71,7 +71,16 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
 import { type Concept, idFromPath, serializeConcept, tryParseConcept, tryReadFrontmatter } from "./concept";
 import { decodeTarget, isExternalTarget, pathPart } from "./links";
-import { type BundleState, type BundleStateResolution, CURRENT_OKF_VERSION, resolveBundleState } from "./okf-version";
+import { listOf } from "./okf-fields";
+import { isReservedPath, okfPathFields, okfPathTarget } from "./okf-paths";
+import {
+  type BundleState,
+  type BundleStateResolution,
+  DEFAULT_OKF_VERSION,
+  type OkfVersion,
+  okfCapabilities,
+  resolveBundleState,
+} from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { defaultProfile, type Profile, profileForBundle } from "./profile";
 import { readRelations } from "./relations";
@@ -215,6 +224,8 @@ export interface LoadBundleOptions {
    * module reads only the filesystem tree under `root`, never `.lore/` itself (LORE-84).
    */
   profile?: Profile;
+  /** Bundle semantics already resolved by the caller; when absent, the root index is read. */
+  state?: BundleState;
   /** Internal large-snapshot mode that bounds transient parser allocations. */
   boundedMemory?: boolean;
   /**
@@ -282,11 +293,15 @@ export interface LoadBundleOptions {
  *   a fenced concept is malformed.
  */
 export function loadBundle(root: string, options: LoadBundleOptions = {}): BundleGraph {
-  const state = loadBundleState(root, options.warnings);
+  const state = options.state ?? loadBundleState(root, options.warnings);
+  const caps = okfCapabilities(state.okfVersion);
   const profile = profileForBundle(options.profile ?? defaultProfile(), state);
   const concepts: Concept[] = [];
   const lintByPath = options.frontmatterLintByPath;
-  for (const rel of walkMarkdown(root, options.warnings)) {
+  for (const rel of walkMarkdown(root, options.warnings, caps.dotPathsAreBundle)) {
+    if (!caps.reservedFilesAreConcepts && isReservedPath(rel)) {
+      continue;
+    }
     // DEC-171/LCLI-691: frontmatter lint is produced per concept, but a caller may want it captured
     // per PATH (a writer, so it can print only what it wrote) or suppressed outright (a reader,
     // `frontmatterLint: false`). Everything else on this collector is unaffected.
@@ -301,8 +316,10 @@ export function loadBundle(root: string, options: LoadBundleOptions = {}): Bundl
       bundleState: state,
     });
     if (concept === null) {
-      // A known-reserved stem (index/log) skips silently — see the docstring above (LORE-258).
-      if (!RESERVED_STEMS.has(posix.basename(rel, ".md"))) {
+      if (caps.typelessFile === "skip") {
+        options.warnings?.add(`skipping ${rel}: no usable type, so it is not a concept`);
+      } else if (!RESERVED_STEMS.has(posix.basename(rel, ".md"))) {
+        // A known-reserved stem (index/log) skips silently — see the docstring above (LORE-258).
         options.warnings?.add(`skipping ${rel}: no frontmatter mapping, treated as a non-concept file`);
       }
       continue;
@@ -385,7 +402,7 @@ export function effectiveProfileFor(path: string, rootIndexPath: string, profile
  */
 export function buildGraph(
   concepts: readonly Concept[],
-  state: BundleState = { okfVersion: CURRENT_OKF_VERSION, source: "declared" },
+  state: BundleState = { okfVersion: DEFAULT_OKF_VERSION, source: "declared" },
   profile: Profile = defaultProfile(),
 ): BundleGraph {
   const byId = new Map<string, Concept>();
@@ -401,15 +418,19 @@ export function buildGraph(
     byId.set(concept.id, concept);
   }
 
+  const caps = okfCapabilities(state.okfVersion);
+  const okfPaths = caps.pathFields === "okf-paths";
   const edges: Edge[] = [];
   for (const concept of byId.values()) {
     const dir = posix.dirname(concept.path);
-    collectFrontmatterEdges(concept, dir, byId, edges);
-    collectRelationEdges(concept, dir, byId, edges);
-    if (state.okfVersion === "0.2") {
+    collectFrontmatterEdges(concept, dir, byId, edges, okfPaths, state.okfVersion);
+    collectRelationEdges(concept, dir, byId, edges, state.okfVersion);
+    if (okfPaths) {
+      collectOkfPathEdges(concept, dir, byId, edges);
+    } else if (caps.sourceReferences) {
       collectSourceEdges(concept, dir, byId, edges);
     }
-    collectBodyEdges(concept, dir, byId, edges);
+    collectBodyEdges(concept, dir, byId, edges, okfPaths);
   }
 
   return {
@@ -504,8 +525,14 @@ export const UNREADABLE_DIRECTORY_WARNING = "unreadable-directory";
  * directory target (sorted, symlink-safe, `.md`-only, nested-unreadable-tolerant)
  * instead of re-rolling a thinner one that would drift from how the bundle is loaded.
  */
-export function walkMarkdown(root: string, warnings: WarningCollector | undefined): string[] {
-  return walkFiles(root, warnings, (name) => /\.md$/.test(name));
+export function walkMarkdown(root: string, warnings: WarningCollector | undefined, includeDotPaths = true): string[] {
+  return walkFiles(
+    root,
+    warnings,
+    (name) => /\.md$/.test(name) && (includeDotPaths || !name.startsWith(".")),
+    (relDir) => !includeDotPaths && posix.basename(relDir).startsWith("."),
+    (rel) => includeDotPaths || !posix.basename(rel).startsWith("."),
+  );
 }
 
 /**
@@ -522,12 +549,16 @@ export function walkMarkdown(root: string, warnings: WarningCollector | undefine
  *   walk uses this to skip a wholly git-ignored directory — a vendored `.herdr/`-shaped tree —
  *   without ever reading its contents). Defaults to never pruning, the walk's original behavior;
  *   {@link walkMarkdown} never passes one, so every other caller is unaffected.
+ * @param warnSymlink an optional predicate deciding whether a skipped symlink warns. Defaults to
+ *   warning on every symlink, the walk's original behavior; {@link walkMarkdown} omits dot-named
+ *   symlinks from the warning stream when dot-paths are outside the bundle.
  */
 export function walkFiles(
   root: string,
   warnings: WarningCollector | undefined,
   accept: (name: string) => boolean,
   skipDir: (relDir: string) => boolean = () => false,
+  warnSymlink: (rel: string) => boolean = () => true,
 ): string[] {
   const found: string[] = [];
 
@@ -548,7 +579,9 @@ export function walkFiles(
     for (const entry of entries) {
       const rel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
       if (entry.isSymbolicLink()) {
-        warnings?.add(`skipping symlink ${rel}: symlinks are not followed`);
+        if (warnSymlink(rel)) {
+          warnings?.add(`skipping symlink ${rel}: symlinks are not followed`);
+        }
       } else if (entry.isDirectory()) {
         if (!skipDir(rel)) recurse(rel);
       } else if (entry.isFile() && accept(entry.name)) {
@@ -608,11 +641,43 @@ export const REF_FIELDS = ["specs", "supersedes", "superseded_by"] as const sati
  * be a single ref or a list — {@link toRefList}); each ref is resolved against the
  * id index ({@link resolveRef}). Empty/blank values produce no edge.
  */
-function collectFrontmatterEdges(concept: Concept, dir: string, byId: ReadonlyMap<string, Concept>, out: Edge[]): void {
+function collectFrontmatterEdges(
+  concept: Concept,
+  dir: string,
+  byId: ReadonlyMap<string, Concept>,
+  out: Edge[],
+  okfPaths: boolean,
+  version: OkfVersion,
+): void {
   for (const kind of REF_FIELDS) {
-    for (const ref of toRefList(concept.frontmatter[kind])) {
+    if (okfPaths && kind === "superseded_by") {
+      continue;
+    }
+    for (const ref of toRefList(concept.frontmatter[kind], version)) {
       out.push({ from: concept.id, to: resolveRef(ref, dir, byId), target: ref, kind });
     }
+  }
+}
+
+/** Append OKF 0.3 path-field edges, resolving each path strictly (no bare-id fallback). */
+function collectOkfPathEdges(concept: Concept, dir: string, byId: ReadonlyMap<string, Concept>, out: Edge[]): void {
+  const seen = new Set<string>();
+  for (const field of okfPathFields(concept.frontmatter)) {
+    // A `sources[].resource` with whitespace is a scope description, not a path.
+    if (field.name.startsWith("sources") && /\s/.test(field.value.trim())) continue;
+    const target = okfPathTarget(field.value, dir);
+    if (target === null || !target.endsWith(".md") || isReservedPath(target)) continue;
+    const kind = field.name === "superseded_by" ? "superseded_by" : "sources";
+    const key = `${kind}\0${target}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const id = target.slice(0, -3);
+    out.push({
+      from: concept.id,
+      to: byId.has(id) ? id : null,
+      target: field.value.trim(),
+      kind,
+    });
   }
 }
 
@@ -630,8 +695,14 @@ function collectFrontmatterEdges(concept: Concept, dir: string, byId: ReadonlyMa
  * {@link import("./relations").readRelations} for why that is tolerated rather than thrown on, and
  * why it is still not silent.
  */
-function collectRelationEdges(concept: Concept, dir: string, byId: ReadonlyMap<string, Concept>, out: Edge[]): void {
-  for (const relation of readRelations(concept.frontmatter).relations) {
+function collectRelationEdges(
+  concept: Concept,
+  dir: string,
+  byId: ReadonlyMap<string, Concept>,
+  out: Edge[],
+  version: OkfVersion,
+): void {
+  for (const relation of readRelations(concept.frontmatter, version).relations) {
     out.push({
       from: concept.id,
       to: resolveRef(relation.target, dir, byId),
@@ -674,11 +745,27 @@ function collectSourceEdges(concept: Concept, dir: string, byId: ReadonlyMap<str
 /**
  * Append the body cross-link edges for one concept, in document order. Targets are
  * extracted by a CommonMark parser ({@link extractBodyTargets}), so links in code
- * are already excluded; only internal `.md` targets ({@link internalTarget})
- * resolve to an edge, dangling tolerated.
+ * are already excluded; only internal `.md` targets resolve to an edge, dangling
+ * tolerated. OKF 0.3 resolves through {@link okfPathTarget} and requires the exact
+ * `.md` suffix; older bundles keep {@link internalTarget}'s case-insensitive suffix.
  */
-function collectBodyEdges(concept: Concept, dir: string, byId: ReadonlyMap<string, Concept>, out: Edge[]): void {
+function collectBodyEdges(
+  concept: Concept,
+  dir: string,
+  byId: ReadonlyMap<string, Concept>,
+  out: Edge[],
+  okfPaths: boolean,
+): void {
   for (const target of extractBodyTargets(concept.body)) {
+    if (okfPaths) {
+      const path = okfPathTarget(target, dir);
+      if (path === null || !path.endsWith(".md") || isReservedPath(path)) {
+        continue; // external, leaves the bundle, reserved, or not an exact .md path
+      }
+      const id = path.slice(0, -3);
+      out.push({ from: concept.id, to: byId.has(id) ? id : null, target, kind: "link" });
+      continue;
+    }
     const path = internalTarget(target);
     if (path === null) {
       continue; // external, anchor-only, or non-.md — not a concept edge
@@ -890,6 +977,26 @@ export function frontmatterScalar(value: unknown): string | undefined {
 }
 
 /**
+ * The one way to read a frontmatter key that must be text (`title`, `summary`, `description`). On
+ * 0.3 a value that is not a string is absent, never converted; earlier versions keep
+ * {@link frontmatterScalar}.
+ */
+export function frontmatterText(value: unknown, version: OkfVersion): string | undefined {
+  if (okfCapabilities(version).optionalFieldProblem === "warning" && typeof value !== "string") {
+    return undefined;
+  }
+  return frontmatterScalar(value);
+}
+
+/**
+ * A page's `tags` on 0.3, for every reader that ranks or shows them: one text value is one tag (OKF
+ * §11.2 rule 2, never split at commas), and an item that is not text is absent, never converted.
+ */
+export function okfTags(value: unknown): string[] {
+  return listOf(value).filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
+/**
  * Build the {@link BundleGraph.tokenEstimate} closure over the loaded concepts,
  * memoizing each concept's estimate (and the whole-bundle total) so a repeated
  * call — e.g. `lore pack` asking for a target plus each neighbor — never
@@ -1093,12 +1200,17 @@ export function nodeText(node: Nodes): string {
  * non-scalar items contribute nothing. Exported so `commands/link.ts` reads a
  * concept's `tasks:` list through the same tolerant normalization, rather than a
  * second implementation that silently drops what this one coerces.
+ *
+ * On 0.3 only text is a ref: a number or boolean is absent, never converted, and
+ * {@link import("./okf-fields").okfFieldFindings} gives the one warning for it. Pass the bundle's
+ * `version` wherever it is known; without it the earlier versions' rule applies.
  */
-export function toRefList(value: unknown): string[] {
+export function toRefList(value: unknown, version: OkfVersion = DEFAULT_OKF_VERSION): string[] {
+  const textOnly = okfCapabilities(version).optionalFieldProblem === "warning";
   const items = Array.isArray(value) ? value : [value];
   const refs: string[] = [];
   for (const item of items) {
-    const ref = scalarToRef(item);
+    const ref = textOnly && typeof item !== "string" ? null : scalarToRef(item);
     if (ref !== null) {
       refs.push(ref);
     }

@@ -16,7 +16,7 @@
  * **included** nodes, so a subgraph reports the budget of exactly what it shows.
  */
 
-import { type BundleGraph, type EdgeKind, frontmatterScalar } from "./bundle";
+import { type BundleGraph, type EdgeKind, frontmatterText } from "./bundle";
 import { compareCodeUnits } from "./order";
 import { type RelationVersionState, relationVersionState } from "./relations";
 import type { WorkspaceRecordProvenance, WorkspaceResultScope } from "./workspace-contract";
@@ -150,7 +150,7 @@ export function buildGraphExport(graph: BundleGraph, options: GraphExportOptions
     }
     const tokens = graph.tokenEstimate(id);
     tokenEstimate += tokens;
-    const title = frontmatterScalar(concept.frontmatter.title);
+    const title = frontmatterText(concept.frontmatter.title, graph.state.okfVersion);
     nodes.push({
       id,
       type: concept.type,
@@ -186,6 +186,7 @@ export function buildGraphExport(graph: BundleGraph, options: GraphExportOptions
             versionState: relationVersionState(
               edge.version,
               edge.to === null ? undefined : graph.concepts.get(edge.to)?.frontmatter,
+              graph.state.okfVersion,
             ),
           }
         : {}),

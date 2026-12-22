@@ -10,6 +10,7 @@ import type {
 import { BACKLOG_SOURCE_ADAPTER_VERSION, DEFAULT_STATUS_FLOW } from "../src/adapters/backlog";
 import { isQuestActorContextFailure } from "../src/adapters/quest";
 import { type Concept, idFromPath } from "../src/core/concept";
+import { type OkfVersion, SUPPORTED_OKF_VERSIONS } from "../src/core/okf-version";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../src/core/reconcile";
 import type { Writer } from "../src/errors";
 import { LoreError } from "../src/errors";
@@ -23,6 +24,20 @@ import type { GitSpawn, GitSpawnResult } from "../src/state";
 export function concept(path: string, frontmatter: Record<string, unknown> = {}): Concept {
   const fm = { type: "Reference", ...frontmatter };
   return { id: idFromPath(path), path, type: String(fm.type), frontmatter: fm, body: "" };
+}
+
+/**
+ * Make this process support OKF 0.3 as a declared version, and return the function that takes it back.
+ * No release supports 0.3 yet, so a bundle that declares it on disk is read as 0.2; with this a test
+ * reaches a whole command with 0.3 input. Call the result in `afterEach`, or every later file sees 0.3.
+ */
+export function supportOkf03(): () => void {
+  const supported = SUPPORTED_OKF_VERSIONS as OkfVersion[];
+  if (supported.includes("0.3")) return () => {};
+  supported.push("0.3");
+  return () => {
+    supported.splice(supported.indexOf("0.3"), 1);
+  };
 }
 
 /**
@@ -52,6 +67,7 @@ export function cleanGitSpawn(): GitSpawn & { calls: string[][] } {
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
+    if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
     return gitOk("");
   }) as GitSpawn & { calls: string[][] };
   spawn.calls = calls;
@@ -61,14 +77,15 @@ export function cleanGitSpawn(): GitSpawn & { calls: string[][] } {
 /**
  * A scripted {@link GitSpawn} reporting **one dirty** `backlog/` file, then succeeding `add`/`commit`.
  * Mirrors `commitBacklogIfDirty`'s call sequence: `git rev-parse --show-prefix` (answered `""` — not
- * a nested bundle), `git status` (identified by inspecting `args[0]`, answered with the given
- * `-z`/NUL-terminated porcelain entry regardless of call position), then `add`/`commit` succeed.
- * Records every call's args on `.calls`.
+ * a nested bundle; the combined work-tree probe is answered `true`), `git status` (identified by
+ * inspecting `args[0]`, answered with the given `-z`/NUL-terminated porcelain entry regardless of
+ * call position), then `add`/`commit` succeed. Records every call's args on `.calls`.
  */
 export function dirtyGitSpawn(porcelainEntry: string): GitSpawn & { calls: string[][] } {
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
+    if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
     return args[0] === "status" ? gitOk(`${porcelainEntry}\0`) : gitOk("");
   }) as GitSpawn & { calls: string[][] };
   spawn.calls = calls;
@@ -85,6 +102,7 @@ export function failingCommitGitSpawn(porcelainEntry: string): GitSpawn & { call
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
+    if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
     if (args[0] === "status") return gitOk(`${porcelainEntry}\0`);
     if (args[0] === "commit") return { exitCode: 1, stdout: "", stderr: "hook rejected" };
     return gitOk("");

@@ -331,10 +331,10 @@ describe("lore link — wiring (AC#1)", () => {
     expect(report.changed).toBe(false);
     expect(report.tasks).toEqual([{ task: "task-42", status: "already-linked", backRef: "added" }]);
     expect(readDoc("stories/x.md")).toBe(before);
-    // The label is repaired, but --doc carries exactly one entry for the doc — the pre-existing
-    // casing variant is preserved as-is, not duplicated with a freshly-cased second entry.
+    // The label is repaired, and --doc carries exactly one entry for the doc — the casing variant is
+    // normalized to the concept's exact path instead of duplicated with a freshly-cased second entry.
     expect(adapter.calls).toHaveLength(1);
-    expect(adapter.calls[0]?.patch.doc).toEqual(["docs/Stories/X.md"]);
+    expect(adapter.calls[0]?.patch.doc).toEqual(["docs/stories/x.md"]);
   });
 
   test("matches an existing id case-insensitively (ADR-0009: ids compared case-insensitively)", async () => {
@@ -883,8 +883,9 @@ describe("lore link/unlink — viewTask identity verification (LORE-177)", () =>
     expect(adapter.calls).toHaveLength(0);
   });
 
-  test("unlink refuses to remove a back-reference when the resolved detail belongs to a different task", async () => {
+  test("unlink refuses a mismatched task before writing the page (LORE-183)", async () => {
     writeDoc("stories/x.md", "---\ntype: Story\ntasks:\n  - lore-1\n---\nBody.\n");
+    const before = readDoc("stories/x.md");
     const base = fakeAdapter([]);
     const mismatched: typeof base = {
       ...base,
@@ -898,15 +899,13 @@ describe("lore link/unlink — viewTask identity verification (LORE-177)", () =>
     };
 
     const err = await expectUnlinkError(["stories/x", "lore-1"], mismatched);
-    expect(err.type).toBe("drift");
-    const input = err.input as UnlinkReport;
-    expect(input.tasks[0]).toMatchObject({ backRef: "failed" });
-    expect(input.tasks[0]?.error).toContain("LORE-999");
+    expect(err.type).toBe("not_found");
+    expect(err.message).toContain("lore-1");
+    expect(err.message).toContain("LORE-999");
     // Refused before any editTask call — never computes a removal from LORE-999's borrowed labels/docs.
     expect(mismatched.calls).toHaveLength(0);
-    // The doc-side tasks: removal is independent of the Backlog-side outcome and already happened.
-    const concept = parseConcept("stories/x.md", readDoc("stories/x.md"));
-    expect(concept.frontmatter.tasks).toEqual([]);
+    // The preflight runs before the page is written, so the doc is untouched.
+    expect(readDoc("stories/x.md")).toBe(before);
   });
 });
 
@@ -2015,7 +2014,8 @@ describe("guarded tracker edits: a race quest reports as validation is retried (
       ...base,
       async viewTask(id: string) {
         views += 1;
-        if (views > 1) throw new Error("simulated read failure");
+        // 1: unlink's preflight read; 2: removeBackRefs' detail read; 3: guardedEditTask's re-read.
+        if (views > 2) throw new Error("simulated read failure");
         return base.viewTask(id);
       },
     };

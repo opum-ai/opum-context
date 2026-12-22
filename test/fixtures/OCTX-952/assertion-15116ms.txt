@@ -1,0 +1,18 @@
+# job: lint · typecheck · test (ubuntu-latest), job 156394407725 (ub-156394407725.log); source lines: 6208-6226, 12725-12726; bun test v1.3.14 (0d9b296a)
+675 |     }, 60000);
+676 |
+677 |     test("SIGKILL of native lore leaves no native quest", async () => {
+678 |       const { lore, questWrapper, nativeQuest } = await startChain();
+679 |       process.kill(lore, "SIGKILL");
+680 |       expect(await waitFor(() => !alive(questWrapper) && !alive(nativeQuest), 15000)).toBe(true);
+                                                                                            ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/home/runner/work/opum-context/opum-context/test/bin-lore.test.ts:680:87)
+
+(fail) bin/opum-context.cjs — SIGKILL leaves no native lore and no native quest (DEC-282 (a2) item 2, (a4)) > SIGKILL of native lore leaves no native quest [15116.27ms]
+1 tests failed:
+(fail) bin/opum-context.cjs — SIGKILL leaves no native lore and no native quest (DEC-282 (a2) item 2, (a4)) > SIGKILL of native lore leaves no native quest [15116.27ms]

@@ -37,7 +37,7 @@ function missingGit(cause: unknown): LoreError {
   return new LoreError(
     "not_found",
     "could not run `git`: the binary is not installed or not on PATH",
-    "install git and rerun `lore init`, or rerun with `--allow-no-git` for a docs-only bundle",
+    "install `git` and put it on PATH, then rerun the command",
     { cause: cause instanceof Error ? cause.message : String(cause) },
   );
 }

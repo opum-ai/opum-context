@@ -34,6 +34,7 @@ import { z } from "zod";
 import { readModuleEnv } from "../core/env";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
+import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
 import type { TrackerAdapter } from "./tracker";
 
@@ -909,6 +910,12 @@ function commaJoin(values: readonly string[]): string {
   return values.join(",");
 }
 
+/** Injectable seams for {@link createBacklogAdapter}; production callers omit them. */
+export interface BacklogAdapterOptions {
+  /** Git work-tree preflight used by {@link BacklogAdapter.assertWriteReady}; defaults to the real one. */
+  readonly gitPreflight?: GitPreflight;
+}
+
 /**
  * Build the typed {@link BacklogAdapter} over an injected {@link BacklogSpawn} (real via
  * {@link bunBacklogSpawn}, a fake in tests). The capability probe is memoized on first use — its promise
@@ -916,7 +923,11 @@ function commaJoin(values: readonly string[]): string {
  * per adapter, and a failing verdict rejects every method the same way. (The cross-process cache in
  * `.lore/cache/` described in the schema doc §7 is a command-layer concern, layered on top of this.)
  */
-export function createBacklogAdapter(spawn: BacklogSpawn, root = process.cwd()): BacklogAdapter {
+export function createBacklogAdapter(
+  spawn: BacklogSpawn,
+  root = process.cwd(),
+  options: BacklogAdapterOptions = {},
+): BacklogAdapter {
   let capability: Promise<BacklogCapability> | undefined;
   const ensureProbed = (): Promise<BacklogCapability> => {
     if (capability === undefined) {
@@ -956,6 +967,30 @@ export function createBacklogAdapter(spawn: BacklogSpawn, root = process.cwd()):
     sourceAdapterVersion: BACKLOG_SOURCE_ADAPTER_VERSION,
     statusFlowHints: BACKLOG_STATUS_FLOW_HINTS,
     probe: ensureProbed,
+
+    assertWriteReady(): void {
+      if (!(options.gitPreflight ?? realGitPreflight(root)).isRepository()) {
+        throw new LoreError(
+          "drift",
+          `cannot edit backlog tasks in ${root}: it is not inside a git work tree, so lore could not commit the change`,
+          "run this command from inside the repository's git work tree, or run `git init` there first",
+          { root },
+        );
+      }
+      const status = Bun.spawnSync(
+        ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ":(literal)backlog/"],
+        { cwd: root, stdout: "pipe", stderr: "pipe" },
+      );
+      if (status.exitCode !== 0) {
+        const stderr = status.stderr.toString("utf8");
+        throw new LoreError(
+          "drift",
+          `\`git status\` exited ${status.exitCode}: lore could not commit backlog/ changes`,
+          stderrHint(stderr) || "check the repository's git state (a dirty index, a rejected pre-commit hook, …)",
+          { exitCode: status.exitCode },
+        );
+      }
+    },
 
     statusFlow: async () => readStatusFlow(root),
 

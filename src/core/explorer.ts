@@ -2,6 +2,7 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import { okfTags } from "./bundle";
 import {
   EXPLORER_CHANGE_SNAPSHOT_SCHEMA_VERSION,
   EXPLORER_RENDER_LIMITS,
@@ -14,6 +15,7 @@ import {
   serializeExplorerSnapshot,
 } from "./explorer-contract";
 import type { LadybugProjectionSource, ProjectionConceptRecord, ProjectionEdgeRecord } from "./ladybug-source";
+import { okfCapabilities, resolveBundleState } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { CHANGED_MAX_LIMIT, compareRetainedSnapshots, type RetainedSnapshot } from "./snapshot";
 
@@ -98,8 +100,11 @@ export function buildExplorerSnapshot(source: LadybugProjectionSource): Explorer
     gitCommit: source.manifest.bundle.gitCommit,
     exportDigest: source.exportDigest,
   };
+  const caps = okfCapabilities(resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state.okfVersion);
+  // On 0.3 one text value is one tag (OKF §11.2 rule 2).
+  const tagsOf = (value: unknown): unknown => (caps.optionalFieldProblem === "warning" ? okfTags(value) : value);
   const concepts = source.concepts
-    .map((record) => conceptFact(record, common))
+    .map((record) => conceptFact(record, common, tagsOf(record.frontmatter.tags)))
     .sort((a, b) => compareCodeUnits(a.recordKey, b.recordKey));
   const tasks = source.tasks
     .map((record) => ({
@@ -352,6 +357,7 @@ function conceptFact(
     readonly gitCommit: string | null;
     readonly exportDigest: string;
   },
+  tags: unknown,
 ) {
   return {
     ...common,
@@ -363,7 +369,7 @@ function conceptFact(
     title: bounded(scalar(record.frontmatter.title), 1_024),
     summary: bounded(scalar(record.frontmatter.summary) ?? scalar(record.frontmatter.description), 4_096),
     status: bounded(scalar(record.frontmatter.status), 256),
-    tags: boundedList(record.frontmatter.tags, 256, 256),
+    tags: boundedList(tags, 256, 256),
     contentHash: record.contentHash,
     tokenEstimate: record.tokenEstimate,
   };

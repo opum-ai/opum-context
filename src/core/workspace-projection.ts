@@ -15,7 +15,7 @@ import {
   type ProjectionTaskRecord,
   prepareLadybugProjectionSource,
 } from "./ladybug-source";
-import { CURRENT_OKF_VERSION } from "./okf-version";
+import { DEFAULT_OKF_VERSION } from "./okf-version";
 import {
   PROJECTION_NORMALIZATION_VERSION,
   PROJECTION_SCHEMA_VERSION,
@@ -403,7 +403,7 @@ function workspaceGraph(
   let total: number | undefined;
   return {
     state: {
-      okfVersion: CURRENT_OKF_VERSION,
+      okfVersion: DEFAULT_OKF_VERSION,
       source: "future-best-effort",
       declaredVersion: "workspace/1",
     },

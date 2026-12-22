@@ -207,7 +207,7 @@ export function buildProjection(input: ProjectionInput): Projection {
 
   for (const concept of input.graph.concepts.values()) {
     const seen = new Map<string, number>();
-    for (const taskId of toRefList(concept.frontmatter.tasks)) {
+    for (const taskId of toRefList(concept.frontmatter.tasks, input.graph.state.okfVersion)) {
       const normalized = referenceKey(taskId);
       const ordinal = seen.get(normalized) ?? 0;
       seen.set(normalized, ordinal + 1);

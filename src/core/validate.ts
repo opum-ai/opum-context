@@ -48,9 +48,10 @@ import { type Concept, hasStrayFrontmatterFence, tryParseConcept } from "./conce
 import type { Finding as BaseFinding, Severity } from "./finding";
 import { decodeTarget } from "./links";
 import type { BundleState } from "./okf-version";
-import { defaultProfile, type Profile } from "./profile";
+import { okfCapabilities } from "./okf-version";
+import { defaultProfile, isBuiltinTypeDeclaration, type Profile } from "./profile";
 import { ROOT_INDEX_PATH } from "./scaffold";
-import { canonicalType, requiredSectionsFor } from "./schema";
+import { canonicalType, isGenericSpelling, LORE_TASK_ROLLUP_KIND, requiredSectionsFor } from "./schema";
 import { expectedResource } from "./template";
 import { typeRuleFor } from "./type-rules";
 
@@ -158,8 +159,9 @@ export function validateConceptText(
     // it — escalates to an error when the active profile opts into `strict_types`; every other
     // Tier-3 advisory (extra key, missing/over-long summary) stays a plain warning regardless.
     const isUnknownType = entry.kind === "unknown-type";
+    const isTaskRollupError = entry.kind === LORE_TASK_ROLLUP_KIND;
     findings.push({
-      severity: isUnknownType && effective.strictTypes ? "error" : "warning",
+      severity: isTaskRollupError || (isUnknownType && effective.strictTypes) ? "error" : "warning",
       rule: isUnknownType ? "unknown-type" : "frontmatter",
       message: entry.message,
     });
@@ -304,22 +306,32 @@ function unquoteScalar(value: string): string {
  * type, and Epic/Spec/Runbook/Reference under the minimal policy) yields nothing.
  */
 function requiredSectionFindings(type: string, body: string, profile: Profile): Finding[] {
+  if (isGenericSpelling(type, profile)) {
+    return [];
+  }
   const required = requiredSectionsFor(type, profile);
   if (required.length === 0) {
     return [];
   }
+  const advisory = isAdvisoryBuiltinConcept(type, profile);
   const present = new Set(h2Headings(body).map(normalizeHeading));
   const findings: Finding[] = [];
   for (const section of required) {
     if (!present.has(normalizeHeading(section))) {
       findings.push({
-        severity: "error",
+        severity: advisory ? "warning" : "error",
         rule: "required-section",
         message: `${type} is missing the required "## ${section}" section`,
       });
     }
   }
   return findings;
+}
+
+/** Whether `type` is a built-in concept whose built-in rules advise rather than error on 0.3. */
+function isAdvisoryBuiltinConcept(type: string, profile: Profile): boolean {
+  const compiled = profile.types.get(canonicalType(type, profile));
+  return okfCapabilities(profile.okfVersion).optionalFieldProblem === "warning" && isBuiltinTypeDeclaration(compiled);
 }
 
 /**
@@ -329,7 +341,13 @@ function requiredSectionFindings(type: string, body: string, profile: Profile): 
  * when the active profile declares the type. `lore check` runs the identical rules itself.
  */
 function typeShapeFindings(concept: Concept, profile: Profile): Finding[] {
-  return typeRuleFor(canonicalType(concept.type, profile), profile)?.check(concept.frontmatter, concept.body) ?? [];
+  if (isGenericSpelling(concept.type, profile)) {
+    return [];
+  }
+  const findings =
+    typeRuleFor(canonicalType(concept.type, profile), profile)?.check(concept.frontmatter, concept.body) ?? [];
+  if (!isAdvisoryBuiltinConcept(concept.type, profile)) return findings;
+  return findings.map((finding) => (finding.severity === "error" ? { ...finding, severity: "warning" } : finding));
 }
 
 // ── Cross-cutting: resource drift ──────────────────────────────────────────────—
