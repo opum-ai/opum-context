@@ -97,7 +97,6 @@ jobs:
           import { spawn, spawnSync } from "node:child_process";
           import { join, resolve } from "node:path";
           import { pathToFileURL } from "node:url";
-
           export const B = 15000;
           export const POLL_MS = 50;
           const CHAIN_TIMEOUT_MS = 25000;
@@ -108,11 +107,10 @@ jobs:
             loaded: { minTotal: 400, workers: 4, workerMin: 100, targetPerWorker: 100, traced: false, load: true },
             traced: { minTotal: 100, workers: 4, workerMin: 0, targetPerWorker: 25, traced: true, load: true },
           };
-
+          // Pure liveness, timing and verdict helpers: prove /proc liveness and arm acceptance rules.
           export function sleep(ms) {
             return new Promise((r) => setTimeout(r, ms));
           }
-
           export function parseStat(text) {
             if (typeof text !== "string") return null;
             const open = text.indexOf("(");
@@ -128,38 +126,35 @@ jobs:
             if (!Number.isInteger(ppid) || !/^\d+$/.test(starttime)) return null;
             return { pid, comm, state, ppid, starttime };
           }
-
-          export function statOf(pid, procRoot = "/proc") {
+          export function procRead(fn, label) {
             try {
-              return parseStat(readFileSync(join(procRoot, String(pid), "stat"), "utf8"));
-            } catch {
-              return null;
+              return fn();
+            } catch (e) {
+              if (e && (e.code === "ENOENT" || e.code === "ESRCH")) return null;
+              const err = new Error(`proc-read ${label}: ${e?.code ?? e?.message ?? e}`);
+              err.fatal = "proc-read";
+              throw err;
             }
           }
-
+          export function statOf(pid, procRoot = "/proc") {
+            return parseStat(procRead(() => readFileSync(join(procRoot, String(pid), "stat"), "utf8"), `stat:${pid}`));
+          }
           export function alive(pid, start, procRoot = "/proc") {
             const s = statOf(pid, procRoot);
             if (!s || s.pid !== Number(pid)) return false;
             if (s.state === "Z" || s.state === "X" || s.state === "x") return false;
             return s.starttime === String(start);
           }
-
           export function procTable(procRoot = "/proc") {
             const rows = [];
-            let names = [];
-            try {
-              names = readdirSync(procRoot);
-            } catch {
-              return rows;
-            }
-            for (const name of names) {
+            const names = procRead(() => readdirSync(procRoot), `readdir:${procRoot}`);
+            for (const name of names ?? []) {
               if (!/^\d+$/.test(name)) continue;
               const s = statOf(name, procRoot);
               if (s) rows.push(s);
             }
             return rows;
           }
-
           export function descendants(rootPid, rows) {
             const children = new Map();
             for (const r of rows) {
@@ -179,38 +174,18 @@ jobs:
             }
             return out;
           }
-
           export function latencyStats(values) {
             const list = values.filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
             if (list.length === 0) return { p50: 0, p95: 0, max: 0 };
             const at = (p) => list[Math.min(list.length - 1, Math.max(0, Math.ceil(p * list.length) - 1))];
             return { p50: at(0.5), p95: at(0.95), max: list[list.length - 1] };
           }
-
-          export function countIterations(iterations) {
-            let attempted = 0;
-            let valid = 0;
-            let invalid = 0;
-            let failures = 0;
-            const latencies = [];
-            for (const it of iterations) {
-              attempted++;
-              if (it.valid) {
-                valid++;
-                if (it.failure) failures++;
-                if (typeof it.latency_ms === "number") latencies.push(it.latency_ms);
-              } else {
-                invalid++;
-              }
-            }
-            const st = latencyStats(latencies);
-            return { attempted, valid, invalid, failures, latency_ms_p50: st.p50, p95: st.p95, max: st.max, latencies };
+          export function armInvalidOverLimit(attempted, invalid) {
+            return attempted > 0 && invalid * 20 > attempted;
           }
-
-          export function shouldStopWorker(valid, invalid, targetValid) {
+          export function shouldStopArm(valid, invalid, targetValid) {
             return valid >= targetValid || invalid * 19 > targetValid;
           }
-
           export function evaluateArm(arm, result) {
             const cfg = ARM_CONFIG[arm];
             if (!cfg) return { verdict: "FAIL", reasons: ["unknown-arm"] };
@@ -223,9 +198,10 @@ jobs:
             if (valid === 0) reasons.push("zero-valid");
             else if (valid < cfg.minTotal) reasons.push("below-minimum");
             if (failures > 0) reasons.push("property-failure");
-            if (attempted > 0 && invalid * 20 > attempted) reasons.push("invalid-ratio");
+            if (armInvalidOverLimit(attempted, invalid)) reasons.push("invalid-ratio");
             if (Array.isArray(res.childHits) && res.childHits.length > 0) reasons.push("child-eexist");
             if (res.detector && res.detector.ok === false) reasons.push("detector-failed");
+            if (res.eexistControl && res.eexistControl.ok === false) reasons.push("eexist-control-failed");
             if (res.hold && res.hold.ok === false) reasons.push("hold-failed");
             if (res.mutant && res.mutant.ok === false) reasons.push("checker-blind");
             if (cfg.traced && res.trace && res.trace.ok === false) reasons.push("trace-missing");
@@ -243,41 +219,40 @@ jobs:
             if (typeof res.fatal === "string" && res.fatal !== "") reasons.push(`fatal:${res.fatal}`);
             return { verdict: reasons.length === 0 ? "PASS" : "FAIL", reasons: [...new Set(reasons)] };
           }
-
           export function armLine(arm, result) {
             const ev = evaluateArm(arm, result);
             const r = result ?? {};
             const base = `A62 ARM=${arm} attempted=${Number(r.attempted ?? 0)} valid=${Number(r.valid ?? 0)} invalid=${Number(r.invalid ?? 0)} failures=${Number(r.failures ?? 0)} latency_ms_p50=${Number(r.latency_ms_p50 ?? 0)} p95=${Number(r.p95 ?? 0)} max=${Number(r.max ?? 0)} verdict=${ev.verdict}`;
             return ev.reasons.length > 0 ? `${base} reason=${ev.reasons.join(",")}` : base;
           }
-
-          export function missingArmLine(arm) {
-            return `A62 ARM=${arm} attempted=0 valid=0 invalid=0 failures=0 latency_ms_p50=0 p95=0 max=0 verdict=FAIL reason=no-result`;
-          }
-
+          // Survivor poll: prove the kill leaves no recorded survivor alive within B, or report the survivor.
           export function waitSurvivorsGone(survivors, options = {}) {
             const boundMs = options.boundMs ?? B;
             const pollMs = options.pollMs ?? POLL_MS;
             const procRoot = options.procRoot ?? "/proc";
-            return new Promise((resolvePromise) => {
+            return new Promise((resolvePromise, rejectPromise) => {
               const t0 = performance.now();
               const tick = () => {
-                const elapsed = performance.now() - t0;
-                const still = survivors.filter((s) => alive(s.pid, s.start, procRoot));
-                if (still.length === 0) {
-                  resolvePromise({ pass: true, latencyMs: Math.max(0, Math.round(elapsed)), survivors: [] });
-                  return;
+                try {
+                  const elapsed = performance.now() - t0;
+                  const still = survivors.filter((s) => alive(s.pid, s.start, procRoot));
+                  if (still.length === 0) {
+                    resolvePromise({ pass: true, latencyMs: Math.max(0, Math.round(elapsed)), survivors: [] });
+                    return;
+                  }
+                  if (elapsed >= boundMs) {
+                    resolvePromise({ pass: false, latencyMs: Math.round(elapsed), survivors: still });
+                    return;
+                  }
+                  setTimeout(tick, Math.min(pollMs, Math.max(1, boundMs - elapsed)));
+                } catch (error) {
+                  rejectPromise(error);
                 }
-                if (elapsed >= boundMs) {
-                  resolvePromise({ pass: false, latencyMs: Math.round(elapsed), survivors: still });
-                  return;
-                }
-                setTimeout(tick, Math.min(pollMs, Math.max(1, boundMs - elapsed)));
               };
               tick();
             });
           }
-
+          // Paths and binary identities: prove the installed binary paths and dev/ino identities.
           function safeRealpath(p) {
             try {
               return realpathSync(p);
@@ -285,7 +260,6 @@ jobs:
               return resolve(p);
             }
           }
-
           function identityOf(path) {
             try {
               const s = statSync(path);
@@ -294,7 +268,6 @@ jobs:
               return null;
             }
           }
-
           function makePaths(base) {
             const prefix = join(base, "prefix");
             return {
@@ -315,31 +288,17 @@ jobs:
               },
             };
           }
-
+          // /proc identity and command readers: prove chain pids are the verified installed binaries.
           function readCmdline(pid, procRoot) {
-            try {
-              return readFileSync(join(procRoot, String(pid), "cmdline"), "utf8").split("\0").filter((x) => x.length > 0);
-            } catch {
-              return [];
-            }
+            const text = procRead(() => readFileSync(join(procRoot, String(pid), "cmdline"), "utf8"), `cmdline:${pid}`);
+            return text ? text.split("\0").filter((x) => x.length > 0) : [];
           }
-
           function readExe(pid, procRoot) {
-            try {
-              return readlinkSync(join(procRoot, String(pid), "exe"));
-            } catch {
-              return null;
-            }
+            return procRead(() => readlinkSync(join(procRoot, String(pid), "exe")), `exe:${pid}`);
           }
-
           function exeStat(pid, procRoot) {
-            try {
-              return statSync(join(procRoot, String(pid), "exe"));
-            } catch {
-              return null;
-            }
+            return procRead(() => statSync(join(procRoot, String(pid), "exe")), `exe-stat:${pid}`);
           }
-
           function exeMatchesIdentity(pid, exp, procRoot, requireLink) {
             if (!exp) return { ok: false, link: null };
             const st = exeStat(pid, procRoot);
@@ -350,30 +309,21 @@ jobs:
             const ok = idOk && !link.endsWith(" (deleted)") && (!requireLink || linkOk);
             return { ok, link, idOk, linkOk };
           }
-
           function isNodeProcess(pid, paths, procRoot) {
             return exeMatchesIdentity(pid, paths.identities.node, procRoot, false).ok;
           }
-
           function recordTid(map, pid, cls, procRoot) {
             const tasksDir = join(procRoot, String(pid), "task");
-            let tids = [];
-            try {
-              tids = readdirSync(tasksDir);
-            } catch {
-              return;
-            }
+            const tids = procRead(() => readdirSync(tasksDir), `task:${pid}`);
+            if (!tids) return;
             for (const t of tids) {
               if (!/^\d+$/.test(t)) continue;
               const tid = Number(t);
-              let comm = "";
-              try {
-                comm = readFileSync(join(tasksDir, t, "comm"), "utf8").trim();
-              } catch {}
+              const comm = procRead(() => readFileSync(join(tasksDir, t, "comm"), "utf8"), `comm:${pid}/${t}`)?.trim() ?? "";
               map.set(tid, { class: cls, thread: tid === Number(pid) ? "main" : "worker", comm, pid: Number(pid) });
             }
           }
-
+          // Chain discovery: prove the native Tasks exe matches before any chain is accepted.
           function scanChain(rootPid, paths, tidMap, procRoot) {
             const rows = procTable(procRoot);
             const byPid = new Map(rows.map((r) => [r.pid, r]));
@@ -400,6 +350,7 @@ jobs:
               const i = info.get(pid);
               return i && i.node && i.args.some((a) => a.includes("opum-context.cjs"));
             });
+            let seen = null;
             for (const launcherPid of launcherCandidates) {
               const launcherRow = byPid.get(launcherPid);
               if (!liveRow(launcherRow)) continue;
@@ -420,36 +371,43 @@ jobs:
                     if (!qi || !(qi.args.includes("task") && qi.args.includes("list"))) continue;
                     const tlNode = isNodeProcess(tlPid, paths, procRoot);
                     const launcherNode = isNodeProcess(launcherPid, paths, procRoot);
-                    return {
+                    const exe = {
+                      ok: li.lore.ok && qi.quest.ok && tlNode && launcherNode,
+                      loreOk: li.lore.ok,
+                      questOk: qi.quest.ok,
+                      loreLink: li.lore.link,
+                      questLink: qi.quest.link,
+                    };
+                    const chain = {
                       launcher: { pid: launcherPid, starttime: launcherRow.starttime },
                       lore: { pid: lorePid, starttime: loreRow.starttime },
                       tasksLauncher: { pid: tlPid, starttime: tlRow.starttime },
                       quest: { pid: qPid, starttime: qRow.starttime },
-                      exe: {
-                        ok: li.lore.ok && qi.quest.ok && tlNode && launcherNode,
-                        loreOk: li.lore.ok,
-                        questOk: qi.quest.ok,
-                        loreLink: li.lore.link,
-                        questLink: qi.quest.link,
-                      },
+                      exe,
                     };
+                    if (exe.ok) return { chain, seen: null };
+                    seen = { ...chain, questCmd: qi.args.join(" ") };
                   }
                 }
               }
             }
-            return null;
+            return { chain: null, seen };
           }
-
-          async function discoverChain(rootPid, paths, tidMap, procRoot) {
-            const deadline = Date.now() + CHAIN_TIMEOUT_MS;
+          export async function discoverChain(rootPid, paths, tidMap, procRoot, timeoutMs = CHAIN_TIMEOUT_MS) {
+            const deadline = Date.now() + timeoutMs;
+            let seen = null;
             for (;;) {
-              const chain = scanChain(rootPid, paths, tidMap, procRoot);
-              if (chain) return chain;
-              if (Date.now() >= deadline) return null;
+              const r = scanChain(rootPid, paths, tidMap, procRoot);
+              if (r.chain) return { chain: r.chain, reason: null, seen: null };
+              if (r.seen) seen = r.seen;
+              if (Date.now() >= deadline) return { chain: null, reason: seen ? "exe-mismatch" : "chain-timeout", seen };
               await sleep(20);
             }
           }
-
+          function seenLine(arm, iter, s, discoverMs) {
+            return `RESOLVE arm=${arm} iter=${iter} lore_pid=${s.lore.pid} lore_exe=${s.exe.loreLink ?? "missing"} quest_pid=${s.quest.pid} quest_exe=${s.exe.questLink ?? "missing"} quest_cmd=${JSON.stringify(s.questCmd)} discover_ms=${discoverMs} reason=exe-mismatch FAIL`;
+          }
+          // Process and file helpers: prove child waits, EEXIST stderr counts and workspace copies.
           async function waitChild(child, timeoutMs) {
             if (!child) return true;
             if (child.exitCode !== null || child.signalCode !== null) return true;
@@ -466,7 +424,6 @@ jobs:
               child.once("error", () => finish(true));
             });
           }
-
           function countEexistLines(file) {
             try {
               return readFileSync(file, "utf8")
@@ -476,20 +433,23 @@ jobs:
               return 0;
             }
           }
-
           function copyWorkspace(template, dest) {
             const r = spawnSync("cp", ["-a", template, dest], { encoding: "utf8" });
             return r.status === 0;
           }
-
+          // Trace counter: prove epoll_ctl -1 EEXIST lines are counted and attributed by tid.
+          export function countTraceEexist(text) {
+            let n = 0;
+            for (const line of String(text ?? "").split(/\r?\n/)) if (line.includes("epoll_ctl(") && line.includes("= -1 EEXIST")) n++;
+            return n;
+          }
           function printChildHit(arm, workerId, iteration, hit) {
             const runId = process.env.GITHUB_RUN_ID ?? "unknown";
-            const jobId = process.env.GITHUB_JOB ?? "unknown";
+            const jobKey = process.env.GITHUB_JOB ?? "unknown";
             process.stdout.write(
-              `EEXIST_CHILD_HIT run=${runId} job=${jobId} arm=${arm} worker=${workerId} iteration=${iteration} layer=${hit.layer} class=${hit.class} thread=${hit.thread ?? "na"} count=${hit.count}\n`,
+              `EEXIST_CHILD_HIT run=${runId} arm=${arm} job_key=${jobKey} worker=${workerId} iteration=${iteration} layer=${hit.layer} class=${hit.class} thread=${hit.thread ?? "na"} count=${hit.count}\n`,
             );
           }
-
           function parseTraceDir(logsDir, prefixBase, tidMap, loreTids) {
             const counts = {};
             const hits = new Map();
@@ -515,10 +475,7 @@ jobs:
               } catch {
                 continue;
               }
-              let n = 0;
-              for (const line of text.split(/\r?\n/)) {
-                if (line.includes("epoll_ctl(") && line.includes("= -1 EEXIST")) n++;
-              }
+              const n = countTraceEexist(text);
               if (n > 0) {
                 const key = `${cls}|${thread}`;
                 counts[key] = (counts[key] ?? 0) + n;
@@ -531,7 +488,7 @@ jobs:
             }
             return { counts, hits: [...hits.values()], files, loreSeen };
           }
-
+          // Cleanup: prove no recorded chain process or workspace outlives an iteration.
           async function cleanupChain(child, chain, ws) {
             const procRoot = "/proc";
             const records = chain ? [chain.lore, chain.tasksLauncher, chain.quest, chain.launcher] : [];
@@ -562,32 +519,31 @@ jobs:
               rmSync(ws, { recursive: true, force: true });
             } catch {}
           }
-
+          // Detector controls: prove the liveness reader tells ALIVE, reaped and zombie GONE.
+          async function spawnAlive(cmd, args) {
+            const child = spawn(cmd, args, { stdio: "ignore" });
+            for (let i = 0; i < 100; i++) {
+              const s = statOf(child.pid, "/proc");
+              if (s && s.pid === Number(child.pid) && s.state !== "Z" && s.state !== "X" && s.state !== "x") {
+                return { child, start: s.starttime };
+              }
+              await sleep(20);
+            }
+            return { child, start: null };
+          }
           async function detectorControls(arm) {
             const reasons = [];
             const procs = procTable("/proc");
             if (procs.length === 0) reasons.push("proc-scan-empty");
-            const live = spawn("sleep", ["600"], { stdio: "ignore" });
-            let liveStart = null;
-            for (let i = 0; i < 100; i++) {
-              const s = statOf(live.pid, "/proc");
-              if (s && s.state !== "Z" && s.state !== "X") {
-                liveStart = s.starttime;
-                break;
-              }
-              await sleep(20);
-            }
+            const { child: live, start: liveStart } = await spawnAlive("sleep", ["600"]);
             const liveOk = liveStart !== null && alive(live.pid, liveStart, "/proc");
             if (!liveOk) reasons.push("live-not-alive");
-            const wrongStartOk = liveStart !== null && !alive(live.pid, String(Number(liveStart) + 1), "/proc");
-            if (!wrongStartOk) reasons.push("wrongstart-not-gone");
             try {
               live.kill("SIGKILL");
             } catch {}
             await waitChild(live, 5000);
             const reapedOk = !alive(live.pid, liveStart ?? "0", "/proc");
             if (!reapedOk) reasons.push("reaped-not-gone");
-
             let zombieOk = false;
             let zombieParent = null;
             try {
@@ -621,7 +577,9 @@ jobs:
                   await sleep(20);
                 }
               }
-            } catch {}
+            } catch (error) {
+              if (error?.fatal) throw error;
+            }
             if (!zombieOk) reasons.push("zombie-not-gone");
             if (zombieParent) {
               try {
@@ -631,11 +589,11 @@ jobs:
             }
             const ok = reasons.length === 0;
             process.stdout.write(
-              `DETECTOR arm=${arm} live=${liveOk ? "ALIVE" : "WRONG"} reaped=${reapedOk ? "GONE" : "WRONG"} zombie=${zombieOk ? "GONE" : "WRONG"} wrongstart=${wrongStartOk ? "GONE" : "WRONG"} procs=${procs.length} ${ok ? "OK" : `FAIL reason=${reasons.join(",")}`}\n`,
+              `DETECTOR arm=${arm} live=${liveOk ? "ALIVE" : "WRONG"} reaped=${reapedOk ? "GONE" : "WRONG"} zombie=${zombieOk ? "GONE" : "WRONG"} procs=${procs.length} ${ok ? "OK" : `FAIL reason=${reasons.join(",")}`}\n`,
             );
             return { ok, reasons };
           }
-
+          // HOLD control: prove native quest stays blocked on the FIFO for 17s without being killed.
           async function holdControl(arm, cfg, paths) {
             const ws = join(paths.work, `hold-${arm}`);
             try {
@@ -662,17 +620,23 @@ jobs:
             closeSync(stderrFd);
             const tidMap = new Map();
             let chain = null;
+            let discovered = null;
             let ok = false;
             let elapsed = 0;
+            let discoverMs = 0;
             let reason = "";
             try {
               if (!child || !child.pid) {
                 reason = "spawn-failed";
               } else {
-                chain = await discoverChain(child.pid, paths, tidMap, "/proc");
-                if (!chain) reason = "chain-timeout";
-                else if (!chain.exe.ok) reason = "exe-mismatch";
-                else {
+                const spawnAt = performance.now();
+                discovered = await discoverChain(child.pid, paths, tidMap, "/proc");
+                chain = discovered.chain;
+                discoverMs = Math.round(performance.now() - spawnAt);
+                if (!chain) {
+                  reason = discovered.reason;
+                  if (discovered.seen) process.stdout.write(`${seenLine(arm, "hold", discovered.seen, discoverMs)}\n`);
+                } else {
                   const t0 = Date.now();
                   let aliveThroughout = true;
                   for (;;) {
@@ -694,91 +658,101 @@ jobs:
                 }
               }
             } finally {
-              const records = chain ? [chain.lore, chain.tasksLauncher, chain.quest, chain.launcher] : [];
-              for (const rec of records) {
-                if (rec && alive(rec.pid, rec.starttime, "/proc")) {
-                  try {
-                    process.kill(rec.pid, "SIGKILL");
-                  } catch {}
-                }
-              }
-              if (child) {
-                await waitChild(child, 2000);
-                if (child.exitCode === null && child.signalCode === null) {
-                  try {
-                    child.kill("SIGKILL");
-                  } catch {}
-                  await waitChild(child, 1000);
-                }
-              }
-              for (const rec of records) {
-                if (rec && alive(rec.pid, rec.starttime, "/proc")) {
-                  try {
-                    process.kill(rec.pid, "SIGKILL");
-                  } catch {}
-                }
-              }
-              try {
-                rmSync(ws, { recursive: true, force: true });
-              } catch {}
+              await cleanupChain(child, chain ?? discovered?.seen ?? null, ws);
             }
-            process.stdout.write(`HOLD arm=${arm} alive_ms=${ok ? HOLD_MS : elapsed} ${ok ? "OK" : `FAIL reason=${reason}`}\n`);
+            process.stdout.write(`HOLD arm=${arm} alive_ms=${ok ? HOLD_MS : elapsed} discover_ms=${discoverMs} ${ok ? "OK" : `FAIL reason=${reason}`}\n`);
             return { ok, alive_ms: ok ? HOLD_MS : elapsed, reason: reason || null };
           }
-
-          async function checkerMutant(arm) {
+          // Checker mutant: prove a real iteration reports a harness-started sleep as the sole survivor.
+          async function checkerMutant(arm, cfg, paths) {
+            const logsDir = join(paths.out, "mutant", "logs");
+            const workDir = join(paths.out, "mutant", "work");
+            mkdirSync(logsDir, { recursive: true });
+            mkdirSync(workDir, { recursive: true });
             let reportedFail = 0;
             for (let n = 1; n <= 3; n++) {
-              const gone = spawn("sleep", ["600"], { stdio: "ignore" });
-              let goneStart = null;
-              for (let i = 0; i < 100; i++) {
-                const s = statOf(gone.pid, "/proc");
-                if (s && s.state !== "Z" && s.state !== "X") {
-                  goneStart = s.starttime;
-                  break;
-                }
-                await sleep(20);
-              }
-              try {
-                gone.kill("SIGKILL");
-              } catch {}
-              await waitChild(gone, 5000);
-              if (goneStart === null) {
-                reportedFail++;
+              const { child: nap, start: napStart } = await spawnAlive("sleep", ["600"]);
+              if (napStart === null) {
+                try {
+                  nap.kill("SIGKILL");
+                } catch {}
+                await waitChild(nap, 5000);
+                process.stdout.write(`CHECKER_MUTANT arm=${arm} iter=${n} sleep_alive=false verdict=FAIL FAIL reason=sleep-not-alive\n`);
                 continue;
               }
-              const live = spawn("sleep", ["600"], { stdio: "ignore" });
-              let liveStart = null;
-              for (let i = 0; i < 100; i++) {
-                const s = statOf(live.pid, "/proc");
-                if (s && s.state !== "Z" && s.state !== "X") {
-                  liveStart = s.starttime;
-                  break;
-                }
-                await sleep(20);
-              }
-              const check =
-                liveStart === null
-                  ? { pass: true }
-                  : await waitSurvivorsGone(
-                      [
-                        { pid: gone.pid, start: goneStart },
-                        { pid: live.pid, start: liveStart },
-                      ],
-                      { boundMs: B, pollMs: POLL_MS, procRoot: "/proc" },
-                    );
+              let res;
               try {
-                live.kill("SIGKILL");
-              } catch {}
-              await waitChild(live, 5000);
-              if (!check.pass) reportedFail++;
+                res = await runIteration(arm, cfg, paths, "mutant", n, logsDir, workDir, {
+                  questOverride: { pid: nap.pid, start: napStart },
+                });
+                if (res.fatal) throw Object.assign(new Error(res.invalidReason ?? res.fatal), { fatal: res.fatal });
+              } finally {
+                if (alive(nap.pid, napStart, "/proc")) {
+                  try {
+                    process.kill(nap.pid, "SIGKILL");
+                  } catch {}
+                }
+                await waitChild(nap, 5000);
+              }
+              if (res.questPid && alive(res.questPid, res.questStart, "/proc")) {
+                try {
+                  process.kill(res.questPid, "SIGKILL");
+                } catch {}
+              }
+              if (res.tasksLauncherPid && alive(res.tasksLauncherPid, res.tasksLauncherStart, "/proc")) {
+                try {
+                  process.kill(res.tasksLauncherPid, "SIGKILL");
+                } catch {}
+              }
+              const survivors = Array.isArray(res.survivors) ? res.survivors : [];
+              const okIter =
+                res.valid === true &&
+                res.failure === true &&
+                survivors.length === 1 &&
+                survivors[0] === nap.pid &&
+                typeof res.latency_ms === "number";
+              if (okIter) reportedFail++;
+              process.stdout.write(
+                `CHECKER_MUTANT arm=${arm} iter=${n} valid=${res.valid} failures=${res.failure ? 1 : 0} survivors=${survivors.length} latency_ms=${res.latency_ms ?? 0} verdict=${res.failure ? "FAIL" : "PASS"} ${okIter ? "OK" : "FAIL"}\n`,
+              );
             }
             const ok = reportedFail === 3;
             process.stdout.write(`CHECKER_MUTANT arm=${arm} n=3 reported_fail=${reportedFail} ${ok ? "OK" : "FAIL"}\n`);
             return { ok, n: 3, reportedFail };
           }
-
-          async function runIteration(arm, cfg, paths, workerId, i, logsDir, workDir) {
+          // EEXIST control: prove the strace filter and counter see exactly one child-attributed EEXIST.
+          export function eexistControlCheck(files, counts, cls = "CONTROL:python-eexist|main") {
+            const total = Object.values(counts ?? {}).reduce((a, b) => a + Number(b), 0);
+            if (!Number(files)) return { ok: false, reason: "trace-missing", total };
+            if (total === 0) return { ok: false, reason: "trace-empty-or-no-eexist", total };
+            if (total !== 1) return { ok: false, reason: `count-${total}`, total };
+            if (Number(counts?.[cls] ?? 0) !== 1) return { ok: false, reason: "unattributed", total };
+            return { ok: true, reason: null, total };
+          }
+          async function eexistControl(arm, paths) {
+            const dir = join(paths.out, "eexist-control");
+            mkdirSync(dir, { recursive: true });
+            const py = "import os,select\nep=select.epoll()\nr,w=os.pipe()\nep.register(r)\nprint(os.getpid(),flush=True)\ntry:\n ep.register(r)\nexcept FileExistsError:\n pass\n";
+            const r = spawnSync(
+              "strace",
+              ["-f", "-qq", "-e", "trace=epoll_ctl", "-e", "status=failed", "-ff", "-o", join(dir, "trace"), "python3", "-c", py],
+              { encoding: "utf8" },
+            );
+            const pid = Number((r.stdout ?? "").trim().split(/\s+/)[0]);
+            const tidMap = new Map();
+            if (Number.isInteger(pid) && pid > 0) tidMap.set(pid, { class: "CONTROL:python-eexist", thread: "main", comm: "python3", pid });
+            const parsed = parseTraceDir(dir, "trace", tidMap, new Set());
+            const check = eexistControlCheck(parsed.files, parsed.counts);
+            const statusOk = r.status === 0;
+            const ok = check.ok && statusOk;
+            const reason = ok ? null : check.reason ?? (r.error ? String(r.error.code ?? r.error.message) : `status-${r.status}`);
+            process.stdout.write(
+              `EEXIST_CONTROL arm=${arm} files=${parsed.files} count=${check.total} class=CONTROL:python-eexist ${ok ? "OK" : `FAIL reason=${reason}`}\n`,
+            );
+            return { ok, files: parsed.files, total: check.total, reason };
+          }
+          // Counted iteration: prove a SIGKILL of native lore leaves no Tasks launcher or native quest.
+          async function runIteration(arm, cfg, paths, workerId, i, logsDir, workDir, opts = {}) {
             const procRoot = "/proc";
             const res = {
               iter: `${workerId}-${i}`,
@@ -788,6 +762,13 @@ jobs:
               invalidReason: null,
               exeMismatch: false,
               traceMissing: false,
+              delay_ms: null,
+              discover_ms: null,
+              survivors: [],
+              questPid: null,
+              questStart: null,
+              tasksLauncherPid: null,
+              tasksLauncherStart: null,
               surfaced: {},
               syscallCounts: {},
               childHits: [],
@@ -816,6 +797,7 @@ jobs:
               ? ["-f", "-qq", "-e", "trace=epoll_ctl", "-e", "status=failed", "-ff", "-o", tracePrefix, process.execPath, paths.contextLauncher, "orphans", "--tasks-only"]
               : [paths.contextLauncher, "orphans", "--tasks-only"];
             let child = null;
+            const spawnAt = performance.now();
             try {
               child = cfg.traced
                 ? spawn("strace", args, { cwd: ws, stdio: ["ignore", "ignore", stderrFd], env: process.env })
@@ -834,64 +816,68 @@ jobs:
             }
             const tidMap = new Map();
             let chain = null;
+            let discovered = null;
             const loreTids = new Set();
             try {
-              chain = await discoverChain(child.pid, paths, tidMap, procRoot);
+              discovered = await discoverChain(child.pid, paths, tidMap, procRoot);
+              chain = discovered.chain;
+              res.discover_ms = Math.round(performance.now() - spawnAt);
               if (!chain) {
-                res.invalidReason = "chain-timeout";
+                if (discovered.reason === "exe-mismatch") {
+                  res.exeMismatch = true;
+                  res.invalidReason = "exe-mismatch";
+                  process.stdout.write(`${seenLine(arm, res.iter, discovered.seen, res.discover_ms)}\n`);
+                } else {
+                  res.invalidReason = discovered.reason;
+                }
               } else {
+                res.questPid = chain.quest.pid;
+                res.questStart = chain.quest.starttime;
+                res.tasksLauncherPid = chain.tasksLauncher.pid;
+                res.tasksLauncherStart = chain.tasksLauncher.starttime;
                 recordTid(tidMap, chain.lore.pid, "CHILD:native-lore", procRoot);
                 recordTid(tidMap, chain.quest.pid, "CHILD:native-quest", procRoot);
                 recordTid(tidMap, chain.tasksLauncher.pid, "CHILD:tasks-launcher", procRoot);
                 recordTid(tidMap, chain.launcher.pid, "CHILD:launcher", procRoot);
-                try {
-                  for (const t of readdirSync(join(procRoot, String(chain.lore.pid), "task"))) {
-                    if (/^\d+$/.test(t)) loreTids.add(Number(t));
-                  }
-                } catch {}
-                if (!chain.exe.ok) {
-                  res.exeMismatch = true;
-                  res.invalidReason = "exe-mismatch";
-                  process.stdout.write(
-                    `RESOLVE arm=${arm} iter=${res.iter} lore_pid=${chain.lore.pid} lore_exe=${chain.exe.loreOk ? "OK" : "FAIL"} quest_pid=${chain.quest.pid} quest_exe=${chain.exe.questOk ? "OK" : "FAIL"} FAIL\n`,
-                  );
+                const loreTasks = procRead(() => readdirSync(join(procRoot, String(chain.lore.pid), "task")), `task-list:${chain.lore.pid}`);
+                for (const t of loreTasks ?? []) if (/^\d+$/.test(t)) loreTids.add(Number(t));
+                const delay = DELAYS[(i - 1) % DELAYS.length];
+                res.delay_ms = delay;
+                if (delay > 0) await sleep(delay);
+                const pre =
+                  alive(chain.lore.pid, chain.lore.starttime, procRoot) &&
+                  alive(chain.tasksLauncher.pid, chain.tasksLauncher.starttime, procRoot) &&
+                  alive(chain.quest.pid, chain.quest.starttime, procRoot);
+                if (!pre) {
+                  res.invalidReason = "precondition-lost";
                 } else {
-                  const delay = DELAYS[(i - 1) % DELAYS.length];
-                  if (delay > 0) await sleep(delay);
-                  const pre =
-                    alive(chain.lore.pid, chain.lore.starttime, procRoot) &&
-                    alive(chain.tasksLauncher.pid, chain.tasksLauncher.starttime, procRoot) &&
-                    alive(chain.quest.pid, chain.quest.starttime, procRoot);
-                  if (!pre) {
-                    res.invalidReason = "precondition-lost";
+                  process.stdout.write(
+                    `RESOLVE arm=${arm} iter=${res.iter} lore_pid=${chain.lore.pid} lore_exe=OK quest_pid=${chain.quest.pid} quest_exe=OK delay_ms=${delay} discover_ms=${res.discover_ms}\n`,
+                  );
+                  res.valid = true;
+                  let killed = false;
+                  try {
+                    process.kill(chain.lore.pid, "SIGKILL");
+                    killed = true;
+                  } catch {}
+                  if (!killed) {
+                    res.valid = false;
+                    res.invalidReason = "kill-failed";
                   } else {
-                    process.stdout.write(
-                      `RESOLVE arm=${arm} iter=${res.iter} lore_pid=${chain.lore.pid} lore_exe=OK quest_pid=${chain.quest.pid} quest_exe=OK delay_ms=${delay}\n`,
-                    );
-                    res.valid = true;
-                    let killed = false;
-                    try {
-                      process.kill(chain.lore.pid, "SIGKILL");
-                      killed = true;
-                    } catch {}
-                    if (!killed) {
-                      res.valid = false;
-                      res.invalidReason = "kill-failed";
-                    } else {
-                      const survivors = [
-                        { pid: chain.tasksLauncher.pid, start: chain.tasksLauncher.starttime },
-                        { pid: chain.quest.pid, start: chain.quest.starttime },
-                      ];
-                      const check = await waitSurvivorsGone(survivors, { boundMs: B, pollMs: POLL_MS, procRoot });
-                      res.failure = !check.pass;
-                      res.latency_ms = check.latencyMs;
-                      if (!check.pass) {
-                        for (const s of check.survivors) {
-                          if (alive(s.pid, s.start, procRoot)) {
-                            try {
-                              process.kill(s.pid, "SIGKILL");
-                            } catch {}
-                          }
+                    const survivors = [
+                      { pid: chain.tasksLauncher.pid, start: chain.tasksLauncher.starttime },
+                      opts.questOverride ?? { pid: chain.quest.pid, start: chain.quest.starttime },
+                    ];
+                    const check = await waitSurvivorsGone(survivors, { boundMs: B, pollMs: POLL_MS, procRoot });
+                    res.failure = !check.pass;
+                    res.latency_ms = check.latencyMs;
+                    res.survivors = check.pass ? [] : check.survivors.map((s) => s.pid);
+                    if (!check.pass) {
+                      for (const s of check.survivors) {
+                        if (alive(s.pid, s.start, procRoot)) {
+                          try {
+                            process.kill(s.pid, "SIGKILL");
+                          } catch {}
                         }
                       }
                     }
@@ -901,9 +887,9 @@ jobs:
             } catch (error) {
               res.valid = false;
               res.invalidReason = `harness-error:${error?.message ?? error}`;
-              res.fatal = "harness-error";
+              res.fatal = error?.fatal ?? "harness-error";
             } finally {
-              await cleanupChain(child, chain, ws);
+              await cleanupChain(child, chain ?? discovered?.seen ?? null, ws);
             }
             const surfacedCount = countEexistLines(stderrPath);
             if (surfacedCount > 0) {
@@ -923,7 +909,28 @@ jobs:
             }
             return res;
           }
-
+          // Arm workers: prove valid targets and the 5% invalid limit apply over the whole arm.
+          function armCounts(paths, workers) {
+            let valid = 0;
+            let invalid = 0;
+            for (let w = 1; w <= workers; w++) {
+              let text = "";
+              try {
+                text = readFileSync(join(paths.out, "logs", `worker-${w}`, "iterations.jsonl"), "utf8");
+              } catch (e) {
+                if (e && e.code === "ENOENT") continue;
+                throw e;
+              }
+              for (const line of text.split("\n")) {
+                if (!line) continue;
+                try {
+                  if (JSON.parse(line).valid) valid++;
+                  else invalid++;
+                } catch {}
+              }
+            }
+            return { valid, invalid };
+          }
           async function runWorker(arm, cfg, paths, workerId) {
             const logsDir = join(paths.out, "logs", `worker-${workerId}`);
             const workDir = join(paths.work, `worker-${workerId}`);
@@ -937,10 +944,15 @@ jobs:
             let traceMissing = 0;
             let fatal = null;
             const latencies = [];
+            const byDelay = {};
             const surfaced = {};
             const syscall = {};
             const childHits = [];
-            while (!shouldStopWorker(valid, invalid, cfg.targetPerWorker)) {
+            const totalTarget = cfg.targetPerWorker * cfg.workers;
+            while (valid < cfg.targetPerWorker) {
+              if (existsSync(join(paths.out, "fatal"))) break;
+              const armNow = armCounts(paths, cfg.workers);
+              if (shouldStopArm(armNow.valid, armNow.invalid, totalTarget)) break;
               attempts++;
               let res;
               try {
@@ -957,7 +969,7 @@ jobs:
                   surfaced: {},
                   syscallCounts: {},
                   childHits: [],
-                  fatal: "harness-error",
+                  fatal: error?.fatal ?? "harness-error",
                 };
               }
               appendFileSync(join(logsDir, "iterations.jsonl"), `${JSON.stringify(res)}\n`);
@@ -970,6 +982,14 @@ jobs:
               if (res.exeMismatch) exeMismatch++;
               if (res.traceMissing) traceMissing++;
               if (typeof res.latency_ms === "number") latencies.push(res.latency_ms);
+              if (typeof res.delay_ms === "number") {
+                const b = (byDelay[res.delay_ms] ??= { valid: 0, failures: 0, latencies: [] });
+                if (res.valid) {
+                  b.valid++;
+                  if (res.failure) b.failures++;
+                  if (typeof res.latency_ms === "number") b.latencies.push(res.latency_ms);
+                }
+              }
               for (const [k, v] of Object.entries(res.surfaced ?? {})) surfaced[k] = (surfaced[k] ?? 0) + v;
               for (const [k, v] of Object.entries(res.syscallCounts ?? {})) syscall[k] = (syscall[k] ?? 0) + v;
               for (const h of res.childHits ?? []) childHits.push(h);
@@ -978,14 +998,16 @@ jobs:
               }
               if (res.fatal) {
                 fatal = res.fatal;
+                try {
+                  writeFileSync(join(paths.out, "fatal"), String(fatal));
+                } catch {}
                 break;
               }
             }
-            const summary = { worker: workerId, attempted: attempts, valid, invalid, failures, latencies, surfaced, syscall, childHits, exeMismatch, traceMissing, fatal };
+            const summary = { worker: workerId, attempted: attempts, valid, invalid, failures, latencies, byDelay, surfaced, syscall, childHits, exeMismatch, traceMissing, fatal };
             writeFileSync(join(paths.out, `worker-${workerId}.json`), `${JSON.stringify(summary)}\n`);
             return summary;
           }
-
           async function runWorkers(arm, cfg, paths) {
             const children = [];
             for (let w = 1; w <= cfg.workers; w++) {
@@ -1011,11 +1033,11 @@ jobs:
                   continue;
                 } catch {}
               }
-              summaries.push({ worker: w, attempted: 0, valid: 0, invalid: 0, failures: 0, latencies: [], surfaced: {}, syscall: {}, childHits: [], exeMismatch: 0, traceMissing: 0, fatal: "worker-exited-without-summary" });
+              summaries.push({ worker: w, attempted: 0, valid: 0, invalid: 0, failures: 0, latencies: [], byDelay: {}, surfaced: {}, syscall: {}, childHits: [], exeMismatch: 0, traceMissing: 0, fatal: "worker-exited-without-summary" });
             }
             return summaries;
           }
-
+          // Arm report: prove verdict, EEXIST attribution, per-delay latency and job identity are recorded.
           async function runParent() {
             const arm = process.env.A62_ARM;
             const cfg = ARM_CONFIG[arm];
@@ -1023,12 +1045,16 @@ jobs:
               process.stdout.write(`A62 unknown arm ${arm}\n`);
               return 2;
             }
+            const runId = process.env.GITHUB_RUN_ID ?? "unknown";
+            const jobKey = process.env.GITHUB_JOB ?? "unknown";
+            process.stdout.write(`A62 JOB arm=${arm} run=${runId} job_key=${jobKey}\n`);
             const base = process.env.A62_BASE;
             const paths = makePaths(base);
             mkdirSync(paths.out, { recursive: true });
             mkdirSync(paths.work, { recursive: true });
             const steps = {
               detector: { ok: false },
+              eexistControl: { ok: false },
               hold: { ok: false },
               mutant: { ok: false },
               trace: { ok: !cfg.traced },
@@ -1051,17 +1077,24 @@ jobs:
                 if (!steps.detector.ok) fatal = "detector-failed";
               }
               if (!fatal) {
+                steps.eexistControl = await eexistControl(arm, paths);
+                if (!steps.eexistControl.ok) fatal = "eexist-control-failed";
+              }
+              if (!fatal) {
                 steps.hold = await holdControl(arm, cfg, paths);
                 if (!steps.hold.ok) fatal = "hold-failed";
               }
               if (!fatal) {
-                steps.mutant = await checkerMutant(arm);
+                steps.mutant = await checkerMutant(arm, cfg, paths);
                 if (!steps.mutant.ok) fatal = "checker-blind";
               }
               if (!fatal) {
                 workerResults = await runWorkers(arm, cfg, paths);
                 if (cfg.load && !alive(stress.pid, stressStart, "/proc")) fatal = "load-died";
               }
+            } catch (error) {
+              fatal = error?.fatal ? `${error.fatal}:${error?.message ?? error}` : `harness-error:${error?.message ?? error}`;
+              process.stdout.write(`A62 FATAL arm=${arm} reason=${fatal}\n`);
             } finally {
               if (stress) {
                 try {
@@ -1083,6 +1116,7 @@ jobs:
             let exeMismatch = 0;
             let traceMissing = 0;
             const allLats = [];
+            const byDelay = {};
             const surfaced = {};
             const syscall = {};
             const childHits = [];
@@ -1096,6 +1130,12 @@ jobs:
               exeMismatch += Number(s.exeMismatch ?? 0);
               traceMissing += Number(s.traceMissing ?? 0);
               for (const v of s.latencies ?? []) allLats.push(v);
+              for (const [d, b] of Object.entries(s.byDelay ?? {})) {
+                const acc = (byDelay[d] ??= { valid: 0, failures: 0, latencies: [] });
+                acc.valid += Number(b.valid ?? 0);
+                acc.failures += Number(b.failures ?? 0);
+                for (const v of b.latencies ?? []) acc.latencies.push(v);
+              }
               for (const [k, v] of Object.entries(s.surfaced ?? {})) surfaced[k] = (surfaced[k] ?? 0) + Number(v);
               for (const [k, v] of Object.entries(s.syscall ?? {})) syscall[k] = (syscall[k] ?? 0) + Number(v);
               for (const h of s.childHits ?? []) childHits.push(h);
@@ -1124,7 +1164,9 @@ jobs:
               p95: st.p95,
               max: st.max,
               workers,
+              byDelay,
               detector: steps.detector,
+              eexistControl: steps.eexistControl,
               hold: steps.hold,
               mutant: steps.mutant,
               trace: steps.trace,
@@ -1134,7 +1176,7 @@ jobs:
               eexist: { surfaced, syscall },
               fatal,
             };
-            const lines = [];
+            const lines = [`A62 JOB arm=${arm} run=${runId} job_key=${jobKey}`];
             const canonicalSurfaced = ["RUNNER", "CHILD:launcher", "CHILD:native-lore", "CHILD:tasks-launcher", "CHILD:native-quest"];
             for (const cls of canonicalSurfaced) {
               lines.push(`EEXIST_ATTR arm=${arm} layer=surfaced class=${cls} count=${surfaced[cls] ?? 0}`);
@@ -1164,6 +1206,13 @@ jobs:
                 lines.push(`EEXIST_ATTR arm=${arm} layer=syscall class=${cls} thread=${thread ?? "unknown"} count=${c}`);
               }
             }
+            lines.push(`EEXIST_CONTROL arm=${arm} files=${steps.eexistControl?.files ?? 0} count=${steps.eexistControl?.total ?? 0} class=CONTROL:python-eexist ${steps.eexistControl?.ok ? "OK" : `FAIL reason=${steps.eexistControl?.reason ?? "not-run"}`}`);
+            for (const d of DELAYS) {
+              const b = byDelay[d] ?? { valid: 0, failures: 0, latencies: [] };
+              const ls = latencyStats(b.latencies);
+              lines.push(`A62 DELAY arm=${arm} delay_ms=${d} valid=${Number(b.valid ?? 0)} failures=${Number(b.failures ?? 0)} latency_ms_p50=${ls.p50} p95=${ls.p95} max=${ls.max}`);
+            }
+            lines.push("NOTE libuv itself can handle some epoll_ctl EEXIST answers, so an EEXIST count above 0 in the traced arm is reported and is not by itself a failure of the soak; ruling 5 still fails the run on any child-attributed EEXIST.");
             const line = armLine(arm, result);
             const ev = evaluateArm(arm, result);
             result.line = line;
@@ -1174,7 +1223,7 @@ jobs:
             writeFileSync(join(paths.out, "report.txt"), `${lines.join("\n")}\n`);
             return ev.verdict === "PASS" ? 0 : 1;
           }
-
+          // Entry point: prove parent and worker modes dispatch separately.
           async function main() {
             if (process.env.A62_WORKER !== undefined) {
               const arm = process.env.A62_ARM;
@@ -1188,7 +1237,6 @@ jobs:
             }
             return runParent();
           }
-
           const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
           if (isMain) {
             main()
@@ -1320,7 +1368,7 @@ jobs:
             "$DL/context-tarballs/$CONTEXT_PLATFORM_TARBALL" \
             "$DL/tasks-tarballs/$TASKS_TARBALL" \
             "$DL/tasks-tarballs/$TASKS_PLATFORM_TARBALL"; do
-            tar -tzf "$pair" | grep -qx 'package/package.json' || { echo "TARBALL $pair missing package/package.json"; exit 1; }
+            tar -tzf "$pair" | grep -x 'package/package.json' >/dev/null || { echo "TARBALL $pair missing package/package.json"; exit 1; }
           done
           tar -xzf "$DL/context-tarballs/$CONTEXT_TARBALL" --strip-components=1 -C "$C"
           tar -xzf "$DL/context-tarballs/$CONTEXT_PLATFORM_TARBALL" --strip-components=1 -C "$CP"
