@@ -92,7 +92,7 @@ test("EMPTY-01, CORRUPT-01, and STALE-01 expose safe graph health behavior", asy
   await expect(page.locator("#nodes")).toBeHidden();
   await expect(page.locator("#search")).toBeDisabled();
   await expect(page.getByRole("checkbox", { name: "concept" })).toBeDisabled();
-  await expect(page.locator("#counts")).toContainText(/lore sync/u);
+  await expect(page.locator("#counts")).toContainText(/opum-context sync/u);
 
   await page.goto("about:blank");
   await page.setContent(renderExplorerArtifact(corruptExplorerFixture()), { waitUntil: "domcontentloaded" });

@@ -207,7 +207,7 @@ step_fail "LCLI-358.2 (ADR-0024): --tracker quest with no quest on PATH stops wi
   '.error_type == "not_found"
    and (.hint | test("@opum-ai/tasks@[0-9]"))
    and (.hint | test("opum add tasks"))
-   and (.hint | test("quest init") | not)' \
+   and (.hint | test("(quest|opum-tasks) init") | not)' \
   -- bash -c 'cd /tmp/tracker-probe && lore init --tracker quest --json'
 check "LCLI-358.2 (ADR-0024): the stopped run wrote nothing at all" \
   '[ "$(ls -A /tmp/tracker-probe | sort | tr "\n" " ")" = ".git .quest " ]'
