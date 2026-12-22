@@ -6,7 +6,8 @@ import {
   serializeConceptWithModeline,
   tryParseConcept,
 } from "../src/core/concept";
-import { defaultProfile, profileForBundle } from "../src/core/profile";
+import { compileProfile, defaultProfile, parseProfile, profileForBundle } from "../src/core/profile";
+import { validateConceptText } from "../src/core/validate";
 import { LoreError, WarningCollector } from "../src/errors";
 
 /** A leading UTF-8 BOM, built ASCII-safely so there is no literal U+FEFF in source. */
@@ -304,6 +305,267 @@ describe("parseConcept — bounded YAML anchor/alias expansion (LORE-85 anchor-b
     const concept = parseConcept("dag.md", raw);
     expect(concept.frontmatter.tags).toEqual(["a", "b"]);
     expect(concept.frontmatter.more_tags).toEqual(["a", "b"]);
+  });
+});
+
+describe("omitted YAML values (OCTX-955)", () => {
+  /** Parse a Reference concept whose frontmatter is `type` plus `fields`. */
+  function read(fields: string): Record<string, unknown> {
+    return parseConcept("reference/x.md", `---\ntype: Reference\n${fields}---\nB\n`).frontmatter;
+  }
+
+  /** Parse a complete raw file under the canonical reference path. */
+  function parse(raw: string): Concept {
+    return parseConcept("reference/x.md", raw);
+  }
+
+  test("omitted value is null in every position", () => {
+    expect(read("a:\n").a).toBeNull();
+    expect(read("a:\nb: 1\n")).toEqual({ type: "Reference", a: null, b: 1 });
+    expect(read("a:\n# comment\nb: 1\n")).toEqual({ type: "Reference", a: null, b: 1 });
+    expect(read("a:\n\nb: 1\n")).toEqual({ type: "Reference", a: null, b: 1 });
+    expect(read("a: \n").a).toBeNull();
+    expect(read("a: # note\n").a).toBeNull();
+    expect(read("outer:\n  a:\n").outer).toEqual({ a: null });
+    expect(read("outer:\n  x: 1\n  a:\n  b: 2\n").outer).toEqual({ x: 1, a: null, b: 2 });
+    expect(read("items:\n  - a: 1\n    b:\n").items).toEqual([{ a: 1, b: null }]);
+    expect(read("items:\n  - b:\n  - a: 1\n").items).toEqual([{ b: null }, { a: 1 }]);
+  });
+
+  test("omitted value under quoted, dotted, digit-first and non-ASCII keys is null", () => {
+    const outer = read(
+      [
+        "outer:",
+        '  "quoted key":',
+        "  dotted.key:",
+        "  1st:",
+        "  café:",
+        '  "valued key": 1',
+        "  valued.dotted: 2",
+        "  2nd: 3",
+        "  naïve: 4",
+        "",
+      ].join("\n"),
+    ).outer;
+    expect(outer).toEqual({
+      "quoted key": null,
+      "dotted.key": null,
+      "1st": null,
+      café: null,
+      "valued key": 1,
+      "valued.dotted": 2,
+      "2nd": 3,
+      naïve: 4,
+    });
+  });
+
+  test("explicit empty string stays an empty string", () => {
+    expect(read("a: \"\"\nb: ''\n")).toEqual({ type: "Reference", a: "", b: "" });
+    expect(read("items:\n  - \"\"\n  - ''\n").items).toEqual(["", ""]);
+    expect(read('outer:\n  a: ""\n').outer).toEqual({ a: "" });
+  });
+
+  test("tagged null in a list stays null", () => {
+    expect(read("items:\n  - !!null\n  - !!null null\n").items).toEqual([null, null]);
+    expect(read("a: !!null\nb: !!null null\n")).toEqual({ type: "Reference", a: null, b: null });
+  });
+
+  test("an explicit null tag in a list stays null with an empty scalar", () => {
+    expect(read('items:\n  - !!null ""\n  - !!str ""\n').items).toEqual([null, ""]);
+  });
+
+  test("empty list item stays an empty string", () => {
+    expect(read("items:\n  - \n  - a\n").items).toEqual(["", "a"]);
+    expect(read("items:\n  -\n  - \n").items).toEqual(["", ""]);
+    expect(read("tags:\n  - a\n  - \n").tags).toEqual(["a", ""]);
+  });
+
+  test("omitted key stays an empty string and a second one is a duplicate", () => {
+    expect(read(": v\n")).toEqual({ type: "Reference", "": "v" });
+    expect(read("outer:\n  : v\n").outer).toEqual({ "": "v" });
+    const err = expectValidation(() => parse("---\ntype: Reference\n: one\n: two\n---\nB\n"));
+    expect(err.message).toContain("duplicated mapping key");
+  });
+
+  test("a duplicate omitted key or omitted value is refused as a duplicate mapping key", () => {
+    for (const fields of [': one\n"": two\n', "a:\na:\n"]) {
+      const err = expectValidation(() => read(fields));
+      expect(err.message).toContain("duplicated mapping key");
+    }
+  });
+
+  test("a tab after the colon is an omitted value", () => {
+    expect(read("a:\t\nb: \t# note\n")).toEqual({ type: "Reference", a: null, b: null });
+    expect(read("outer:\n  a:\t\n").outer).toEqual({ a: null });
+    expect(read("items:\n  - b:\t\n").items).toEqual([{ b: null }]);
+  });
+
+  test("CRLF input reads omitted values as null and keeps block text", () => {
+    const raw = "---\r\ntype: Reference\r\na:\r\ndescription: |\r\n  Note:\r\n  text\r\n---\r\nB\r\n";
+    const concept = parse(raw);
+    expect(concept.frontmatter).toEqual({ type: "Reference", a: null, description: "Note:\ntext\n" });
+    expect(concept.body).toBe("B\n");
+  });
+
+  test("the << key stays an ordinary key", () => {
+    const fm = read("defaults: &x\n  a: 1\n<<: *x\n");
+    expect(fm.a).toBeUndefined();
+    expect(fm["<<"]).toEqual({ a: 1 });
+    expect(read("<<:\n")["<<"]).toBeNull();
+  });
+
+  test("unindented list is read", () => {
+    expect(read("tags:\n- a\n- b\n").tags).toEqual(["a", "b"]);
+    expect(read("outer:\n  tags:\n  - a\n  - b\n").outer).toEqual({ tags: ["a", "b"] });
+  });
+
+  test("comment or blank line before a list is allowed", () => {
+    expect(read("tags:\n  # note\n  - a\n  - b\n").tags).toEqual(["a", "b"]);
+    expect(read("tags:\n\n  - a\n  - b\n").tags).toEqual(["a", "b"]);
+    expect(read("tags:\n# at column zero\n  - a\n").tags).toEqual(["a"]);
+  });
+
+  test("flow, plain and quoted values on the next line are read exactly", () => {
+    expect(read("tags:\n  [a, b]\n").tags).toEqual(["a", "b"]);
+    expect(read("meta:\n  {a: 1}\n").meta).toEqual({ a: 1 });
+    expect(read("summary:\n  A long text\n").summary).toBe("A long text");
+    expect(read("summary:\n  A long\n  text\n").summary).toBe("A long text");
+    expect(read('summary:\n  "text"\n').summary).toBe("text");
+    expect(read("summary:\n  'quoted text'\n").summary).toBe("quoted text");
+    expect(read("a: &x hello\nb:\n  *x\n").b).toBe("hello");
+    expect(read("base: &x [a, b]\ntags:\n  *x\n").tags).toEqual(["a", "b"]);
+  });
+
+  test("block text ending in a colon is unchanged", () => {
+    const headers = ["|", "|-", "|+", ">", ">-", ">+", "|2"];
+    const expectedMiddle: Record<string, string> = {
+      "|": "First\nNote:\nLast\n",
+      "|-": "First\nNote:\nLast",
+      "|+": "First\nNote:\nLast\n",
+      ">": "First Note: Last\n",
+      ">-": "First Note: Last",
+      ">+": "First Note: Last\n",
+      "|2": "First\nNote:\nLast\n",
+    };
+    const expectedLast: Record<string, string> = {
+      "|": "First\nNote:\n",
+      "|-": "First\nNote:",
+      "|+": "First\nNote:\n",
+      ">": "First Note:\n",
+      ">-": "First Note:",
+      ">+": "First Note:\n",
+      "|2": "First\nNote:\n",
+    };
+    for (const header of headers) {
+      const middle = parse(`---\ntype: Reference\ndescription: ${header}\n  First\n  Note:\n  Last\n---\nB\n`);
+      expect(middle.frontmatter.description).toBe(expectedMiddle[header]);
+      const middleBytes = serializeConcept(middle);
+      expect(middleBytes).not.toContain("Note: null");
+      expect(parse(middleBytes).frontmatter.description).toBe(expectedMiddle[header]);
+
+      const last = parse(`---\ntype: Reference\ndescription: ${header}\n  First\n  Note:\n---\nB\n`);
+      expect(last.frontmatter.description).toBe(expectedLast[header]);
+      const lastBytes = serializeConcept(last);
+      expect(lastBytes).not.toContain("Note: null");
+      expect(parse(lastBytes).frontmatter.description).toBe(expectedLast[header]);
+    }
+    const nested = parse("---\ntype: Reference\ndescription: |\n  First\n  Note:\n    - x\n  word: y\n---\nB\n");
+    expect(nested.frontmatter.description).toBe("First\nNote:\n  - x\nword: y\n");
+  });
+
+  test("multi-line quoted text is unchanged", () => {
+    const double = '---\ntype: Reference\ndescription: "line one\n  Note:\n  line three"\n---\nB\n';
+    expect(parse(double).frontmatter.description).toBe("line one Note: line three");
+    const single = "---\ntype: Reference\ndescription: 'line one\n  Note:\n  line three'\n---\nB\n";
+    expect(parse(single).frontmatter.description).toBe("line one Note: line three");
+    const last = '---\ntype: Reference\ndescription: "line one\n  Note:"\n---\nB\n';
+    expect(parse(last).frontmatter.description).toBe("line one Note:");
+  });
+
+  test("anchored omitted value and its alias are null", () => {
+    expect(read("a: &x\nb: *x\n")).toEqual({ type: "Reference", a: null, b: null });
+    expect(read("a: &x hello\nb:\n  *x\n")).toEqual({ type: "Reference", a: "hello", b: "hello" });
+  });
+
+  test("broken YAML message shows only file text", () => {
+    const err = expectValidation(() => parse("---\ntype: Reference\nowner:\ntags: [a, b\n---\nB\n"));
+    expect(err.message).toContain("unexpected end of the stream within a flow collection");
+    expect(err.message).toContain("owner:");
+    expect(err.message).not.toContain("null");
+  });
+
+  test("refused forms equal their indented forms and reach a fixpoint", () => {
+    const expected = parse("---\ntype: Reference\ntags:\n  - a\n  - b\n---\nB\n").frontmatter;
+    const equivalents = [
+      "---\ntype: Reference\ntags:\n- a\n- b\n---\nB\n",
+      "---\ntype: Reference\ntags:\n  # comment\n  - a\n  - b\n---\nB\n",
+      "---\ntype: Reference\ntags:\n\n  - a\n  - b\n---\nB\n",
+    ];
+    for (const raw of equivalents) {
+      const concept = parse(raw);
+      expect(concept.frontmatter).toEqual(expected);
+      const once = serializeConcept(concept);
+      expect(parse(once).frontmatter).toEqual(expected);
+      expect(serializeConcept(parse(once))).toBe(once);
+    }
+    const keyedExpected = { type: "Reference", outer: { "q k": 1, "a.b": 2, "1st": 3, café: 4 } };
+    const keyed = [
+      '---\ntype: Reference\nouter:\n  "q k": 1\n  "a.b": 2\n  "1st": 3\n  "café": 4\n---\nB\n',
+      "---\ntype: Reference\nouter:\n  q k: 1\n  a.b: 2\n  1st: 3\n  café: 4\n---\nB\n",
+    ];
+    for (const raw of keyed) {
+      const concept = parse(raw);
+      expect(concept.frontmatter).toEqual(keyedExpected);
+      const once = serializeConcept(concept);
+      expect(serializeConcept(parse(once))).toBe(once);
+    }
+  });
+
+  test("a hash without a space before it is refused, and a space or quotes repair it", () => {
+    expectValidation(() => read("owner:#todo\nnext: x\n"));
+    expect(read("owner: #todo\n").owner).toBeNull();
+    expect(read('owner: "#todo"\n').owner).toBe("#todo");
+  });
+
+  test("a required custom text field with an omitted value under a quoted key is refused", () => {
+    const profile = compileProfile(
+      parseProfile(
+        {
+          profile: { name: "test", okf_version: "0.1" },
+          base: { fields: { type: { required: true } } },
+          types: [{ name: "Reference", fields: { owner: { required: true } } }],
+        },
+        "test-profile",
+      ),
+    );
+    expectValidation(() => parseConcept("reference/x.md", '---\ntype: Reference\n"owner":\n---\nB\n', { profile }));
+    const concept = parseConcept("reference/x.md", '---\ntype: Reference\n"owner": x\n---\nB\n', {
+      profile,
+    });
+    expect(concept.frontmatter.owner).toBe("x");
+  });
+
+  test("omitted values in a flow mapping and under an explicit key are null", () => {
+    expect(read("a: {b: }\n").a).toEqual({ b: null });
+    expect(read("? a\n")).toEqual({ type: "Reference", a: null });
+  });
+
+  test("a second frontmatter fence with an unindented list is recognised", () => {
+    const raw =
+      "---\ntype: Reference\ntitle: Orders\nsummary: A ref.\n---\n" + "---\nNote:\n- item\n---\n# Orders\n\nbody\n";
+    const report = validateConceptText("reference/orders.md", raw);
+    expect(report.ok).toBe(false);
+    expect(report.findings.some((f) => /second frontmatter fence/.test(f.message))).toBe(true);
+  });
+
+  test("a tab-indented child stays refused", () => {
+    const mapErr = expectValidation(() => read("outer:\n\tb: 1\n"));
+    expect(mapErr.message).toContain("tab characters must not be used in indentation");
+    expectValidation(() => read("tags:\n\t- a\n"));
+  });
+
+  test("a tilde stays the text ~", () => {
+    expect(read("a: ~\n").a).toBe("~");
   });
 });
 

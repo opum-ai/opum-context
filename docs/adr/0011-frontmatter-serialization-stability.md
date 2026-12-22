@@ -47,6 +47,14 @@ The modeline is preserved for that reason, not because of where it sits. The con
 corrected in place and marked *Amended (LCLI-603)*. The limitation it states still holds for every
 comment after the first key. ADR-0006 carries the matching correction.
 
+Amended — 2026-12-22 (OCTX-955): an omitted mapping value (`key:`) is read as `null` without
+editing the YAML text before parsing. The load schema extends `JSON_SCHEMA` with tags that tell an
+omitted value (the plain empty scalar) from an explicit empty string (`""` or `''`), so the parser
+itself decides and block, quoted, and multi-line text is never rewritten on the way in. Omitted
+list items and omitted keys keep `""`: a `null` list item would fail typed string lists such as
+`tags`; YAML's core schema reads an omitted key as null, js-yaml gives `""` under `JSON_SCHEMA`,
+and Lore keeps that (so a repeat is still a duplicate).
+
 ## Context
 
 Every non-index concept file in the bundle begins with a YAML frontmatter

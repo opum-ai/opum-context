@@ -26,7 +26,11 @@
  *   quoting.
  * - **`JSON_SCHEMA` on parse.** js-yaml's `JSON_SCHEMA` never resolves a timestamp
  *   to a `Date`, so `2026-06-21T00:00:00Z` stays the ISO **string** ADR-0006 §2
- *   requires — which is also what keeps it byte-stable and Zod-validatable.
+ *   requires — which is also what keeps it byte-stable and Zod-validatable. The
+ *   schema is extended (OCTX-955) so an omitted mapping value reads as `null`; an
+ *   omitted list item stays `""` (a null item would fail string-list fields such
+ *   as `tags`); YAML's core schema reads an omitted key as null, js-yaml gives
+ *   `""` under `JSON_SCHEMA`, and lore keeps that (so a repeat is a duplicate).
  * - **Canonical key order on serialize.** Known keys are emitted in a fixed order (the active
  *   profile's {@link Profile.canonicalKeyOrder}, from [core/profile.ts](./profile.ts)); unknown
  *   producer-extension keys follow in their existing order, preserved verbatim
@@ -128,12 +132,42 @@ export interface Concept {
 /** The frontmatter fence delimiter. */
 const FENCE = "---\n";
 
+const OMITTED: unique symbol = Symbol("omitted YAML value");
+
+const omittedNullTag = yaml.defineScalarTag<null | typeof OMITTED>(yaml.nullJsonTag.tagName, {
+  implicit: true,
+  implicitFirstChars: ["", "n"],
+  resolve: (source, isExplicit, tagName) =>
+    source === "" && !isExplicit ? OMITTED : yaml.nullJsonTag.resolve(source, isExplicit, tagName),
+});
+const omittedSeqTag: typeof yaml.seqTag = {
+  ...yaml.seqTag,
+  addItem: (items, item, index) => yaml.seqTag.addItem(items, item === OMITTED ? "" : item, index),
+};
+const omittedMapTag: typeof yaml.mapTag = {
+  ...yaml.mapTag,
+  has: (map, key) => yaml.mapTag.has(map, key === OMITTED ? "" : key),
+  addPair: (map, key, value) => yaml.mapTag.addPair(map, key === OMITTED ? "" : key, value === OMITTED ? null : value),
+};
+
 /**
  * The frozen js-yaml load config (ADR-0011 §2). `JSON_SCHEMA` is the crux: it
  * resolves only JSON's own types, so an ISO timestamp stays a **string** (never a
  * `Date`) and round-trips byte-for-byte.
+ *
+ * Amended (OCTX-955): `JSON_SCHEMA` plus three tags that tell an omitted mapping
+ * value from an explicit empty string. js-yaml 5 parses an omitted value as the
+ * plain scalar `""`, which only reaches an implicit tag that opts into the empty
+ * first char. The null tag claims an implicit `""` as {@link OMITTED} and the map
+ * tag turns that into `null`; the YAML text is never edited before parsing. An
+ * omitted **list item** stays `""` on purpose (as `null` it would fail
+ * string-list fields such as `tags`), and an omitted **key** stays `""`: YAML's
+ * core schema reads an omitted key as `null`; js-yaml gives `""` under
+ * `JSON_SCHEMA`, and lore keeps that (so a second one is a duplicate).
  */
-const YAML_LOAD_OPTIONS: LoadOptions = Object.freeze({ schema: yaml.JSON_SCHEMA });
+const YAML_LOAD_OPTIONS: LoadOptions = Object.freeze({
+  schema: yaml.JSON_SCHEMA.withTags(omittedNullTag, omittedSeqTag, omittedMapTag),
+});
 
 /**
  * The frozen js-yaml dump config (ADR-0011 §2) — chosen for *stability over
@@ -158,18 +192,6 @@ const YAML_DUMP_OPTIONS: DumpOptions = Object.freeze({
   forceQuotes: false,
   transform: quoteLeadingZeroStrings,
 });
-
-/**
- * js-yaml 5 resolves an omitted mapping value (`status:`) to an empty string,
- * while js-yaml 4 and YAML's null semantics resolved it to `null`. Restore that
- * boundary behavior without changing an explicitly quoted empty string.
- */
-function normalizeEmptyYamlScalars(input: string): string {
-  return input.replace(
-    /^([ \t]*[A-Za-z_][A-Za-z0-9_-]*:)[ \t]*(#.*)?$(?!\n[ \t]+(?:-|[A-Za-z_][A-Za-z0-9_-]*:))/gm,
-    (_line, prefix, comment = "") => `${prefix} null${comment ? ` ${comment}` : ""}`,
-  );
-}
 
 /**
  * A bare `YYYY-MM-DD` calendar date. Under the `JSON_SCHEMA` lore dumps with it is an ordinary
@@ -213,7 +235,7 @@ function quoteLeadingZeroStrings(documents: Document[]): void {
  * existing try/catch, exactly like a plain YAML syntax error.
  */
 function parseYamlFrontmatter(input: string): unknown {
-  const parsed = yaml.load(normalizeEmptyYamlScalars(input), YAML_LOAD_OPTIONS);
+  const parsed = yaml.load(input, YAML_LOAD_OPTIONS);
   assertBoundedYamlExpansion(parsed);
   return parsed;
 }
