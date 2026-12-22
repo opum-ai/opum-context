@@ -1,5 +1,5 @@
 /**
- * LCLI-659: the Linux epoll race's THIRD presentation, and the classifier that recognises it.
+ * LCLI-659 / OCTX-952: the Linux epoll race's THIRD presentation, and the classifier that recognises it.
  *
  * The race (LCLI-507) was guarded on two signals -- the `EEXIST ... epoll_ctl` line, or a run
  * killed by the `timeout --kill-after=10s 6m` wrapper (10m since OCTX-844) with exit 124. On 2026-09-30 five
@@ -10,9 +10,10 @@
  * ci.yml contains a particular string.
  *
  * The rule the tests pin is the ruling's, not an implementation detail: retryable only when
- * EVERY failing test's recorded duration is at or above the per-test budget. One sub-budget
- * failure makes the run fatal even when other failures are hangs, because an assertion failure
- * is a product signal a retry must not paper over.
+ * EVERY failing test carries bun 1.3.14's timeout marker at the per-test budget. A duration at or
+ * above the budget without that marker is an assertion (or other own) failure, never a hang: one
+ * such failure makes the run fatal even when other failures are hangs, because an assertion
+ * failure is a product signal a retry must not paper over.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -26,12 +27,14 @@ const CI_PATH = join(import.meta.dir, "..", ".github", "workflows", "ci.yml");
 const BUDGET_MS = 10_000;
 
 /** Runs the classifier over a fabricated log and returns its exit status and stdout. */
-function classify(logContents: string, budget = BUDGET_MS): { status: number; stdout: string } {
+function classify(logContents: string, budget = BUDGET_MS, mode?: string): { status: number; stdout: string } {
   const dir = mkdtempSync(join(tmpdir(), "lcli-659-classify-"));
   try {
     const logPath = join(dir, "lore-bun-test.log");
     writeFileSync(logPath, logContents);
-    const result = spawnSync("bash", [SCRIPT, logPath, String(budget)], { encoding: "utf8" });
+    const args = [SCRIPT, logPath, String(budget)];
+    if (mode !== undefined) args.push(mode);
+    const result = spawnSync("bash", args, { encoding: "utf8" });
     if (result.error) throw result.error;
     return { status: result.status ?? -1, stdout: result.stdout };
   } finally {
@@ -39,7 +42,13 @@ function classify(logContents: string, budget = BUDGET_MS): { status: number; st
   }
 }
 
-const hang = (name: string, ms = 10_000.17) => `(fail) ${name} [${ms}ms]\n`;
+function fixture(name: string): string {
+  return readFileSync(join(import.meta.dir, "fixtures", "OCTX-952", name), "utf8");
+}
+
+// Bun 1.3.14 prints the timeout marker on the line directly after the (fail) line.
+const hang = (name: string, ms = 10_000.17) =>
+  `(fail) ${name} [${ms}ms]\n  ^ this test timed out after ${BUDGET_MS}ms.\n`;
 const assertion = (name: string, ms = 12.34) => `(fail) ${name} [${ms}ms]\n`;
 
 describe("LCLI-659 CI flake classifier", () => {
@@ -130,6 +139,10 @@ describe("LCLI-659 CI flake classifier", () => {
       writeFileSync(logPath, hang("x"));
       const badBudget = spawnSync("bash", [SCRIPT, logPath, "ten"], { encoding: "utf8" });
       expect(badBudget.status).toBe(2);
+      const badMode = spawnSync("bash", [SCRIPT, logPath, String(BUDGET_MS), "bogus"], { encoding: "utf8" });
+      expect(badMode.status).toBe(2);
+      const tooMany = spawnSync("bash", [SCRIPT, logPath, String(BUDGET_MS), "race", "extra"], { encoding: "utf8" });
+      expect(tooMany.status).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -137,8 +150,8 @@ describe("LCLI-659 CI flake classifier", () => {
 
   test("the real 2026-09-30 failing run classifies as retryable", () => {
     // The five red attempts' logs consisted solely of failures at the per-test budget; this is
-    // that shape transcribed from the run, so a future narrowing of the classifier has to face
-    // the evidence that motivated it.
+    // that shape transcribed from the run (with bun's marker line), so a future narrowing of the
+    // classifier has to face the evidence that motivated it.
     const real =
       hang("A4 registry read-back > the checker unable to read its input: NOT-CONFIRMED, 'nothing was verified'") +
       hang(
@@ -147,6 +160,59 @@ describe("LCLI-659 CI flake classifier", () => {
       ) +
       hang("shell-guard as a PreToolUse hook > exits 2 with the rule on stderr for a refused Bash command", 10_000.22);
     expect(classify(real).status).toBe(0);
+  });
+
+  test("OCTX-952: job 156394407725's 15137ms assertion is fatal", () => {
+    // Transcribed from the job log (the supplied log records [15116.27ms]); the assertion block
+    // carries no bun timeout marker, so it is a product failure at any duration, never a hang.
+    const real = fixture("assertion-15137ms.txt");
+    const normal = classify(real);
+    expect(normal.status).toBe(1);
+    expect(normal.stdout).toBe("");
+    const race = classify(real, BUDGET_MS, "race");
+    expect(race.status).toBe(1);
+    expect(race.stdout).toBe("");
+  });
+
+  test("OCTX-952: a 60000.12ms failure without the marker is fatal", () => {
+    const result = classify(assertion("an assertion that ran long", 60_000.12));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+  });
+
+  test("OCTX-952: a marker plus an error line is fatal", () => {
+    const result = classify(hang("a hung test") + "error: expect(received).toBe(expected)\n");
+    expect(result.status).toBe(1);
+  });
+
+  test("OCTX-952: the real bun 1.3.14 timeout is retryable, also as CRLF", () => {
+    const real = fixture("timeout.txt");
+    const result = classify(real);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("scripts/promote-latest.mjs: the clean case (LCLI-621)");
+    expect(result.stdout).toContain("--promote records every prior latest first");
+    expect(result.stdout).toContain("--dry-run reads everything");
+    expect(classify(real, BUDGET_MS, "race").status).toBe(0);
+    const crlf = real.replace(/\n/g, "\r\n");
+    const crlfResult = classify(crlf);
+    expect(crlfResult.status).toBe(0);
+    expect(crlfResult.stdout).toContain("scripts/promote-latest.mjs: the clean case (LCLI-621)");
+  });
+
+  test("OCTX-952: race mode accepts EEXIST and its cascade only", () => {
+    const real = fixture("eexist.txt");
+    const normal = classify(real);
+    expect(normal.status).toBe(1);
+    expect(normal.stdout).toBe("");
+    const race = classify(real, BUDGET_MS, "race");
+    expect(race.status).toBe(0);
+  });
+
+  test("OCTX-952: race mode refuses EEXIST beside an own error", () => {
+    const real = fixture("eexist-own-error.txt");
+    expect(classify(real).status).toBe(1);
+    const race = classify(real, BUDGET_MS, "race");
+    expect(race.status).toBe(1);
   });
 
   test("ci.yml actually calls the classifier, with the same budget it runs the suite with", () => {
@@ -164,7 +230,7 @@ describe("LCLI-659 CI flake classifier", () => {
     // DEC-341 / OCTX-891: ONE guarded invocation runs in a bounded loop of three attempts (up to
     // two retries) under a 2000s step budget; a test that hangs every time must still fail the
     // job, the 10m wrapper is gone (the hang guard's 120s silence + wall replace it), and each
-    // attempt's wall is min(900, the remaining budget) (B1 of lore-cli-review-95a).
+    // attempt's wall is min(600, the remaining budget) (B1 of lore-cli-review-95a).
     expect(testScript).toContain("lore_job_budget_s=2000");
     expect(testScript).toContain(
       'node scripts/run-hang-guarded.mjs --silence-seconds 120 --timeout-seconds "$' +

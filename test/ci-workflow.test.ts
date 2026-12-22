@@ -173,7 +173,7 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     // so the two cannot drift apart; the guard and the bound are both still asserted.
     expect(testScript).toContain("lore_per_test_ms=10000");
     // DEC-341 / OCTX-891: the silent hang is caught by the hang guard (~2.5m), and each attempt's
-    // wall backstop is min(900, the remaining 2000s step budget) so three attempts cannot outrun
+    // wall backstop is min(600, the remaining 2000s step budget) so three attempts cannot outrun
     // the job; exit 125 is never retried, and up to two race retries give three attempts.
     expect(testScript).toContain("lore_job_budget_s=2000");
     expect(testScript).toContain("lore_wall_s=$(( lore_job_budget_s - SECONDS ))");
@@ -185,24 +185,26 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     expect(testScript).toContain("lore_max_attempts=3");
     expect(testScript).toContain("reason=budget");
     expect(testScript).toContain('if [[ "${lore_bun_status}" -eq 125 ]]; then');
-    // B2 / N7 of lore-cli-review-95b: under 600s remaining refuses up front; a 125 from a clipped
+    // B2 / N7 of lore-cli-review-95b: under 180s remaining refuses up front; a 125 from a clipped
     // wall or after a retry carries the RETRY-RED reason=budget marker and summary bullet.
-    expect(testScript).toContain('if [[ "${lore_wall_s}" -lt 600 ]]; then');
-    expect(testScript).toContain('if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 900 ]]; then');
+    expect(testScript).toContain('if [[ "${lore_wall_s}" -lt 180 ]]; then');
+    expect(testScript).toContain('if [[ "${lore_retried}" -gt 0 || "${lore_wall_s}" -lt 600 ]]; then');
     expect(testScript).toContain(
-      'echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s',
+      'echo "::error::OCTX-891 RETRY-RED attempt=${lore_attempt} file=${lore_file} reason=budget exit=125 wall=${lore_wall_s}s',
     );
     expect(testScript).toContain(
-      'echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"',
+      'echo "- OCTX-891 RETRY-RED attempt=${lore_attempt} file=${lore_file} reason=budget exit=125 wall=${lore_wall_s}s" >> "${GITHUB_STEP_SUMMARY}"',
     );
     // N4 (lore-cli-review-95a): the summary is a markdown bullet list and the log lines carry the
     // same stable RETRY-RED / RETRY-GREEN markers as the summary.
     expect(testScript).toContain('echo "- OCTX-891 RETRY attempt=');
     expect(testScript).toContain('echo "::error::OCTX-891 RETRY-RED attempt=');
     expect(testScript).toContain("::warning::OCTX-891 RETRY-GREEN attempt=");
-    // DEC-341 / OCTX-891 (N3): only ubuntu-latest's timeout was raised to 35m; every other leg
-    // keeps 25m because only ubuntu-latest runs the multi-attempt loop.
-    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe("${{ matrix.os == 'ubuntu-latest' && 35 || 25 }}");
+    // DEC-341 / OCTX-891 / OCTX-952 (N3): ubuntu-latest's timeout is 35m, and macos-15's is 35m
+    // now that its per-file arm carries a 1700s budget; every other leg keeps 25m.
+    expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe(
+      "${{ (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-15') && 35 || 25 }}",
+    );
     expect(testScript).toContain("error: EEXIST: file already exists, epoll_ctl");
     expect(testScript).toContain("lore_bun_status=$" + "{PIPESTATUS[0]}");
     expect(testScript).toContain('exit "$' + '{lore_bun_status}"');
@@ -218,19 +220,20 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     const arm = testScript.slice(start, end);
     // The bound: both runs go through the guard, and neither is a bare `bun test`.
     const guarded = arm.match(
-      /node scripts\/run-hang-guarded\.mjs [^\n]*-- bun test --isolate --timeout="\$\{lore_per_test_ms\}"/g,
+      /node scripts\/run-hang-guarded\.mjs [^\n]*-- bun test --isolate --timeout="\$\{lore_per_test_ms\}" "\.\/\$\{lore_file\}"/g,
     );
-    expect(guarded).toHaveLength(2);
+    expect(guarded).toHaveLength(1);
     expect(arm).toContain("lore_silence_s=120");
-    expect(arm).toContain("lore_wall_s=660");
+    expect(arm).toContain("lore_job_budget_s=1700");
+    expect(arm).toContain('bash scripts/ci-ubuntu-shards.sh > "${lore_list}"');
     expect(arm).toContain("lore_per_test_ms=10000");
     expect(arm.split("\n").filter((line) => /^\s*bun test /.test(line))).toEqual([]);
     // Hung-only retry: 124 (silent) and the LCLI-659 classifier retry; 125 and any other
-    // failure do not. Real failures keep their own status.
+    // failure do not. Real failures are collected as red files and fail the step.
     expect(arm).toContain('"$' + '{lore_bun_status}" -eq 124');
-    expect(arm).toContain('"$' + '{lore_bun_status}" -eq 125');
+    expect(arm).toContain('"$' + '{lore_bun_status}" -ne 125');
     expect(arm).toContain('scripts/ci-flake-classify.sh "$' + '{lore_bun_log}" "$' + '{lore_per_test_ms}"');
-    expect(arm).toContain('exit "$' + '{lore_bun_status}"');
+    expect(arm).toContain('lore_red+=("$' + '{lore_file}")');
     // The retry is labelled with the exact token the "note every RETRY-GREEN on main" duty greps for.
     expect(arm).toContain("::warning::RETRY-GREEN:");
     // A bound that is swallowed is not a bound.
@@ -401,11 +404,16 @@ describe("ci.yml windows per-test-hang retry (LCLI-516)", () => {
   });
 
   test("retries when EVERY failing test hung at the 60000ms budget", () => {
-    expect(winRetryFires("(fail) a wizard test [60001.2ms]\n")).toBe(true);
+    expect(winRetryFires("(fail) a wizard test [60001.2ms]\n  ^ this test timed out after 60000ms.\n")).toBe(true);
   });
 
   test("retries a multi-test all-hang run, as the ubuntu arm does", () => {
-    expect(winRetryFires("(fail) wizard one [60000.5ms]\n(fail) wizard two [60002.0ms]\n")).toBe(true);
+    expect(
+      winRetryFires(
+        "(fail) wizard one [60000.5ms]\n  ^ this test timed out after 60000ms.\n" +
+          "(fail) wizard two [60002.0ms]\n  ^ this test timed out after 60000ms.\n",
+      ),
+    ).toBe(true);
   });
 
   test("stays FATAL on a sub-budget assertion failure", () => {
@@ -413,7 +421,9 @@ describe("ci.yml windows per-test-hang retry (LCLI-516)", () => {
   });
 
   test("stays FATAL on a mix of a hang and an assertion failure", () => {
-    expect(winRetryFires("(fail) a hang [60000.9ms]\n(fail) an assertion [8.1ms]\n")).toBe(false);
+    expect(
+      winRetryFires("(fail) a hang [60000.9ms]\n  ^ this test timed out after 60000ms.\n(fail) an assertion [8.1ms]\n"),
+    ).toBe(false);
   });
 
   test("stays FATAL on a log that records no failures at all", () => {

@@ -12,23 +12,33 @@
 # `(fail) <name> [10000.xxms]` lines with no assertion-duration failure among them.
 #
 # THE RULE, and it is deliberately about the WHOLE RUN rather than about finding one bad line: a
-# run is retryable only when it failed AND every failing test's recorded duration is at or above
-# the per-test budget. ONE failure below the budget makes the run fatal, even when other failures
-# are hangs, because an assertion failure is a product signal that a retry must not paper over.
+# run is retryable only when it failed AND every failing test is a marker-confirmed timeout at or
+# above the per-test budget (OCTX-952, DEC-317 (a62)). A test killed by bun's own per-test timer
+# is reported as `(fail) <name> [<ms>ms]` followed directly by `  ^ this test timed out after
+# <N>ms.`; an assertion failure prints an `error:` block and no marker. A duration at or above the
+# budget alone is NOT a hang (job 156394407725's 15137-range assertion was scored as one), so the
+# marker is required as well as the budget check. Any other `error:` line makes the run fatal,
+# because an assertion failure is a product signal that a retry must not paper over.
 #
-# Usage: ci-flake-classify.sh <log-path> <per-test-timeout-ms>
-# Exit:  0 = retryable (every failure hung at the budget; the hung tests are printed to stdout)
+# Usage: ci-flake-classify.sh <log-path> <per-test-timeout-ms> [race]
+# Exit:  0 = retryable (every failure is a marker-confirmed hang; hung tests are printed to stdout)
 #        1 = fatal     (at least one failure is not a hang, or the log records no failures)
 #        2 = usage error
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "usage: $(basename "$0") <log-path> <per-test-timeout-ms>" >&2
+if [[ $# -ne 2 && $# -ne 3 ]]; then
+  echo "usage: $(basename "$0") <log-path> <per-test-timeout-ms> [race]" >&2
   exit 2
 fi
 
 log="$1"
 budget="$2"
+mode="${3:-}"
+
+if [[ $# -eq 3 && "$mode" != "race" ]]; then
+  echo "mode must be 'race' when supplied, got: ${mode}" >&2
+  exit 2
+fi
 
 if [[ ! -r "$log" ]]; then
   echo "cannot read log: ${log}" >&2
@@ -42,38 +52,42 @@ fi
 
 # Bun reports a failure as:  (fail) <name> [123.45ms]
 # A test killed by its own budget is reported at (or a hair above) that budget -- the timeout
-# fires first and the duration is measured after. Anything below it finished on its own, which
-# means the assertion failed rather than the runtime hanging.
-# THE LAST BRACKET, not the first, and that is a correctness requirement rather than a style
-# choice: a test's NAME may itself contain a duration-looking bracket, and reading the first one
-# would score a genuine assertion failure as a hang -- the wrong direction, since it is exactly
-# the failure the rule exists to keep fatal. Anchoring to the end of the line, allowing only
-# trailing whitespace after the bracket, is what selects the recorded duration bun appends last;
-# it also covers a trailing CR, so a CRLF log takes the same path, and it keeps a duration-LESS
-# line fatal even when the name carries a bracket (a review measured the looser `[^[]*$` anchor
-# parsing that name bracket as a hang).
-awk -v budget="$budget" '
+# fires first and the duration is measured after -- and the NEXT line is its timeout marker.
+# Anything below the budget finished on its own, which means the assertion failed rather than the
+# runtime hanging. THE LAST BRACKET, not the first, and that is a correctness requirement rather
+# than a style choice: a test's NAME may itself contain a duration-looking bracket, and reading
+# the first one would score a genuine assertion failure as a hang -- the wrong direction, since
+# it is exactly the failure the rule exists to keep fatal. Anchoring to the end of the line,
+# allowing only trailing whitespace after the bracket, is what selects the recorded duration bun
+# appends last; the per-line CR strip at the top makes a CRLF log take the same path.
+# In `race` mode (used only for the EEXIST/exit-124 branch) the two measured race cascade lines
+# -- EEXIST itself and bun's "Cannot call X() after the test run has completed" -- are not counted
+# as own errors; every other error: line is.
+awk -v budget="$budget" -v mode="$mode" '
+  { sub(/\r$/, "") }
+  waiting {
+    waiting = 0
+    if ($0 ~ /^  \^ this test timed out after [0-9]+ms\.[ \t]*$/) { hung++; if (!seen[line]++) print line }
+  }
   /^\(fail\) / {
     failures++
-    if (match($0, /\[[0-9]+(\.[0-9]+)?ms\][ \t\r]*$/)) {
+    if (match($0, /\[[0-9]+(\.[0-9]+)?ms\][ \t]*$/)) {
       # Strip the ms] suffix explicitly rather than leaning on awk numeric-prefix conversion:
       # RLENGTH includes the trailing run, so a subtraction would have to know its length, and a
       # silent parse failure here would score a hang. No apostrophes in these comments -- this
       # program is inside a single-quoted shell string, where one would end it.
       token = substr($0, RSTART + 1, RLENGTH)
       sub(/ms\].*$/, "", token)
-      duration = token + 0
-      if (duration >= budget) {
-        hung++
-        # Bun prints a failure twice -- inline and again in its summary -- so the names are
-        # deduplicated for the reader. The COUNTS above stay as-is: the equality the verdict
-        # rests on is scale-invariant, which is why a doubled log still classifies correctly.
-        if (!seen[$0]++) print $0
-      }
+      if (token + 0 >= budget) { waiting = 1; line = $0 }
     }
   }
+  /^error: / {
+    race = ($0 == "error: EEXIST: file already exists, epoll_ctl" || $0 ~ /^error: Cannot call [A-Za-z]+\(\) after the test run has completed$/)
+    if (!(mode == "race" && race)) own++
+  }
   END {
-    if (failures == 0) exit 1
-    exit (hung == failures) ? 0 : 1
+    if (own > 0 || hung != failures) exit 1
+    if (failures == 0 && mode != "race") exit 1
+    exit 0
   }
 ' "$log"
