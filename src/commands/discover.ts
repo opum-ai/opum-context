@@ -93,9 +93,9 @@ const INDEX_FILE = "index.md";
  * determinism seam `core/indexes.ts`'s `generateIndexes` splices into. Shared by `rename.ts` and
  * `sync.ts`, both of which regenerate index hubs against whatever is currently on disk.
  */
-export function readIndexBytes(docsRoot: string): Map<string, string> {
+export function readIndexBytes(docsRoot: string, includeDotPaths = true): Map<string, string> {
   const bytes = new Map<string, string>();
-  for (const rel of walkMarkdown(docsRoot, undefined)) {
+  for (const rel of walkMarkdown(docsRoot, undefined, includeDotPaths)) {
     if (posix.basename(rel) === INDEX_FILE) {
       bytes.set(rel, readSource(join(docsRoot, rel), `${DOCS_DIR}/${rel}`));
     }

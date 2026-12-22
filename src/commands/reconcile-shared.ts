@@ -20,6 +20,8 @@ import { loadConfig } from "../config";
 import { toRefList } from "../core/bundle";
 import type { Concept } from "../core/concept";
 import type { ManagedTaskRow } from "../core/managed-block";
+import { isAbsent, listOf } from "../core/okf-fields";
+import { type OkfVersion, okfCapabilities } from "../core/okf-version";
 import {
   type ReconciledStatus,
   reconcileStatus,
@@ -70,18 +72,30 @@ export interface EligibleConcept {
 }
 
 /**
+ * Whether a page declares `tasks:` at all, an empty list included. On 0.3 a value of the wrong kind
+ * (`tasks: 5`) is absent: it links nothing and owns no managed block, so no reader writes from it.
+ */
+export function declaresTasks(frontmatter: Record<string, unknown>, okfVersion?: OkfVersion): boolean {
+  if (!Object.hasOwn(frontmatter, "tasks")) return false;
+  const tasks = frontmatter.tasks;
+  if (okfVersion === undefined || okfCapabilities(okfVersion).optionalFieldProblem !== "warning") return true;
+  return isAbsent(tasks) || listOf(tasks).some((item) => typeof item === "string");
+}
+
+/**
  * Filter `concepts` to those that explicitly declare `tasks:`, including an empty list. An empty
  * list still owns a managed task block: `lore sync` must render the frozen no-tasks paragraph and
  * `lore check` must detect a stale block left behind by the final unlink. It does not, however,
- * require status-flow config or any Backlog task lookup.
+ * require status-flow config or any Backlog task lookup. `okfVersion` is the version the concepts were
+ * loaded with; without it the rule of the versions before 0.3 applies.
  */
-export function taskBlockConcepts(concepts: Iterable<Concept>): EligibleConcept[] {
+export function taskBlockConcepts(concepts: Iterable<Concept>, okfVersion?: OkfVersion): EligibleConcept[] {
   const eligible: EligibleConcept[] = [];
   for (const concept of concepts) {
-    if (RESERVED_STEMS.has(posix.basename(concept.id)) || !Object.hasOwn(concept.frontmatter, "tasks")) {
+    if (RESERVED_STEMS.has(posix.basename(concept.id)) || !declaresTasks(concept.frontmatter, okfVersion)) {
       continue;
     }
-    eligible.push({ concept, linked: dedupeTaskIds(toRefList(concept.frontmatter.tasks)) });
+    eligible.push({ concept, linked: dedupeTaskIds(toRefList(concept.frontmatter.tasks, okfVersion)) });
   }
   return eligible;
 }
@@ -100,8 +114,8 @@ export function taskBlockConcepts(concepts: Iterable<Concept>): EligibleConcept[
  * this exact function) more restrictive than `sync` — the disagreement-with-`sync` failure mode
  * this module's callers otherwise take pains to avoid — not fix a LORE-27-introduced gap.
  */
-export function linkedConcepts(concepts: Iterable<Concept>): EligibleConcept[] {
-  return taskBlockConcepts(concepts).filter(({ linked }) => linked.length > 0);
+export function linkedConcepts(concepts: Iterable<Concept>, okfVersion?: OkfVersion): EligibleConcept[] {
+  return taskBlockConcepts(concepts, okfVersion).filter(({ linked }) => linked.length > 0);
 }
 
 /** The project's reconciliation config: its ordered status flow and `[reconcile.overrides]`. */
@@ -191,6 +205,7 @@ export async function resolveReconcileConfig(root: string, adapter = defaultAdap
  *   empty (mirrors `resolveReconcileConfig` never running for a concept list with nothing to
  *   reconcile) or when `configOverride` is given (a caller with a genuinely resolved config, like
  *   `lore sync`, never also carries a cached failure).
+ * @param okfVersion the version `concepts` were loaded with, for {@link declaresTasks}.
  * @throws LoreError `validation` if the status flow/overrides are malformed (before any task
  *   resolution); `not_found` (exit 3) naming the first linked task id that no longer exists, OR
  *   whose resolved detail's `id` does not case-insensitively match the requested id.
@@ -202,8 +217,9 @@ export async function gatherReconciliation(
   configOverride?: ReconcileConfig,
   detailsOverride?: ReadonlyMap<string, RollupResolution>,
   configErrorOverride?: unknown,
+  okfVersion?: OkfVersion,
 ): Promise<ReconcileTarget[]> {
-  const targets = taskBlockConcepts(concepts);
+  const targets = taskBlockConcepts(concepts, okfVersion);
   if (targets.length === 0) {
     return [];
   }

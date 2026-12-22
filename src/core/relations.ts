@@ -47,6 +47,7 @@
  */
 
 import { z } from "zod";
+import { DEFAULT_OKF_VERSION, type OkfVersion, okfCapabilities } from "./okf-version";
 
 /**
  * The closed set of authored relationship kinds. Declaration order is the order they were named in
@@ -166,9 +167,10 @@ export function isProofRelationKind(value: string): boolean {
  *
  * `version` accepts a number as well as a string, because `version: 3` is what a YAML author writes
  * and quoting it is a papercut with no compensating benefit. It is normalized to its string form so
- * every downstream comparison is between strings and `3` never fails to equal `"3"`.
+ * every downstream comparison is between strings and `3` never fails to equal `"3"`. On OKF 0.3 it
+ * is not: there a number is absent as a version, with one warning, and is never written as text.
  */
-export function readRelations(frontmatter: Record<string, unknown>): AuthoredRelations {
+export function readRelations(frontmatter: Record<string, unknown>, okfVersion?: OkfVersion): AuthoredRelations {
   const authored = frontmatter[RELATIONS_FIELD];
   if (!Array.isArray(authored)) {
     return NO_RELATIONS;
@@ -190,7 +192,7 @@ export function readRelations(frontmatter: Record<string, unknown>): AuthoredRel
       return;
     }
     const statement = text(record.statement);
-    const version = versionText(record.version);
+    const version = versionText(record.version, okfVersion);
     relations.push({
       kind,
       target,
@@ -203,8 +205,8 @@ export function readRelations(frontmatter: Record<string, unknown>): AuthoredRel
 }
 
 /** A concept's declared {@link CLAIM_VERSION_FIELD}, normalized to a string, or `undefined`. */
-export function claimVersion(frontmatter: Record<string, unknown>): string | undefined {
-  return versionText(frontmatter[CLAIM_VERSION_FIELD]);
+export function claimVersion(frontmatter: Record<string, unknown>, okfVersion?: OkfVersion): string | undefined {
+  return versionText(frontmatter[CLAIM_VERSION_FIELD], okfVersion);
 }
 
 /**
@@ -226,9 +228,10 @@ export type RelationVersionState = "current" | "stale" | "unversioned" | "untrac
 export function relationVersionState(
   recorded: string | undefined,
   targetFrontmatter: Record<string, unknown> | undefined,
+  okfVersion?: OkfVersion,
 ): RelationVersionState {
   if (recorded === undefined) return "unversioned";
-  const current = targetFrontmatter === undefined ? undefined : claimVersion(targetFrontmatter);
+  const current = targetFrontmatter === undefined ? undefined : claimVersion(targetFrontmatter, okfVersion);
   if (current === undefined) return "untracked";
   return current === recorded ? "current" : "stale";
 }
@@ -277,8 +280,9 @@ function text(value: unknown): string | undefined {
   return trimmed === "" ? undefined : trimmed;
 }
 
-/** {@link text}, additionally accepting a finite number and normalizing it to its string form. */
-function versionText(value: unknown): string | undefined {
+/** {@link text}, before 0.3 also accepting a finite number and normalizing it to its string form. */
+function versionText(value: unknown, okfVersion: OkfVersion = DEFAULT_OKF_VERSION): string | undefined {
+  if (okfCapabilities(okfVersion).optionalFieldProblem === "warning") return text(value);
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : undefined;
   return text(value);
 }

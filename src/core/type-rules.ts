@@ -44,6 +44,7 @@ import { stripAnsiAndControls } from "../errors";
 import { printable } from "./agent-plugins";
 import { nodeText, walkMdast } from "./bundle";
 import type { Finding } from "./finding";
+import { type OkfVersion, okfCapabilities } from "./okf-version";
 import { CONSTANTS_TYPE, CONSTITUTION_TYPE, type CompiledType, isBuiltinTypeDeclaration } from "./profile";
 
 /** The rule every content finding carries, in both `validate.report` and `check.report`. */
@@ -89,6 +90,8 @@ export interface AgentBlockDoc {
   readonly path: string;
   readonly frontmatter: Readonly<Record<string, unknown>>;
   readonly body: string;
+  /** The bundle's version: on 0.3 a frontmatter value that is not text is never written into the block. */
+  readonly okfVersion: OkfVersion;
 }
 
 /** The rule an entry whose `source_of_truth` disagrees with it, or cannot be read, carries. */
@@ -578,10 +581,16 @@ function principleFindings(root: Root): TypeShapeFinding[] {
   return findings;
 }
 
-/** A frontmatter scalar as text: a string trimmed, a number (YAML reads `1` bare) as written; else `undefined`. */
-function scalarText(value: unknown): string | undefined {
+/**
+ * A frontmatter scalar as text: a string trimmed, a number (YAML reads `1` bare) as written; else
+ * `undefined`. On 0.3 a number is `undefined` too: YAML read `1.10` as `1.1`, which nobody wrote.
+ */
+function scalarText(value: unknown, okfVersion: OkfVersion): string | undefined {
   if (typeof value === "string") {
     return value.trim();
+  }
+  if (okfCapabilities(okfVersion).optionalFieldProblem === "warning") {
+    return undefined;
   }
   return typeof value === "number" ? String(value) : undefined;
 }
@@ -626,7 +635,7 @@ function mustRule(probe: string, shown: string): string | undefined {
  * ```
  */
 function constitutionAgentBlock(doc: AgentBlockDoc): string[] {
-  const version = scalarText(doc.frontmatter.version);
+  const version = scalarText(doc.frontmatter.version, doc.okfVersion);
   const lines = [
     `- **Constitution:** ${agentCode(doc.path)}, version ${version === undefined || version === "" ? "unset" : agentCode(version)}`,
   ];

@@ -53,9 +53,10 @@
 
 import { posix } from "node:path";
 import { LoreError, singleLine } from "../errors";
-import { type BundleGraph, frontmatterScalar } from "./bundle";
+import { type BundleGraph, frontmatterText } from "./bundle";
 import type { Concept } from "./concept";
 import { encodePathSegments } from "./links";
+import { type OkfVersion, okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 
 /** The reserved index file name — the per-directory navigable hub (one per dir, plus the bundle root). */
@@ -103,6 +104,7 @@ export interface GenerateIndexesOptions {
  */
 export function generateIndexes(g: BundleGraph, options: GenerateIndexesOptions = {}): Map<string, string> {
   const existing = options.existing ?? new Map<string, string>();
+  const capabilities = okfCapabilities(g.state.okfVersion);
 
   // Group concepts by their directory, excluding reserved files (an index/log is bundle structure,
   // not a listable child — and the root index is itself a concept we must not list under itself).
@@ -142,9 +144,14 @@ export function generateIndexes(g: BundleGraph, options: GenerateIndexesOptions 
   const result = new Map<string, string>();
   for (const dir of indexDirs) {
     const indexPath = dir === "" ? INDEX_FILE : `${dir}/${INDEX_FILE}`;
-    const listing = buildListing(conceptsByDir.get(dir) ?? [], childDirs.get(dir) ?? []);
+    const listing = buildListing(
+      conceptsByDir.get(dir) ?? [],
+      childDirs.get(dir) ?? [],
+      g.state.okfVersion,
+      capabilities.indexDescriptions,
+    );
     const block = `${INDEX_BLOCK_BEGIN}\n${listing}\n${INDEX_BLOCK_END}`;
-    result.set(indexPath, render(existing.get(indexPath), block, dir));
+    result.set(indexPath, render(existing.get(indexPath), block, dir, capabilities.indexWithoutMarkers === "append"));
   }
   return result;
 }
@@ -206,12 +213,22 @@ export function orphanedIndexPaths(g: BundleGraph, existing: ReadonlyMap<string,
  * block is byte-stable regardless of map iteration order. An empty directory (no listable children)
  * yields an empty string, so the block is still well-formed (just the two markers around nothing).
  */
-function buildListing(concepts: readonly Concept[], childDirSet: readonly string[]): string {
-  const entries: Array<{ link: string; title: string }> = [];
+function buildListing(
+  concepts: readonly Concept[],
+  childDirSet: readonly string[],
+  version: OkfVersion,
+  withDescriptions: boolean,
+): string {
+  const entries: Array<{ link: string; title: string; description?: string }> = [];
 
   for (const concept of concepts) {
     const target = posix.basename(concept.path);
-    entries.push({ link: encodePathSegments(target), title: conceptTitle(concept) });
+    const description = withDescriptions ? conceptDescription(concept, version) : undefined;
+    entries.push({
+      link: encodePathSegments(target),
+      title: conceptTitle(concept, version),
+      ...(description === undefined ? {} : { description }),
+    });
   }
   for (const childDir of childDirSet) {
     const name = posix.basename(childDir);
@@ -220,8 +237,19 @@ function buildListing(concepts: readonly Concept[], childDirSet: readonly string
 
   return entries
     .sort((a, b) => compareCodeUnits(a.link, b.link))
-    .map((e) => `- [${linkText(e.title)}](${e.link})`)
+    .map((e) => `- [${linkText(e.title)}](${e.link})${e.description === undefined ? "" : ` - ${e.description}`}`)
     .join("\n");
+}
+
+/** A concept's one-line index description: `description`, else `summary`, escaped as link text. */
+function conceptDescription(concept: Concept, version: OkfVersion): string | undefined {
+  const description = frontmatterText(concept.frontmatter.description, version);
+  const summary = frontmatterText(concept.frontmatter.summary, version);
+  const text = description ?? summary;
+  if (text === undefined) {
+    return undefined;
+  }
+  return escapeLinkText(singleLine(text).trim());
 }
 
 /**
@@ -245,7 +273,12 @@ function buildListing(concepts: readonly Concept[], childDirSet: readonly string
  *   real HTML comment that hides text).
  */
 function linkText(title: string): string {
-  return singleLine(title)
+  return escapeLinkText(singleLine(title));
+}
+
+/** The escape sequence shared by link titles and index descriptions. */
+function escapeLinkText(text: string): string {
+  return text
     .replace(/\\/g, "\\\\")
     .replace(/[[\]]/g, (c) => `\\${c}`)
     .replace(/<!--/g, "&lt;!--")
@@ -253,7 +286,7 @@ function linkText(title: string): string {
 }
 
 /**
- * A concept's display title: its frontmatter `title` via the shared {@link frontmatterScalar}
+ * A concept's display title: its frontmatter `title` via the shared {@link frontmatterText}
  * (a non-empty string verbatim, or a finite number/boolean coerced to its string form) when that
  * yields a value, else the file's base name (the id's last segment). Falling back to the file
  * name keeps the listing total for a title-less or unknown-type concept (OKF tolerance) without
@@ -261,8 +294,8 @@ function linkText(title: string): string {
  * `context.ts`, so the same concept never shows one title in the generated index and another
  * everywhere else (LORE-244).
  */
-function conceptTitle(concept: Concept): string {
-  return frontmatterScalar(concept.frontmatter.title) ?? posix.basename(concept.path, ".md");
+function conceptTitle(concept: Concept, version: OkfVersion): string {
+  return frontmatterText(concept.frontmatter.title, version) ?? posix.basename(concept.path, ".md");
 }
 
 /**
@@ -283,7 +316,7 @@ function conceptTitle(concept: Concept): string {
  * (AC#1): the replace branch absorbs a block left at end-of-file by re-adding the newline only when
  * nothing follows the block.
  */
-function render(current: string | undefined, block: string, dir: string): string {
+function render(current: string | undefined, block: string, dir: string, appendWhenUnmarked: boolean): string {
   if (current === undefined || current.trim() === "") {
     return `# ${headingFor(dir)}\n\n${block}\n`;
   }
@@ -295,6 +328,9 @@ function render(current: string | undefined, block: string, dir: string): string
     // no trailing newline; add exactly one. When prose follows the block, `tail` already carries it
     // (newline included), so this is a no-op and the result stays a fixpoint.
     return tail === "" ? `${spliced}\n` : spliced;
+  }
+  if (!appendWhenUnmarked) {
+    return current;
   }
   // No managed region yet: append it, normalizing to exactly one blank-line separator and one
   // trailing newline so a second run (which now finds the markers) is a byte-level fixpoint.

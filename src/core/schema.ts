@@ -37,12 +37,32 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { z } from "zod";
 import { LoreError, type WarningCollector } from "../errors";
+import {
+  type FieldIssueDescriber,
+  isAbsent,
+  OKF_ATTESTER_JSON_SCHEMA,
+  OKF_EXECUTOR_JSON_SCHEMA,
+  OKF_GENERATED_JSON_SCHEMA,
+  OKF_OPTIONAL_FIELDS,
+  OKF_PARAMETERS_JSON_SCHEMA,
+  OKF_SOURCES_JSON_SCHEMA,
+  OKF_STALE_AFTER_JSON_SCHEMA,
+  OKF_SUPERSEDED_BY_JSON_SCHEMA,
+  OKF_TAGS_JSON_SCHEMA,
+  OKF_TEXT_JSON_SCHEMA,
+  OKF_USAGE_WINDOW_JSON_SCHEMA,
+  OKF_VERIFIED_JSON_SCHEMA,
+  okfFieldFindings,
+  optionalOkfEditorSchema,
+  withoutSchemaKeywords,
+} from "./okf-fields";
 import { type BundleState, okfCapabilities } from "./okf-version";
 import {
   ATTESTED_COMPUTATION_TYPE,
   BUILTIN_LIFECYCLE_STATUS,
   type CompiledType,
   defaultProfile,
+  isProjectRuledKey,
   type Profile,
   profileForBundle,
   slugForTypeName,
@@ -388,6 +408,124 @@ export function matchedAlias(input: string, profile: Profile = defaultProfile())
   );
 }
 
+/** Warning kind for a malformed Lore task rollup on OKF 0.3; `check` and `validate` report it as an error. */
+export const LORE_TASK_ROLLUP_KIND = "lore-task-rollup";
+
+/** Keys whose empty list stays a list in the lenient profile view; scalar OKF fields treat it as absent. */
+const LIST_VALUED_OKF_FIELDS: ReadonlySet<string> = new Set([
+  "tags",
+  "sources",
+  "verified",
+  "parameters",
+  "superseded_by",
+]);
+
+/** Keys for which OKF 0.3 reads one item as a list of one (§11.2 rule 2). */
+const ONE_ITEM_LIST_FIELDS: ReadonlySet<string> = new Set(["tags", "sources", "verified", "parameters"]);
+
+/**
+ * A copy of `fm` for **lore's own** 0.3 rules only: absent OKF fields dropped, scalar tags read as one
+ * tag. A rule the project wrote never sees it — see {@link projectRuleIssues}.
+ */
+function okfView(fm: Record<string, unknown>): Record<string, unknown> {
+  const view: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fm)) {
+    if (OKF_OPTIONAL_FIELDS.has(key)) {
+      if (value === null || value === "") continue;
+      if (Array.isArray(value) && value.length === 0 && !LIST_VALUED_OKF_FIELDS.has(key)) continue;
+      view[key] = key === "tags" && !Array.isArray(value) ? [value] : value;
+    } else {
+      view[key] = value;
+    }
+  }
+  return view;
+}
+
+const describeFieldIssues: FieldIssueDescriber = (error) => error.issues.map((issue) => issue.message).join("; ");
+
+interface VersionedContext {
+  /** The canonical type for type-specific semantics; a generic spelling keeps its own text. */
+  readonly canonical: string;
+  /** Whether the page is a generic concept, so no profile type's rules apply to it. */
+  readonly generic: boolean;
+  /** Keys already warned by another check, so one of lore's schema issues is not repeated. */
+  readonly warnedKeys: Set<string>;
+}
+
+/**
+ * Whether 0.3 reads a page's `type` as a generic concept: it resolves to a profile type but is not
+ * spelled as that type's name or one of its aliases. Always false before 0.3. Surrounding whitespace
+ * is no other spelling: every caller, with the trimmed or the written value, gets the same answer.
+ */
+export function isGenericSpelling(writtenType: string, profile: Profile): boolean {
+  if (okfCapabilities(profile.okfVersion).optionalFieldProblem !== "warning") return false;
+  const type = writtenType.trim();
+  const compiled = profile.types.get(canonicalType(type, profile));
+  return compiled !== undefined && type !== compiled.name && !compiled.aliases.includes(type);
+}
+
+/** The message for a page {@link isGenericSpelling} calls generic; `lore check` and the loader share it. */
+export function genericSpellingMessage(type: string, where: string, profile: Profile): string {
+  const name = canonicalType(type, profile);
+  return `\`type\` ${JSON.stringify(type)}${where} is not the profile spelling "${name}"; kept as written and validated as a generic concept (${unknownTypeHint(type, profile)})`;
+}
+
+function issueKey(issue: { readonly path: readonly PropertyKey[] }): string | undefined {
+  const key = issue.path[0];
+  return typeof key === "string" ? key : undefined;
+}
+
+function reportsMissingRequired(
+  issue: { readonly path: readonly PropertyKey[] },
+  fm: Record<string, unknown>,
+): boolean {
+  const key = issueKey(issue);
+  return issue.path.length === 1 && key !== undefined && (fm[key] === undefined || !Object.hasOwn(fm, key));
+}
+
+/** The other form OKF 0.3 reads `fm[key]` as: a list of its one item, or no key at all when absent. */
+function otherOkfForm(fm: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+  if (!Object.hasOwn(fm, key)) return undefined;
+  const value = fm[key];
+  if (isAbsent(value)) {
+    if (!OKF_OPTIONAL_FIELDS.has(key)) return undefined;
+    const { [key]: _absent, ...rest } = fm;
+    return rest;
+  }
+  return ONE_ITEM_LIST_FIELDS.has(key) && !Array.isArray(value) ? { ...fm, [key]: [value] } : undefined;
+}
+
+/**
+ * The 0.3 issues of the rules the **project** wrote. Each rule is given the page's own value, so a rule
+ * for text accepts text. Only where that value fails is the other form OKF reads it as tried, so a
+ * rule for a list also accepts one item, and an absent value passes an optional rule.
+ */
+function projectRuleIssues(compiled: CompiledType, fm: Record<string, unknown>): z.core.$ZodIssue[] {
+  const written = compiled.schema.safeParse(fm);
+  if (written.success) return [];
+  const byKey = new Map<string, z.core.$ZodIssue[]>();
+  for (const issue of written.error.issues) {
+    const key = issueKey(issue);
+    if (key === undefined || !isProjectRuledKey(compiled, key)) continue;
+    byKey.set(key, [...(byKey.get(key) ?? []), issue]);
+  }
+  const issues: z.core.$ZodIssue[] = [];
+  for (const [key, own] of byKey) {
+    const other = otherOkfForm(fm, key);
+    if (other === undefined) {
+      issues.push(...own);
+      continue;
+    }
+    const retried = compiled.schema.safeParse(other);
+    const remaining = retried.success ? [] : retried.error.issues.filter((issue) => issueKey(issue) === key);
+    if (remaining.length === 0) continue;
+    // Report what is wrong with the item, not that one item is no list, when the rule wants a list.
+    const wantsList = own.some((issue) => issue.code === "invalid_type" && issue.expected === "array");
+    issues.push(...(wantsList && !isAbsent(fm[key]) ? remaining : own));
+  }
+  return issues;
+}
+
 /**
  * Validate a frontmatter object against `options.profile` (default: built-in), **throwing** on an
  * error-tier problem and **recording** warning-tier ones on `options.warnings`. It never mutates
@@ -414,12 +552,27 @@ export function validateFrontmatter(fm: Record<string, unknown>, options: Valida
   const profile = options.bundleState === undefined ? baseProfile : profileForBundle(baseProfile, options.bundleState);
   const where = options.path ? ` in ${options.path}` : "";
   const type = requireType(fm, where, options.path);
+  const caps = okfCapabilities(profile.okfVersion);
+  const lenient = caps.optionalFieldProblem === "warning";
+  const canonical = canonicalType(type, profile);
+  const compiled = profile.types.get(canonical);
+  const generic = isGenericSpelling(type, profile);
+  const context: VersionedContext = {
+    canonical: generic ? type : canonical,
+    generic,
+    warnedKeys: new Set<string>(),
+  };
 
-  validateVersionedFrontmatter(fm, type, profile, where, options.path, options.warnings);
+  validateVersionedFrontmatter(fm, type, profile, where, options.path, options.warnings, context);
   // Version-independent (DEC-192): the OKF lifecycle `status` enum holds on EVERY OKF version.
-  validateLifecycleStatus(fm, type, profile, where, options.path);
+  validateLifecycleStatus(fm, type, profile, where, options.path, options.warnings, context);
 
-  const compiled = profile.types.get(canonicalType(type, profile));
+  if (generic && compiled !== undefined) {
+    // A profile type spelled differently from its canonical name/alias is a generic concept in 0.3.
+    // It is a type the profile does not declare, so it carries the kind `strict_types` escalates.
+    options.warnings?.add(genericSpellingMessage(type, where, profile), "unknown-type");
+    return type;
+  }
   if (compiled === undefined) {
     // Unknown type: the non-empty-`type` floor (OKF 0.2 §11; 0.1 §9) is already satisfied, so this is a
     // tolerated producer extension — warn, validate nothing further, leave every key untouched. The
@@ -433,21 +586,59 @@ export function validateFrontmatter(fm: Record<string, unknown>, options: Valida
     return type;
   }
 
-  const result = compiled.schema.safeParse(fm);
-  if (!result.success) {
+  // On 0.3 only a rule the project wrote refuses the page, whatever else was warned for that key.
+  const refusing = lenient ? projectRuleIssues(compiled, fm) : (compiled.schema.safeParse(fm).error?.issues ?? []);
+  if (refusing.length > 0) {
+    const error = new z.ZodError(refusing);
     throw new LoreError(
       "validation",
-      `invalid ${type} frontmatter${where}: ${describeIssues(result.error)}`,
+      `invalid ${type} frontmatter${where}: ${describeIssues(error)}`,
       "fix the field(s) named above to match the type's schema, or run `lore validate`",
-      { path: options.path, type, issues: issueList(result.error) },
+      { path: options.path, type, issues: issueList(error) },
     );
+  }
+  if (lenient) {
+    const advisory = (compiled.schema.safeParse(okfView(fm)).error?.issues ?? []).filter((issue) => {
+      const key = issueKey(issue);
+      return key === undefined || !isProjectRuledKey(compiled, key);
+    });
+    addLoreRuleWarnings(advisory, fm, type, where, options.warnings, context.warnedKeys);
   }
 
   const isIndex = options.path !== undefined && posix.basename(options.path) === "index.md";
   const isRootIndex = isRootIndexPath(options.path);
-  warnExtraKeys(fm, compiled, where, options.warnings, isIndex, isRootIndex, profile);
-  warnSummary(fm.summary, where, options.warnings);
+  warnExtraKeys(fm, compiled, where, options.warnings, isIndex, isRootIndex, profile, context.warnedKeys);
+  warnSummary(fm, caps.summaryKey, where, options.warnings);
   return type;
+}
+
+/** Turn the 0.3 schema issues of lore's own rules into advisory warnings (never an error). */
+function addLoreRuleWarnings(
+  issues: readonly z.core.$ZodIssue[],
+  fm: Record<string, unknown>,
+  type: string,
+  where: string,
+  warnings: WarningCollector | undefined,
+  warnedKeys: ReadonlySet<string>,
+): void {
+  if (warnings === undefined) return;
+  const missing: string[] = [];
+  const reportedPaths = new Set<string>();
+  for (const issue of issues) {
+    const key = issueKey(issue);
+    if (key !== undefined && warnedKeys.has(key)) continue;
+    if (reportsMissingRequired(issue, fm)) {
+      if (key !== undefined && !missing.includes(key)) missing.push(key);
+      continue;
+    }
+    const path = issue.path.join(".");
+    if (reportedPaths.has(path)) continue;
+    reportedPaths.add(path);
+    warnings.add(`\`${path || "(root)"}\`${where} is malformed: ${issue.message}; the value is kept as written`);
+  }
+  if (missing.length > 0) {
+    warnings.add(`${type}${where} is missing required field${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`);
+  }
 }
 
 /**
@@ -477,16 +668,28 @@ function validateLifecycleStatus(
   profile: Profile,
   where: string,
   path: string | undefined,
+  warnings: WarningCollector | undefined,
+  context: VersionedContext,
 ): void {
   if (!Object.hasOwn(fm, "status")) return;
   const canonical = canonicalType(type, profile);
-  if (!okfCapabilities(profile.okfVersion).lifecycleStatusOnEveryType && canonical !== "ADR") return;
+  const caps = okfCapabilities(profile.okfVersion);
+  if (!caps.lifecycleStatusOnEveryType && canonical !== "ADR") return;
+  if (caps.optionalFieldProblem === "warning" && isAbsent(fm.status)) return;
   // An unknown type — an OKF producer extension this profile cannot speak for — falls back to the
   // built-in triple, which is the only vocabulary available for it (and what lore has always
   // enforced there).
-  const effective = profile.types.get(canonical)?.lifecycleStatusEnum ?? BUILTIN_LIFECYCLE_STATUS;
+  const compiled = context.generic ? undefined : profile.types.get(canonical);
+  const effective = compiled?.lifecycleStatusEnum ?? BUILTIN_LIFECYCLE_STATUS;
   const result = lifecycleStatusSchema(effective).safeParse(fm.status);
   if (result.success) return;
+  if (caps.optionalFieldProblem === "warning" && compiled?.lifecycleStatusDeclared !== true) {
+    const expected =
+      effective.length <= 1 ? effective.join("") : `${effective.slice(0, -1).join(", ")} or ${effective.at(-1)}`;
+    warnings?.add(`unknown \`status\` ${JSON.stringify(fm.status)}${where}; kept as written, expected ${expected}`);
+    context.warnedKeys.add("status");
+    return;
+  }
   throw new LoreError(
     "validation",
     `invalid OKF lifecycle status${where}: ${describeIssues(result.error)} (got ${JSON.stringify(fm.status)})`,
@@ -559,12 +762,34 @@ function validateVersionedFrontmatter(
   where: string,
   path: string | undefined,
   warnings: WarningCollector | undefined,
+  context: VersionedContext,
 ): void {
-  if (!okfCapabilities(profile.okfVersion).provenanceFields) {
+  const caps = okfCapabilities(profile.okfVersion);
+  if (!caps.provenanceFields) {
     return;
   }
   const canonical = canonicalType(type, profile);
-  if (canonical === ATTESTED_COMPUTATION_TYPE && profile.types.has(canonical)) {
+  const lenient = caps.optionalFieldProblem === "warning";
+  const isComputation = lenient
+    ? context.canonical === ATTESTED_COMPUTATION_TYPE
+    : canonical === ATTESTED_COMPUTATION_TYPE && profile.types.has(canonical);
+  if (lenient) {
+    const findings = okfFieldFindings(fm, where, isComputation, describeFieldIssues);
+    for (const message of findings.warnings) {
+      warnings?.add(message);
+    }
+    for (const key of findings.keys) {
+      context.warnedKeys.add(key);
+    }
+    validateTaskRollupLenient(fm, where, warnings);
+    if (Object.hasOwn(fm, "timestamp")) {
+      warnings?.add(
+        `legacy key "timestamp"${where}; tolerated under OKF ${profile.okfVersion}, but new content should use generated.at`,
+      );
+    }
+    return;
+  }
+  if (isComputation) {
     const result = ATTESTED_COMPUTATION_SCHEMA.safeParse(fm);
     if (!result.success) {
       throw new LoreError(
@@ -613,17 +838,7 @@ function validateVersionedFrontmatter(
   // base field every type can carry, and `superseded` was never a valid value in 0.1 either — the
   // profile's `adr.schema.json` has always declared [draft, stable, deprecated]. Enforcing it only
   // under 0.2 let an invalid status through silently on the legacy path.
-  if (Object.hasOwn(fm, "lore_task_status")) {
-    const result = TASK_ROLLUP_STATUS_SCHEMA.safeParse(fm.lore_task_status);
-    if (!result.success) {
-      throw new LoreError(
-        "validation",
-        `invalid Lore task rollup${where}: ${describeIssues(result.error)}`,
-        "set `lore_task_status` to todo, in-progress, or done; OKF lifecycle belongs in `status`",
-        { path, key: "lore_task_status", issues: issueList(result.error) },
-      );
-    }
-  }
+  validateTaskRollup(fm, where, path);
   if (Object.hasOwn(fm, "stale_after")) {
     const result = STALE_AFTER_SCHEMA.safeParse(fm.stale_after);
     if (!result.success) {
@@ -647,8 +862,39 @@ function validateVersionedFrontmatter(
     }
   }
   if (Object.hasOwn(fm, "timestamp")) {
-    warnings?.add(`legacy key "timestamp"${where}; tolerated under OKF 0.2, but new content should use generated.at`);
+    warnings?.add(
+      `legacy key "timestamp"${where}; tolerated under OKF ${profile.okfVersion}, but new content should use generated.at`,
+    );
   }
+}
+
+/** Validate Lore's own task-rollup key; it stays an error on every version that validates provenance. */
+function validateTaskRollup(fm: Record<string, unknown>, where: string, path: string | undefined): void {
+  if (!Object.hasOwn(fm, "lore_task_status")) return;
+  const result = TASK_ROLLUP_STATUS_SCHEMA.safeParse(fm.lore_task_status);
+  if (!result.success) {
+    throw new LoreError(
+      "validation",
+      `invalid Lore task rollup${where}: ${describeIssues(result.error)}`,
+      "set `lore_task_status` to todo, in-progress, or done; OKF lifecycle belongs in `status`",
+      { path, key: "lore_task_status", issues: issueList(result.error) },
+    );
+  }
+}
+
+/**
+ * 0.3 records a malformed `lore_task_status` as an error-kind warning so the page still loads;
+ * `lore check` and `lore validate` escalate that kind back to an error finding.
+ */
+function validateTaskRollupLenient(
+  fm: Record<string, unknown>,
+  where: string,
+  warnings: WarningCollector | undefined,
+): void {
+  if (!Object.hasOwn(fm, "lore_task_status") || isAbsent(fm.lore_task_status)) return;
+  const result = TASK_ROLLUP_STATUS_SCHEMA.safeParse(fm.lore_task_status);
+  if (result.success) return;
+  warnings?.add(`invalid Lore task rollup${where}: ${describeIssues(result.error)}`, LORE_TASK_ROLLUP_KIND);
 }
 
 /**
@@ -682,7 +928,7 @@ function requireType(fm: Record<string, unknown>, where: string, path: string | 
  * Warn for each key on a *known*-type concept that its profile type does not declare. Diffs the
  * frontmatter's own keys against the compiled type's {@link CompiledType.declaredFields} (the
  * generated schema is loose, so these extras validated fine) — the tier-3 OKF-tolerance warning,
- * not an error.
+ * not an error. A key in `warnedKeys` (only ever filled on 0.3) already has its one warning.
  */
 function warnExtraKeys(
   fm: Record<string, unknown>,
@@ -692,33 +938,67 @@ function warnExtraKeys(
   isIndex: boolean,
   isRootIndex: boolean,
   profile: Profile,
+  warnedKeys: ReadonlySet<string>,
 ): void {
   if (warnings === undefined) {
     return;
   }
   for (const key of Object.getOwnPropertyNames(fm)) {
+    if (warnedKeys.has(key)) continue;
     if (!compiled.declaredFields.has(key) && !isReservedKey(key, isIndex, isRootIndex, profile, compiled)) {
       warnings.add(`unknown key "${key}"${where}; preserved but not validated`);
     }
   }
 }
 
-/** Warn when `summary` is absent or runs well past the one-liner soft limit (ADR-0006 §5). */
-function warnSummary(summary: unknown, where: string, warnings: WarningCollector | undefined): void {
+/** Warn when the profile's summary key is absent or runs past the one-liner soft limit (ADR-0006 §5). */
+function warnSummary(
+  fm: Record<string, unknown>,
+  key: "summary" | "description",
+  where: string,
+  warnings: WarningCollector | undefined,
+): void {
   if (warnings === undefined) {
     return;
   }
-  if (summary === undefined || summary === null) {
-    warnings.add(`missing \`summary\`${where}; add a one-line summary for indexes and query snippets`);
+  if (key === "summary") {
+    const summary = fm.summary;
+    if (summary === undefined || summary === null) {
+      warnings.add(`missing \`summary\`${where}; add a one-line summary for indexes and query snippets`);
+      return;
+    }
+    if (typeof summary === "string") {
+      warnSummaryLength(summary, "summary", where, warnings);
+    }
     return;
   }
-  if (typeof summary === "string") {
-    const codePointLength = [...summary].length;
-    if (codePointLength > SUMMARY_SOFT_LIMIT) {
-      warnings.add(
-        `\`summary\`${where} is ${codePointLength} chars; keep it under ~${SUMMARY_SOFT_LIMIT} (one sentence)`,
-      );
-    }
+  const description = fm.description;
+  let textKey: "description" | "summary" = "description";
+  let text: string | undefined = typeof description === "string" && !isAbsent(description) ? description : undefined;
+  if (text === undefined && typeof fm.summary === "string" && !isAbsent(fm.summary)) {
+    text = fm.summary;
+    textKey = "summary";
+  }
+  if (text !== undefined) {
+    warnSummaryLength(text, textKey, where, warnings);
+    return;
+  }
+  if (!isAbsent(description) || !isAbsent(fm.summary)) {
+    // A present non-text value was already reported as malformed; never convert it to text.
+    return;
+  }
+  warnings.add(`missing \`description\`${where}; add a one-line summary for indexes and query snippets`);
+}
+
+function warnSummaryLength(
+  summary: string,
+  key: "summary" | "description",
+  where: string,
+  warnings: WarningCollector,
+): void {
+  const codePointLength = [...summary].length;
+  if (codePointLength > SUMMARY_SOFT_LIMIT) {
+    warnings.add(`\`${key}\`${where} is ${codePointLength} chars; keep it under ~${SUMMARY_SOFT_LIMIT} (one sentence)`);
   }
 }
 
@@ -933,6 +1213,20 @@ export function readGeneratorStamp(contents: string): string | null {
   return typeof digest === "string" ? digest : null;
 }
 
+function keepOnlyRootSchemaKeyword(schema: Record<string, unknown>): Record<string, unknown> {
+  const { $schema, ...rest } = schema;
+  const cleaned = withoutSchemaKeywords(rest) as Record<string, unknown>;
+  return $schema === undefined ? cleaned : { $schema, ...cleaned };
+}
+
+/** A project's list rule for a key OKF 0.3 may write as one item, in the editor form that admits both. */
+function orOneItem(key: string, schema: unknown): unknown {
+  if (!ONE_ITEM_LIST_FIELDS.has(key) || schema === null || typeof schema !== "object") return schema;
+  const { type, items, anyOf } = schema as Record<string, unknown>;
+  if (type === "array") return items === undefined ? schema : { anyOf: [schema, items] };
+  return Array.isArray(anyOf) ? { ...schema, anyOf: anyOf.map((branch) => orOneItem(key, branch)) } : schema;
+}
+
 /**
  * Add the 0.2 shared families and the type-specific computation contract to editor schemas. Exported
  * (beyond {@link emitSchemaFiles}'s own use) so `lore types` ({@link import("../commands/types").runTypes}
@@ -943,10 +1237,56 @@ export function readGeneratorStamp(contents: string): string | null {
  */
 export function schemaForVersion(type: CompiledType, profile: Profile): Record<string, unknown> {
   const schema = type.jsonSchema;
-  if (!okfCapabilities(profile.okfVersion).provenanceFields) {
+  const caps = okfCapabilities(profile.okfVersion);
+  if (!caps.provenanceFields) {
     return schema;
   }
   const properties = (schema.properties ?? {}) as Record<string, unknown>;
+  if (caps.optionalFieldProblem === "warning") {
+    const optional = (value: unknown): Record<string, unknown> => optionalOkfEditorSchema(value);
+    const required = new Set<string>(((schema.required ?? []) as string[]).map(String));
+    const baseProperties: Record<string, unknown> = { ...properties };
+    for (const key of ["title", "description", "resource"]) {
+      if (!required.has(key) && baseProperties[key] !== undefined) {
+        baseProperties[key] = optional(baseProperties[key]);
+      }
+    }
+    const computationProperties =
+      type.name === ATTESTED_COMPUTATION_TYPE
+        ? {
+            runtime: optional(OKF_TEXT_JSON_SCHEMA),
+            parameters: optional(OKF_PARAMETERS_JSON_SCHEMA),
+            computation: optional(OKF_TEXT_JSON_SCHEMA),
+            executor: optional(OKF_EXECUTOR_JSON_SCHEMA),
+            attester: optional(OKF_ATTESTER_JSON_SCHEMA),
+          }
+        : {};
+    const built = {
+      ...schema,
+      properties: {
+        ...baseProperties,
+        generated: optional(OKF_GENERATED_JSON_SCHEMA),
+        sources: optional(OKF_SOURCES_JSON_SCHEMA),
+        usage_window: optional(OKF_USAGE_WINDOW_JSON_SCHEMA),
+        verified: optional(OKF_VERIFIED_JSON_SCHEMA),
+        status: optional(lifecycleStatusJsonSchema(type)),
+        stale_after: optional(OKF_STALE_AFTER_JSON_SCHEMA),
+        lore_task_status: optional(TASK_ROLLUP_STATUS_JSON_SCHEMA),
+        ...computationProperties,
+        tags: optional(OKF_TAGS_JSON_SCHEMA),
+        superseded_by: optional(OKF_SUPERSEDED_BY_JSON_SCHEMA),
+      },
+    };
+    // A rule the project wrote stays in the editor schema. `status` already carries its own enum.
+    const merged = built.properties as Record<string, unknown>;
+    for (const key of Object.keys(merged)) {
+      if (key !== "status" && properties[key] !== undefined && isProjectRuledKey(type, key)) {
+        const own = orOneItem(key, properties[key]);
+        merged[key] = type.requiredFields.has(key) ? own : optional(own);
+      }
+    }
+    return keepOnlyRootSchemaKeyword(built);
+  }
   const computationProperties =
     type.name === ATTESTED_COMPUTATION_TYPE
       ? ((ATTESTED_COMPUTATION_JSON_SCHEMA.properties ?? {}) as Record<string, unknown>)

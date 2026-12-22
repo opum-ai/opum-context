@@ -50,8 +50,9 @@
  */
 
 import { LoreError, singleLine } from "../errors";
-import { type BundleGraph, estimateTokens, frontmatterScalar } from "./bundle";
+import { type BundleGraph, estimateTokens, frontmatterText } from "./bundle";
 import type { Concept } from "./concept";
+import type { OkfVersion } from "./okf-version";
 import { subgraph } from "./query";
 import type { WorkspaceRecordProvenance, WorkspaceResultScope } from "./workspace-contract";
 
@@ -209,7 +210,7 @@ export function buildContext(graph: BundleGraph, root: string, options: BuildCon
   // subgraph throws not_found for an unknown root, so this is also the id guard.
   const reached = subgraph(graph, root, depth);
   const targetConcept = conceptAt(graph, root);
-  const title = titleField(targetConcept.frontmatter.title);
+  const title = titleField(targetConcept.frontmatter.title, graph.state.okfVersion);
   const identity: ContextTarget = {
     id: root,
     type: targetConcept.type,
@@ -261,7 +262,7 @@ export function buildContext(graph: BundleGraph, root: string, options: BuildCon
       dropped.push(id);
       continue;
     }
-    const neighbor = neighborOf(conceptAt(graph, id), id);
+    const neighbor = neighborOf(conceptAt(graph, id), id, graph.state.okfVersion);
     if (maxTokens !== undefined && tokenEstimate + neighbor.tokenEstimate > maxTokens) {
       filling = false;
       dropped.push(id);
@@ -294,9 +295,9 @@ export function buildContext(graph: BundleGraph, root: string, options: BuildCon
  * duplicates it via that fallback, so a long `title` behind a short/absent
  * `summary` is never undercounted.
  */
-function neighborOf(concept: Concept, id: string): ContextNeighbor {
-  const title = frontmatterScalar(concept.frontmatter.title);
-  const summary = oneLine(frontmatterScalar(concept.frontmatter.summary) ?? title);
+function neighborOf(concept: Concept, id: string, version: OkfVersion): ContextNeighbor {
+  const title = frontmatterText(concept.frontmatter.title, version);
+  const summary = oneLine(frontmatterText(concept.frontmatter.summary, version) ?? title);
   const titlePart = title !== undefined ? ` ${title}` : "";
   const summaryPart = summary !== undefined ? ` ${summary}` : "";
   return {
@@ -325,8 +326,8 @@ function conceptAt(graph: BundleGraph, id: string): Concept {
  * or neighbor reports is **byte-identical** to what `lore graph` reports for the same
  * concept (verbatim string, finite number/boolean coerced, else absent).
  */
-function titleField(value: unknown): { title?: string } {
-  const title = frontmatterScalar(value);
+function titleField(value: unknown, version: OkfVersion): { title?: string } {
+  const title = frontmatterText(value, version);
   return title !== undefined ? { title } : {};
 }
 

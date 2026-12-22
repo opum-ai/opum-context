@@ -87,6 +87,7 @@ import type { BacklogAdapter, BacklogTask } from "../adapters/backlog";
 import { referenceKey } from "../adapters/quest";
 import { loadBundle, toRefList } from "../core/bundle";
 import type { Concept } from "../core/concept";
+import type { OkfVersion } from "../core/okf-version";
 import { loadProfile } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
 import { ANSI, EXIT_OK, paint, WarningCollector, type Writer } from "../errors";
@@ -206,7 +207,7 @@ export async function runOrphans(options: OrphansOptions): Promise<number> {
   await adapter.probe();
   const snapshot = await adapter.listTasks();
 
-  const buckets = classify(graph.concepts.values(), snapshot);
+  const buckets = classify(graph.concepts.values(), snapshot, graph.state.okfVersion);
   // LCLI-375: the bulk snapshot is not always trustworthy for EXISTENCE — a tracker can silently
   // drop a live, terminal-status task from its bulk listing while still resolving it correctly
   // per-task (confirmed against Quest 0.2.7-0.3.0). Confirm only the candidates that would
@@ -254,12 +255,17 @@ interface OrphanBuckets {
  * references against the snapshot's set of folded ids and aliases ({@link referenceKey}). All three outputs are sorted for a
  * deterministic, diff-stable report. `danglingLinks` here is a CANDIDATE list against the bulk snapshot
  * alone — {@link runOrphans} confirms it further (LCLI-375); {@link computeOrphans} does not.
+ * `okfVersion` is the version the concepts were loaded with: on 0.3 only text is a task reference.
  */
-function classify(concepts: Iterable<Concept>, snapshot: readonly BacklogTask[]): OrphanBuckets {
+function classify(
+  concepts: Iterable<Concept>,
+  snapshot: readonly BacklogTask[],
+  okfVersion?: OkfVersion,
+): OrphanBuckets {
   const referenced = new Set<string>(); // folded ({@link referenceKey}) task ids any concept forward-links
   const references: DanglingLink[] = []; // every (concept, taskId) pair, for the dangling test
   for (const concept of concepts) {
-    for (const task of dedupeTaskIds(toRefList(concept.frontmatter.tasks))) {
+    for (const task of dedupeTaskIds(toRefList(concept.frontmatter.tasks, okfVersion))) {
       referenced.add(referenceKey(task));
       references.push({ concept: concept.id, task });
     }

@@ -62,6 +62,8 @@ import type { TrackerBackend } from "../config";
 import { type BundleGraph, conceptNotInBundle, loadBundle, toRefList } from "../core/bundle";
 import { type Concept, idFromPath, serializeConcept } from "../core/concept";
 import { qualifyDecisionRef, resolveDecisionQualifier } from "../core/decision-ref";
+import { isAbsent, listOf } from "../core/okf-fields";
+import { okfCapabilities } from "../core/okf-version";
 import { loadProfile, type Profile, profileForBundle, profileTypeDeclaresField } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
 import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
@@ -274,6 +276,7 @@ export async function runLink(options: LinkOptions): Promise<number> {
   });
 
   const existingTasks = toRefList(concept.frontmatter.tasks);
+  assertListWritable(concept, "tasks", profile);
   const tasks: LinkedTask[] = taskIds.map((taskId) => {
     const alreadyLinked = containsTaskReference(existingTasks, taskId);
     return { task: taskId, status: alreadyLinked ? "already-linked" : "added", backRef: "skipped" };
@@ -413,6 +416,7 @@ export async function runUnlink(options: LinkOptions): Promise<number> {
   let tasks: UnlinkedTask[];
   let changed = false;
   if (concept !== undefined) {
+    assertListWritable(concept, "tasks", profile);
     const existingTasks = toRefList(concept.frontmatter.tasks);
     tasks = taskIds.map((taskId) => {
       const wasLinked = containsTaskReference(existingTasks, taskId);
@@ -1232,6 +1236,26 @@ function removeDoc(existing: readonly string[], docPath: string): string[] {
 }
 
 /**
+ * On 0.3 refuse to rewrite a `tasks:`/`decisions:` value that is not a list of strings: writing the
+ * list back would convert what the author wrote. Earlier versions are unaffected.
+ */
+export function assertListWritable(concept: Concept, key: "tasks" | "decisions", profile: Profile): void {
+  if (okfCapabilities(profile.okfVersion).optionalFieldProblem !== "warning") return;
+  const value = concept.frontmatter[key];
+  if (isAbsent(value) || (Array.isArray(value) && value.every((item) => typeof item === "string"))) return;
+  const path = repoRelativePath(concept.path);
+  // Only text is repeated in the hint: a number's text form may not be what the author wrote.
+  const text = listOf(value).filter((item) => typeof item === "string");
+  const items = (text.length > 0 ? text : ["<id>"]).map((item) => JSON.stringify(item));
+  throw new LoreError(
+    "validation",
+    `\`${key}\` in ${path} is not a list of strings; nothing was changed`,
+    `write it as a list of strings, e.g. \`${key}: [${items.join(", ")}]\`, then run the command again`,
+    { path, key },
+  );
+}
+
+/**
  * Write the concept's `tasks:` frontmatter when it changed, returning whether a write happened.
  * Serializes under the active profile so an already-canonical concept's other frontmatter and body
  * round-trip byte-for-byte and the `tasks:` edit is the only diff (ADR-0011).
@@ -1292,6 +1316,7 @@ function runLinkDecisions(
   // (LCLI-670 review B1): `--decision DEC-9 --decision DEC-9`, and `DEC-9` alongside the already
   // qualified `lore-cli:DEC-9`, are one entry, not two rows both reporting `added`.
   const qualified = dedupeDecisionRefs(decisions.map((raw) => qualifyDecisionRef(raw, qualifier)));
+  assertListWritable(concept, "decisions", profile);
   const existing = toRefList(concept.frontmatter.decisions);
   const rows: LinkedDecision[] = qualified.map((decision) => ({
     decision,

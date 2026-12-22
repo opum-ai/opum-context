@@ -11,7 +11,7 @@ import { closeSync, openSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import ladybug, { Connection, Database, type LbugValue, type QueryResult } from "@ladybugdb/core";
 import { LoreError } from "../errors";
-import { type BundleGraph, type Edge, frontmatterScalar, isEdgeKind } from "./bundle";
+import { type BundleGraph, type Edge, frontmatterText, isEdgeKind } from "./bundle";
 import type { Concept } from "./concept";
 import type { LadybugDatabaseVerification, LadybugIndexedReader } from "./ladybug-native";
 import {
@@ -23,7 +23,7 @@ import {
   type ProjectionEdgeRecord,
   type ProjectionTaskRecord,
 } from "./ladybug-source";
-import { resolveBundleState } from "./okf-version";
+import { type OkfVersion, resolveBundleState } from "./okf-version";
 import {
   type Bm25Index,
   type QueryResult as LoreQueryResult,
@@ -1099,9 +1099,9 @@ async function insertProjection(
           record.path,
           record.type,
           JSON.stringify(record.frontmatter),
-          frontmatterScalar(record.frontmatter.title) ?? null,
-          frontmatterScalar(record.frontmatter.summary) ?? null,
-          frontmatterScalar(record.frontmatter.description) ?? null,
+          frontmatterText(record.frontmatter.title, projectionVersion(source)) ?? null,
+          frontmatterText(record.frontmatter.summary, projectionVersion(source)) ?? null,
+          frontmatterText(record.frontmatter.description, projectionVersion(source)) ?? null,
           canonicalJson(record.frontmatter.tags ?? null),
           record.body,
           record.contentHash,
@@ -1257,6 +1257,11 @@ async function insertProjection(
 
 type CsvValue = string | number | boolean | null;
 
+/** The OKF version whose reading rules apply to a projection's records. */
+function projectionVersion(source: LadybugProjectionSource): OkfVersion {
+  return resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state.okfVersion;
+}
+
 function buildProjectionLexicalIndex(source: LadybugProjectionSource): Bm25Index {
   const docsPrefix = `${source.manifest.bundle.docsRoot}/`;
   const concepts = new Map<string, Concept>();
@@ -1276,7 +1281,7 @@ function buildProjectionLexicalIndex(source: LadybugProjectionSource): Bm25Index
   for (const concept of concepts.values()) {
     const tf = new Map<string, number>();
     let length = 0;
-    for (const field of searchableConceptFields(concept)) {
+    for (const field of searchableConceptFields(concept, projectionVersion(source))) {
       for (const match of field.matchAll(/[\p{L}\p{N}]+/gu)) {
         const termKey = lexicalTermKey((match[0] as string).toLowerCase());
         tf.set(termKey, (tf.get(termKey) ?? 0) + 1);
@@ -1401,13 +1406,13 @@ async function verifyConceptRecordTable(connection: Connection, source: LadybugP
         row.path !== record.path ||
         row.conceptType !== record.type ||
         row.frontmatterJson !== JSON.stringify(record.frontmatter) ||
-        row.title !== (frontmatterScalar(record.frontmatter.title) ?? null) ||
-        row.summary !== (frontmatterScalar(record.frontmatter.summary) ?? null) ||
-        row.description !== (frontmatterScalar(record.frontmatter.description) ?? null) ||
+        row.title !== (frontmatterText(record.frontmatter.title, projectionVersion(source)) ?? null) ||
+        row.summary !== (frontmatterText(record.frontmatter.summary, projectionVersion(source)) ?? null) ||
+        row.description !== (frontmatterText(record.frontmatter.description, projectionVersion(source)) ?? null) ||
         row.tagsJson !== canonicalJson(record.frontmatter.tags ?? null) ||
         row.contentHash !== record.contentHash ||
         numericValue(row.tokenEstimate) !== record.tokenEstimate ||
-        numericValue(row.lexicalLength) !== expectedLexicalLength(record, lexicalLengths)
+        numericValue(row.lexicalLength) !== expectedLexicalLength(record, lexicalLengths, projectionVersion(source))
       ) {
         corrupt("ConceptRecord source record differs");
       }
@@ -1439,16 +1444,14 @@ async function verifyConceptRecordTable(connection: Connection, source: LadybugP
 function expectedLexicalLength(
   record: ProjectionConceptRecord,
   cached: ReadonlyMap<string, number> | undefined,
+  version: OkfVersion,
 ): number {
   const length = cached?.get(record.id);
   if (length !== undefined) return length;
-  return searchableConceptFields({
-    id: record.id,
-    path: record.path,
-    type: record.type,
-    frontmatter: record.frontmatter,
-    body: record.body,
-  }).reduce((total, field) => total + tokenizeQueryText(field).length, 0);
+  return searchableConceptFields(
+    { id: record.id, path: record.path, type: record.type, frontmatter: record.frontmatter, body: record.body },
+    version,
+  ).reduce((total, field) => total + tokenizeQueryText(field).length, 0);
 }
 
 async function verifyRecordTable(

@@ -10,6 +10,7 @@ import type {
 import { BACKLOG_SOURCE_ADAPTER_VERSION, DEFAULT_STATUS_FLOW } from "../src/adapters/backlog";
 import { isQuestActorContextFailure } from "../src/adapters/quest";
 import { type Concept, idFromPath } from "../src/core/concept";
+import { type OkfVersion, SUPPORTED_OKF_VERSIONS } from "../src/core/okf-version";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../src/core/reconcile";
 import type { Writer } from "../src/errors";
 import { LoreError } from "../src/errors";
@@ -23,6 +24,20 @@ import type { GitSpawn, GitSpawnResult } from "../src/state";
 export function concept(path: string, frontmatter: Record<string, unknown> = {}): Concept {
   const fm = { type: "Reference", ...frontmatter };
   return { id: idFromPath(path), path, type: String(fm.type), frontmatter: fm, body: "" };
+}
+
+/**
+ * Make this process support OKF 0.3 as a declared version, and return the function that takes it back.
+ * No release supports 0.3 yet, so a bundle that declares it on disk is read as 0.2; with this a test
+ * reaches a whole command with 0.3 input. Call the result in `afterEach`, or every later file sees 0.3.
+ */
+export function supportOkf03(): () => void {
+  const supported = SUPPORTED_OKF_VERSIONS as OkfVersion[];
+  if (supported.includes("0.3")) return () => {};
+  supported.push("0.3");
+  return () => {
+    supported.splice(supported.indexOf("0.3"), 1);
+  };
 }
 
 /**

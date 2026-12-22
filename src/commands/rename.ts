@@ -49,12 +49,16 @@ import type { TrackerBackend } from "../config";
 import { type BundleGraph, buildGraph, loadBundle, toRefList, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
 import { type Concept, idFromPath, parseConcept } from "../core/concept";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "../core/indexes";
+import { type BundleState, okfCapabilities } from "../core/okf-version";
 import { loadProfile, type Profile, profileForBundle, profileTypeDeclaresField } from "../core/profile";
 import {
   escapesRoot,
   isDriveRelative,
+  type LinkTextMismatch,
   type RewritePlan,
   renderLinkTextMismatchWarning,
+  renderUnclearPathWarning,
+  repointIndexLinks,
   resolvesToRoot,
   rewriteInbound,
 } from "../core/rewrite";
@@ -99,6 +103,8 @@ export interface RenameOptions {
   gitSpawn?: GitSpawn;
   /** Explicit tracker-backend override (LCLI-333.1); production resolves via `resolveTrackerSelection`. Test/CI pin only — never a runtime fallback. */
   backend?: TrackerBackend;
+  /** Test/CI bundle-state override; production resolves it from the bundle-root index. */
+  readonly bundleState?: BundleState;
 }
 
 /** The parsed form of `lore rename`'s arguments. */
@@ -186,6 +192,7 @@ export async function runRename(options: RenameOptions): Promise<number> {
     warnings: advisories,
     frontmatterLintByPath: lintByPath,
     profile: producerProfile,
+    ...(options.bundleState !== undefined ? { state: options.bundleState } : {}),
   });
   const profile = profileForBundle(producerProfile, graph.state);
   // Flushed immediately (not at the end, as this command previously did) so a skipped-directory
@@ -208,28 +215,13 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // Plan the move + inbound rewrite (throws not_found if oldId is absent / conflict if newId is a
   // concept), then regenerate the index hubs against the post-rename graph and merge them over the
   // plan's writes (index regen wins).
-  const plan = rewriteInbound(graph, oldId, newId, { move: true, profile });
+  const targetExists = (path: string) => existsSync(join(docsRoot, path));
+  const plan = rewriteInbound(graph, oldId, newId, { move: true, profile, targetExists });
   // The engine's conflict check is graph-only; guard the filesystem too, so a target that collides
   // with a NON-concept file (a hand-written index, a doc with no/invalid frontmatter) or with a
   // concept differing only in case (which a case-sensitive `Map.has` misses) is never overwritten.
   // A target resolving to the *same* inode as the source is a legitimate case-only rename, allowed.
   assertTargetFree(plan, docsRoot);
-
-  // Every retargeted inbound link is still repointed exactly as before (LORE-262 AC#2 — no
-  // regression); a link whose visible text still names the OLD id is additionally called out as a
-  // stderr warning so the author can review the prose, rather than the mismatch shipping silently
-  // (LORE-262 AC#1). Skipping the retarget instead is not an option here: `lore rename` DELETES the
-  // old file, so a skipped link would become a genuinely dangling one — worse than a stale-reading
-  // text. A FRESH collector, not `advisories` — that one was already flushed above (LORE-82's
-  // ordering), and `flush()` is non-draining, so reusing it here would re-print the earlier
-  // bundle-load warnings a second time.
-  if (plan.textMismatches.length > 0) {
-    const mismatchWarnings = new WarningCollector();
-    for (const mismatch of plan.textMismatches) {
-      mismatchWarnings.add(renderLinkTextMismatchWarning(mismatch));
-    }
-    mismatchWarnings.flush({ color: options.output.color, stderr: options.stderr });
-  }
 
   // The Backlog back-ref move's own preconditions, checked up front (before any write) — but only
   // when the move will actually be attempted: a linked concept (an unlinked rename never touches
@@ -244,7 +236,25 @@ export async function runRename(options: RenameOptions): Promise<number> {
     assertNoLabelCaseCollision(graph, newId, oldId, "rename to");
   }
 
-  const writes = mergeIndexWrites(plan, graph, docsRoot, profile);
+  const merged = mergeIndexWrites(plan, graph, docsRoot, profile, oldId, newId);
+  const writes = merged.writes;
+  // Every retargeted inbound link is still repointed exactly as before (LORE-262 AC#2 — no
+  // regression); a link whose visible text still names the OLD id is additionally called out as a
+  // stderr warning so the author can review the prose, rather than the mismatch shipping silently
+  // (LORE-262 AC#1). Skipping the retarget instead is not an option here: `lore rename` DELETES the
+  // old file, so a skipped link would become a genuinely dangling one — worse than a stale-reading
+  // text. A FRESH collector, not `advisories` — that one was already flushed above (LORE-82's
+  // ordering), and `flush()` is non-draining, so reusing it here would re-print the earlier
+  // bundle-load warnings a second time.
+  const mismatches = [...plan.textMismatches, ...merged.textMismatches];
+  const planWarnings = new WarningCollector();
+  for (const mismatch of mismatches) {
+    planWarnings.add(renderLinkTextMismatchWarning(mismatch));
+  }
+  for (const unclear of plan.unclearValues) {
+    planWarnings.add(renderUnclearPathWarning(unclear));
+  }
+  planWarnings.flush({ color: options.output.color, stderr: options.stderr });
 
   let adapter: BacklogAdapter | undefined;
   if (plan.rename !== null && linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
@@ -440,13 +450,29 @@ function mergeIndexWrites(
   graph: BundleGraph,
   docsRoot: string,
   profile: Profile,
-): Map<string, string> {
+  oldId: string,
+  newId: string,
+): { readonly writes: Map<string, string>; readonly textMismatches: readonly LinkTextMismatch[] } {
   const planByPath = new Map(plan.writes.map((w) => [w.path, w.bytes] as const));
 
   // Current on-disk bytes of every index file, the determinism seam generateIndexes splices into —
   // overridden by the plan's rewritten bytes where a (concept) index was already repointed.
-  const diskIndexBytes = readIndexBytes(docsRoot);
+  const caps = okfCapabilities(graph.state.okfVersion);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.reservedFilesAreConcepts);
   const existing = new Map(diskIndexBytes);
+  const writes = new Map(planByPath);
+  const textMismatches: LinkTextMismatch[] = [];
+  if (!caps.reservedFilesAreConcepts) {
+    for (const [path, raw] of diskIndexBytes) {
+      const repointed = repointIndexLinks(raw, path, graph, oldId, newId);
+      if (repointed === null) {
+        continue;
+      }
+      existing.set(path, repointed.bytes);
+      writes.set(path, repointed.bytes);
+      textMismatches.push(...repointed.textMismatches);
+    }
+  }
   for (const [path, bytes] of planByPath) {
     if (posix.basename(path) === INDEX_FILE) {
       existing.set(path, bytes);
@@ -458,7 +484,6 @@ function mergeIndexWrites(
 
   // Start from the plan's writes, then let index regeneration win for any index path. An index
   // whose regenerated bytes equal what is already on disk is a no-op and is skipped.
-  const writes = new Map(planByPath);
   for (const [path, bytes] of regenerated) {
     if (bytes === diskIndexBytes.get(path)) {
       writes.delete(path); // unchanged hub — drop a plan entry too (none expected) and don't write
@@ -478,13 +503,17 @@ function mergeIndexWrites(
       if (disk === undefined || regenerated.has(indexPath)) {
         continue; // no such index, or it was already regenerated (the dir still has concepts)
       }
-      const emptied = spliceEmptyListing(disk);
+      const base = existing.get(indexPath) ?? disk;
+      const emptied = spliceEmptyListing(base);
       if (emptied !== disk) {
         writes.set(indexPath, emptied);
       }
     }
   }
-  return new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
+  return {
+    writes: new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))),
+    textMismatches,
+  };
 }
 
 /**
@@ -529,7 +558,7 @@ function spliceEmptyListing(content: string): string {
  * carried over verbatim. The plan's bytes came from a validating serialize against `profile` — the
  * SAME profile passed here (LORE-88) — so re-parse cannot fail.
  */
-function buildPostRenameGraph(graph: BundleGraph, plan: RewritePlan, profile: Profile): BundleGraph {
+export function buildPostRenameGraph(graph: BundleGraph, plan: RewritePlan, profile: Profile): BundleGraph {
   const newBytesByPath = new Map(plan.writes.map((w) => [w.path, w.bytes] as const));
   const movedFrom = plan.rename?.from;
   const movedTo = plan.rename?.to;
@@ -537,13 +566,17 @@ function buildPostRenameGraph(graph: BundleGraph, plan: RewritePlan, profile: Pr
   const concepts: Concept[] = [];
   for (const concept of graph.concepts.values()) {
     if (concept.path === movedFrom && movedTo !== undefined) {
-      concepts.push(parseConcept(movedTo, newBytesByPath.get(movedTo) ?? "", { profile })); // moved → new path/id
+      concepts.push(parseConcept(movedTo, newBytesByPath.get(movedTo) ?? "", { profile, bundleState: graph.state })); // moved → new path/id
     } else {
       const rewritten = newBytesByPath.get(concept.path);
-      concepts.push(rewritten === undefined ? concept : parseConcept(concept.path, rewritten, { profile }));
+      concepts.push(
+        rewritten === undefined
+          ? concept
+          : parseConcept(concept.path, rewritten, { profile, bundleState: graph.state }),
+      );
     }
   }
-  return buildGraph(concepts);
+  return buildGraph(concepts, graph.state, profile);
 }
 
 // ── Argument parsing ───────────────────────────────────────────────────────────
