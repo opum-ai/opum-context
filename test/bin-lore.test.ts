@@ -530,6 +530,12 @@ describe.skipIf(process.platform === "win32")(
  * spawns a stub "quest wrapper" with its own pipe, which spawns a stub "native quest". Both SIGKILL
  * shapes are covered — the wrapper, and native lore itself — each with a lifeline-off control in
  * the same harness, so a passing test cannot be the harness doing the killing.
+ *
+ * The quest wrapper stub has the shape of the shipped launcher (OCTX-953): node, forwards the signals,
+ * and arms no lifeline itself. A wrapper that arms one is a shape nobody ships; it can leave native
+ * quest stopped, which is the known gap in test/octx953-lifeline.test.ts. Native quest ignores
+ * SIGTERM, the harder case: the TERM that lore's sweep sends, and the wrapper forwards, does not end
+ * it, so only its lifeline can.
  */
 describe.skipIf(process.platform === "win32")(
   "bin/opum-context.cjs — SIGKILL leaves no native lore and no native quest (DEC-282 (a2) item 2, (a4))",
@@ -568,12 +574,12 @@ describe.skipIf(process.platform === "win32")(
     });
 
     /**
-     * Write the three stub scripts. Each records `{pid, armed}` so a reader can see whether the
-     * lifeline actually armed, rather than inferring it from the outcome under test.
+     * Write the three stub scripts. The two natives record `{pid, armed}` so a reader can see whether
+     * the lifeline actually armed, rather than inferring it from the outcome under test.
      */
     function writeStubs(): void {
       const loreStub = join(nodePathDir, "stub-lore.ts");
-      const questWrapperStub = join(nodePathDir, "stub-quest-wrapper.ts");
+      const questWrapperStub = join(nodePathDir, "stub-quest-wrapper.cjs");
       const nativeQuestStub = join(nodePathDir, "stub-native-quest.ts");
       writeFileSync(
         loreStub,
@@ -583,12 +589,9 @@ describe.skipIf(process.platform === "win32")(
           'import { writeFileSync } from "node:fs";',
           `const armed = process.env.LORE_TEST_LIFELINE_OFF === "1" ? false : armLifeline();`,
           `writeFileSync(${JSON.stringify(join(nodePathDir, "lore.pid"))}, JSON.stringify({ pid: process.pid, armed }));`,
-          `spawn(process.execPath, [${JSON.stringify(questWrapperStub)}], {`,
-          '  stdio: ["ignore", "ignore", "ignore", "pipe"],',
           // NOT detached: quest.cjs stays in native lore's group (only its own native detaches),
           // which is what lore's group sweep reaches.
-          "  env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:own` },",
-          "});",
+          `spawn("node", [${JSON.stringify(questWrapperStub)}], { stdio: "ignore" });`,
           "setInterval(() => {}, 1000);",
           "",
         ].join("\n"),
@@ -596,17 +599,23 @@ describe.skipIf(process.platform === "win32")(
       writeFileSync(
         questWrapperStub,
         [
-          `import { armLifeline } from ${JSON.stringify(LIFELINE_MODULE)};`,
-          'import { spawn } from "node:child_process";',
-          'import { writeFileSync } from "node:fs";',
-          `const armed = process.env.LORE_TEST_QUEST_LIFELINE_OFF === "1" ? false : armLifeline();`,
-          `writeFileSync(${JSON.stringify(join(nodePathDir, "quest-wrapper.pid"))}, JSON.stringify({ pid: process.pid, armed }));`,
-          `spawn(process.execPath, [${JSON.stringify(nativeQuestStub)}], {`,
-          '  stdio: ["ignore", "ignore", "ignore", "pipe"],',
+          'const { spawn } = require("node:child_process");',
+          "let child;",
+          "const signalGroup = (signal) => { try { process.kill(-child.pid, signal); } catch {} };",
+          'for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => {',
+          "  if (child && child.exitCode === null && child.signalCode === null) signalGroup(signal);",
+          "});",
+          'process.on("exit", () => signalGroup("SIGKILL"));',
+          `child = spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(nativeQuestStub)}], {`,
+          '  stdio: ["inherit", "inherit", "inherit", "pipe"],',
           "  detached: true,",
           "  env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:own` },",
           "});",
-          "setInterval(() => {}, 1000);",
+          "const lifeline = child.stdio[3];",
+          'lifeline.on("error", () => {});',
+          'child.on("exit", () => lifeline.destroy());',
+          'child.once("close", (status) => process.exit(status ?? 1));',
+          `require("node:fs").writeFileSync(${JSON.stringify(join(nodePathDir, "quest-wrapper.pid"))}, JSON.stringify({ pid: process.pid }));`,
           "",
         ].join("\n"),
       );
@@ -615,6 +624,7 @@ describe.skipIf(process.platform === "win32")(
         [
           `import { armLifeline } from ${JSON.stringify(LIFELINE_MODULE)};`,
           'import { writeFileSync } from "node:fs";',
+          'process.on("SIGTERM", () => {});',
           `const armed = process.env.LORE_TEST_QUEST_LIFELINE_OFF === "1" ? false : armLifeline();`,
           `writeFileSync(${JSON.stringify(join(nodePathDir, "quest-native.pid"))}, JSON.stringify({ pid: process.pid, armed }));`,
           "setInterval(() => {}, 1000);",
