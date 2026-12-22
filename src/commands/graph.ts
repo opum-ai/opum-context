@@ -34,6 +34,7 @@
 import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { loadBundle } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { idFromPath } from "../core/concept";
 import { buildGraphExport, type GraphExport, toDot } from "../core/graph";
 import { loadProfile } from "../core/profile";
@@ -196,13 +197,16 @@ function parseGraphArgs(args: readonly string[]): GraphArgs {
   if (rawDepth === "") throw usage("--depth needs a value", "pass a value, e.g. `--depth 2`");
   const depth = rawDepth === undefined ? undefined : parseDepth(rawDepth);
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore graph [<id>] [--dot] [--depth <n>]`");
+    throw usage(
+      `unexpected argument "${positionals[1]}"`,
+      inStartedName("run `opum-context graph [<id>] [--dot] [--depth <n>]`"),
+    );
   }
   const raw = positionals[0];
   if (depth !== undefined && raw === undefined) {
     throw usage(
       "--depth needs a root <id>",
-      "give the concept to bound the radius from, e.g. `lore graph <id> --depth 2`",
+      inStartedName("give the concept to bound the radius from, e.g. `opum-context graph <id> --depth 2`"),
     );
   }
   return {

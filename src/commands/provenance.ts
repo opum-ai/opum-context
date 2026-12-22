@@ -1,6 +1,7 @@
 /** `lore provenance`: exact retained-snapshot record evidence. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { inStartedName } from "../core/command-name";
 import { findRetainedProvenance, type ProvenanceResult, type RetainedFactKind } from "../core/snapshot";
 import { resolveSnapshotScope } from "../core/snapshot-runtime";
 import type { SnapshotScopeSelection } from "../core/snapshot-store";
@@ -29,7 +30,10 @@ export async function runProvenance(options: ProvenanceCommandOptions): Promise<
   const parsed = parseCommandArgs(options.args, "provenance");
   const workspace = workspaceSelection(parsed);
   if (parsed.positionals.length !== 1)
-    throw usage("provenance needs exactly one <id>", "run `lore provenance <id> --kind <kind> --snapshot <selector>`");
+    throw usage(
+      "provenance needs exactly one <id>",
+      inStartedName("run `opum-context provenance <id> --kind <kind> --snapshot <selector>`"),
+    );
   const kind = requiredChoice(parsed, "kind", RETAINED_FACT_KINDS);
   const selector = requiredOptionValue(parsed, "snapshot", "pass an exact retained snapshot key or unambiguous commit");
   const advisories = new WarningCollector();

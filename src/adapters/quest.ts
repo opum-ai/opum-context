@@ -13,8 +13,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { CONFIG_REL_PATH } from "../config";
+import { startedName, tasksName } from "../core/command-name";
 import { readModuleEnv } from "../core/env";
-import { QUEST_STATUS_FLOW_HINTS } from "../core/reconcile";
+import { questStatusFlowHints } from "../core/reconcile";
 import { type ErrorType, errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
 import type { BacklogComment, BacklogCriterion, BacklogTask, BacklogTaskDetail, ListTasksOptions } from "./backlog";
@@ -89,10 +91,12 @@ export function isQuestVersionPairMismatch(error: unknown): boolean {
  * suffix differs (`0.11.0` vs `0.11.0-rc.1`) it does not guess and names the exact pair to install.
  * A version that is not a semver at all never guesses either.
  */
-function pairVersionMismatch(reported: string): LoreError | undefined {
+function pairVersionMismatch(reported: string, tasksCommand: string = tasksName()): LoreError | undefined {
   if (reported === VERSION) return undefined;
   const message = `the lore ${VERSION} / quest ${reported} pair version requirement is not met: lore ${VERSION} requires quest ${VERSION}`;
   const input = { code: QUEST_VERSION_PAIR_MISMATCH_CODE, lore: VERSION, quest: reported };
+  const contextPackage = startedName() === "lore" ? "@opum-ai/lore" : "@opum-ai/context";
+  const tasksPackage = tasksCommand === "quest" ? "@opum-ai/quest" : "@opum-ai/tasks";
   const lore = parseSemver(VERSION);
   const quest = parseSemver(reported);
   if (lore !== null && quest !== null) {
@@ -101,21 +105,21 @@ function pairVersionMismatch(reported: string): LoreError | undefined {
       return new LoreError(
         "validation",
         message,
-        `upgrade quest to ${VERSION}: npm install -g @opum-ai/quest@${VERSION}`,
+        `upgrade ${tasksCommand} to ${VERSION}: npm install -g ${tasksPackage}@${VERSION}`,
         input,
       );
     if (order > 0)
       return new LoreError(
         "validation",
         message,
-        `upgrade lore to ${reported}: npm install -g @opum-ai/lore@${reported}`,
+        `upgrade ${startedName()} to ${reported}: npm install -g ${contextPackage}@${reported}`,
         input,
       );
   }
   return new LoreError(
     "validation",
     message,
-    `install the exact pair: npm install -g @opum-ai/quest@${VERSION} and @opum-ai/lore@${VERSION}`,
+    `install the exact pair: npm install -g ${tasksPackage}@${VERSION} and ${contextPackage}@${VERSION}`,
     input,
   );
 }
@@ -478,10 +482,10 @@ export function resolveTrackerBinary(
  * neither directory is fresh enough for `init`, and a tree that already carries both must be
  * reconciled by hand (`migrate` refuses to merge them).
  */
-function notInitializedHint(kind: QuestDataDirectoryKind, binary: string): string {
-  if (kind === "legacy") return `run \`${binary} migrate\` here to move .quest/ to .opum/tasks/`;
+function notInitializedHint(kind: QuestDataDirectoryKind, tasksCommand: string): string {
+  if (kind === "legacy") return `run \`${tasksCommand} migrate\` here to move .quest/ to .opum/tasks/`;
   if (kind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ into .opum/tasks/ by hand";
-  return "run `quest init`";
+  return `run \`${tasksCommand} init\``;
 }
 
 /**
@@ -509,7 +513,9 @@ function trackerUnavailable(binary: string): LoreError {
 }
 
 export function createQuestAdapter(root: string, options: QuestAdapterOptions = {}): TrackerAdapter {
-  const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
+  const foundBinary = options.binary ?? resolveTrackerBinary(options.which);
+  const binary = foundBinary ?? TRACKER_FALLBACK_BINARY;
+  const tasksCommand = foundBinary ?? tasksName();
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const workspaceInitialized =
     options.workspaceInitialized ??
@@ -528,10 +534,15 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     try {
       kind = resolveQuestDataDirectory(root);
       if (!workspaceInitialized(root))
-        throw new LoreError("validation", "Quest workspace is not initialized", notInitializedHint(kind, binary), {
-          code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
-          workspace: join(root, questWorkspaceMarker(kind)),
-        });
+        throw new LoreError(
+          "validation",
+          "Quest workspace is not initialized",
+          notInitializedHint(kind, tasksCommand),
+          {
+            code: QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
+            workspace: join(root, questWorkspaceMarker(kind)),
+          },
+        );
     } catch (cause) {
       // N1 (OCTX-899): the classifier's non-ENOENT stat errors and any injected readiness
       // failure become a LoreError here; only a LoreError already thrown above passes through.
@@ -601,7 +612,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
     const reported = versionResult.stdout.trim();
     if (versionResult.exitCode !== 0 || !reported)
       throw new LoreError("validation", questVersionGateMessage(binary), QUEST_VERSION_SET_HINT);
-    const mismatch = pairVersionMismatch(reported);
+    const mismatch = pairVersionMismatch(reported, tasksCommand);
     if (mismatch !== undefined) throw mismatch;
     const version = reported;
     const manifest = await run(["manifest", "--json"], "manifest --json");
@@ -645,7 +656,9 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
   }
   return {
     sourceAdapterVersion: QUEST_SOURCE_ADAPTER_VERSION,
-    statusFlowHints: QUEST_STATUS_FLOW_HINTS,
+    get statusFlowHints() {
+      return questStatusFlowHints(tasksCommand, dataPath(root, CONFIG_REL_PATH));
+    },
     probe: ensure,
     async statusFlow() {
       return statusFlow(await data(["task", "status-flow", "--json"], "task status-flow --json", "task.status-flow"));
@@ -968,10 +981,13 @@ function parseStatusFlow(value: unknown): ParsedStatusFlow {
  * opposite of the fix for a too-new Quest.
  */
 function statusFlowShapeDrift(detail: string): LoreError {
+  const contextPackage = startedName() === "lore" ? "@opum-ai/lore" : "@opum-ai/context";
+  const tasksCommand = tasksName();
+  const tasksPackage = tasksCommand === "quest" ? "@opum-ai/quest" : "@opum-ai/tasks";
   return new LoreError(
     "drift",
     `Quest returned ${detail} — the installed lore and quest versions are mismatched`,
-    "update @opum-ai/lore to a version qualified against this quest's status-flow shape, or install a quest this lore version is qualified against",
+    `update ${contextPackage} to a version qualified against this ${tasksCommand}'s status-flow shape, or install a version of ${tasksPackage} this ${startedName()} is qualified against`,
     { detail },
   );
 }

@@ -226,7 +226,8 @@ export interface LoadConfigOptions {
 export function loadConfig(options: LoadConfigOptions = {}): LoreConfig {
   const root = options.root ?? process.cwd();
   const env = options.env ?? process.env;
-  const fromFile = parseConfigFile(join(root, dataPath(root, CONFIG_REL_PATH)));
+  const configRel = dataPath(root, CONFIG_REL_PATH);
+  const fromFile = parseConfigFile(join(root, configRel), configRel);
   return overlayEnv(fromFile, env);
 }
 
@@ -246,12 +247,12 @@ export function defaultConfig(): LoreConfig {
 }
 
 /** Read → parse → validate the file at `path`, or return defaults when it is absent. */
-function parseConfigFile(path: string): LoreConfig {
-  const raw = readConfigText(path);
+function parseConfigFile(path: string, relPath: string): LoreConfig {
+  const raw = readConfigText(path, relPath);
   if (raw === undefined) {
     return defaultConfig();
   }
-  return validateConfig(parseToml(raw));
+  return validateConfig(parseToml(raw, relPath), relPath);
 }
 
 /**
@@ -263,7 +264,7 @@ function parseConfigFile(path: string): LoreConfig {
  * at the path, …) is a `validation` error surfaced with its OS reason instead
  * of a blanket "check file permissions".
  */
-function readConfigText(path: string): string | undefined {
+function readConfigText(path: string, relPath: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
   } catch (cause) {
@@ -273,23 +274,21 @@ function readConfigText(path: string): string | undefined {
     if (isErrnoCode(cause, "EACCES") || isErrnoCode(cause, "EPERM")) {
       throw new LoreError(
         "denied",
-        withReason(`${CONFIG_REL_PATH} could not be read`, cause),
-        `check filesystem permissions on ${CONFIG_REL_PATH}`,
+        withReason(`${relPath} could not be read`, cause),
+        `check filesystem permissions on ${relPath}`,
         // Attach the errno `code` (matching errors.ts's ioError/readFileIfPresent),
         // so a --json consumer reading envelope.input.code gets it here too.
-        { path: CONFIG_REL_PATH, code: errnoCode(cause) },
+        { path: relPath, code: errnoCode(cause) },
       );
     }
-    return fail(
-      withReason(`${CONFIG_REL_PATH} could not be read`, cause),
-      `ensure ${CONFIG_REL_PATH} is a readable file`,
-      { path: CONFIG_REL_PATH },
-    );
+    return fail(withReason(`${relPath} could not be read`, cause), `ensure ${relPath} is a readable file`, {
+      path: relPath,
+    });
   }
 }
 
 /** Parse TOML via Bun's native parser, surfacing the parser's own message on failure. */
-function parseToml(raw: string): Record<string, unknown> {
+function parseToml(raw: string, relPath: string): Record<string, unknown> {
   // Strip leading UTF-8 BOM(s): Windows editors (Notepad, some PowerShell paths)
   // prepend U+FEFF — and some prepend more than one — which Bun.TOML.parse
   // otherwise swallows, parsing the file as an empty document `{}`: every
@@ -302,22 +301,20 @@ function parseToml(raw: string): Record<string, unknown> {
   try {
     return Bun.TOML.parse(text) as Record<string, unknown>;
   } catch (cause) {
-    return fail(
-      withReason(`${CONFIG_REL_PATH} is not valid TOML`, cause),
-      `fix the TOML syntax in ${CONFIG_REL_PATH}`,
-      { path: CONFIG_REL_PATH },
-    );
+    return fail(withReason(`${relPath} is not valid TOML`, cause), `fix the TOML syntax in ${relPath}`, {
+      path: relPath,
+    });
   }
 }
 
 /** Project the parsed TOML table onto a {@link LoreConfig}, validating known keys and merging over defaults. */
-function validateConfig(root: Record<string, unknown>): LoreConfig {
-  const parsed = parseConfigShape(root);
+function validateConfig(root: Record<string, unknown>, relPath: string): LoreConfig {
+  const parsed = parseConfigShape(root, relPath);
   const defaults = defaultConfig();
 
   if (parsed.tracker?.backend === "none" && parsed.tracker.jira !== undefined) {
     fail(
-      `${CONFIG_REL_PATH}: tracker.jira cannot be configured when tracker.backend is "none"`,
+      `${relPath}: tracker.jira cannot be configured when tracker.backend is "none"`,
       'remove [tracker.jira], or select tracker.backend = "jira"',
       { key: "tracker.jira", backend: "none" },
     );
@@ -336,7 +333,7 @@ function validateConfig(root: Record<string, unknown>): LoreConfig {
   return {
     reconcile,
     validate,
-    confluence: validateConfluence(parsed.confluence, defaults.confluence),
+    confluence: validateConfluence(parsed.confluence, defaults.confluence, relPath),
     tracker: {
       backend: parsed.tracker?.backend ?? defaults.tracker.backend,
       ...(parsed.tracker?.jira === undefined ? {} : { jira: validateJira(parsed.tracker.jira) }),
@@ -351,14 +348,14 @@ function validateConfig(root: Record<string, unknown>): LoreConfig {
  * Validate the generic parsed-TOML shape once. Zod owns recognition; Lore owns
  * the stable public diagnostic contract through {@link failConfigShape}.
  */
-function parseConfigShape(root: Record<string, unknown>): ParsedConfig {
+function parseConfigShape(root: Record<string, unknown>, relPath: string): ParsedConfig {
   const result = ParsedConfigSchema.safeParse(root);
   if (result.success) {
     // Inspect the raw parsed map before Zod copies it: assigning `__proto__` to
     // a normal object can erase that entry, which must not bypass Lore's policy.
-    assertNoReservedOverrideKey(root.reconcile, "reconcile.overrides");
-    assertNoCommittedToken(root.confluence, "confluence");
-    assertNoJiraCredentials(root.tracker, "tracker");
+    assertNoReservedOverrideKey(root.reconcile, "reconcile.overrides", relPath);
+    assertNoCommittedToken(root.confluence, "confluence", relPath);
+    assertNoJiraCredentials(root.tracker, "tracker", relPath);
     return result.data;
   }
 
@@ -369,41 +366,45 @@ function parseConfigShape(root: Record<string, unknown>): ParsedConfig {
   const reconcileIssue = result.error.issues.find((issue) => issue.path[0] === "reconcile");
   if (reconcileIssue !== undefined) {
     if (reconcileIssue.path[1] === "overrides" && reconcileIssue.path.length >= 3) {
-      assertNoReservedOverrideKey(root.reconcile, "reconcile.overrides", String(reconcileIssue.path[2]));
+      assertNoReservedOverrideKey(root.reconcile, "reconcile.overrides", relPath, String(reconcileIssue.path[2]));
     }
-    return failConfigShape(root, reconcileIssue);
+    return failConfigShape(root, reconcileIssue, relPath);
   }
-  assertNoReservedOverrideKey(root.reconcile, "reconcile.overrides");
+  assertNoReservedOverrideKey(root.reconcile, "reconcile.overrides", relPath);
 
   const validateIssue = result.error.issues.find((issue) => issue.path[0] === "validate");
   if (validateIssue !== undefined) {
-    return failConfigShape(root, validateIssue);
+    return failConfigShape(root, validateIssue, relPath);
   }
 
   // Scan whatever shape `confluence` takes — including an array on a
   // `[[confluence]]` typo — before exposing its generic table/type failure.
-  assertNoCommittedToken(root.confluence, "confluence");
+  assertNoCommittedToken(root.confluence, "confluence", relPath);
   const confluenceIssue = result.error.issues.find((issue) => issue.path[0] === "confluence");
   if (confluenceIssue !== undefined) {
-    return failConfigShape(root, confluenceIssue);
+    return failConfigShape(root, confluenceIssue, relPath);
   }
 
   // A credential-like key wins over a generic tracker shape error so it can
   // never hide inside an array-of-tables typo or a malformed nested table.
-  assertNoJiraCredentials(root.tracker, "tracker");
+  assertNoJiraCredentials(root.tracker, "tracker", relPath);
   const trackerIssue = result.error.issues.find((issue) => issue.path[0] === "tracker");
   if (trackerIssue !== undefined) {
-    return failConfigShape(root, trackerIssue);
+    return failConfigShape(root, trackerIssue, relPath);
   }
 
   if (result.error.issues.length === 0) {
-    return fail(`${CONFIG_REL_PATH}: config has an invalid value`, `fix ${CONFIG_REL_PATH}`, { path: CONFIG_REL_PATH });
+    return fail(`${relPath}: config has an invalid value`, `fix ${relPath}`, { path: relPath });
   }
-  return failConfigShape(root, result.error.issues[0] as z.core.$ZodIssue);
+  return failConfigShape(root, result.error.issues[0] as z.core.$ZodIssue, relPath);
 }
 
 /** Project the `[confluence]` table over defaults. The committed-token guard runs in {@link validateConfig}. */
-function validateConfluence(table: ParsedConfluenceTable | undefined, defaults: ConfluenceConfig): ConfluenceConfig {
+function validateConfluence(
+  table: ParsedConfluenceTable | undefined,
+  defaults: ConfluenceConfig,
+  relPath: string,
+): ConfluenceConfig {
   const confluence: ConfluenceConfig = {
     format: table?.format ?? defaults.format,
   };
@@ -415,7 +416,7 @@ function validateConfluence(table: ParsedConfluenceTable | undefined, defaults: 
   if (space !== undefined) {
     confluence.space = space;
   }
-  const parentPageId = asPageId(table?.parent_page_id, "confluence.parent_page_id");
+  const parentPageId = asPageId(table?.parent_page_id, "confluence.parent_page_id", relPath);
   if (parentPageId !== undefined) {
     confluence.parentPageId = parentPageId;
   }
@@ -441,10 +442,10 @@ function validateJira(table: ParsedJiraTable): JiraTrackerConfig {
  * — fails loud with a pointer to the env var, rather than slipping through or
  * surfacing a generic shape error. The token value is never echoed.
  */
-function assertNoCommittedToken(value: unknown, path: string): void {
+function assertNoCommittedToken(value: unknown, path: string, relPath: string): void {
   if (Array.isArray(value)) {
     for (const item of value) {
-      assertNoCommittedToken(item, path);
+      assertNoCommittedToken(item, path, relPath);
     }
     return;
   }
@@ -454,13 +455,13 @@ function assertNoCommittedToken(value: unknown, path: string): void {
   const table = value as Record<string, unknown>;
   if ("token" in table) {
     fail(
-      `${CONFIG_REL_PATH}: a Confluence token must not be committed`,
+      `${relPath}: a Confluence token must not be committed`,
       `remove \`token\` from [${path}] and set $${TOKEN_ENV} instead`,
       { key: `${path}.token` },
     );
   }
   for (const [childKey, childValue] of Object.entries(table)) {
-    assertNoCommittedToken(childValue, `${path}.${childKey}`);
+    assertNoCommittedToken(childValue, `${path}.${childKey}`, relPath);
   }
 }
 
@@ -469,10 +470,10 @@ function assertNoCommittedToken(value: unknown, path: string): void {
  * credential source: users configure the installed jira-cli with `jira init`.
  * Values are never echoed into the error envelope.
  */
-function assertNoJiraCredentials(value: unknown, path: string): void {
+function assertNoJiraCredentials(value: unknown, path: string, relPath: string): void {
   if (Array.isArray(value)) {
     for (const item of value) {
-      assertNoJiraCredentials(item, path);
+      assertNoJiraCredentials(item, path, relPath);
     }
     return;
   }
@@ -483,14 +484,14 @@ function assertNoJiraCredentials(value: unknown, path: string): void {
   for (const key of ["token", "api_token", "jira_api_token", "email", "jira_email"] as const) {
     if (key in table) {
       fail(
-        `${CONFIG_REL_PATH}: Jira credentials must not be committed or read by lore`,
+        `${relPath}: Jira credentials must not be committed or read by lore`,
         `remove \`${key}\` from [${path}] and run \`jira init\` to configure jira-cli instead`,
         { key: `${path}.${key}` },
       );
     }
   }
   for (const [childKey, childValue] of Object.entries(table)) {
-    assertNoJiraCredentials(childValue, `${path}.${childKey}`);
+    assertNoJiraCredentials(childValue, `${path}.${childKey}`, relPath);
   }
 }
 
@@ -578,19 +579,19 @@ function causeMessage(cause: unknown): string {
  * credential-safe config diagnostic. This is error-policy mapping, not a
  * second validator: recognition occurs only in {@link ParsedConfigSchema}.
  */
-function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue): never {
+function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue, relPath: string): never {
   const path = issue.path.map(String);
   const key = path.join(".");
   const value = configValueAtPath(root, issue.path);
 
   if (path.length === 1 || key === "reconcile.overrides" || key === "tracker.jira") {
-    fail(`${CONFIG_REL_PATH}: ${key} must be a table`, `make ${key} a TOML table ([${key}] with key = value lines)`, {
+    fail(`${relPath}: ${key} must be a table`, `make ${key} a TOML table ([${key}] with key = value lines)`, {
       key,
     });
   }
 
   if (key === "validate.external_links" || key === "validate.promote_portability") {
-    fail(`${CONFIG_REL_PATH}: ${key} must be a boolean`, `set ${key} to true or false`, { key, value });
+    fail(`${relPath}: ${key} must be a boolean`, `set ${key} to true or false`, { key, value });
   }
 
   if (
@@ -602,12 +603,12 @@ function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue)
     key === "tracker.jira.issue_type" ||
     (path[0] === "reconcile" && path[1] === "overrides")
   ) {
-    fail(`${CONFIG_REL_PATH}: ${key} must be a string`, `quote ${key} as a string`, { key, value });
+    fail(`${relPath}: ${key} must be a string`, `quote ${key} as a string`, { key, value });
   }
 
   if (key.startsWith("tracker.jira.default_labels") || key.startsWith("tracker.jira.status_flow")) {
     fail(
-      `${CONFIG_REL_PATH}: ${path.slice(0, 3).join(".")} must be an array of strings`,
+      `${relPath}: ${path.slice(0, 3).join(".")} must be an array of strings`,
       `set ${path.slice(0, 3).join(".")} to a TOML string array`,
       { key: path.slice(0, 3).join("."), value },
     );
@@ -615,7 +616,7 @@ function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue)
 
   if (key === "reconcile.mode") {
     fail(
-      `${CONFIG_REL_PATH}: ${key} must be one of ${RECONCILE_MODES.map((allowed) => `"${allowed}"`).join(", ")}`,
+      `${relPath}: ${key} must be one of ${RECONCILE_MODES.map((allowed) => `"${allowed}"`).join(", ")}`,
       `set ${key} to one of: ${RECONCILE_MODES.join(", ")}`,
       { key, value },
     );
@@ -623,7 +624,7 @@ function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue)
 
   if (key === "tracker.backend") {
     fail(
-      `${CONFIG_REL_PATH}: ${key} must be one of ${TRACKER_BACKENDS.map((allowed) => `"${allowed}"`).join(", ")}`,
+      `${relPath}: ${key} must be one of ${TRACKER_BACKENDS.map((allowed) => `"${allowed}"`).join(", ")}`,
       `set ${key} to one of: ${TRACKER_BACKENDS.join(", ")}`,
       { key, value },
     );
@@ -631,7 +632,7 @@ function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue)
 
   if (key === "agents.skill_source") {
     fail(
-      `${CONFIG_REL_PATH}: ${key} must be one of ${SKILL_SOURCES.map((allowed) => `"${allowed}"`).join(", ")}`,
+      `${relPath}: ${key} must be one of ${SKILL_SOURCES.map((allowed) => `"${allowed}"`).join(", ")}`,
       `set ${key} to one of: ${SKILL_SOURCES.join(", ")}`,
       { key, value },
     );
@@ -639,7 +640,7 @@ function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue)
 
   if (key === "confluence.format") {
     fail(
-      `${CONFIG_REL_PATH}: ${key} must be one of ${CONFLUENCE_FORMATS.map((allowed) => `"${allowed}"`).join(", ")}`,
+      `${relPath}: ${key} must be one of ${CONFLUENCE_FORMATS.map((allowed) => `"${allowed}"`).join(", ")}`,
       `set ${key} to one of: ${CONFLUENCE_FORMATS.join(", ")}`,
       { key, value },
     );
@@ -647,16 +648,16 @@ function failConfigShape(root: Record<string, unknown>, issue: z.core.$ZodIssue)
 
   if (key === "confluence.parent_page_id") {
     fail(
-      `${CONFIG_REL_PATH}: ${key} must be a positive integer page id`,
+      `${relPath}: ${key} must be a positive integer page id`,
       `set ${key} to a positive integer page id (a quoted string or an unquoted integer)`,
       { key, value },
     );
   }
 
   return fail(
-    `${CONFIG_REL_PATH}: ${key || "config"} has an invalid value`,
-    `fix ${key || CONFIG_REL_PATH}`,
-    key ? { key, value } : { path: CONFIG_REL_PATH },
+    `${relPath}: ${key || "config"} has an invalid value`,
+    `fix ${key || relPath}`,
+    key ? { key, value } : { path: relPath },
   );
 }
 
@@ -687,7 +688,7 @@ function isUnsafeMapKey(key: string): boolean {
  * copies it. Non-table shapes and non-string values are left to the generic
  * schema so their existing type diagnostics retain precedence.
  */
-function assertNoReservedOverrideKey(reconcile: unknown, key: string, stopAtEntry?: string): void {
+function assertNoReservedOverrideKey(reconcile: unknown, key: string, relPath: string, stopAtEntry?: string): void {
   if (reconcile === null || typeof reconcile !== "object" || Array.isArray(reconcile)) {
     return;
   }
@@ -706,7 +707,7 @@ function assertNoReservedOverrideKey(reconcile: unknown, key: string, stopAtEntr
       continue;
     }
     fail(
-      `${CONFIG_REL_PATH}: ${key}.${entryKey} uses a reserved object key`,
+      `${relPath}: ${key}.${entryKey} uses a reserved object key`,
       `rename the "${entryKey}" entry under [${key}] to a real status name`,
       { key: `${key}.${entryKey}`, value: entryValue },
     );
@@ -749,14 +750,14 @@ function copyOverrideMap(value: Record<string, string> | undefined): Record<stri
  * runtime's rejection; this branch stays for an older runtime that is below the
  * declared floor but still installable.
  */
-function asPageId(value: unknown, key: string): string | undefined {
+function asPageId(value: unknown, key: string, relPath: string): string | undefined {
   if (value === undefined) {
     return undefined;
   }
   if (typeof value === "string") {
     if (!/^[1-9][0-9]*$/.test(value)) {
       fail(
-        `${CONFIG_REL_PATH}: ${key} must be a positive integer page id`,
+        `${relPath}: ${key} must be a positive integer page id`,
         `set ${key} to a positive integer page id, e.g. ${key} = "98765"`,
         { key, value },
       );
@@ -765,15 +766,14 @@ function asPageId(value: unknown, key: string): string | undefined {
   }
   if (typeof value === "number") {
     if (!Number.isInteger(value) || value <= 0) {
-      fail(
-        `${CONFIG_REL_PATH}: ${key} must be a positive integer page id`,
-        `set ${key} to a positive integer page id`,
-        { key, value },
-      );
+      fail(`${relPath}: ${key} must be a positive integer page id`, `set ${key} to a positive integer page id`, {
+        key,
+        value,
+      });
     }
     if (!Number.isSafeInteger(value)) {
       fail(
-        `${CONFIG_REL_PATH}: ${key} is too large to represent exactly as a number`,
+        `${relPath}: ${key} is too large to represent exactly as a number`,
         `quote ${key} as a string to preserve its precision`,
         { key, value },
       );
@@ -781,7 +781,7 @@ function asPageId(value: unknown, key: string): string | undefined {
     return String(value);
   }
   fail(
-    `${CONFIG_REL_PATH}: ${key} must be a positive integer page id`,
+    `${relPath}: ${key} must be a positive integer page id`,
     `set ${key} to a positive integer page id (a quoted string or an unquoted integer)`,
     { key, value },
   );

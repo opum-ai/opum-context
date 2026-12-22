@@ -397,7 +397,7 @@ describe("lore agents — --check (the CI drift gate)", () => {
     const stdout = capture();
     runAgents({ root, output: PLAIN_CTX, args: ["--check", "--force"], stdout });
     const plain = stdout.text();
-    expect(plain).toContain("lore agents --force");
+    expect(plain).toContain("opum-context agents --force");
     expect(plain).not.toMatch(/run `lore agents` to regenerate/);
   });
 });
@@ -729,7 +729,7 @@ describe("lore agents — the codex bridge is covered too, but only where one al
     writeFileSync(legacyAbs, "old\n");
     const { result } = agents(["--check"]);
     const trailer = renderTrailer(result) ?? "";
-    expect(trailer).toContain("lore agents --force");
+    expect(trailer).toContain("opum-context agents --force");
     expect(trailer).toContain("is a leftover");
   });
 
@@ -999,10 +999,10 @@ describe("lore agents — skill_source = plugin opts SKILL.md out of repo genera
     const prettyOut = capture();
     runAgents({ root, output: { mode: "pretty", color: false }, args: ["--check"], stdout: prettyOut });
     expect(prettyOut.lines()).toContain(
-      `  orphaned (config says the skill comes from the plugin; delete this file, or run lore agents --force to remove it) ${SKILL_REL_PATH}`,
+      `  orphaned (config says the skill comes from the plugin; delete this file, or run opum-context agents --force to remove it) ${SKILL_REL_PATH}`,
     );
     expect(prettyOut.text()).toContain(
-      "bridge carries a file config says should not exist — delete it, or run `lore agents --force` to remove it (exit 6)",
+      "bridge carries a file config says should not exist — delete it, or run `opum-context agents --force` to remove it (exit 6)",
     );
   });
 
@@ -1018,7 +1018,7 @@ describe("lore agents — skill_source = plugin opts SKILL.md out of repo genera
     const stdout = capture();
     runAgents({ root, output: PLAIN_CTX, args: [], stdout });
     expect(stdout.text()).toContain('should not exist per agents.skill_source = "plugin"');
-    expect(stdout.text()).toContain("lore agents --force");
+    expect(stdout.text()).toContain("opum-context agents --force");
   });
 
   test("--force removes an exact-byte-match leftover SKILL.md", () => {

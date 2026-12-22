@@ -565,7 +565,7 @@ describe("runOrphans — text rendering", () => {
     expect(code).toBe(0);
     const text = stdout.text();
     expect(text).toContain("orphans: 0 orphan tasks, 1 pending link");
-    expect(text).toContain("tasks documented via --doc but not yet `lore link`ed:");
+    expect(text).toContain("tasks documented via --doc but not yet `opum-context link`ed:");
     expect(text).toContain("LORE-9");
     expect(text).toContain("Pending doc");
     expect(text).not.toContain("tasks with no owning doc:"); // no orphanTasks entries -- block omitted

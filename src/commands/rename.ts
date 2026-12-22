@@ -47,6 +47,7 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, buildGraph, loadBundle, toRefList, UNREADABLE_DIRECTORY_WARNING } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { type Concept, idFromPath, parseConcept } from "../core/concept";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "../core/indexes";
 import { loadProfile, type Profile, profileForBundle } from "../core/profile";
@@ -549,11 +550,17 @@ function parseRenameArgs(args: readonly string[]): RenameArgs {
 
   const oldId = positionals[0];
   if (oldId === undefined) {
-    throw usage("`lore rename` needs an old and a new id", "run `lore rename <oldId> <newId>`");
+    throw usage(
+      inStartedName("`opum-context rename` needs an old and a new id"),
+      inStartedName("run `opum-context rename <oldId> <newId>`"),
+    );
   }
   const newId = positionals[1];
   if (newId === undefined) {
-    throw usage("`lore rename` needs a new id", "pass the target id, e.g. `lore rename stories/old stories/new`");
+    throw usage(
+      inStartedName("`opum-context rename` needs a new id"),
+      inStartedName("pass the target id, e.g. `opum-context rename stories/old stories/new`"),
+    );
   }
   if (positionals.length > 2) {
     throw usage(

@@ -23,6 +23,7 @@
  * {@link GitPreflight} so tests drive accept/decline/failure without a real repository.
  */
 
+import { inStartedName } from "../core/command-name";
 import { LoreError, stderrHint } from "../errors";
 
 /**
@@ -37,7 +38,7 @@ function missingGit(cause: unknown): LoreError {
   return new LoreError(
     "not_found",
     "could not run `git`: the binary is not installed or not on PATH",
-    "install git and rerun `lore init`, or rerun with `--allow-no-git` for a docs-only bundle",
+    inStartedName("install git and rerun `opum-context init`, or rerun with `--allow-no-git` for a docs-only bundle"),
     { cause: cause instanceof Error ? cause.message : String(cause) },
   );
 }
@@ -124,7 +125,9 @@ export function realGitPreflight(cwd: string, spawn: GitPreflightSpawn = bunGitP
         "validation",
         `\`git rev-parse --is-inside-work-tree\` exited ${exitCode}: git could not report whether ${cwd} is a repository`,
         stderrHint(stderr) ??
-          "resolve the condition git reports, then rerun `lore init`; this is not evidence that the directory lacks a repository",
+          inStartedName(
+            "resolve the condition git reports, then rerun `opum-context init`; this is not evidence that the directory lacks a repository",
+          ),
         { exitCode },
       );
     },

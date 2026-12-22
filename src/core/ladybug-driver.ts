@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import ladybug, { Connection, Database, type LbugValue, type QueryResult } from "@ladybugdb/core";
 import { LoreError } from "../errors";
 import { type BundleGraph, type Edge, frontmatterScalar, isEdgeKind } from "./bundle";
+import { inStartedName } from "./command-name";
 import type { Concept } from "./concept";
 import type { LadybugDatabaseVerification, LadybugIndexedReader } from "./ladybug-native";
 import {
@@ -591,7 +592,7 @@ export async function readLadybugBundleGraph(
         throw new LoreError(
           "not_found",
           `concept "${id}" is not in the bundle`,
-          "run `lore query` to find the right id, or check the path",
+          inStartedName("run `opum-context query` to find the right id, or check the path"),
           { id },
         );
       }
@@ -920,7 +921,7 @@ function bundleGraph(
         throw new LoreError(
           "not_found",
           `concept "${id}" is not in the bundle`,
-          "run `lore query` to find the right id, or check the path",
+          inStartedName("run `opum-context query` to find the right id, or check the path"),
           { id },
         );
       }

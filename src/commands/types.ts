@@ -9,6 +9,7 @@
  * `lore schema export` (a file-materialization command, not a discovery one) leaves open.
  */
 
+import { inStartedName } from "../core/command-name";
 import { type CompiledType, loadProfile } from "../core/profile";
 import { canonicalType } from "../core/schema";
 import { buildTypeVocabulary, type TypeVocabularyEntry, type TypeVocabularyReport } from "../core/type-vocabulary";
@@ -78,7 +79,10 @@ function parseTypesArgs(args: readonly string[]): TypesArgs {
     throw usage("--type needs a value", "pass a value, e.g. `--type <Type>`");
   }
   if (parsed.positionals.length > 0) {
-    throw usage(`unexpected argument "${parsed.positionals[0]}"`, "run `lore types [--type <T>]`");
+    throw usage(
+      `unexpected argument "${parsed.positionals[0]}"`,
+      inStartedName("run `opum-context types [--type <T>]`"),
+    );
   }
   return { type };
 }

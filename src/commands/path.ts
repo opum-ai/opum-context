@@ -1,6 +1,7 @@
 /** `lore path`: bounded deterministic paths across exact authored typed edges. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { inStartedName } from "../core/command-name";
 import { loadRetrievalGraph, type RetrievalGraphLoader, withRetrievalBackend } from "../core/retrieval";
 import { findPaths } from "../core/traversal";
 import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
@@ -31,7 +32,7 @@ export async function runPath(options: PathCommandOptions): Promise<number> {
   if (parsed.positionals.length !== 2) {
     throw usage(
       "path needs exactly <from> and <to>",
-      "run `lore path <from> <to> --from-kind <kind> --to-kind <kind> --direction <direction>`",
+      inStartedName("run `opum-context path <from> <to> --from-kind <kind> --to-kind <kind> --direction <direction>`"),
     );
   }
   const fromKind = parseEndpointKind(parsed, "from-kind");

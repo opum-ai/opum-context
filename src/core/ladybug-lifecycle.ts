@@ -544,7 +544,7 @@ export function clearCheckoutCache(pathInput: string, fs: ClearCheckoutCacheFs =
       throw new LoreError(
         "denied",
         `refusing to clear ${dir}: it is ${stat.isSymbolicLink() ? "a symlink" : "not a directory"}`,
-        "only a real <checkout>/.lore/cache directory is cleared",
+        `only a real <checkout>/${dataPath(root, ".lore/cache")} directory is cleared`,
         { path: dir },
       );
     }
@@ -615,10 +615,11 @@ function canonicalCheckoutRoot(checkout: string, fs: ClearCheckoutCacheFs): stri
 }
 
 function notADirectory(path: string): LoreError {
+  const cacheRel = dataPath(path, ".lore/cache");
   return new LoreError(
     "not_found",
-    `${path} is not a directory, so it has no .lore/cache to clear`,
-    "name a checkout directory (or its .lore/cache)",
+    `${path} is not a directory, so it has no ${cacheRel} to clear`,
+    `name a checkout directory (or its ${cacheRel})`,
     { path },
   );
 }
@@ -1316,7 +1317,7 @@ function assertContained(root: string, target: string): void {
     throw new LoreError(
       "denied",
       `Ladybug lifecycle path escapes its repository-local cache root: ${target}`,
-      "use only the resolved .lore/cache/graph/ladybug/1 path",
+      `use only the resolved ${dataPath(root, LADYBUG_CACHE_REL_ROOT)} path`,
     );
   }
 }

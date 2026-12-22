@@ -51,6 +51,7 @@
 
 import { LoreError, singleLine } from "../errors";
 import { type BundleGraph, estimateTokens, frontmatterScalar } from "./bundle";
+import { inStartedName } from "./command-name";
 import type { Concept } from "./concept";
 import { subgraph } from "./query";
 import type { WorkspaceRecordProvenance, WorkspaceResultScope } from "./workspace-contract";
@@ -227,7 +228,7 @@ export function buildContext(graph: BundleGraph, root: string, options: BuildCon
     throw new LoreError(
       "validation",
       `context for "${root}" needs ~${identity.tokenEstimate} tokens to name its target, above budget ${maxTokens}`,
-      "raise --max-tokens, or use `lore read` for an exact unbudgeted read of one concept",
+      inStartedName("raise --max-tokens, or use `opum-context read` for an exact unbudgeted read of one concept"),
       { id: root, maxTokens, requiredTokens: identity.tokenEstimate },
     );
   }

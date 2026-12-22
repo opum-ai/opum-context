@@ -53,7 +53,7 @@ import { runTasks } from "./commands/tasks";
 import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
-import { setStartedName } from "./core/command-name";
+import { inStartedName, setStartedName } from "./core/command-name";
 import { readModuleEnv } from "./core/env";
 import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
 import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE } from "./core/legacy-write-guard";
@@ -837,9 +837,14 @@ function dispatch(
   // `tasks` token is an unknown command, exactly as it is in the module's manifest.
   const handler = COMMAND_HANDLERS[parsed.command] ?? (legacy ? LEGACY_ONLY_HANDLERS[parsed.command] : undefined);
   if (handler === undefined) {
-    throw new LoreError("usage", `unknown command "${parsed.command}"`, "run `lore --help` to list commands", {
-      command: parsed.command,
-    });
+    throw new LoreError(
+      "usage",
+      `unknown command "${parsed.command}"`,
+      inStartedName("run `opum-context --help` to list commands"),
+      {
+        command: parsed.command,
+      },
+    );
   }
   return handler(parsed.commandArgs, { ...context, cwd: root }, output, legacy);
 }

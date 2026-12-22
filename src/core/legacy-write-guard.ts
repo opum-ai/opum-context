@@ -2,7 +2,7 @@ import {
   BOTH_PRESENT_READ_NOTICE,
   BOTH_PRESENT_WRITE_MESSAGE,
   type DataDirectoryKind,
-  LEGACY_ONLY_WRITE_MESSAGE,
+  legacyOnlyWriteMessage,
 } from "./data-directory";
 
 /**
@@ -79,7 +79,7 @@ const NO_REPOSITORY = new Set(["help", "instructions"]);
 /**
  * OCTX-833 switches the guard ON, in the PR that converted the writers (OCTX-832 shipped it
  * dormant). A write in a legacy-only or both-present repository now refuses with exit 6 `drift`
- * naming `opum context migrate`; the 1.0.0 candidate must not be cut with this `false`
+ * naming `<startedName> migrate`; the 1.0.0 candidate must not be cut with this `false`
  * (DEC-317 (a9)).
  *
  * A source constant and nothing else (DEC-317 (a9) condition 1): no environment variable,
@@ -109,7 +109,7 @@ export function legacyOnlyWriteRefusal(
   kind: DataDirectoryKind,
 ): string | null {
   if (!isWriteCommand(command, args)) return null;
-  if (kind === "legacy") return LEGACY_ONLY_WRITE_MESSAGE;
+  if (kind === "legacy") return legacyOnlyWriteMessage();
   if (kind === "both") return BOTH_PRESENT_WRITE_MESSAGE;
   return null;
 }

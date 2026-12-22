@@ -127,6 +127,7 @@ import {
   renderPluginPretty,
   thenMaybe,
 } from "../core/agent-plugins";
+import { inStartedName, startedName, tasksName } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildScaffold, DOCS_DIR } from "../core/scaffold";
 import { ANSI, EXIT_OK, LoreError, paint, WarningCollector, type Writer } from "../errors";
@@ -878,10 +879,13 @@ function applyBaseScaffold(options: InitOptions, plan: ReturnType<typeof buildSc
  * additionally sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` (see `lore instructions linking`). Today's N3
  * hint named the flags and left that out, which made the recommended command unusable as printed.
  */
-const BACKLOG_MIGRATION_COMMANDS_HINT =
-  "run `OPUM_CONTEXT_QUEST_ACTOR=<you> OPUM_CONTEXT_QUEST_ACTOR_KIND=human lore init --tracker quest --migrate-backlog` to bring the tasks across " +
-  "(a `delegated-agent` actor also sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN`; see `lore instructions linking`); " +
-  "`--keep-backlog-tasks` to leave them in place; or `lore init --tracker backlog` to keep using Backlog";
+function backlogMigrationCommandsHint(): string {
+  return inStartedName(
+    "run `OPUM_CONTEXT_QUEST_ACTOR=<you> OPUM_CONTEXT_QUEST_ACTOR_KIND=human opum-context init --tracker quest --migrate-backlog` to bring the tasks across " +
+      "(a `delegated-agent` actor also sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN`; see `opum-context instructions linking`); " +
+      "`--keep-backlog-tasks` to leave them in place; or `opum-context init --tracker backlog` to keep using Backlog",
+  );
+}
 
 /**
  * N9 (ADR-0024): both install flags stay accepted for one release and install nothing. The note is
@@ -912,7 +916,9 @@ function assertFlagCombinations(parsed: InitArgs, root: string): void {
   if (parsed.preserveSourceIds && parsed.sourceFamily === undefined) {
     throw usage(
       "--preserve-source-ids requires --source-family",
-      "pass the id family to import, e.g. `lore init --migrate-backlog --preserve-source-ids --source-family LCLI`",
+      inStartedName(
+        "pass the id family to import, e.g. `opum-context init --migrate-backlog --preserve-source-ids --source-family LCLI`",
+      ),
     );
   }
   if (parsed.sourceFamily !== undefined && !parsed.preserveSourceIds) {
@@ -959,14 +965,14 @@ function assertFlagCombinations(parsed: InitArgs, root: string): void {
   if (parsed.migrateBacklog && parsed.tracker !== "quest") {
     throw usage(
       `--migrate-backlog requires --tracker quest; ${parsed.tracker === undefined ? "no --tracker was passed" : `--tracker ${parsed.tracker} was passed`}`,
-      "run `lore init --tracker quest --migrate-backlog`",
+      inStartedName("run `opum-context init --tracker quest --migrate-backlog`"),
       { tracker: parsed.tracker ?? null },
     );
   }
   if (parsed.migrateBacklog && !hasBacklogProject(root)) {
     throw usage(
       `--migrate-backlog needs a Backlog.md project to migrate, and ${BACKLOG_PROJECT_MARKER} does not exist here`,
-      "run `lore init --tracker quest` on its own; there is nothing to migrate",
+      inStartedName("run `opum-context init --tracker quest` on its own; there is nothing to migrate"),
       { marker: BACKLOG_PROJECT_MARKER },
     );
   }
@@ -980,13 +986,15 @@ function assertFlagCombinations(parsed: InitArgs, root: string): void {
   if (parsed.adoptManifest !== undefined && !parsed.migrateBacklog) {
     throw usage(
       "--adopt-manifest requires --migrate-backlog: knowledge adoption is coordinated with the task migration as one cutover",
-      "run `lore init --tracker quest --migrate-backlog --adopt-manifest <path>` in a legacy zero-config Backlog bundle",
+      inStartedName(
+        "run `opum-context init --tracker quest --migrate-backlog --adopt-manifest <path>` in a legacy zero-config Backlog bundle",
+      ),
     );
   }
   if (parsed.adoptManifest !== undefined && parsed.approvalDigest === undefined) {
     throw usage(
       "--adopt-manifest requires --approval-digest: pass the exact digest of the reviewed adoption preview",
-      "run `lore backlog adopt preview --manifest <path>` first and pass its approval.digest",
+      inStartedName("run `opum-context backlog adopt preview --manifest <path>` first and pass its approval.digest"),
     );
   }
 }
@@ -1011,7 +1019,7 @@ function assertBacklogProjectChoice(parsed: InitArgs, root: string): void {
     throw new LoreError(
       "validation",
       `selecting Quest here would leave the Backlog.md project at ${LEGACY_BACKLOG_DIR}/ behind, and that must be a deliberate choice`,
-      BACKLOG_MIGRATION_COMMANDS_HINT,
+      backlogMigrationCommandsHint(),
       { marker: BACKLOG_PROJECT_MARKER },
     );
   }
@@ -1032,8 +1040,8 @@ function assertBacklogProjectChoice(parsed: InitArgs, root: string): void {
 function missingGitRepository(): LoreError {
   return new LoreError(
     "validation",
-    "`lore init` needs a git repository: this directory is not a git worktree",
-    "run `git init` here (or rerun `lore init` and accept the prompt) — `lore sync` and `quest init` both require git; pass `--allow-no-git` for a docs-only bundle that only `lore check` will serve",
+    inStartedName("`opum-context init` needs a git repository: this directory is not a git worktree"),
+    `run \`git init\` here (or rerun \`${startedName()} init\` and accept the prompt) — \`${startedName()} sync\` and \`${tasksName()} init\` both require git; pass \`--allow-no-git\` for a docs-only bundle that only \`${startedName()} check\` will serve`,
   );
 }
 
@@ -1256,7 +1264,7 @@ function resolveScriptedBacklogRemoval(
     if (!parsed.noRemoveBacklog) {
       (options.stderr ?? process.stderr).write(
         "\nbacklog/ was left in place: its tasks are in Quest, but the files are still on disk.\n" +
-          "Pass --remove-backlog to delete them (a verified zip is kept in .lore/archive/), or\n" +
+          `Pass --remove-backlog to delete them (a verified zip is kept in ${dataPath(options.root, ".lore/archive")}/), or\n` +
           "--no-remove-backlog to keep them without this notice.\n",
       );
     }
@@ -1283,7 +1291,7 @@ function resolveScriptedBacklogRemoval(
       // that keeps the rerun working is COMMIT, which preserves the bytes and so the digest;
       // discarding the changes does NOT, and (4ar) dropped that arm — the hint says only what the
       // code honours.
-      "commit backlog/ — committing preserves its bytes, so the rerun's digest still matches — then rerun: the rerun recognises this migration and completes the removal; or delete backlog/ by hand, which skips the verified archive `.lore/archive/backlog-<digest>.zip`",
+      `commit backlog/ — committing preserves its bytes, so the rerun's digest still matches — then rerun: the rerun recognises this migration and completes the removal; or delete backlog/ by hand, which skips the verified archive \`${dataPath(options.root, ".lore/archive")}/backlog-<digest>.zip\``,
       // LCLI-525: the DELETION is what is refused — the migration already applied — so a `--json`
       // caller must still be able to read that migration's receipt. stdout is empty on exit 4 (§4),
       // so `input` is the only channel a machine caller has; these two are ADDITIVE under §7.1, and
@@ -1368,7 +1376,7 @@ async function runInteractiveWizard(
     // or doc-site scaffolds first would collect answers that are then thrown away.
     if (!parsed.allowNoGit && !git.isRepository()) {
       const wantGit = await prompter.confirm(
-        "This directory is not a git repository, which `lore sync` and `quest init` both require. Run `git init` here?",
+        `This directory is not a git repository, which \`${startedName()} sync\` and \`${tasksName()} init\` both require. Run \`git init\` here?`,
         true,
       );
       if (!wantGit) {
@@ -1635,7 +1643,7 @@ async function chooseTracker(
   throw new LoreError(
     "usage",
     "no tracker backend was selected",
-    `run \`lore init --tracker ${TRACKER_BACKENDS.join("|")}\``,
+    inStartedName(`run \`opum-context init --tracker ${TRACKER_BACKENDS.join("|")}\``),
   );
 }
 
@@ -1647,11 +1655,11 @@ const BACKEND_LABELS: Readonly<Record<Exclude<TrackerBackend, "none">, string>> 
 });
 
 /** The command that initializes one backend's repository state — the second step of every remedy. */
-const TRACKER_INIT_COMMANDS: Readonly<Record<Exclude<TrackerBackend, "none">, string>> = Object.freeze({
-  quest: "quest init",
-  backlog: "backlog init",
-  jira: "jira init",
-});
+function trackerInitCommand(entry: TrackerEnvironmentEntry): string {
+  if (entry.backend === "quest") return `${entry.binary} init`;
+  if (entry.backend === "backlog") return "backlog init";
+  return "jira init";
+}
 
 /**
  * The action that makes one backend's repository state usable. For Quest, a legacy `.quest/` with
@@ -1668,7 +1676,7 @@ function trackerReadyAction(entry: TrackerEnvironmentEntry): string {
     if (entry.dataDirectoryKind === "legacy") return `run \`${entry.binary} migrate\``;
     if (entry.dataDirectoryKind === "both") return "reconcile the legacy .quest/ and the new .opum/tasks/ by hand";
   }
-  return `run \`${TRACKER_INIT_COMMANDS[entry.backend]}\``;
+  return `run \`${trackerInitCommand(entry)}\``;
 }
 
 /**
@@ -1680,8 +1688,8 @@ function trackerReadyAction(entry: TrackerEnvironmentEntry): string {
 function readinessOfferQuestion(entry: TrackerEnvironmentEntry): string {
   const label = BACKEND_LABELS[entry.backend];
   return entry.installed
-    ? `${label} is installed, but this repository is not set up for it. Stop \`lore init\` here so you can ${trackerReadyAction(entry)}, then rerun?`
-    : `${label} is not installed. Stop \`lore init\` here so you can install it, then rerun?`;
+    ? `${label} is installed, but this repository is not set up for it. Stop \`${startedName()} init\` here so you can ${trackerReadyAction(entry)}, then rerun?`
+    : `${label} is not installed. Stop \`${startedName()} init\` here so you can install it, then rerun?`;
 }
 
 /**
@@ -1703,7 +1711,9 @@ function readinessOfferQuestion(entry: TrackerEnvironmentEntry): string {
 function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
   const label = BACKEND_LABELS[entry.backend];
   const readyAction = trackerReadyAction(entry);
-  const chooseAnother = "choose another backend with `lore init --tracker <quest|backlog|jira|none>`";
+  const chooseAnother = inStartedName(
+    "choose another backend with `opum-context init --tracker <quest|backlog|jira|none>`",
+  );
   const input = { backend: entry.backend, binary: entry.binary, package: entry.package };
   if (!entry.installed) {
     // Backlog's requirement is a FLOOR it enforces (LCLI-370); quest's is the exact pair (LCLI-650),
@@ -1718,8 +1728,8 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
         : `install ${entry.package}${requirement} with your own package manager (\`${installCommandFor(entry)}\`)`;
     const steps =
       entry.initialized === true
-        ? `${how}, then rerun \`lore init\``
-        : `${how}, ${readyAction}, then rerun \`lore init\``;
+        ? `${how}, then rerun \`${startedName()} init\``
+        : `${how}, ${readyAction}, then rerun \`${startedName()} init\``;
     return new LoreError(
       "not_found",
       `the \`${entry.binary}\` CLI is required for the ${entry.backend} tracker and is not on PATH`,
@@ -1732,7 +1742,7 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
   return new LoreError(
     "validation",
     `${label} is installed, but this repository is not set up for it: ${state}`,
-    `${readyAction} here, then rerun \`lore init\` — or ${chooseAnother}`,
+    `${readyAction} here, then rerun \`${startedName()} init\` — or ${chooseAnother}`,
     { ...input, marker: entry.marker ?? null },
   );
 }
@@ -1743,7 +1753,7 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
  * seen the migration flags yet.
  */
 function backlogTakeoverQuestion(): string {
-  return `This repository has a Backlog.md project (${BACKLOG_PROJECT_MARKER}). Quest can take its tasks over — stop \`lore init\` here and run the migration first?`;
+  return `This repository has a Backlog.md project (${BACKLOG_PROJECT_MARKER}). Quest can take its tasks over — stop \`${startedName()} init\` here and run the migration first?`;
 }
 
 /**
@@ -1757,7 +1767,7 @@ function backlogTakeoverStopped(selection: "quest" | "backlog"): LoreError {
     `stopping before anything is written: this repository has a Backlog.md project at ${LEGACY_BACKLOG_DIR}/, and ${
       selection === "quest" ? "Quest can take its tasks over" : "its tasks can be moved into Quest"
     }`,
-    BACKLOG_MIGRATION_COMMANDS_HINT,
+    backlogMigrationCommandsHint(),
     { marker: BACKLOG_PROJECT_MARKER, tracker: selection },
   );
 }
@@ -1812,7 +1822,9 @@ export function createRealPrompter(
     return new LoreError(
       "usage",
       "stdin closed or the wizard was interrupted before it finished (EOF/Ctrl-D or Ctrl-C)",
-      "answer every prompt, or run prompt-free with `lore init --yes` (or --claude/--codex/--scaffold <target>/--obsidian/--no-tracker/--check-tracker)",
+      inStartedName(
+        "answer every prompt, or run prompt-free with `opum-context init --yes` (or --claude/--codex/--scaffold <target>/--obsidian/--no-tracker/--check-tracker)",
+      ),
     );
   }
 
@@ -2027,7 +2039,7 @@ export function resolveWizardGate(inputs: WizardGateInputs): { interactive: bool
  * `--claude` (LCLI-358.2), so naming it here wrote `.claude/` and `CLAUDE.md` too (LCLI-774).
  */
 export function wizardSkippedNotice(stdinIsTTY: boolean, stderrIsTTY: boolean): string {
-  return `lore init: no interactive terminal was detected (stdin is a TTY: ${stdinIsTTY}, stderr is a TTY: ${stderrIsTTY}), so the wizard did not run and no agent instructions or skill were written. Re-run in a terminal, or pass the flags: --codex --yes --tracker <quest|backlog|jira|none> (add --claude for the Claude bridge).\n`;
+  return `${startedName()} init: no interactive terminal was detected (stdin is a TTY: ${stdinIsTTY}, stderr is a TTY: ${stderrIsTTY}), so the wizard did not run and no agent instructions or skill were written. Re-run in a terminal, or pass the flags: --codex --yes --tracker <quest|backlog|jira|none> (add --claude for the Claude bridge).\n`;
 }
 
 /**
@@ -2145,8 +2157,8 @@ function parseInitArgs(args: readonly string[]): InitArgs {
     // Byte-identical wording to the router's pre-LORE-260 `rejectCommandArgs` guard (cli.ts), which
     // used to reject EVERY token this command received — `lore init` still takes no positionals.
     throw usage(
-      `\`lore init\` takes no arguments, got "${parsed.positionals[0]}"`,
-      "run `lore init` with no positional arguments",
+      inStartedName(`\`opum-context init\` takes no arguments, got "${parsed.positionals[0]}"`),
+      inStartedName("run `opum-context init` with no positional arguments"),
       { command: "init", unexpected: [...parsed.positionals] },
     );
   }
@@ -2238,7 +2250,7 @@ async function configureJira(
     throw new LoreError(
       "not_found",
       "jira-cli has no credential profiles, so Lore cannot record which one to use",
-      "run `jira init` to create a profile (it is interactive and handles credentials — Lore never does), then rerun `lore init --tracker jira`",
+      `run \`jira init\` to create a profile (it is interactive and handles credentials — Lore never does), then rerun \`${startedName()} init --tracker jira\``,
       { backend: "jira" },
     );
   }
@@ -2362,7 +2374,7 @@ export function persistTrackerBackend(root: string, backend: TrackerBackend, jir
   // One write for both (LCLI-358.4): the selection and the configuration it needs are a single
   // commitment, so they must never be observable apart — a bundle carrying `backend = "jira"` with
   // no `[tracker.jira]` table is exactly the broken state this parameter exists to prevent.
-  const withBackend = withTrackerBackend(current, backend);
+  const withBackend = withTrackerBackend(current, backend, configRel);
   const next = jira === undefined ? withBackend : withJiraTracker(withBackend, jira);
   if (next !== current) {
     writeFileAtomic(absPath, next, configRel);
@@ -2370,7 +2382,7 @@ export function persistTrackerBackend(root: string, backend: TrackerBackend, jir
 }
 
 /** Upsert `[tracker].backend` without reserializing or dropping future keys/comments. */
-function withTrackerBackend(current: string, backend: TrackerBackend): string {
+function withTrackerBackend(current: string, backend: TrackerBackend, configRel: string): string {
   const eol = current.includes("\r\n") ? "\r\n" : "\n";
   const assignment = `backend = ${JSON.stringify(backend)}`;
   const trackerHeader = /^[ \t]*\[[ \t]*tracker[ \t]*\][ \t]*(?:#.*)?(?:\r?\n|$)/mu;
@@ -2399,8 +2411,8 @@ function withTrackerBackend(current: string, backend: TrackerBackend): string {
   if (/^[ \t]*tracker[ \t]*=/mu.test(root)) {
     throw new LoreError(
       "validation",
-      `${CONFIG_REL_PATH}: inline tracker tables cannot be updated safely by lore init`,
-      "rewrite tracker as a [tracker] table, then rerun lore init --tracker <quest|backlog|jira>",
+      `${configRel}: inline tracker tables cannot be updated safely by ${startedName()} init`,
+      `rewrite tracker as a [tracker] table, then rerun ${startedName()} init --tracker <quest|backlog|jira>`,
       { key: "tracker" },
     );
   }
@@ -2567,7 +2579,7 @@ function renderPretty(data: InitResult, opts: { color: boolean }): string {
     );
   }
   if (data.interactive) {
-    lines.push("Run `lore instructions` for the canonical agent loop.");
+    lines.push(inStartedName("Run `opum-context instructions` for the canonical agent loop."));
   }
   return lines.join("\n");
 }

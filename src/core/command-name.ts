@@ -34,6 +34,15 @@ export function startedName(): StartedName {
 }
 
 /**
+ * The Tasks command name for static printed text (OCTX-958): `quest` when this process was
+ * started through the legacy alias, else `opum-tasks`. Where an adapter has already resolved the
+ * found binary through `resolveTrackerBinary()`, that found command is used instead.
+ */
+export function tasksName(): "opum-tasks" | "quest" {
+  return name === "lore" ? "quest" : "opum-tasks";
+}
+
+/**
  * The canonical command token in static text: not part of an identifier or path
  * (`/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum`,
  * `opum-context.cjs`), and not `@opum-ai/context` or `.opum/context` (which do not

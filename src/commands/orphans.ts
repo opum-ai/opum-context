@@ -86,6 +86,7 @@ import { join } from "node:path";
 import type { BacklogAdapter, BacklogTask } from "../adapters/backlog";
 import { referenceKey } from "../adapters/quest";
 import { loadBundle, toRefList } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import type { Concept } from "../core/concept";
 import { loadProfile } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
@@ -580,7 +581,7 @@ function renderReport(data: OrphansReport, color: boolean): string {
     }
   }
   if (pendingLinks !== undefined && pendingLinks.length > 0) {
-    lines.push("", "tasks documented via --doc but not yet `lore link`ed:");
+    lines.push("", `${inStartedName("tasks documented via --doc but not yet `opum-context link`ed:")}`);
     for (const row of renderTaskSummaryRows(pendingLinks)) {
       lines.push(row);
     }

@@ -19,8 +19,15 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { loadBundleState } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { idFromPath } from "../core/concept";
-import { loadProfile, type Profile, profileForBundle, templateConfinementViolation } from "../core/profile";
+import {
+  loadProfile,
+  PROFILE_REL_PATH,
+  type Profile,
+  profileForBundle,
+  templateConfinementViolation,
+} from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
 import {
   canonicalType,
@@ -122,7 +129,7 @@ export function runNew(options: NewOptions): number {
   if (!isKnownType(type, profile) && !VALID_TYPE.test(type)) {
     throw usage(
       `"${parsed.type}" is not a valid type`,
-      "a type must start with a letter and contain only letters, digits, dashes, or underscores — or be declared in .lore/profile.toml",
+      `a type must start with a letter and contain only letters, digits, dashes, or underscores — or be declared in ${dataPath(options.root, PROFILE_REL_PATH)}`,
     );
   }
   // LCLI-538: `[profile] strict_types = true` closes the fails-green gap where an unrecognized
@@ -133,7 +140,7 @@ export function runNew(options: NewOptions): number {
     throw new LoreError(
       "validation",
       `unknown type "${type}"; \`profile.strict_types\` requires a known type (${unknownTypeHint(type, profile)})`,
-      "declare this type under [[types]] in .lore/profile.toml, or unset strict_types to allow a producer-extension type",
+      `declare this type under [[types]] in ${dataPath(options.root, PROFILE_REL_PATH)}, or unset strict_types to allow a producer-extension type`,
       { type },
     );
   }
@@ -225,16 +232,22 @@ function parseNewArgs(args: readonly string[]): NewArgs {
 
   const type = positionals[0];
   if (type === undefined || type.trim() === "") {
-    throw usage("`lore new` needs a type", 'run `lore new <type> "<title>"`, e.g. lore new adr "Use soft deletes"');
+    throw usage(
+      inStartedName("`opum-context new` needs a type"),
+      inStartedName('run `opum-context new <type> "<title>"`, e.g. opum-context new adr "Use soft deletes"'),
+    );
   }
   const title = positionals[1];
   if (title === undefined || title.trim() === "") {
-    throw usage("`lore new` needs a title", 'run `lore new <type> "<title>"` with a quoted title');
+    throw usage(
+      inStartedName("`opum-context new` needs a title"),
+      inStartedName('run `opum-context new <type> "<title>"` with a quoted title'),
+    );
   }
   if (positionals.length > 2) {
     throw usage(
       `unexpected argument "${positionals[2]}"`,
-      'pass exactly a type and a title; quote a multi-word title: lore new <type> "<title>"',
+      inStartedName('pass exactly a type and a title; quote a multi-word title: opum-context new <type> "<title>"'),
     );
   }
   return { type: type.trim(), title: title.trim(), vars, template, summary, tags, out };
@@ -361,7 +374,7 @@ function resolveOutPath(out: string, root: string): string {
   if (posixRel === RESERVED_ROOT_INDEX) {
     throw usage(
       `${RESERVED_ROOT_INDEX} is the reserved bundle-root index`,
-      "choose another path; `lore init` owns the root index that carries okf_version",
+      inStartedName("choose another path; `opum-context init` owns the root index that carries okf_version"),
     );
   }
   assertNotReservedStem(idFromPath(posixRel), "create");
@@ -391,7 +404,7 @@ function resolveOutPath(out: string, root: string): string {
 function resolveTemplate(parsed: NewArgs, type: string, root: string, profile: Profile): string {
   const explicitTemplate = parsed.template !== undefined;
   if (parsed.template !== undefined) {
-    assertTemplateNameConfined(parsed.template);
+    assertTemplateNameConfined(parsed.template, root);
   }
   const declared = templateStem(profile.types.get(type)?.template);
   const base = templateStem(parsed.template) ?? declared ?? type;
@@ -443,7 +456,7 @@ function resolveTemplate(parsed: NewArgs, type: string, root: string, profile: P
  * rejected identically on every host. See {@link templateConfinementViolation}'s own docstring for
  * the absolute-path and `..`-escape rationale in full (both apply unchanged here).
  */
-function assertTemplateNameConfined(name: string): void {
+function assertTemplateNameConfined(name: string, root: string): void {
   const violation = templateConfinementViolation(name);
   if (violation === "absolute") {
     throw usage(
@@ -453,7 +466,7 @@ function assertTemplateNameConfined(name: string): void {
   }
   if (violation === "escape") {
     throw usage(
-      `--template value "${name}" must not escape ${TEMPLATES_DIR}/`,
+      `--template value "${name}" must not escape ${dataPath(root, TEMPLATES_DIR)}/`,
       "pass a bare template name, e.g. --template adr",
     );
   }
