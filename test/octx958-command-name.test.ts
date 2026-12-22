@@ -145,4 +145,8 @@ test("README pins the Opum Tasks install to the version the program's own hint n
   const readmeVersion = /npm install -g @opum-ai\/tasks@([0-9]+\.[0-9]+\.[0-9]+)/.exec(readme)?.[1];
   expect(readmeVersion).toBe(hintVersion);
   expect(readme).not.toMatch(/npm install -g @opum-ai\/tasks(?!@)/);
+  // scripts/readme-quickstart.sh names the same install in both of its refusals.
+  const script = readFileSync(join(import.meta.dir, "..", "scripts", "readme-quickstart.sh"), "utf8");
+  const scriptVersions = [...script.matchAll(/@opum-ai\/tasks@([0-9]+\.[0-9]+\.[0-9]+)/g)].map((match) => match[1]);
+  expect(scriptVersions).toEqual([VERSION, VERSION]);
 });

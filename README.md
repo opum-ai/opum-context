@@ -124,8 +124,9 @@ Using only `npx` or `bunx` leaves the command off `PATH`; with the new package a
 `npx @opum-ai/context <command>` always works, and a global install makes
 `opum-context` available by name. `lore` is only for those who have the older
 `@opum-ai/lore` package installed; with `@opum-ai/context` alone, use `opum-context`.
-If `opum-tasks` is not found, use `quest`, the name of the older package, with the
-same arguments.
+If `opum-tasks` is not found, install it first with
+`npm install -g @opum-ai/tasks@1.0.0`. `quest` is only for those who have the older
+`@opum-ai/quest` package installed; it takes the same arguments.
 
 Starting with `0.2.0`, the launcher installs only the matching script-free
 platform package, so a current install does not require an install-script
