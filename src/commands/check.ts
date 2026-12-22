@@ -70,7 +70,14 @@ import {
 } from "../core/check";
 import { type Concept, hasStrayFrontmatterFence, parseConcept, tryReadFrontmatter } from "../core/concept";
 import { generateIndexes } from "../core/indexes";
-import { type BundleState, type BundleVersionIssue, resolveBundleState, taskRollupFieldFor } from "../core/okf-version";
+import {
+  type BundleState,
+  type BundleVersionIssue,
+  type OkfVersion,
+  okfCapabilities,
+  resolveBundleState,
+  taskRollupFieldFor,
+} from "../core/okf-version";
 import { compareCodeUnits } from "../core/order";
 import {
   activeProfilePath,
@@ -80,7 +87,15 @@ import {
   profileTypeDeclaresField,
 } from "../core/profile";
 import { DOCS_DIR, RESERVED_STEMS } from "../core/scaffold";
-import { canonicalType, emitSchemaFiles, profileDigest, SCHEMAS_DIR, unknownTypeHint } from "../core/schema";
+import {
+  canonicalType,
+  emitSchemaFiles,
+  genericSpellingMessage,
+  isGenericSpelling,
+  profileDigest,
+  SCHEMAS_DIR,
+  unknownTypeHint,
+} from "../core/schema";
 import {
   type SingletonCandidate,
   type SourceRead,
@@ -109,6 +124,7 @@ import { parseCommandArgs, singleOptionValue } from "./args";
 import { canonicalIdentity, gitIgnoredEntries, readIndexBytes, readSource, toRepoRelative } from "./discover";
 import { dedupeTaskIds, defaultAdapter } from "./link";
 import {
+  declaresTasks,
   gatherReconciliation,
   linkedConcepts,
   mapWithConcurrency,
@@ -411,7 +427,7 @@ function checkAfterSchemaPass(
     ...(agentProfileCounts === undefined ? {} : { agentProfileCounts }),
   };
   const needsReconciliation = conceptBundleResults.some(
-    (result) => result.error !== null || taskBlockConcepts(result.concepts).length > 0,
+    (result) => result.error !== null || taskBlockConcepts(result.concepts, result.okfVersion).length > 0,
   );
 
   if (!needsReconciliation && !parsed.external) {
@@ -498,6 +514,10 @@ interface ConceptBundleResult {
   readonly error: unknown | null;
   /** Documents of a registered type that has bundle rules ({@link TypeRule.bundle}), for {@link typeBundleRules}. */
   readonly bundleRuleDocs: readonly BundleRuleDoc[];
+  /** Whether lore's own type rules advise for this root, decided by the docs root's version. */
+  readonly advisory: boolean;
+  /** The version {@link concepts} were parsed with, which also decides how their `tasks` are read. */
+  readonly okfVersion: OkfVersion;
 }
 
 /** One document whose registered type carries bundle rules, found by the per-file scan. */
@@ -552,9 +572,12 @@ interface BundleRuleDoc {
  * `check` silently while `validate`/`query`/`sync` correctly rejected the identical file, the exact
  * three-way disagreement ADR-0007 designed `check` to never have with the rest of the toolchain.
  */
-function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJudge): ConceptBundleResult {
-  const bundleProfile = profileForBundle(profile, bundle.state);
+export function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJudge): ConceptBundleResult {
   const judgeState = judge.state ?? bundle.state;
+  // A scoped root has no version of its own, so lore's advisory rules follow the docs root's.
+  const advisory = okfCapabilities(judgeState.okfVersion).optionalFieldProblem === "warning";
+  const parseState = advisory ? judgeState : bundle.state;
+  const bundleProfile = profileForBundle(profile, parseState);
   const judgeProfile = profileForBundle(judge.profile, judgeState);
   const concepts: Concept[] = [];
   const findings: CheckFinding[] = [];
@@ -583,6 +606,18 @@ function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJ
           message: `unknown type ${JSON.stringify(authoredType)} in ${file.path}; validated on \`type\` only (${unknownTypeHint(authoredType, judgingProfile)})`,
         });
       }
+      // On 0.3 another spelling of a profile type is a type the profile does not declare either, so
+      // `strict_types` refuses it the same way.
+      const spellingProfile = profileForBundle(judgingProfile, judgeState);
+      const generic = authoredType !== "" && isGenericSpelling(authoredType, spellingProfile);
+      if (generic) {
+        findings.push({
+          severity: judgingProfile.strictTypes ? "error" : "warning",
+          rule: "unknown-type",
+          file: file.path,
+          message: genericSpellingMessage(authoredType, ` in ${file.path}`, spellingProfile),
+        });
+      }
       // `lore validate`'s per-file rules, run by `check` for EVERY document with frontmatter
       // (LCLI-606, OPAG-425 R11), beside the peek above rather than inside the `tasks:` parse below,
       // because most documents carry no `tasks:` and would otherwise never be fully parsed by
@@ -595,7 +630,9 @@ function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJ
       findings.push(...perFile);
       // Keyed by type through the registry, so this site names no type.
       const rule =
-        authoredType === "" ? undefined : typeRuleFor(canonicalType(authoredType, judgingProfile), judgingProfile);
+        authoredType === "" || generic
+          ? undefined
+          : typeRuleFor(canonicalType(authoredType, judgingProfile), judgingProfile);
       if (rule !== undefined) {
         if (rule.singleton) {
           singletons.push({ file: file.path, type: rule.type });
@@ -604,12 +641,12 @@ function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJ
           bundleRuleDocs.push({ file, frontmatter: raw, rule });
         }
       }
-      if (!Object.hasOwn(raw, "tasks")) {
+      if (!declaresTasks(raw, parseState.okfVersion)) {
         continue;
       }
       let concept: Concept;
       try {
-        concept = parseConcept(file.path, file.raw, { profile: bundleProfile, bundleState: bundle.state });
+        concept = parseConcept(file.path, file.raw, { profile: bundleProfile, bundleState: parseState });
       } catch (err) {
         // The same frontmatter defect `perFile` already reported as an ordinary `frontmatter` finding
         // (LCLI-606): `parseConcept` and `validateConceptText` share one validator, so the throw
@@ -629,7 +666,7 @@ function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJ
         concepts.push(concept);
       } else {
         findings.push({
-          severity: "error",
+          severity: advisory ? "warning" : "error",
           rule: "unsupported-task-coupling",
           file: file.path,
           message: `type ${JSON.stringify(concept.type)} does not declare the \`tasks\` field carried by this concept`,
@@ -641,8 +678,9 @@ function tryConceptsForBundle(bundle: Bundle, profile: Profile, judge: ValidateJ
       }
     }
   }
-  findings.push(...singletonFindings(singletons));
-  return { bundle, concepts, findings, error, bundleRuleDocs };
+  const singleton = singletonFindings(singletons);
+  findings.push(...(advisory ? singleton.map((finding) => ({ ...finding, severity: "warning" as const })) : singleton));
+  return { bundle, concepts, findings, error, bundleRuleDocs, advisory, okfVersion: parseState.okfVersion };
 }
 
 /**
@@ -683,7 +721,10 @@ function typeBundleRules(
         continue;
       }
       for (const finding of run.findings) {
-        findings.push({ finding, label: result.bundle.label });
+        findings.push({
+          finding: result.advisory && finding.severity === "error" ? { ...finding, severity: "warning" } : finding,
+          label: result.bundle.label,
+        });
       }
       const counts = readCounts[doc.rule.type] ?? {};
       for (const [key, count] of Object.entries(run.counts)) {
@@ -821,10 +862,11 @@ function validateRuleCheckFindings(
     // so `check` is where this per-document lint is reported bundle-wide. The unknown-type advisory
     // is NOT kept here (its rule is `unknown-type`, not `frontmatter`) — the peek above owns it.
     const warningFrontmatter = rule === "frontmatter" && finding.severity === "warning";
+    const warningRequiredSection = rule === "required-section" && finding.severity === "warning";
     if (rule === "frontmatter" && finding.message === strayFence) {
       continue; // reported once, as `double-frontmatter`, by the link pass
     }
-    if (rule === TYPE_SHAPE_RULE || enforcedError || warningFrontmatter) {
+    if (rule === TYPE_SHAPE_RULE || enforcedError || warningFrontmatter || warningRequiredSection) {
       findings.push({ severity: finding.severity, rule, file: file.path, message: finding.message });
     }
   }
@@ -1061,7 +1103,7 @@ async function resolveSharedReconciliation(
   conceptBundleResults: readonly ConceptBundleResult[],
   adapter: BacklogAdapter,
 ): Promise<PooledReconciliation> {
-  const allEligible = conceptBundleResults.flatMap(({ concepts }) => linkedConcepts(concepts));
+  const allEligible = conceptBundleResults.flatMap(({ concepts, okfVersion }) => linkedConcepts(concepts, okfVersion));
   if (allEligible.length === 0) {
     return { config: undefined, details: undefined, configError: null };
   }
@@ -1120,8 +1162,8 @@ async function computeDriftFindings(
   const pooled = await resolveSharedReconciliation(root, conceptBundleResults, adapter);
 
   const settled = await Promise.allSettled(
-    conceptBundleResults.map(async ({ bundle, concepts, error }) => {
-      const drift = await driftFindingsForBundle(root, bundle, concepts, multi, adapter, pooled);
+    conceptBundleResults.map(async ({ bundle, concepts, error, okfVersion }) => {
+      const drift = await driftFindingsForBundle(root, bundle, concepts, multi, adapter, pooled, okfVersion);
       return { findings: drift.findings, error: error ?? drift.error };
     }),
   );
@@ -1167,6 +1209,7 @@ export async function driftFindingsForBundle(
   multi: boolean,
   adapter: BacklogAdapter,
   pooled: PooledReconciliation,
+  okfVersion: OkfVersion = bundle.state.okfVersion,
 ): Promise<{ findings: CheckFinding[]; error: unknown | null }> {
   const targets = await gatherReconciliation(
     root,
@@ -1175,6 +1218,7 @@ export async function driftFindingsForBundle(
     pooled.config,
     pooled.details,
     pooled.configError ?? undefined,
+    okfVersion,
   );
   const rawByPath = new Map(bundle.files.map((f) => [f.path, f.raw]));
   const fixable = isDocsRoot(bundle.label);

@@ -22,11 +22,12 @@
  */
 
 import { singleLine } from "../errors";
-import { type BundleGraph, conceptNotInBundle, type Edge, frontmatterScalar } from "./bundle";
+import { type BundleGraph, conceptNotInBundle, type Edge, frontmatterScalar, frontmatterText, okfTags } from "./bundle";
 import type { Concept } from "./concept";
 // Type-only, so the runtime dependency stays one-directional: cross-ref.ts imports this module's
 // engine, and this module never imports its loader.
 import type { RefProvenance } from "./cross-ref";
+import { type OkfVersion, okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { defaultProfile, type Profile } from "./profile";
 import { canonicalType } from "./schema";
@@ -289,7 +290,7 @@ export function queryWithBm25Index(graph: BundleGraph, options: QueryOptions = {
 
   const total = matched.length;
   const shown = Math.min(total, limit);
-  const hits = matched.slice(0, shown).map(({ concept, score }) => toHit(concept, score));
+  const hits = matched.slice(0, shown).map(({ concept, score }) => toHit(concept, score, graph.state.okfVersion));
   return {
     ...(hasText ? { query: normalizedText } : {}),
     hits,
@@ -300,9 +301,9 @@ export function queryWithBm25Index(graph: BundleGraph, options: QueryOptions = {
 }
 
 /** Shape one matched concept into its {@link QueryHit} (title verbatim; snippet = `summary` → `title` → none). */
-function toHit(concept: Concept, score: number): QueryHit {
-  const title = frontmatterScalar(concept.frontmatter.title);
-  const snippet = oneLine(frontmatterScalar(concept.frontmatter.summary) ?? title);
+function toHit(concept: Concept, score: number, version: OkfVersion): QueryHit {
+  const title = frontmatterText(concept.frontmatter.title, version);
+  const snippet = oneLine(frontmatterText(concept.frontmatter.summary, version) ?? title);
   return {
     id: concept.id,
     type: concept.type,
@@ -376,9 +377,13 @@ function matchesField(concept: Concept, filter: FieldFilter): boolean {
   });
 }
 
-/** A concept's `tags` as a list of scalar strings (a bare string tag is treated as a one-element list; anything else is empty). */
-function tagsOf(concept: Concept): string[] {
+/**
+ * A concept's `tags` as a list of scalar strings (a bare string tag is treated as a one-element list;
+ * anything else is empty). On 0.3 only text is a tag ({@link okfTags}); earlier versions convert.
+ */
+function tagsOf(concept: Concept, version: OkfVersion): string[] {
   const raw = concept.frontmatter.tags;
+  if (okfCapabilities(version).optionalFieldProblem === "warning") return okfTags(raw);
   const items = Array.isArray(raw) ? raw : [raw];
   const tags: string[] = [];
   for (const item of items) {
@@ -467,19 +472,19 @@ export function tokenizeQueryText(text: string): string[] {
 }
 
 /** The searchable text of a concept: its id, the `title`/`summary`/`description`/`tags` scalars, and the body. */
-export function searchableConceptText(concept: Concept): string {
-  return searchableConceptFields(concept).join(" ");
+export function searchableConceptText(concept: Concept, version: OkfVersion): string {
+  return searchableConceptFields(concept, version).join(" ");
 }
 
 /** Searchable fields kept separate so persistent builders do not copy a large body merely to add separators. */
-export function searchableConceptFields(concept: Concept): readonly string[] {
+export function searchableConceptFields(concept: Concept, version: OkfVersion): readonly string[] {
   const fm = concept.frontmatter;
   return [
     concept.id,
-    frontmatterScalar(fm.title) ?? "",
-    frontmatterScalar(fm.summary) ?? "",
-    frontmatterScalar(fm.description) ?? "",
-    tagsOf(concept).join(" "),
+    frontmatterText(fm.title, version) ?? "",
+    frontmatterText(fm.summary, version) ?? "",
+    frontmatterText(fm.description, version) ?? "",
+    tagsOf(concept, version).join(" "),
     concept.body,
   ];
 }
@@ -492,7 +497,10 @@ export function searchableConceptFields(concept: Concept): readonly string[] {
  */
 export function buildBm25Index(graph: BundleGraph): Bm25Index {
   return buildBm25RecordIndex(
-    [...graph.concepts.values()].map((concept) => ({ id: concept.id, text: searchableConceptText(concept) })),
+    [...graph.concepts.values()].map((concept) => ({
+      id: concept.id,
+      text: searchableConceptText(concept, graph.state.okfVersion),
+    })),
   );
 }
 

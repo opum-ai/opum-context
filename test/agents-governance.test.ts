@@ -261,7 +261,7 @@ function docOf(path: string, text: string): AgentBlockDoc {
     const at = line.indexOf(":");
     frontmatter[line.slice(0, at)] = line.slice(at + 1).trim();
   }
-  return { path, frontmatter, body: text.slice(close + 5) };
+  return { path, frontmatter, body: text.slice(close + 5), okfVersion: "0.2" };
 }
 
 // ── AC1: rendering ────────────────────────────────────────────────────────────—

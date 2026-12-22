@@ -294,6 +294,12 @@ export interface CompiledType {
    */
   readonly requiredFields: ReadonlySet<string>;
   /**
+   * The keys whose rule was written as a field spec in the profile (`[base.fields]` or this type's
+   * `fields`). The `type` literal and the reserved validators are lore's own, so they are absent.
+   * Read it through {@link isProjectRuledKey}, which also excludes the built-in profile.
+   */
+  readonly specFields: ReadonlySet<string>;
+  /**
    * Whether `lore new` may auto-stamp a `resource` URL string onto a concept of **this** type
    * (LORE-47 / AC#4). `true` unless the type **owns** a `resource` field whose shape a URL string
    * cannot satisfy — i.e. a declared `resource` field with a non-`string` `kind` (a `datetime`,
@@ -1012,6 +1018,7 @@ export function compileProfile(parsed: ParsedProfile): Profile {
       lifecycleStatusDeclared: merged.status?.enum !== undefined,
       declaredFields: new Set(fieldOrder),
       requiredFields: new Set(fieldOrder.filter((field) => merged[field]?.required === true)),
+      specFields: new Set(Object.keys(merged).filter((field) => field !== "type")),
       acceptsStampedResource: acceptsStampedResource(merged.resource),
       ...(type.template === undefined ? {} : { template: type.template }),
       ...(type.superseded_status === undefined ? {} : { supersededStatus: type.superseded_status }),
@@ -1362,7 +1369,7 @@ export function profileForBundle(profile: Profile, state: BundleState): Profile 
 
 /**
  * Whether `compiled` is lore's OWN built-in declaration of its type — one of the compiled types
- * of the built-in profile on either OKF version — rather than a same-named type a project declared
+ * of the built-in profile on any compiled OKF version — rather than a same-named type a project declared
  * in its own `.lore/profile.toml`. Decided by object identity: {@link profileForBundle} hands a
  * default-profile bundle these very objects, while a loaded profile replaces the built-in
  * vocabulary wholesale and compiles its own, so it can never share one.
@@ -1381,6 +1388,14 @@ export function isBuiltinTypeDeclaration(compiled: CompiledType | undefined): bo
     }
   }
   return false;
+}
+
+/**
+ * Whether the project itself wrote the rule for `key` in this type. Everything else that can refuse
+ * a value is lore's own rule, also inside a project's type.
+ */
+export function isProjectRuledKey(compiled: CompiledType | undefined, key: string): boolean {
+  return compiled !== undefined && !isBuiltinTypeDeclaration(compiled) && compiled.specFields.has(key);
 }
 
 /**

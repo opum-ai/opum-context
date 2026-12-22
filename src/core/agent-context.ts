@@ -14,8 +14,9 @@ import {
   findAgentProfile,
   validateAgentProfileReferences,
 } from "./agent-profile";
-import { type BundleGraph, estimateTokens, frontmatterScalar, nodeText } from "./bundle";
+import { type BundleGraph, estimateTokens, frontmatterText, nodeText, okfTags } from "./bundle";
 import type { Concept } from "./concept";
+import { type OkfVersion, okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { query, scoreBm25Records } from "./query";
 import {
@@ -395,6 +396,7 @@ interface RankedCandidate extends AgentContextItem {
 interface SourceCandidates {
   readonly reference: AgentProfileReference;
   readonly concept: Concept;
+  readonly title: string | undefined;
   readonly items: readonly RankedCandidate[];
 }
 
@@ -922,9 +924,9 @@ const CAPACITY_MEASUREMENT_SCORE = 1234.567891;
  * {@link renderQueryHit} prints. Used only to size the worst-case query section (LCLI-662), never to
  * build a real pack. No workspace `[memberId]`: the capacity check measures the bare bundle.
  */
-function capacityReserveHit(concept: Concept): AgentContextQueryHit {
-  const title = frontmatterScalar(concept.frontmatter.title);
-  const snippet = frontmatterScalar(concept.frontmatter.summary) ?? title;
+function capacityReserveHit(concept: Concept, version: OkfVersion): AgentContextQueryHit {
+  const title = frontmatterText(concept.frontmatter.title, version);
+  const snippet = frontmatterText(concept.frontmatter.summary, version) ?? title;
   return {
     id: concept.id,
     ...(title === undefined ? {} : { title }),
@@ -954,7 +956,7 @@ function capacityReserveHit(concept: Concept): AgentContextQueryHit {
  */
 function worstCaseQuerySectionTokens(graph: BundleGraph): number {
   const drawn = [...graph.concepts.values()].map((concept) => {
-    const hit = capacityReserveHit(concept);
+    const hit = capacityReserveHit(concept, graph.state.okfVersion);
     return { hit, line: renderQueryHit(hit) };
   });
   const hits = drawn
@@ -1502,7 +1504,7 @@ function assemble(
       reference: source.reference.normalized,
       conceptId: source.concept.id,
       sourcePath: `docs/${source.concept.path}`,
-      ...(titleOf(source.concept) === undefined ? {} : { title: titleOf(source.concept) }),
+      ...(source.title === undefined ? {} : { title: source.title }),
       candidateCount: source.items.length,
       selectedCount: count,
       topScore,
@@ -1715,18 +1717,19 @@ function buildSourceCandidates(
   const provenance = provenanceById?.get(concept.id);
   const region = regionForReference(concept.body, reference.anchor);
   const threshold = Math.min(2_000, Math.floor(maxTokens / 4));
-  const whole = candidateForRegion(reference, concept, sourceIndex, 0, region.body, region.breadcrumb, provenance);
+  const version = graph.state.okfVersion;
+  const title = titleOf(concept, version);
+  const candidate = (sectionIndex: number, part: MarkdownRegion): RankedCandidate =>
+    candidateForRegion(reference, concept, version, sourceIndex, sectionIndex, part.body, part.breadcrumb, provenance);
+  const whole = candidate(0, region);
   if (whole.tokenEstimate <= threshold || region.body.trim() === "") {
-    return { reference, concept, items: [whole] };
+    return { reference, concept, title, items: [whole] };
   }
-  const parts = partitionMarkdown(region.body, region.breadcrumb).flatMap((part) => {
-    const candidate = candidateForRegion(reference, concept, sourceIndex, 0, part.body, part.breadcrumb, provenance);
-    return candidate.tokenEstimate <= threshold ? [part] : splitTopLevelBlocks(part);
-  });
-  const items = parts.map((part, sectionIndex) =>
-    candidateForRegion(reference, concept, sourceIndex, sectionIndex, part.body, part.breadcrumb, provenance),
+  const parts = partitionMarkdown(region.body, region.breadcrumb).flatMap((part) =>
+    candidate(0, part).tokenEstimate <= threshold ? [part] : splitTopLevelBlocks(part),
   );
-  return { reference, concept, items };
+  const items = parts.map((part, sectionIndex) => candidate(sectionIndex, part));
+  return { reference, concept, title, items };
 }
 
 /** Split an oversized heading region only between complete top-level AST blocks. */
@@ -1743,16 +1746,19 @@ function splitTopLevelBlocks(region: MarkdownRegion): MarkdownRegion[] {
 function candidateForRegion(
   reference: AgentProfileReference,
   concept: Concept,
+  version: OkfVersion,
   sourceIndex: number,
   sectionIndex: number,
   body: string,
   breadcrumb: string | undefined,
   provenance: WorkspaceRecordProvenance | undefined,
 ): RankedCandidate {
-  const base = item(reference, concept, body, breadcrumb, provenance);
-  const title = titleOf(concept) ?? "";
-  const summary = frontmatterScalar(concept.frontmatter.summary) ?? "";
-  const tags = Array.isArray(concept.frontmatter.tags) ? concept.frontmatter.tags.join(" ") : "";
+  const base = item(reference, concept, version, body, breadcrumb, provenance);
+  const title = titleOf(concept, version) ?? "";
+  const summary = frontmatterText(concept.frontmatter.summary, version) ?? "";
+  const written = concept.frontmatter.tags;
+  const list = okfCapabilities(version).optionalFieldProblem === "warning" ? okfTags(written) : written;
+  const tags = Array.isArray(list) ? list.join(" ") : "";
   return {
     ...base,
     key: `${sourceIndex}:${sectionIndex}:${reference.normalized}`,
@@ -1771,7 +1777,14 @@ function itemForReference(
   const concept = requireConcept(graph, reference);
   const region = regionForReference(concept.body, reference.anchor);
   return {
-    ...item(reference, concept, region.body, region.breadcrumb, provenanceById?.get(concept.id)),
+    ...item(
+      reference,
+      concept,
+      graph.state.okfVersion,
+      region.body,
+      region.breadcrumb,
+      provenanceById?.get(concept.id),
+    ),
     ...(score === undefined ? {} : { score }),
   };
 }
@@ -1779,6 +1792,7 @@ function itemForReference(
 function item(
   reference: AgentProfileReference,
   concept: Concept,
+  version: OkfVersion,
   body: string,
   breadcrumb: string | undefined,
   provenance: WorkspaceRecordProvenance | undefined,
@@ -1789,7 +1803,7 @@ function item(
     ...(reference.anchor === undefined ? {} : { anchor: reference.anchor }),
     ...(breadcrumb === undefined ? {} : { breadcrumb }),
     sourcePath: `docs/${concept.path}`,
-    ...(titleOf(concept) === undefined ? {} : { title: titleOf(concept) }),
+    ...(titleOf(concept, version) === undefined ? {} : { title: titleOf(concept, version) }),
     body,
     tokenEstimate: 0,
     contentDigest: sha256(body),
@@ -2013,8 +2027,8 @@ function sourcesConcept(
   };
 }
 
-function titleOf(concept: Concept): string | undefined {
-  return frontmatterScalar(concept.frontmatter.title);
+function titleOf(concept: Concept, version: OkfVersion): string | undefined {
+  return frontmatterText(concept.frontmatter.title, version);
 }
 
 function sha256(value: string): string {

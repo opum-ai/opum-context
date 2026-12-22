@@ -71,11 +71,13 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
 import { type Concept, idFromPath, serializeConcept, tryParseConcept, tryReadFrontmatter } from "./concept";
 import { decodeTarget, isExternalTarget, pathPart } from "./links";
+import { listOf } from "./okf-fields";
 import { isReservedPath, okfPathFields, okfPathTarget } from "./okf-paths";
 import {
   type BundleState,
   type BundleStateResolution,
   DEFAULT_OKF_VERSION,
+  type OkfVersion,
   okfCapabilities,
   resolveBundleState,
 } from "./okf-version";
@@ -421,8 +423,8 @@ export function buildGraph(
   const edges: Edge[] = [];
   for (const concept of byId.values()) {
     const dir = posix.dirname(concept.path);
-    collectFrontmatterEdges(concept, dir, byId, edges, okfPaths);
-    collectRelationEdges(concept, dir, byId, edges);
+    collectFrontmatterEdges(concept, dir, byId, edges, okfPaths, state.okfVersion);
+    collectRelationEdges(concept, dir, byId, edges, state.okfVersion);
     if (okfPaths) {
       collectOkfPathEdges(concept, dir, byId, edges);
     } else if (caps.sourceReferences) {
@@ -645,12 +647,13 @@ function collectFrontmatterEdges(
   byId: ReadonlyMap<string, Concept>,
   out: Edge[],
   okfPaths: boolean,
+  version: OkfVersion,
 ): void {
   for (const kind of REF_FIELDS) {
     if (okfPaths && kind === "superseded_by") {
       continue;
     }
-    for (const ref of toRefList(concept.frontmatter[kind])) {
+    for (const ref of toRefList(concept.frontmatter[kind], version)) {
       out.push({ from: concept.id, to: resolveRef(ref, dir, byId), target: ref, kind });
     }
   }
@@ -692,8 +695,14 @@ function collectOkfPathEdges(concept: Concept, dir: string, byId: ReadonlyMap<st
  * {@link import("./relations").readRelations} for why that is tolerated rather than thrown on, and
  * why it is still not silent.
  */
-function collectRelationEdges(concept: Concept, dir: string, byId: ReadonlyMap<string, Concept>, out: Edge[]): void {
-  for (const relation of readRelations(concept.frontmatter).relations) {
+function collectRelationEdges(
+  concept: Concept,
+  dir: string,
+  byId: ReadonlyMap<string, Concept>,
+  out: Edge[],
+  version: OkfVersion,
+): void {
+  for (const relation of readRelations(concept.frontmatter, version).relations) {
     out.push({
       from: concept.id,
       to: resolveRef(relation.target, dir, byId),
@@ -968,6 +977,26 @@ export function frontmatterScalar(value: unknown): string | undefined {
 }
 
 /**
+ * The one way to read a frontmatter key that must be text (`title`, `summary`, `description`). On
+ * 0.3 a value that is not a string is absent, never converted; earlier versions keep
+ * {@link frontmatterScalar}.
+ */
+export function frontmatterText(value: unknown, version: OkfVersion): string | undefined {
+  if (okfCapabilities(version).optionalFieldProblem === "warning" && typeof value !== "string") {
+    return undefined;
+  }
+  return frontmatterScalar(value);
+}
+
+/**
+ * A page's `tags` on 0.3, for every reader that ranks or shows them: one text value is one tag (OKF
+ * §11.2 rule 2, never split at commas), and an item that is not text is absent, never converted.
+ */
+export function okfTags(value: unknown): string[] {
+  return listOf(value).filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
+/**
  * Build the {@link BundleGraph.tokenEstimate} closure over the loaded concepts,
  * memoizing each concept's estimate (and the whole-bundle total) so a repeated
  * call — e.g. `lore pack` asking for a target plus each neighbor — never
@@ -1171,12 +1200,17 @@ export function nodeText(node: Nodes): string {
  * non-scalar items contribute nothing. Exported so `commands/link.ts` reads a
  * concept's `tasks:` list through the same tolerant normalization, rather than a
  * second implementation that silently drops what this one coerces.
+ *
+ * On 0.3 only text is a ref: a number or boolean is absent, never converted, and
+ * {@link import("./okf-fields").okfFieldFindings} gives the one warning for it. Pass the bundle's
+ * `version` wherever it is known; without it the earlier versions' rule applies.
  */
-export function toRefList(value: unknown): string[] {
+export function toRefList(value: unknown, version: OkfVersion = DEFAULT_OKF_VERSION): string[] {
+  const textOnly = okfCapabilities(version).optionalFieldProblem === "warning";
   const items = Array.isArray(value) ? value : [value];
   const refs: string[] = [];
   for (const item of items) {
-    const ref = scalarToRef(item);
+    const ref = textOnly && typeof item !== "string" ? null : scalarToRef(item);
     if (ref !== null) {
       refs.push(ref);
     }

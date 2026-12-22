@@ -101,7 +101,7 @@ export async function runTasks(options: TasksOptions): Promise<number> {
     throw conceptNotInBundle(parsed.id);
   }
 
-  const linked = dedupeTaskIds(toRefList(concept.frontmatter.tasks));
+  const linked = dedupeTaskIds(toRefList(concept.frontmatter.tasks, graph.state.okfVersion));
   const tasks = await resolveRollup(linked, parsed.status, options);
   const status = echoedStatus(parsed.status, tasks);
   const data: TaskRollup = status === undefined ? { concept: parsed.id, tasks } : { concept: parsed.id, status, tasks };

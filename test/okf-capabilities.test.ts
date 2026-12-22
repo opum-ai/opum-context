@@ -18,14 +18,14 @@ import {
 import { rewriteInbound } from "../src/core/rewrite";
 import { schemaForVersion, validateFrontmatter } from "../src/core/schema";
 import { buildNewConcept, builtinTemplateFor, versionedProvenance } from "../src/core/template";
-import { LoreError, WarningCollector } from "../src/errors";
+import { WarningCollector } from "../src/errors";
 import { VERSION } from "../src/meta";
 
 const TIMESTAMP = "2026-06-25T12:00:00Z";
 const V01: BundleState = { okfVersion: "0.1", source: "declared" };
 const V03: BundleState = { okfVersion: "0.3", source: "declared" };
 
-describe("OKF capabilities — 0.3 uses the same rules as 0.2", () => {
+describe("OKF capabilities — each OKF version selects its own rules", () => {
   test("0.3 rollup uses lore_task_status", () => {
     expect(taskRollupFieldFor("0.3")).toBe("lore_task_status");
   });
@@ -121,12 +121,14 @@ describe("OKF capabilities — 0.3 uses the same rules as 0.2", () => {
   });
 
   test("0.3 provenance fields are validated and exported", () => {
+    const sourceWarnings = new WarningCollector();
     expect(() =>
       validateFrontmatter(
         { type: "Reference", sources: [{ title: "Missing resource" }] },
-        { path: "docs/reference/orders.md", bundleState: V03 },
+        { warnings: sourceWarnings, path: "docs/reference/orders.md", bundleState: V03 },
       ),
-    ).toThrow(LoreError);
+    ).not.toThrow();
+    expect(sourceWarnings.list()).toContain("`sources[0]` in docs/reference/orders.md is ignored: resource is missing");
 
     const warnings = new WarningCollector();
     validateFrontmatter(
@@ -165,12 +167,16 @@ describe("OKF capabilities — 0.3 uses the same rules as 0.2", () => {
   });
 
   test("0.3 lifecycle status holds on every type", () => {
-    expect(() =>
-      validateFrontmatter({ type: "Reference", status: "done" }, { path: "docs/reference/x.md", bundleState: V03 }),
-    ).toThrow(/lifecycle status/);
-    expect(() =>
-      validateFrontmatter({ type: "Story", status: "done" }, { path: "docs/stories/x.md", bundleState: V03 }),
-    ).toThrow(/lifecycle status/);
+    for (const [type, path] of [
+      ["Reference", "docs/reference/x.md"],
+      ["Story", "docs/stories/x.md"],
+    ] as const) {
+      const warnings = new WarningCollector();
+      expect(() => validateFrontmatter({ type, status: "done" }, { warnings, path, bundleState: V03 })).not.toThrow();
+      expect(warnings.list()).toContain(
+        `unknown \`status\` "done" in ${path}; kept as written, expected draft, stable or deprecated`,
+      );
+    }
     expect(() =>
       validateFrontmatter({ type: "Reference", status: "stable" }, { path: "docs/reference/x.md", bundleState: V03 }),
     ).not.toThrow();
@@ -208,12 +214,47 @@ describe("OKF capabilities — 0.3 uses the same rules as 0.2", () => {
         {
           profile: { name: "custom", okf_version: "0.1" },
           base: { fields: { type: { required: true } } },
-          types: [{ name: "Custom" }],
+          types: [{ name: "Reference" }],
         },
         "test-profile",
       ),
     );
-    expect(isBuiltinTypeDeclaration(custom.types.get("Custom"))).toBe(false);
+    expect(isBuiltinTypeDeclaration(custom.types.get("Reference"))).toBe(false);
     expect(isBuiltinTypeDeclaration(undefined)).toBe(false);
+  });
+
+  test("0.1 malformed generated and usage_window stay unknown extension keys", () => {
+    const warnings = new WarningCollector();
+    expect(() =>
+      validateFrontmatter(
+        { type: "Reference", generated: { by: "nobody" }, usage_window: { from: "soon" } },
+        { warnings, path: "docs/reference/legacy.md", bundleState: V01 },
+      ),
+    ).not.toThrow();
+    expect(warnings.list()).toEqual([
+      'unknown key "generated" in docs/reference/legacy.md; preserved but not validated',
+      'unknown key "usage_window" in docs/reference/legacy.md; preserved but not validated',
+      "missing `summary` in docs/reference/legacy.md; add a one-line summary for indexes and query snippets",
+    ]);
+  });
+
+  test("0.1 new for Attested Computation writes timestamp and warns unknown type", () => {
+    const built = buildNewConcept({
+      docPath: "docs/attested-computation/revenue.md",
+      type: "Attested Computation",
+      title: "Revenue",
+      summary: "A computation.",
+      timestamp: TIMESTAMP,
+      bodyTemplate: builtinTemplateFor("Attested Computation"),
+      vars: Object.create(null),
+      bundleState: V01,
+    });
+    expect(built.contents).toContain("timestamp: 2026-06-25T12:00:00Z\n");
+    expect(built.contents).not.toContain("runtime:");
+    expect(built.contents).not.toContain("generated:");
+    expect(built.warnings).toEqual([
+      'unknown type "Attested Computation" in docs/attested-computation/revenue.md; validated on `type` only ' +
+        "(known types: Epic, Arc, Spec, ADR, Runbook, Reference, Constitution, Constants, Standard)",
+    ]);
   });
 });

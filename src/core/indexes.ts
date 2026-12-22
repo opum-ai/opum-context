@@ -53,9 +53,10 @@
 
 import { posix } from "node:path";
 import { LoreError, singleLine } from "../errors";
-import { type BundleGraph, frontmatterScalar } from "./bundle";
+import { type BundleGraph, frontmatterText } from "./bundle";
 import type { Concept } from "./concept";
 import { encodePathSegments } from "./links";
+import type { OkfVersion } from "./okf-version";
 import { compareCodeUnits } from "./order";
 
 /** The reserved index file name — the per-directory navigable hub (one per dir, plus the bundle root). */
@@ -142,7 +143,7 @@ export function generateIndexes(g: BundleGraph, options: GenerateIndexesOptions 
   const result = new Map<string, string>();
   for (const dir of indexDirs) {
     const indexPath = dir === "" ? INDEX_FILE : `${dir}/${INDEX_FILE}`;
-    const listing = buildListing(conceptsByDir.get(dir) ?? [], childDirs.get(dir) ?? []);
+    const listing = buildListing(conceptsByDir.get(dir) ?? [], childDirs.get(dir) ?? [], g.state.okfVersion);
     const block = `${INDEX_BLOCK_BEGIN}\n${listing}\n${INDEX_BLOCK_END}`;
     result.set(indexPath, render(existing.get(indexPath), block, dir));
   }
@@ -206,12 +207,12 @@ export function orphanedIndexPaths(g: BundleGraph, existing: ReadonlyMap<string,
  * block is byte-stable regardless of map iteration order. An empty directory (no listable children)
  * yields an empty string, so the block is still well-formed (just the two markers around nothing).
  */
-function buildListing(concepts: readonly Concept[], childDirSet: readonly string[]): string {
+function buildListing(concepts: readonly Concept[], childDirSet: readonly string[], version: OkfVersion): string {
   const entries: Array<{ link: string; title: string }> = [];
 
   for (const concept of concepts) {
     const target = posix.basename(concept.path);
-    entries.push({ link: encodePathSegments(target), title: conceptTitle(concept) });
+    entries.push({ link: encodePathSegments(target), title: conceptTitle(concept, version) });
   }
   for (const childDir of childDirSet) {
     const name = posix.basename(childDir);
@@ -253,7 +254,7 @@ function linkText(title: string): string {
 }
 
 /**
- * A concept's display title: its frontmatter `title` via the shared {@link frontmatterScalar}
+ * A concept's display title: its frontmatter `title` via the shared {@link frontmatterText}
  * (a non-empty string verbatim, or a finite number/boolean coerced to its string form) when that
  * yields a value, else the file's base name (the id's last segment). Falling back to the file
  * name keeps the listing total for a title-less or unknown-type concept (OKF tolerance) without
@@ -261,8 +262,8 @@ function linkText(title: string): string {
  * `context.ts`, so the same concept never shows one title in the generated index and another
  * everywhere else (LORE-244).
  */
-function conceptTitle(concept: Concept): string {
-  return frontmatterScalar(concept.frontmatter.title) ?? posix.basename(concept.path, ".md");
+function conceptTitle(concept: Concept, version: OkfVersion): string {
+  return frontmatterText(concept.frontmatter.title, version) ?? posix.basename(concept.path, ".md");
 }
 
 /**

@@ -47,8 +47,10 @@ export type TaskRollupField = "status" | "lore_task_status";
 export interface OkfCapabilities {
   readonly taskRollupField: TaskRollupField;
   readonly sourceReferences: boolean;
+  /** Whether the built-in profile declares Attested Computation and its `new` stub; contract validation follows provenanceFields. */
   readonly attestedComputation: boolean;
   readonly staleAfter: boolean;
+  /** Whether frontmatter provenance and computation fields are validated and also present in the editor schema. */
   readonly provenanceFields: boolean;
   readonly lifecycleStatusOnEveryType: boolean;
   readonly generatedProvenance: boolean;
@@ -68,7 +70,7 @@ export interface OkfCapabilities {
   readonly pathFields: "lore-refs" | "okf-paths";
   /** Whether stale_after is compared by whole day or exact instant. */
   readonly staleAfterPrecision: "day" | "instant";
-  /** Whether log.md and index.md are checked in addition to being read. */
+  /** Whether check applies OKF 0.3's extra format rules for log.md and index.md; other checks of these files run for every version. */
   readonly checksLogAndIndex: boolean;
   /** Whether YAML 1.1 boolean scalars are linted as an error or a warning. */
   readonly yaml11BooleanLint: "error" | "warning";
