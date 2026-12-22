@@ -33,10 +33,11 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "../src/commands/agent";
+import { setStartedName } from "../src/core/command-name";
 import { EXIT_CODES, LoreError } from "../src/errors";
 import type { OutputContext } from "../src/output";
 import { capture } from "./helpers";
@@ -207,10 +208,15 @@ async function allOutputs(): Promise<Record<string, string>> {
  * before and after: only `schemaVersion` changed). It was re-baselined once more for OCTX-833
  * (DEC-317 Q3): the fixture's agent profiles moved from `.lore/agents/` to `.opum/context/agents/`,
  * and the projection reports `profileRevision.path`, so that path is the one moved output field
- * (every other digest in this map is unchanged). Their output differs from the
- * pre-LCLI-609 compiler (origin/dev e67b07af) only by those bumps and that path, which moved the
- * four context JSON stdouts and the project stdout alone. Literals, so a change that moved a byte
- * of a Constitution-free pack cannot also move the expectation.
+ * (every other digest in this map is unchanged). Re-baselined once more for OCTX-958 (DEC-317
+ * (a70)): the pack's own command text is fixed at the new names — `opum-context query`,
+ * `opum-context read`, and `opum-context agent list` — rather than the started name, so the four
+ * context JSON stdouts and MISSING_PROFILE_WARNING moved from the old `lore ...` spellings to
+ * `opum-context ...` and must stay byte-identical under `lore` and `opum-context`. Their output
+ * differs from the pre-LCLI-609 compiler (origin/dev e67b07af) only by those bumps, that path, and
+ * those fixed command names, which moved the four context JSON stdouts, MISSING_PROFILE_WARNING,
+ * and the project stdout alone. Literals, so a change that moved a byte of a Constitution-free pack
+ * cannot also move the expectation.
  */
 const EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const MISSING_PROFILE_WARNING = "abb28a087df64985a35f96b5da3d97c2fe38a3cafa78bd01f31b25f96c487682";
@@ -501,5 +507,45 @@ describe("the auto-pin respects the token budget exactly as a profile pin does",
       "raise --max-tokens, narrow a pin to a heading, split the source, or move it to ranked context",
     );
     expect(below.error?.input).not.toHaveProperty("constitution");
+  });
+});
+
+describe("OCTX-958 the context pack depends on its inputs, never the started name", () => {
+  test("agent context --json and --out give the same bytes under lore and opum-context", async () => {
+    fixture();
+    const jsonUnder = async (legacy: boolean) => {
+      setStartedName(legacy);
+      try {
+        return await run(["context", "alpha", "--task", TASK], JSON_OUTPUT);
+      } finally {
+        setStartedName(false);
+      }
+    };
+    const modern = await jsonUnder(false);
+    const legacy = await jsonUnder(true);
+    expect(legacy.code).toBe(modern.code);
+    expect(legacy.stdout).toBe(modern.stdout);
+    expect(legacy.stderr).toBe(modern.stderr);
+
+    const outUnder = async (legacy: boolean) => {
+      const out = legacy ? "legacy-context.md" : "modern-context.md";
+      setStartedName(legacy);
+      try {
+        const result = await run(["context", "alpha", "--task", TASK, "--out", out], JSON_OUTPUT);
+        return { ...result, bytes: readFileSync(join(root, out), "utf8") };
+      } finally {
+        setStartedName(false);
+      }
+    };
+    const modernOut = await outUnder(false);
+    const legacyOut = await outUnder(true);
+    expect(legacyOut.code).toBe(modernOut.code);
+    const packBytes = (stdout: string): string => {
+      const parsed = JSON.parse(stdout) as { data: { write?: unknown } };
+      delete parsed.data.write;
+      return JSON.stringify(parsed);
+    };
+    expect(packBytes(legacyOut.stdout)).toBe(packBytes(modernOut.stdout));
+    expect(legacyOut.bytes).toBe(modernOut.bytes);
   });
 });

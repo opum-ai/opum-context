@@ -9,22 +9,36 @@
  * row; a static scan of the source fails when the table has fewer rows than the hint sites found.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createJiraAdapter } from "../src/adapters/jira.ts";
-import { createQuestAdapter } from "../src/adapters/quest.ts";
-import { createTrackerAdapter } from "../src/adapters/tracker.ts";
+import * as ts from "typescript";
+import { createQuestAdapter, type QuestBacklogMigration } from "../src/adapters/quest.ts";
+import { createConfiguredTrackerAdapter, createTrackerAdapter } from "../src/adapters/tracker.ts";
 import { run } from "../src/cli.ts";
 import { runExplorer } from "../src/commands/explorer.ts";
+import { type InitPrompter, runInit } from "../src/commands/init.ts";
 import { resolveReconcileConfig } from "../src/commands/reconcile-shared.ts";
 import { loadConfig } from "../src/config.ts";
 import { setStartedName, tasksName } from "../src/core/command-name.ts";
 import { parseExplorerSnapshot } from "../src/core/explorer-contract.ts";
+import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
 import { loadProfile } from "../src/core/profile.ts";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../src/core/reconcile.ts";
 import { LoreError } from "../src/errors.ts";
+import { VERSION } from "../src/meta.ts";
 import type { OutputContext } from "../src/output.ts";
+import { migrateBacklogTasksToQuest, type PendingMigrationStore } from "../src/tracker-migration.ts";
 import { capture } from "./helpers.ts";
 
 type Layout = "new" | "legacy" | "migrated";
@@ -45,6 +59,8 @@ interface HintRow {
   readonly id: string;
   /** A literal substring that anchors this hint site in src/. */
   readonly source: { readonly file: string; readonly marker: string };
+  /** Run this row through the legacy alias marker, so every printed text names `lore`. */
+  readonly underLore?: boolean;
   /** The trigger invokes a write command, which the legacy guard refuses before the hint. */
   readonly triggerIsWrite?: boolean;
   readonly prepare?: (repo: Repo) => void | Promise<void>;
@@ -59,10 +75,12 @@ interface HintRow {
 const roots: string[] = [];
 afterEach(() => {
   setStartedName(false);
+  activeRowLegacy = false;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 const JSON_OUTPUT: OutputContext = { mode: "json", color: false };
+let activeRowLegacy = false;
 
 function write(root: string, rel: string, text: string): void {
   const file = join(root, rel);
@@ -70,10 +88,11 @@ function write(root: string, rel: string, text: string): void {
   writeFileSync(file, text);
 }
 
-function cli(root: string, args: readonly string[]): Promise<CliResult> {
+function cli(root: string, args: readonly string[], legacy = activeRowLegacy): Promise<CliResult> {
   const out: string[] = [];
   const err: string[] = [];
-  const done = run(["node", "opum-context", ...args], {
+  const argv = legacy ? ["node", "lore", LEGACY_ALIAS_MARKER, ...args] : ["node", "opum-context", ...args];
+  const done = run(argv, {
     cwd: root,
     stdout: { write: (chunk: string) => void out.push(chunk) },
     stderr: { write: (chunk: string) => void err.push(chunk) },
@@ -81,6 +100,47 @@ function cli(root: string, args: readonly string[]): Promise<CliResult> {
     env: {},
   });
   return Promise.resolve(done).then((code) => ({ code, stdout: out.join(""), stderr: err.join("") }));
+}
+
+/**
+ * Put only `bins` on PATH for the duration of `body`, so the real PATH lookup sees exactly the
+ * Tasks binaries a scenario names. `Bun.which` reads PATH explicitly in the lookup, so an in-process
+ * override is enough.
+ */
+async function withPathBins<T>(bins: readonly string[], body: () => Promise<T> | T): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "octx958-bin-"));
+  roots.push(dir);
+  for (const bin of bins) {
+    const file = join(dir, bin);
+    writeFileSync(file, "#!/bin/sh\nexit 0\n");
+    chmodSync(file, 0o755);
+  }
+  const previous = process.env.PATH;
+  process.env.PATH = dir;
+  try {
+    return await body();
+  } finally {
+    process.env.PATH = previous;
+  }
+}
+
+/** Commands printed in backticks in a hint; the Context CLI ones are runnable in this test. */
+function printedCommands(hint: string): string[] {
+  return [...hint.matchAll(/`([^`]+)`/g)]
+    .map((match) => match[1] ?? "")
+    .filter((command) => /^(?:opum-context|lore)\s/.test(command));
+}
+
+/**
+ * Follow every printed Context command literally. `jira init --yes` may also be printed (the
+ * tracker row), but it configures a credential profile outside this hermetic test and is not run.
+ */
+async function followPrintedCommands(root: string, hint: string): Promise<void> {
+  for (const command of printedCommands(hint)) {
+    const [binary, ...args] = command.split(/\s+/);
+    const result = await cli(root, args, binary === "lore");
+    expect(result.code).toBe(0);
+  }
 }
 
 function jsonHint(result: CliResult | { hint: string; code?: number }): string {
@@ -128,6 +188,7 @@ const ROWS: readonly HintRow[] = [
   {
     id: "agent-profile-missing",
     source: { file: "src/core/agent-profile.ts", marker: "was not found" },
+    underLore: true,
     trigger: (repo) => cli(repo.root, ["agent", "show", "ghost", "--json"]),
     pathPattern: /((?:\.opum\/context|\.lore)\/agents\/ghost\.toml)/,
     extractHint: jsonHint,
@@ -367,14 +428,15 @@ const ROWS: readonly HintRow[] = [
   {
     id: "jira-field-config",
     source: { file: "src/adapters/jira.ts", marker: "is required for the Jira tracker" },
+    prepare: (repo) =>
+      write(
+        repo.root,
+        `${repo.dataDir}/config.toml`,
+        '[tracker]\nbackend = "jira"\n\n[tracker.jira]\nissue_type = "Task"\nstatus_flow = ["To Do", "Done"]\n',
+      ),
     trigger: async (repo) => {
       try {
-        createJiraAdapter(repo.root, {
-          defaultLabels: [],
-          statusFlow: ["To Do", "Done"],
-          project: undefined,
-          issueType: "Task",
-        });
+        createConfiguredTrackerAdapter(repo.root);
         return { hint: "" };
       } catch (error) {
         return { hint: loreHint(error) };
@@ -382,9 +444,12 @@ const ROWS: readonly HintRow[] = [
     },
     pathPattern: /((?:\.opum\/context|\.lore)\/config\.toml)/,
     extractHint: (result) => ("hint" in result ? result.hint : jsonHint(result)),
-    follow: (repo, path) => write(repo.root, path, '[tracker.jira]\nproject = "JT"\n'),
-    effect: (repo, path) => {
-      expect(readFileSync(join(repo.root, path), "utf8")).toContain("project");
+    follow: (repo, path) => {
+      const current = readFileSync(join(repo.root, path), "utf8");
+      write(repo.root, path, `${current}project = "JT"\n`);
+    },
+    effect: (repo) => {
+      expect(() => createConfiguredTrackerAdapter(repo.root)).not.toThrow();
     },
   },
   {
@@ -433,42 +498,54 @@ const ROWS: readonly HintRow[] = [
 ];
 
 async function runRow(row: HintRow, layout: Layout): Promise<void> {
-  const repo = await makeRepo(layout);
-  await row.prepare?.(repo);
-  const result = await row.trigger(repo);
-  if (layout === "legacy" && row.triggerIsWrite === true) {
-    const text = "hint" in result ? result.hint : result.stderr + result.stdout;
-    expect(text).toMatch(/migrate/);
-    expect((await cli(repo.root, ["types", "--json"])).code).toBe(0);
-    const writeResult = await cli(repo.root, [...(row.writeArgs ?? ["new", "adr", "After hint"]), "--json"]);
-    expect(writeResult.code).toBe(6);
-    expect(writeResult.stderr).toMatch(/migrate/);
-    return;
-  }
-  const hint = row.extractHint(result);
-  const match = row.pathPattern.exec(hint);
-  expect(match).not.toBeNull();
-  const path = match?.[1] ?? "";
-  if (layout === "legacy") {
-    expect(path.startsWith(".lore/") || hint.includes("migrate")).toBe(true);
-  } else {
-    expect(path.startsWith(".opum/context/")).toBe(true);
-    expect(hint).not.toContain(".lore/");
-  }
-  await row.follow(repo, path, hint);
-  if (layout === "legacy") {
-    expect((await cli(repo.root, ["types", "--json"])).code).toBe(0);
+  const previousLegacy = activeRowLegacy;
+  activeRowLegacy = row.underLore === true;
+  try {
+    const repo = await makeRepo(layout);
+    await row.prepare?.(repo);
+    const result = await row.trigger(repo);
+    if (layout === "legacy" && row.triggerIsWrite === true) {
+      const text = "hint" in result ? result.hint : result.stderr + result.stdout;
+      expect(text).toMatch(/migrate/);
+      expect((await cli(repo.root, ["types", "--json"])).code).toBe(0);
+      const writeResult = await cli(repo.root, [...(row.writeArgs ?? ["new", "adr", "After hint"]), "--json"]);
+      expect(writeResult.code).toBe(6);
+      expect(writeResult.stderr).toMatch(/migrate/);
+      return;
+    }
+    const hint = row.extractHint(result);
+    const match = row.pathPattern.exec(hint);
+    expect(match).not.toBeNull();
+    const path = match?.[1] ?? "";
+    if (layout === "legacy") {
+      expect(path.startsWith(".lore/") || hint.includes("migrate")).toBe(true);
+    } else {
+      expect(path.startsWith(".opum/context/")).toBe(true);
+      expect(hint).not.toContain(".lore/");
+    }
+    await row.follow(repo, path, hint);
+    await followPrintedCommands(repo.root, hint);
+    if (layout === "legacy") {
+      expect((await cli(repo.root, ["types", "--json"])).code).toBe(0);
+      await row.effect?.(repo, path);
+      const writeResult = await cli(repo.root, [...(row.writeArgs ?? ["new", "adr", "After hint"]), "--json"]);
+      expect(writeResult.code).toBe(6);
+      expect(writeResult.stderr).toMatch(/migrate/);
+      // The refusal prints the migrate command; follow it literally and prove the repository is
+      // writable afterwards rather than leaving the printed command untested.
+      await followPrintedCommands(repo.root, writeResult.stderr);
+      const migratedWrite = await cli(repo.root, [...(row.writeArgs ?? ["new", "adr", "After hint"]), "--json"]);
+      expect(migratedWrite.code).toBe(0);
+      return;
+    }
     await row.effect?.(repo, path);
     const writeResult = await cli(repo.root, [...(row.writeArgs ?? ["new", "adr", "After hint"]), "--json"]);
-    expect(writeResult.code).toBe(6);
-    expect(writeResult.stderr).toMatch(/migrate/);
-    return;
+    expect(writeResult.code).toBe(0);
+    const data = JSON.parse(writeResult.stdout) as { data: { path: string } };
+    expect(existsSync(join(repo.root, data.data.path))).toBe(true);
+  } finally {
+    activeRowLegacy = previousLegacy;
   }
-  await row.effect?.(repo, path);
-  const writeResult = await cli(repo.root, [...(row.writeArgs ?? ["new", "adr", "After hint"]), "--json"]);
-  expect(writeResult.code).toBe(0);
-  const data = JSON.parse(writeResult.stdout) as { data: { path: string } };
-  expect(existsSync(join(repo.root, data.data.path))).toBe(true);
 }
 
 describe("OCTX-958 hints follow literally in new, legacy, and migrated repositories", () => {
@@ -482,104 +559,492 @@ describe("OCTX-958 hints follow literally in new, legacy, and migrated repositor
 });
 
 /**
- * Discover the path-hint sites in the source and fail when the table has fewer rows than hints
- * found. Each pattern matches the printed hint expression whose path goes through `dataPath(...)`
- * or one of its resolved directory variables; adding a hint site here without a table row fails.
+ * The source scan works the other way round: it finds EVERY string literal or template in src/
+ * that still holds a legacy directory (`.lore/`, `.quest/`) or a legacy command spelling
+ * (`lore <command>`, `quest <command>`), and compares the exact multiset with this allow-list.
+ * Comments are not AST string nodes, so they do not count. An unlisted string fails, and an
+ * allow-listed string that no longer appears fails too. Each entry names why its strings remain.
  */
-const HINT_SITE_SCAN: ReadonlyArray<{ readonly id: string; readonly file: string; readonly pattern: RegExp }> = [
+const SCAN_VERBS = [
+  "backlog",
+  "init",
+  "migrate",
+  "migration",
+  "new",
+  "validate",
+  "check",
+  "replace",
+  "rename",
+  "supersede",
+  "link",
+  "unlink",
+  "sync",
+  "rollup",
+  "orphans",
+  "schema",
+  "types",
+  "scaffold",
+  "graph",
+  "path",
+  "impact",
+  "cache",
+  "snapshot",
+  "changed",
+  "provenance",
+  "explorer",
+  "export",
+  "query",
+  "pack",
+  "read",
+  "agent",
+  "instructions",
+  "agents",
+  "help",
+  "context",
+  "tasks",
+  "task",
+  "search",
+  "manifest",
+] as const;
+const LEGACY_PRINTED = new RegExp(
+  `\\.lore\\/|\\.quest\\/|\\b(?:lore|quest)\\s+(?:(?:${SCAN_VERBS.join("|")})\\b|\\$\\{)`,
+);
+
+function legacyStringsIn(file: string): string[] {
+  const text = readFileSync(join(import.meta.dir, "..", file), "utf8");
+  const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const check = (value: string): void => {
+    if (LEGACY_PRINTED.test(value)) found.push(value);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      check(node.text);
+      return;
+    }
+    if (ts.isTemplateExpression(node)) {
+      let value = node.head.text;
+      for (const span of node.templateSpans) value += `\${}${span.literal.text}`;
+      check(value);
+      for (const span of node.templateSpans) visit(span.expression);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
+interface AllowEntry {
+  readonly file: string;
+  readonly reason: string;
+  readonly hashes: readonly string[];
+}
+
+// src/core/log.ts is also left for the OKF slices, but has no matching string today; an entry is
+// added only when one appears, and the scan catches that addition.
+const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
-    id: "agent-profile-missing",
-    file: "src/core/agent-profile.ts",
-    pattern: /add \$\{agentProfilesDir\}\/\$\{name\}\.toml/,
+    file: "src/adapters/quest-data-directory.ts",
+    reason: "legacy detection",
+    hashes: ["e1c9dcb4d6c98ea1"],
   },
   {
-    id: "agent-profile-warning",
-    file: "src/core/agent-context.ts",
-    pattern: /was not found \(\$\{agentProfilesDir\}\/\$\{name\}\.toml\)/,
+    file: "src/adapters/quest.ts",
+    reason: "legacy detection and fixed legacy-relative cache path",
+    hashes: [
+      "00fc0c8f31d7823e",
+      "9cf746d844b86be2",
+      "2cd139565c9cc080",
+      "49f1d3242039128c",
+      "8b11c041106b2879",
+      "47f8afbed44c736a",
+      "e5153612f601c5a1",
+      "413d34b2c4fd4177",
+    ],
   },
   {
-    id: "agent-delegate-missing",
-    file: "src/core/agent-profile.ts",
-    pattern: /add \$\{agentProfilesDir\}\/\$\{delegate\}\.toml/,
+    file: "src/backlog-archive.ts",
+    reason: "generated file with a fixed name (archive/cutover paths and archive .gitignore)",
+    hashes: ["31f8fb2bb882ab75", "60d26c6c612a62ff", "21f7468efb12d58a"],
   },
   {
-    id: "agent-profiles-dir",
-    file: "src/core/agent-profile.ts",
-    pattern: /replace \$\{relDir\} with a real directory/,
+    file: "src/commands/agents.ts",
+    reason: "printed bridge heading (not a command hint)",
+    hashes: ["3a39529608b6f9c9", "7c22c4643df71fac"],
   },
   {
-    id: "explorer-artifact",
+    file: "src/commands/backlog.ts",
+    reason: "fixed legacy-relative path (adoptions ledger)",
+    hashes: ["d80dd1955c8b1161"],
+  },
+  {
+    file: "src/commands/check.ts",
+    reason: "left for the OKF slices",
+    hashes: ["db6687988d5f2a23"],
+  },
+  {
     file: "src/commands/explorer.ts",
-    pattern: /e\.g\. \$\{dataPath\(root, DEFAULT_EXPLORER_ARTIFACT_PATH\)\}/,
+    reason: "generated file with a fixed name (explorer artifact default path)",
+    hashes: ["4181b8a5631316ad"],
   },
   {
-    id: "new-invalid-type",
+    file: "src/commands/help.ts",
+    reason: "printed help text (help slice)",
+    hashes: [
+      "2b7e686b6bff92a5",
+      "8afef7d3896dc9ce",
+      "4387bf9b3f423ea2",
+      "04b9ceb44c00a38c",
+      "7ed9b7d3e660e6c3",
+      "f8e8fb9e3b911d75",
+    ],
+  },
+  {
+    file: "src/commands/init.ts",
+    reason: "legacy detection and fixed legacy-relative paths",
+    hashes: ["31f8fb2bb882ab75", "31f8fb2bb882ab75", "08398e694cde35f3", "4f1019304c39b760"],
+  },
+  {
+    file: "src/commands/instructions.ts",
+    reason: "printed guide text (guidance slice)",
+    hashes: ["6046834defd4a2a4", "fda26733f5a48336"],
+  },
+  {
+    file: "src/commands/link.ts",
+    reason: "left for the OKF slices",
+    hashes: [
+      "5a10ae217cb1d894",
+      "a2cb67ab0b829257",
+      "408221f5ed4f2f6a",
+      "c5138ce3a398e9b1",
+      "8244ee37c666ebd2",
+      "f596518c7f450935",
+      "f12a241e2e2cb37e",
+      "eea5f7619839632b",
+      "e10c2316e894feec",
+    ],
+  },
+  {
     file: "src/commands/new.ts",
-    pattern: /or be declared in \$\{dataPath\(options\.root, PROFILE_REL_PATH\)\}/,
+    reason: "fixed legacy-relative path (templates)",
+    hashes: ["bbc4b4d24475e76c"],
   },
   {
-    id: "new-strict-types",
-    file: "src/commands/new.ts",
-    pattern: /declare this type under \[\[types\]\] in \$\{dataPath\(options\.root, PROFILE_REL_PATH\)\}/,
+    file: "src/commands/rename.ts",
+    reason: "generated commit message (fixed text)",
+    hashes: ["ce4a8935c62c9453"],
   },
   {
-    id: "new-template-escape",
-    file: "src/commands/new.ts",
-    pattern: /must not escape \$\{dataPath\(root, TEMPLATES_DIR\)\}/,
+    file: "src/commands/scaffold.ts",
+    reason: "left for the OKF slices",
+    hashes: ["4f4f1d1656e61187", "bb927bd6b6ffeb8a", "6efc55545e684799"],
   },
   {
-    id: "supersede-status",
-    file: "src/commands/supersede.ts",
-    pattern: /superseded_status = <one of .*? in \$\{dataPath\(root, PROFILE_REL_PATH\)\}/,
+    file: "src/commands/sync.ts",
+    reason: "left for the OKF slices",
+    hashes: ["4a80fd8d51dae89d", "d122cd11dfc02d96", "30120a4783bfd9df"],
   },
   {
-    id: "profile-toml-path",
-    file: "src/core/profile.ts",
-    pattern: /\$\{relPath\} is not valid TOML/,
-  },
-  {
-    id: "config-toml-path",
     file: "src/config.ts",
-    pattern: /\$\{relPath\} is not valid TOML/,
+    reason: "fixed legacy-relative path (config)",
+    hashes: ["bdba881a647dbbed"],
   },
   {
-    id: "tracker-jira-config",
-    file: "src/adapters/tracker.ts",
-    pattern: /configure \[tracker\.jira\] in \$\{dataPath\(root, CONFIG_REL_PATH\)\}/,
+    file: "src/core/agent-bridge.ts",
+    reason: "generated file with a fixed name (Claude agent bridge template)",
+    hashes: [
+      "ead9ca5fa3d57b1c",
+      "bb4844c6c4ef38ee",
+      "77132aa48a174ad2",
+      "9eb160a70c8f743a",
+      "9a3c8cb32a49adc6",
+      "92f7ad28c404c7fe",
+      "b154f7865d5f44a5",
+      "bda9ea9797a4b494",
+      "f03626be58473b43",
+      "d7259b3361da25dc",
+    ],
   },
   {
-    id: "jira-field-config",
-    file: "src/adapters/jira.ts",
-    pattern: /set \$\{key\} in \$\{configPath\}/,
+    file: "src/core/agent-profile.ts",
+    reason: "fixed legacy-relative path (agent profiles)",
+    hashes: ["3f6e4101226d373f"],
   },
   {
-    id: "reconcile-config",
-    file: "src/core/reconcile.ts",
-    pattern: /set \[reconcile\.overrides\] "\$\{status\}" in \$\{configPath\}/,
+    file: "src/core/antigravity-bridge.ts",
+    reason: "generated file with a fixed name (Antigravity bridge template)",
+    hashes: ["187fc87645783868"],
   },
   {
-    id: "cutover-state",
+    file: "src/core/bundle.ts",
+    reason: "left for the OKF slices",
+    hashes: ["0a9390afb1166a59", "88f7e89f4789655b"],
+  },
+  {
+    file: "src/core/check.ts",
+    reason: "left for the OKF slices",
+    hashes: [
+      "45e98264b9ec1b71",
+      "d8bab81b98e74a20",
+      "f9228acdce83e8fd",
+      "4fa576ac3e407c52",
+      "25bbb937b20612fc",
+      "afeeabc4020cca3e",
+      "880c5ffa82e7219d",
+    ],
+  },
+  {
+    file: "src/core/codex-bridge.ts",
+    reason: "generated file with a fixed name (Codex bridge template)",
+    hashes: ["a3eeb221f91936eb", "ab61b737e619d260", "3fb0b438489fc221"],
+  },
+  {
+    file: "src/core/consumer-scaffold.ts",
+    reason: "generated file with a fixed name (scaffold file header)",
+    hashes: ["881944de3c26ef1c"],
+  },
+  {
+    file: "src/core/cross-ref.ts",
+    reason: "fixed legacy-relative paths (profile files)",
+    hashes: ["822e3be4905779d8", "cf983bd0bc7e7e39"],
+  },
+  {
+    file: "src/core/data-directory.ts",
+    reason: "legacy detection",
+    hashes: ["031d8da2681694a6", "fcb9175262dd055e", "99a29e867bad976e"],
+  },
+  {
+    file: "src/core/hermes-bridge.ts",
+    reason: "generated file with a fixed name (Hermes bridge template)",
+    hashes: ["aa3785fa1817b7b0"],
+  },
+  {
+    file: "src/core/instructions.ts",
+    reason: "printed guide text (guidance slice)",
+    hashes: [
+      "06907504d1c15127",
+      "350dc62bef98575e",
+      "1411c4a88de13dd0",
+      "7bc93e934511c24e",
+      "3a8547b1c097e190",
+      "28aa32f7ac1568eb",
+      "c0ad139754970610",
+      "102c0bbc26982f17",
+      "12e4de418a8d18c9",
+      "9505b58d57146681",
+      "fd29aa03c482b9fb",
+      "7f87b08e1b9e3396",
+      "b8bbe8f6ba566fb8",
+      "c38e1f93191d4c16",
+      "a533fefe0f51daba",
+      "df5e9291ef42a27d",
+    ],
+  },
+  {
+    file: "src/core/ladybug-lifecycle.ts",
+    reason: "legacy detection and fixed legacy-relative cache path",
+    hashes: ["f8f0f49c735d24ac", "f8f0f49c735d24ac", "ca8be2d97040de88", "0968403fd87a25b2"],
+  },
+  {
+    file: "src/core/ladybug-source.ts",
+    reason: "fixed legacy-relative cache path",
+    hashes: ["d640f23afbf766d7"],
+  },
+  {
+    file: "src/core/manifest.ts",
+    reason: "manifest/help command examples (help slice)",
+    hashes: [
+      "97ab461aaa1d2729",
+      "f72113445fb90b10",
+      "a8d112d37dc00584",
+      "c6358298d5ab8929",
+      "641eb06a9956de47",
+      "7f11421ffeaeeb70",
+      "bea0fc7c3689ad12",
+      "f5ae15d229a7bb23",
+      "9ecdd4ae204b4c58",
+      "d96cc56d442f151d",
+      "3bd48a98505cc376",
+      "ee71fcdca8cc657d",
+      "8bbb430cd2121d94",
+      "cc05141c9b5dc0e5",
+      "f9e2bd25b916b792",
+      "2dba24e046b9f42b",
+      "409d600245941f75",
+      "651618a18e7a61ae",
+      "675f17456ff2ae77",
+      "069df4677e49916c",
+      "1338569dd8f78408",
+      "e79565cc71840466",
+      "1a03e9bbe180925b",
+      "9be2ea850b1658b7",
+      "7118d1060143062c",
+      "78ea1a71c4d8d5ad",
+      "665ca8db0c4239c2",
+      "52f9913dfcbeb9f1",
+      "beb03cdc3cf2b65a",
+      "44c6ba24b45ee4af",
+      "0afc5d6f07732d99",
+      "3e5f71f1c7e87980",
+      "86f4cdea017e5732",
+      "1a55327d86b713e2",
+      "240c44bff5a8427c",
+      "62fb4c86c9e980aa",
+      "f0a77c3fe22318af",
+      "f50b0496fb2bf3de",
+      "ead9ca5fa3d57b1c",
+      "2576a89ee5d24afb",
+      "cf30eaa177c561f5",
+      "b97fd69299a57497",
+      "aaddd1c49b35e33d",
+      "ff1c58f9c023facf",
+      "8711eb7d4a5823ce",
+      "b68a31ca94f1dd97",
+      "309a096647376a97",
+      "86c4c75f696013a9",
+      "4d196d1bbc1b4938",
+      "bb4844c6c4ef38ee",
+      "c0dcb695312ca080",
+      "8859b6b03a6a22b1",
+      "496610ad5ff6fe22",
+      "cb410dbe00815e49",
+      "fc4ce8fb6dc9016f",
+      "85b3caa185b2143f",
+      "28de5c44a15748d4",
+      "5bf86e7b0e3e3793",
+      "6c8c2a1d27760fe9",
+      "10ab30fff0068234",
+      "91c2ccbea9dd6000",
+      "a458df26c98086ec",
+      "15037a057eb9e14c",
+      "04eb7154ea943d2e",
+      "a48d23bdaf51e850",
+      "dad922ccfe642fdc",
+      "d3499e98b290a7ce",
+      "b26cd44c3b941db0",
+      "a85f80f48fd854f3",
+      "178cfe1bcf0a2cb2",
+      "3adc07610acff8dc",
+      "2a20cb959fdd0887",
+      "55f7d3a5799e11d9",
+      "7ca1224e197e5179",
+      "094234ed63d2b6cb",
+      "ad1246c0fe3386db",
+      "df67ea33e9e20627",
+      "978060064567007e",
+      "d2fc16ad1950e8ec",
+      "1337fc614789fc27",
+      "f91f2493c16d511c",
+      "6ef8e429b82972db",
+      "6ef8e429b82972db",
+    ],
+  },
+  {
+    file: "src/core/migrate.ts",
+    reason: "legacy detection (old generated marker rewritten by migrate)",
+    hashes: ["62da91a98ad7bf59"],
+  },
+  {
+    file: "src/core/profile.ts",
+    reason: "fixed legacy-relative paths and legacy template anchor detection",
+    hashes: ["822e3be4905779d8", "cf983bd0bc7e7e39", "1a33ebfcded38bc4"],
+  },
+  {
+    file: "src/core/scaffold.ts",
+    reason: "generated file with a fixed name (scaffold templates and fixed paths)",
+    hashes: [
+      "3fc9a725ff1c774d",
+      "bbc4b4d24475e76c",
+      "f8f0f49c735d24ac",
+      "87e1b96295387c89",
+      "18e6f3cd3894ee6e",
+      "10be2b7bbef8c34b",
+      "a209ed4127a85b07",
+      "dc629a1ba88daa86",
+      "8c92e70c66fc5f17",
+    ],
+  },
+  {
+    file: "src/core/schema.ts",
+    reason: "left for the OKF slices",
+    hashes: ["824e3d12cac62da4", "e8a7de4843b77823", "3fc9a725ff1c774d"],
+  },
+  {
+    file: "src/core/snapshot-store.ts",
+    reason: "fixed legacy-relative cache path",
+    hashes: ["0302a6bf19655c02"],
+  },
+  {
+    file: "src/core/template.ts",
+    reason: "left for the OKF slices",
+    hashes: ["d474ca9f064b0deb", "9110a02cad8e791c", "86ca6c45bd62c0c3"],
+  },
+  {
+    file: "src/core/workspace-retrieval.ts",
+    reason: "fixed legacy-relative cache path",
+    hashes: ["776f37f91a9916e3"],
+  },
+  {
     file: "src/cutover-state.ts",
-    pattern: /remove or repair \$\{dataPath\(root, CUTOVER_DIR\)\}\/state\.json/,
+    reason: "fixed legacy-relative path (cutover state)",
+    hashes: ["60d26c6c612a62ff"],
+  },
+  {
+    file: "src/tracker-cutover.ts",
+    reason: "fixed legacy-relative path (cutover state)",
+    hashes: ["ac180334143848c0", "ac180334143848c0"],
+  },
+  {
+    file: "src/tracker-migration.ts",
+    reason: "fixed legacy-relative paths (migration records)",
+    hashes: ["31b678f46fdd8c5b", "ec22bcd9aecedef1"],
   },
 ];
 
-function discoverHintSites(): string[] {
-  return HINT_SITE_SCAN.filter((site) =>
-    site.pattern.test(readFileSync(join(import.meta.dir, "..", site.file), "utf8")),
-  ).map((site) => site.id);
+function discoverLegacyStrings(): { readonly file: string; readonly text: string }[] {
+  const files = [...new Bun.Glob("src/**/*.ts").scanSync({ cwd: join(import.meta.dir, "..") })].sort();
+  return files.flatMap((file) => legacyStringsIn(file).map((text) => ({ file, text })));
 }
 
-test("the table covers every path-hint site found in the source", () => {
-  const found = discoverHintSites();
-  const rows = new Set(ROWS.map((row) => row.id));
-  expect(found.filter((id) => !rows.has(id))).toEqual([]);
-  const markers = ROWS.map((row) =>
-    readFileSync(join(import.meta.dir, "..", row.source.file), "utf8").includes(row.source.marker),
-  );
-  expect(markers.every(Boolean)).toBe(true);
-  // A new hint site is one more row; the table may never have fewer rows than sites found.
-  expect(ROWS.length).toBeGreaterThanOrEqual(found.length);
+function digest(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+test("every legacy directory or command string in the source is allow-listed with a reason", () => {
+  const found = discoverLegacyStrings();
+  const textsByKey = new Map<string, string>();
+  const actual: string[] = [];
+  for (const { file, text } of found) {
+    const key = `${file}\0${digest(text)}`;
+    textsByKey.set(key, text);
+    actual.push(key);
+  }
+  const allowed = ALLOWED_LEGACY_STRINGS.flatMap((entry) => entry.hashes.map((hash) => `${entry.file}\0${hash}`));
+  const remaining = new Map<string, number>();
+  for (const key of allowed) remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  const unexpected: string[] = [];
+  for (const key of actual) {
+    const count = remaining.get(key) ?? 0;
+    if (count > 0) remaining.set(key, count - 1);
+    else unexpected.push(key);
+  }
+  const stale: string[] = [];
+  for (const [key, count] of remaining) {
+    for (let index = 0; index < count; index += 1) stale.push(key);
+  }
+  const describeActual = (key: string): string => {
+    const separator = key.indexOf("\0");
+    return `${key.slice(0, separator)}: ${JSON.stringify(textsByKey.get(key) ?? "")}`;
+  };
+  expect(unexpected.map(describeActual)).toEqual([]);
+  expect(
+    stale.map((key) => {
+      const separator = key.indexOf("\0");
+      return `${key.slice(0, separator)}: allow-listed string ${key.slice(separator + 1)} no longer matches`;
+    }),
+  ).toEqual([]);
+  expect(ALLOWED_LEGACY_STRINGS.every((entry) => entry.reason.trim() !== "")).toBe(true);
 });
 
 describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
@@ -600,8 +1065,300 @@ describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
     expect(await errorFor(["opum-tasks"])).toBe("run `opum-tasks init`");
     expect(await errorFor(["quest"])).toBe("run `quest init`");
     setStartedName(true);
-    expect(tasksName()).toBe("quest");
+    expect(tasksName(null)).toBe("quest");
+    expect(tasksName("opum-tasks")).toBe("opum-tasks");
     setStartedName(false);
-    expect(tasksName()).toBe("opum-tasks");
+    expect(tasksName(null)).toBe("opum-tasks");
+    expect(tasksName("quest")).toBe("quest");
+  });
+
+  test("tasksName prefers the found binary, else the lookup, else the started name", async () => {
+    await withPathBins([], () => {
+      setStartedName(false);
+      expect(tasksName()).toBe("opum-tasks");
+      setStartedName(true);
+      expect(tasksName()).toBe("quest");
+    });
+    await withPathBins(["quest"], () => {
+      setStartedName(false);
+      expect(tasksName()).toBe("quest");
+      setStartedName(true);
+      expect(tasksName()).toBe("quest");
+    });
+    await withPathBins(["opum-tasks"], () => {
+      setStartedName(false);
+      expect(tasksName()).toBe("opum-tasks");
+      setStartedName(true);
+      expect(tasksName()).toBe("opum-tasks");
+    });
+  });
+
+  const startedRows = [
+    {
+      legacy: false,
+      context: "opum-context",
+      package: "@opum-ai/context",
+      bin: "quest",
+      tasksPackage: "@opum-ai/quest",
+    },
+    {
+      legacy: true,
+      context: "lore",
+      package: "@opum-ai/lore",
+      bin: "opum-tasks",
+      tasksPackage: "@opum-ai/tasks",
+    },
+  ] as const;
+
+  test("the migration divergence hint names the found Tasks binary under either started name", async () => {
+    for (const row of startedRows) {
+      setStartedName(row.legacy);
+      await withPathBins([row.bin], async () => {
+        const store: PendingMigrationStore = {
+          read: () => undefined,
+          write: () => {},
+          clear: () => {},
+          readApplied: () => "digest-a",
+          writeApplied: () => {},
+        };
+        const migration: QuestBacklogMigration = {
+          status: async () => ({
+            schemaVersion: 1,
+            kind: "migration.backlog.receipt",
+            digest: "digest-a",
+            sourceFingerprint: "fp",
+            mappings: [],
+            survivors: [],
+            taskFingerprints: {},
+            state: "applied",
+          }),
+          preview: async () => ({
+            requiresApproval: true,
+            digest: "digest-b",
+            sourceFingerprint: "fp",
+            mappings: [],
+          }),
+          apply: async () => {
+            throw new Error("apply reached");
+          },
+          rollback: async () => {
+            throw new Error("rollback reached");
+          },
+        };
+        let error: unknown;
+        try {
+          await migrateBacklogTasksToQuest(migration, "/repo", store);
+        } catch (cause) {
+          error = cause;
+        }
+        expect(error).toBeInstanceOf(LoreError);
+        const hint = (error as LoreError).hint ?? "";
+        expect(hint).toContain(`Quest (\`${row.bin} migration backlog rollback --digest digest-a`);
+        expect(hint).not.toContain(row.bin === "quest" ? "`opum-tasks migration" : "`quest migration");
+      });
+    }
+  });
+
+  test("the legacy-Backlog hint names the found Tasks binary and the started Context name", async () => {
+    for (const row of startedRows) {
+      const root = mkdtempSync(join(tmpdir(), "octx958-legacy-backlog-"));
+      roots.push(root);
+      write(root, "backlog/config.yml", "statuses:\n  - To Do\n  - Done\n");
+      setStartedName(row.legacy);
+      await withPathBins([row.bin], () => {
+        let error: unknown;
+        try {
+          createConfiguredTrackerAdapter(root);
+        } catch (cause) {
+          error = cause;
+        }
+        expect(error).toBeInstanceOf(LoreError);
+        const hint = (error as LoreError).hint ?? "";
+        expect(hint).toContain(
+          `run \`${row.bin} init\`, then \`${row.context} init --tracker quest --migrate-backlog\``,
+        );
+        expect(hint).toContain(`pin Backlog with \`${row.context} init --tracker backlog\``);
+        expect(hint).not.toContain(row.bin === "quest" ? "`opum-tasks init`" : "`quest init`");
+      });
+    }
+  });
+
+  test("init's missing-git hint names the found Tasks binary and the started Context name", async () => {
+    for (const row of startedRows) {
+      const root = mkdtempSync(join(tmpdir(), "octx958-init-nogit-"));
+      roots.push(root);
+      setStartedName(row.legacy);
+      await withPathBins([row.bin], async () => {
+        let error: unknown;
+        try {
+          await runInit({
+            root,
+            git: { isRepository: () => false, initialize: () => {} },
+            output: JSON_OUTPUT,
+            stdout: capture(),
+            stderr: capture(),
+            clock: () => new Date("2026-06-25T12:00:00Z"),
+          });
+        } catch (cause) {
+          error = cause;
+        }
+        expect(error).toBeInstanceOf(LoreError);
+        const hint = (error as LoreError).hint ?? "";
+        expect(hint).toContain(`\`${row.context} sync\` and \`${row.bin} init\` both require git`);
+        expect(hint).toContain(`\`${row.context} check\``);
+        expect(hint).not.toContain(row.bin === "quest" ? "`opum-tasks init`" : "`quest init`");
+      });
+    }
+  });
+
+  test("the init wizard's git prompt names the found Tasks binary and the started Context name", async () => {
+    for (const row of startedRows) {
+      const root = mkdtempSync(join(tmpdir(), "octx958-init-prompt-"));
+      roots.push(root);
+      setStartedName(row.legacy);
+      await withPathBins([row.bin], async () => {
+        const questions: string[] = [];
+        const prompter: InitPrompter = {
+          confirm: async (question) => {
+            questions.push(question);
+            return false;
+          },
+          choose: async (_question, _choices, defaultValue) => defaultValue,
+          ask: async (_question, defaultValue) => defaultValue,
+          multiselect: async () => [],
+          close: () => {},
+        };
+        let error: unknown;
+        try {
+          await runInit({
+            root,
+            git: { isRepository: () => false, initialize: () => {} },
+            output: JSON_OUTPUT,
+            stdout: capture(),
+            stderr: capture(),
+            clock: () => new Date("2026-06-25T12:00:00Z"),
+            stdinIsTTY: true,
+            stderrIsTTY: true,
+            prompter,
+          });
+        } catch (cause) {
+          error = cause;
+        }
+        expect(error).toBeInstanceOf(LoreError);
+        const question = questions.find((entry) => entry.includes("git repository")) ?? "";
+        expect(question).toContain(`\`${row.context} sync\` and \`${row.bin} init\` both require`);
+        expect(question).not.toContain(row.bin === "quest" ? "`opum-tasks init`" : "`quest init`");
+        expect((error as LoreError).hint ?? "").toContain(
+          `\`${row.context} sync\` and \`${row.bin} init\` both require git`,
+        );
+      });
+    }
+  });
+
+  test("the status-flow shape drift hint names the found Tasks binary under either started name", async () => {
+    const manifest = {
+      commands: [
+        ["manifest", "manifest.registry", false],
+        ["version", null, false],
+        ["init", "workspace.initialized", true],
+        ["migration backlog preview", "migration.backlog-preview", false],
+        ["migration backlog apply", "migration.backlog-applied", true],
+        ["migration backlog status", "migration.backlog-status", false],
+        ["migration backlog rollback", "migration.backlog-rolled-back", true],
+        ["task status-flow", "task.status-flow", false],
+        ["task list", "task.list", false],
+        ["task view", "task.view", false],
+        ["search", "task.search", false],
+        ["task create", "task.created", true],
+        ["task edit", "task.updated", true],
+      ].map(([name, kind, mutates]) => ({ name, schemaVersion: 1, kind, mutates })),
+    };
+    for (const row of startedRows) {
+      const root = mkdtempSync(join(tmpdir(), "octx958-status-flow-"));
+      roots.push(root);
+      setStartedName(row.legacy);
+      await withPathBins([row.bin], async () => {
+        const spawn = async (readonlyArgs: readonly string[]) => {
+          const args = [...readonlyArgs];
+          if (args[0] === "--version") return { exitCode: 0, stdout: `${VERSION}\n`, stderr: "" };
+          if (args.join(" ") === "manifest --json")
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ schemaVersion: 1, kind: "manifest.registry", data: manifest }),
+              stderr: "",
+            };
+          if (args.join(" ") === "task status-flow --json")
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                schemaVersion: 1,
+                kind: "task.status-flow",
+                data: { statuses: ["To Do", "In Progress", "Done"], terminalStatuses: ["Done", "Closed"] },
+              }),
+              stderr: "",
+            };
+          throw new Error(`unexpected Quest call: ${args.join(" ")}`);
+        };
+        const adapter = createQuestAdapter(root, { spawn, workspaceInitialized: () => true });
+        const error = await adapter.probe().catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(LoreError);
+        const hint = (error as LoreError).hint ?? "";
+        expect(hint).toContain(
+          `update ${row.package} to a version qualified against this ${row.bin}'s status-flow shape, or install a version of ${row.tasksPackage} this ${row.context} is qualified against`,
+        );
+      });
+    }
+  });
+
+  test("user input echoed in a usage error is never renamed", async () => {
+    const repo = await makeRepo("new");
+    const agents = await cli(repo.root, ["agents", "opum-context"], true);
+    expect(agents.code).toBe(2);
+    expect(agents.stderr).toContain('`lore agents` takes no arguments, got "opum-context"');
+    const init = await cli(repo.root, ["init", "opum-context"], true);
+    expect(init.code).toBe(2);
+    expect(init.stderr).toContain('`lore init` takes no arguments, got "opum-context"');
+  });
+
+  test("agent context --json and --out give the same bytes under both started names", async () => {
+    const repo = await makeRepo("new");
+    const jsonModern = await cli(repo.root, ["agent", "context", "ghost", "--task", "rules", "--json"]);
+    expect(jsonModern.code).toBe(0);
+    const jsonLegacy = await cli(repo.root, ["agent", "context", "ghost", "--task", "rules", "--json"], true);
+    expect(jsonLegacy.code).toBe(0);
+    expect(jsonLegacy.stdout).toBe(jsonModern.stdout);
+    expect(jsonLegacy.stderr).toBe(jsonModern.stderr);
+
+    const outModern = await cli(repo.root, [
+      "agent",
+      "context",
+      "ghost",
+      "--task",
+      "rules",
+      "--out",
+      "out-modern.md",
+      "--json",
+    ]);
+    const outLegacy = await cli(
+      repo.root,
+      ["agent", "context", "ghost", "--task", "rules", "--out", "out-legacy.md", "--json"],
+      true,
+    );
+    expect(outModern.code).toBe(0);
+    expect(outLegacy.code).toBe(0);
+    const modernBytes = readFileSync(join(repo.root, "out-modern.md"));
+    const legacyBytes = readFileSync(join(repo.root, "out-legacy.md"));
+    expect(legacyBytes.equals(modernBytes)).toBe(true);
+
+    // The file written under one started name is unchanged when the other writes it again, not a conflict.
+    const outAgain = await cli(
+      repo.root,
+      ["agent", "context", "ghost", "--task", "rules", "--out", "out-modern.md", "--json"],
+      true,
+    );
+    expect(outAgain.code).toBe(0);
+    expect((JSON.parse(outAgain.stdout) as { data: { write: { action: string } } }).data.write.action).toBe(
+      "unchanged",
+    );
   });
 });

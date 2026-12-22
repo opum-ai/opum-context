@@ -109,7 +109,7 @@ const BACKENDS = [
  */
 export function detectTrackerEnvironment(
   root: string,
-  which: (name: string) => string | null = (name) => Bun.which(name),
+  which: (name: string) => string | null = (name) => Bun.which(name, { PATH: process.env.PATH ?? "" }),
 ): TrackerEnvironment {
   return BACKENDS.map((entry) => {
     const resolved = resolveTrackerBinary(which, entry.binaries);

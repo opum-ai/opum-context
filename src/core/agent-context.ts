@@ -16,7 +16,7 @@ import {
   validateAgentProfileReferences,
 } from "./agent-profile";
 import { type BundleGraph, estimateTokens, frontmatterScalar, nodeText } from "./bundle";
-import { inStartedName, startedName } from "./command-name";
+import { startedName } from "./command-name";
 import type { Concept } from "./concept";
 import { compareCodeUnits } from "./order";
 import { query, scoreBm25Records } from "./query";
@@ -151,7 +151,7 @@ export function missingAgentProfileWarning(
   const carries = constitutionPinned
     ? "the bundle-wide query hits and the auto-pinned Constitution"
     : "the bundle-wide query hits";
-  return `agent profile "${name}" was not found (${agentProfilesDir}/${name}.toml); this pack carries only ${carries} — add the profile or run \`${startedName()} agent list\``;
+  return `agent profile "${name}" was not found (${agentProfilesDir}/${name}.toml); this pack carries only ${carries} — add the profile or run \`opum-context agent list\``;
 }
 
 /** Whether `pack` carries the bundle's auto-pinned Constitution (LCLI-609). */
@@ -1272,9 +1272,7 @@ function renderQueryHitsSection(queryHits: readonly AgentContextQueryHit[], omit
     "",
     "## Bundle-wide query hits",
     "",
-    inStartedName(
-      "Top `opum-context query` hits for the task that this pack does not already include. Read one with `opum-context read <id>`.",
-    ),
+    "Top `opum-context query` hits for the task that this pack does not already include. Read one with `opum-context read <id>`.",
     "",
   ];
   const shown = queryHits.length;

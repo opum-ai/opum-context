@@ -267,26 +267,32 @@ describe("status-flow hints name the ACTIVE backend, not `backlog/config.yml` un
     test("an off-flow status points at `quest task status-flow` and the overrides escape hatch", () => {
       // This is the exact error a quest-backed `lore check` prints today when a record carries a
       // status outside the configured flow — the one that sent readers to backlog/config.yml.
-      const hint = questHint(() => reconcileStatus(["Blocked"], DEFAULT_FLOW, {}, undefined, questStatusFlowHints()));
+      const hint = questHint(() =>
+        reconcileStatus(["Blocked"], DEFAULT_FLOW, {}, undefined, questStatusFlowHints("opum-tasks")),
+      );
       expect(hint).toContain("opum-tasks task status-flow");
       expect(hint).toContain("[reconcile.overrides]");
       expect(hint).toContain(".lore/config.toml");
     });
 
     test("a degenerate flow points at `quest task status-flow`", () => {
-      const hint = questHint(() => reconcileStatus(["To Do"], ["To Do"], {}, undefined, questStatusFlowHints()));
+      const hint = questHint(() =>
+        reconcileStatus(["To Do"], ["To Do"], {}, undefined, questStatusFlowHints("opum-tasks")),
+      );
       expect(hint).toContain("opum-tasks task status-flow");
     });
 
     test("a duplicate entry points at `quest task status-flow`", () => {
-      const hint = questHint(() => reconcileStatus(["Done"], DUP_FLOW, {}, undefined, questStatusFlowHints()));
+      const hint = questHint(() =>
+        reconcileStatus(["Done"], DUP_FLOW, {}, undefined, questStatusFlowHints("opum-tasks")),
+      );
       expect(hint).toContain("opum-tasks task status-flow");
     });
 
     test("no quest hint mentions backlog/config.yml — the defect this task exists for", () => {
       // Asserted over the whole constant rather than per-throw, so a hint added later cannot
       // reintroduce the Backlog path without failing here.
-      for (const hint of Object.values(questStatusFlowHints())) {
+      for (const hint of Object.values(questStatusFlowHints("opum-tasks"))) {
         expect(hint).not.toContain("backlog/config.yml");
         expect(hint).not.toContain("backlog/");
       }
@@ -309,9 +315,11 @@ describe("status-flow hints name the ACTIVE backend, not `backlog/config.yml` un
   test("the three backends give three DIFFERENT answers for the same off-flow status", () => {
     const hintFor = (hints: typeof BACKLOG_STATUS_FLOW_HINTS): string =>
       loreError(() => reconcileStatus(["Blocked"], DEFAULT_FLOW, {}, undefined, hints)).hint as string;
-    const hints = [BACKLOG_STATUS_FLOW_HINTS, questStatusFlowHints(), jiraStatusFlowHints(".lore/config.toml")].map(
-      hintFor,
-    );
+    const hints = [
+      BACKLOG_STATUS_FLOW_HINTS,
+      questStatusFlowHints("opum-tasks"),
+      jiraStatusFlowHints(".lore/config.toml"),
+    ].map(hintFor);
     expect(new Set(hints).size).toBe(3);
   });
 });

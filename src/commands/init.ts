@@ -1037,11 +1037,11 @@ function assertBacklogProjectChoice(parsed: InitArgs, root: string): void {
  * broken for everything except `lore check`. That last exception is exactly what `--allow-no-git`
  * is for, so the hint offers it instead of leaving the reader stuck.
  */
-function missingGitRepository(): LoreError {
+function missingGitRepository(tasksBinary?: string | null): LoreError {
   return new LoreError(
     "validation",
     inStartedName("`opum-context init` needs a git repository: this directory is not a git worktree"),
-    `run \`git init\` here (or rerun \`${startedName()} init\` and accept the prompt) — \`${startedName()} sync\` and \`${tasksName()} init\` both require git; pass \`--allow-no-git\` for a docs-only bundle that only \`${startedName()} check\` will serve`,
+    `run \`git init\` here (or rerun \`${startedName()} init\` and accept the prompt) — \`${startedName()} sync\` and \`${tasksName(tasksBinary)} init\` both require git; pass \`--allow-no-git\` for a docs-only bundle that only \`${startedName()} check\` will serve`,
   );
 }
 
@@ -1370,17 +1370,19 @@ async function runInteractiveWizard(
   // (ADR-0024). Three PATH lookups and three `existsSync` calls — no backend is spawned, which is
   // what makes it affordable to describe every choice rather than only the one taken.
   const environment = trackerEnvironmentFor(options);
+  const questEntry = trackerEntry(environment, "quest");
+  const foundTasksBinary = questEntry?.installed === true ? questEntry.binary : null;
   try {
     // The git preflight is the wizard's FIRST question and runs before every other prompt
     // (LCLI-358.1) — a declined repository ends the run, so asking about trackers, agent bridges,
     // or doc-site scaffolds first would collect answers that are then thrown away.
     if (!parsed.allowNoGit && !git.isRepository()) {
       const wantGit = await prompter.confirm(
-        `This directory is not a git repository, which \`${startedName()} sync\` and \`${tasksName()} init\` both require. Run \`git init\` here?`,
+        `This directory is not a git repository, which \`${startedName()} sync\` and \`${tasksName(foundTasksBinary)} init\` both require. Run \`git init\` here?`,
         true,
       );
       if (!wantGit) {
-        throw missingGitRepository();
+        throw missingGitRepository(foundTasksBinary);
       }
       // Answer recorded, NOT acted on yet (LCLI-358.1 review): `git init` is itself a write, and a
       // later question can still end the run — a Ctrl-D at the tracker prompt would otherwise leave
@@ -2157,7 +2159,7 @@ function parseInitArgs(args: readonly string[]): InitArgs {
     // Byte-identical wording to the router's pre-LORE-260 `rejectCommandArgs` guard (cli.ts), which
     // used to reject EVERY token this command received — `lore init` still takes no positionals.
     throw usage(
-      inStartedName(`\`opum-context init\` takes no arguments, got "${parsed.positionals[0]}"`),
+      `${inStartedName("`opum-context init`")} takes no arguments, got "${parsed.positionals[0]}"`,
       inStartedName("run `opum-context init` with no positional arguments"),
       { command: "init", unexpected: [...parsed.positionals] },
     );

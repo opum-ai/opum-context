@@ -412,7 +412,7 @@ function parseAgentsArgs(args: readonly string[]): { force: boolean; check: bool
   const { positionals, flags, values } = parseCommandArgs(args, "agents");
   if (positionals.length > 0) {
     throw usage(
-      inStartedName(`\`opum-context agents\` takes no arguments, got "${positionals[0]}"`),
+      `${inStartedName("`opum-context agents`")} takes no arguments, got "${positionals[0]}"`,
       inStartedName("run `opum-context agents [--check] [--force] [--target claude|codex]`"),
       {
         unexpected: [...positionals],

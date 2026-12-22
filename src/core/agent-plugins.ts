@@ -22,7 +22,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripAnsiAndControls } from "../errors";
-import { inStartedName } from "./command-name";
 
 /** The agent runtimes whose marketplace plugin lore checks. Each is reached only through its own public CLI. */
 export type AgentRuntime = "claude" | "codex";
@@ -435,15 +434,13 @@ function notRunDetail(check: AgentPluginCheck, runtimeNamed: boolean): string {
   }
   if (!runtimeNamed) {
     // Rulings 25 and 27: a call naming no runtime is not consent to updating one.
-    return `this call named no runtime, so it updates none; \`${inStartedName("opum-context")} agents --target ${check.runtime} --force\` updates this one`;
+    return `this call named no runtime, so it updates none; \`opum-context agents --target ${check.runtime} --force\` updates this one`;
   }
   switch (check.state) {
     case "disabled":
-      return inStartedName(
-        "opum-context agents never enables a disabled plugin; enable it with the remedy, then update",
-      );
+      return "opum-context agents never enables a disabled plugin; enable it with the remedy, then update";
     case "not-installed":
-      return inStartedName("opum-context agents never installs a plugin; install it with the remedy");
+      return "opum-context agents never installs a plugin; install it with the remedy";
     default:
       return "the plugin state could not be read, so nothing was run";
   }
