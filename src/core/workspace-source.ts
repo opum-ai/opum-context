@@ -151,8 +151,8 @@ async function loadOneWorkspaceMember(
   } catch (cause) {
     throw memberValidationFailure(member.memberId, cause);
   }
-  for (const warning of memberWarnings.list()) {
-    options.warnings?.add(`[${member.memberId}] ${warning}`);
+  for (const { message, kind } of memberWarnings.entries()) {
+    options.warnings?.add(`[${member.memberId}] ${message}`, kind);
   }
   return { memberId: member.memberId, root, source };
 }

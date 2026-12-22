@@ -19,6 +19,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { inTasksName, TASK_READ_WARNING_KIND } from "./core/command-name";
 
 /**
  * The classifiable failure categories. Each maps to exactly one semantic exit
@@ -740,8 +741,10 @@ export class WarningCollector {
     const color = opts.color ?? false;
     // The painted prefix is loop-invariant — build it once, not once per warning.
     const prefix = paint("warning:", ANSI.yellow, color);
-    for (const message of this.messages) {
-      const body = stripAnsiAndControls(singleLine(asText(message)));
+    for (const [index, message] of this.messages.entries()) {
+      // A task-read warning is stored under the fixed Tasks name; only the printed copy is renamed.
+      const printed = this.messageKinds[index] === TASK_READ_WARNING_KIND ? inTasksName(message) : message;
+      const body = stripAnsiAndControls(singleLine(asText(printed)));
       stderr.write(`${prefix} ${body}\n`);
     }
     return this.messages.length;

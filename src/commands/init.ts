@@ -896,7 +896,7 @@ function backlogMigrationCommandsHint(): string {
  * §4), and a deprecation is advice, not a result.
  */
 function installTrackerDeprecation(): string {
-  return "\ndeprecation: lore no longer installs tracker CLIs on your behalf; this flag will be removed in the next release.\n";
+  return `\ndeprecation: ${startedName()} no longer installs tracker CLIs on your behalf; this flag will be removed in the next release.\n`;
 }
 
 /**

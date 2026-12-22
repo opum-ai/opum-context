@@ -11,6 +11,7 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { listTasksWithSource } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { type BundleGraph, loadBundle } from "./bundle";
+import { TASKS_CONNECT_ADVICE } from "./command-name";
 import { reconcileLadybugProjection } from "./ladybug-lifecycle";
 import {
   EXPECTED_LADYBUG_STORAGE_VERSION,
@@ -234,7 +235,10 @@ export async function loadRetrievalGraph(options: RetrievalGraphOptions): Promis
     }
     const native = await loadNative();
     indexedWarnings = new WarningCollector();
-    for (const warning of lifecycle.source.warnings) indexedWarnings.add(warning);
+    // The index stores plain strings, so the task-read kind is restored from the fixed advice.
+    for (const warning of lifecycle.source.warnings) {
+      indexedWarnings.add(warning, warning.endsWith(TASKS_CONNECT_ADVICE) ? TASK_READ_WARNING_KIND : undefined);
+    }
     const indexed = native.openLadybugIndexedReader(lifecycle.generation.databasePath, lifecycle.source);
     const graph = await indexed.readBundleGraph();
     const traversal = options.includeTraversal
@@ -319,8 +323,7 @@ async function loadReferenceGraph(options: RetrievalGraphOptions): Promise<Retri
 }
 
 function copyWarnings(from: WarningCollector, to?: WarningCollector): void {
-  if (to === undefined) return;
-  for (const message of from.list()) to.add(message);
+  to?.merge(from);
 }
 
 /**

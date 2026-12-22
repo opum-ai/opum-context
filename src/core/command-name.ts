@@ -80,6 +80,22 @@ export function tasksName(foundBinary?: string | null): string {
   return name === "lore" ? "quest" : "opum-tasks";
 }
 
+/** Machine-readable `WarningCollector` kind for a degraded task read. */
+export const TASK_READ_WARNING_KIND = "task-read";
+
+/** The fixed advice ending Lore's own "task links could not be resolved" warning, as it is stored. */
+export const TASKS_CONNECT_ADVICE = "run `opum-tasks init` to connect Opum Tasks";
+
+/**
+ * Name the Tasks command in use in a warning that is about to be PRINTED. Stored text and JSON keep
+ * {@link TASKS_CONNECT_ADVICE}. Only that sentence at the end of the warning changes, so a tracker's
+ * own reason, page text and task ids are left as they are.
+ */
+export function inTasksName(message: string): string {
+  if (!message.endsWith(TASKS_CONNECT_ADVICE)) return message;
+  return `${message.slice(0, -TASKS_CONNECT_ADVICE.length)}${TASKS_CONNECT_ADVICE.replace("opum-tasks", tasksName())}`;
+}
+
 /**
  * The canonical command token in static text: not part of an identifier or path
  * (`/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum`,

@@ -4,11 +4,9 @@ import { QUEST_LEGACY_DATA_DIRECTORY, QUEST_NEW_DATA_DIRECTORY } from "../adapte
 import type { TaskReadState } from "../adapters/tracker";
 import type { WarningCollector } from "../errors";
 import { type BundleGraph, toRefList } from "./bundle";
-import { tasksName } from "./command-name";
+import { TASK_READ_WARNING_KIND, TASKS_CONNECT_ADVICE } from "./command-name";
 
-/** Machine-readable `WarningCollector` kind for a degraded task read. */
-export const TASK_READ_WARNING_KIND = "task-read";
-
+export { TASK_READ_WARNING_KIND };
 /** The reason there are no tasks to read when Opum Tasks has no workspace folder here. */
 export const NO_TASKS_WORKSPACE_REASON = `no Opum Tasks workspace is present (neither ${QUEST_NEW_DATA_DIRECTORY}/ nor ${QUEST_LEGACY_DATA_DIRECTORY}/ exists)`;
 
@@ -44,7 +42,7 @@ export function taskReadWarning(taskRead: TaskReadState, linksPresent: boolean):
   if (taskRead.status === "complete") return undefined;
   if (taskRead.status === "not-configured") {
     if (!linksPresent) return undefined;
-    return `task links could not be resolved: ${NO_TASKS_WORKSPACE_REASON}; run \`${tasksName()} init\` to connect Opum Tasks`;
+    return `task links could not be resolved: ${NO_TASKS_WORKSPACE_REASON}; ${TASKS_CONNECT_ADVICE}`;
   }
   const base = `Opum Tasks could not be read: ${taskRead.reason}`;
   return linksPresent ? `${base}; task links could not be resolved` : base;

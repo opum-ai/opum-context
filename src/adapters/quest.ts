@@ -739,13 +739,13 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
         throw new LoreError(
           "drift",
           "the tracker has both .quest/ and .opum/tasks/, so it refuses every write; nothing was written",
-          notInitializedHint("both", binary),
+          notInitializedHint("both", tasksCommand),
         );
       if (kind === "legacy")
         throw new LoreError(
           "drift",
           "This workspace still uses the legacy .quest/ directory, and this command writes",
-          notInitializedHint("legacy", binary),
+          notInitializedHint("legacy", tasksCommand),
         );
     },
     async editTask(id, patch) {

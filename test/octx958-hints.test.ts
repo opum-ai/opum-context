@@ -999,6 +999,13 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     hashes: ["08d92c82ba045de1", "45734d7762c1b5d7", "60e9386371ee8a5b"],
   },
   {
+    file: "src/core/command-name.ts",
+    reason:
+      "stored task-read advice (explorer HTML and digest, search index, JSON), fixed whoever wrote it; " +
+      "inTasksName names the command in use on the printed copy",
+    hashes: ["d9487e881b7ce51d"],
+  },
+  {
     file: "src/core/explorer.ts",
     reason: "generated file (the explorer HTML), read by whoever opens it, whoever generated it",
     hashes: ["f4e7b8b989c15352"],

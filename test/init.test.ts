@@ -3475,7 +3475,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     });
     expect(code).toBe(0);
     expect(result.installed).toBeUndefined(); // nothing is ever installed any more
-    expect(stderr).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
+    expect(stderr).toContain("deprecation: opum-context no longer installs tracker CLIs on your behalf");
     expect(stderr).toContain("will be removed in the next release");
     expect(readFileSync(join(root, ".opum/context/config.toml"), "utf8")).toContain('backend = "backlog"');
   });
@@ -3487,7 +3487,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     });
     expect(code).toBe(0);
     expect(result.installed).toBeUndefined();
-    expect(stderr).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
+    expect(stderr).toContain("deprecation: opum-context no longer installs tracker CLIs on your behalf");
   });
 
   test("a not-ready selection stops as N1/N2/N5/N6 with the deprecation note printed (N9)", () => {
@@ -3507,7 +3507,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(err.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
     // The note is written before the gate that stops, so a caller that passes the deprecated flag
     // learns it no longer means anything on the very run it stopped on.
-    expect(stderr.text()).toContain("deprecation: lore no longer installs tracker CLIs on your behalf");
+    expect(stderr.text()).toContain("deprecation: opum-context no longer installs tracker CLIs on your behalf");
   });
 
   test("nothing is ever installed: no path reaches an installer at all", async () => {
