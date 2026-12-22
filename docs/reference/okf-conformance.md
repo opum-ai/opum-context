@@ -44,6 +44,10 @@ a side effect. This repository's own `docs/index.md` is still explicitly
 `0.1`, so the current checked-in bundle continues to use the legacy position
 until an explicit migration is requested.
 
+Whether a bundle is consumed as 0.1 or 0.2, an omitted mapping value (`key:` with no value) reads
+as `null`, and every valid YAML list layout is accepted (indented, unindented, or with a comment or
+blank line before the items).
+
 ## The two conformance floors
 
 OKF 0.2 defines conformance in **§11**. A bundle is conformant when every
