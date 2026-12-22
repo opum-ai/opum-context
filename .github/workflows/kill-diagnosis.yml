@@ -1,0 +1,50 @@
+# OCTX-953: a hand-started diagnosis, never a gate. It asks why "SIGKILL of native lore leaves no native
+# quest" (test/bin-lore.test.ts) sometimes leaves a survivor on ubuntu-latest; scripts/diagnose/kill-diagnosis.ts
+# states the arms and the classes. It runs only on a push to this one branch, because workflow_dispatch needs
+# the file on the default branch. It reads the repository, uses no secret and publishes nothing.
+name: Kill diagnosis (OCTX-953)
+
+on:
+  push:
+    branches: [test/OCTX-953-kill-diagnosis]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: kill diagnosis (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # `arms` is a list of <arm>:<iterations>:<minutes>, run one after the other.
+        include:
+          - name: idle
+            arms: "idle:500:15"
+          - name: load and unarmed
+            arms: "load:300:8 unarmed:500:8"
+          - name: isolate
+            arms: "isolate:150:14"
+          - name: traced and shipped
+            arms: "traced:300:8 shipped:500:8"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Diagnose
+        shell: bash
+        env:
+          DIAG_ARMS: ${{ matrix.arms }}
+        run: |
+          status=0
+          ran=0
+          for spec in ${DIAG_ARMS}; do
+            IFS=: read -r arm iterations minutes <<< "${spec}"
+            ran=$((ran + 1))
+            bun scripts/diagnose/kill-diagnosis.ts --arm "${arm}" --iterations "${iterations}" --minutes "${minutes}" --out "${RUNNER_TEMP}/kill-diagnosis" || status=1
+          done
+          if [[ "${ran}" -eq 0 ]]; then echo "::error::no arm ran"; exit 1; fi
+          exit "${status}"
