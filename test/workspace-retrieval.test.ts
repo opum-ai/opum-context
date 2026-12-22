@@ -512,6 +512,30 @@ nativeDescribe("workspace indexed lifecycle", () => {
     await expect(indexed()).rejects.toThrow("workspace member beta could not be validated");
     expect(generationNames()).toEqual(generation);
   });
+
+  test("a missing OpenSSL library is named for a workspace too (OCTX-956)", async () => {
+    const warnings = new WarningCollector();
+    const graph = await loadWorkspaceRetrievalGraph({
+      root,
+      selection: { manifestPath, memberIds: [] },
+      platform: "darwin",
+      warnings,
+      sourceOptions: sourceOptions(),
+      loadNativeDriver: async () => {
+        throw new Error(
+          "dlopen(/private/tmp/secret.node, 0x0001): Library not loaded: @rpath/libssl.3.dylib\n" +
+            "  Referenced from: <D857588D-F94D-3620-AC53-193FF4E13905> /private/tmp/secret.node\n" +
+            "  Reason: tried: '/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib' (no such file)",
+        );
+      },
+    });
+    expect(graph.backend).toBe("reference");
+    expect(warnings.list()).toEqual([workspaceFallbackMessage("openssl-missing")]);
+    expect(warnings.list().join("\n")).toContain(
+      "indexed workspace retrieval needs OpenSSL 3 (libssl.3.dylib and libcrypto.3.dylib), which was not found; run `brew install openssl@3`",
+    );
+    expect(warnings.list().join("\n")).not.toContain("secret.node");
+  });
 });
 
 function writeManifest(withLink = true): void {

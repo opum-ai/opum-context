@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   EXPECTED_LADYBUG_STORAGE_VERSION,
   EXPECTED_LADYBUG_VERSION,
+  isMissingOpenSslLoadError,
   supportsLadybugNative,
 } from "../src/core/ladybug-native";
 
@@ -108,6 +109,29 @@ describe("LadybugDB dependency qualification", () => {
 });
 
 const nativeTest = process.platform === "win32" ? test.skip : test;
+
+test("recognises only a missing OpenSSL 3 library on macOS (OCTX-956)", () => {
+  const loadError = (library: string, detail = "") =>
+    new Error(
+      `dlopen(/private/tmp/secret.node, 0x0001): Library not loaded: @rpath/${library}\n` +
+        "  Referenced from: <D857588D-F94D-3620-AC53-193FF4E13905> /private/tmp/secret.node\n" +
+        `  Reason: tried: '/opt/homebrew/opt/openssl@3/lib/${library}' (no such file)${detail}`,
+    );
+
+  expect(isMissingOpenSslLoadError(loadError("libssl.3.dylib"), "darwin")).toBe(true);
+  expect(isMissingOpenSslLoadError(loadError("libcrypto.3.dylib"), "darwin")).toBe(true);
+  expect(isMissingOpenSslLoadError(loadError("libssl.3.dylib"), "linux")).toBe(false);
+  expect(isMissingOpenSslLoadError(loadError("libfoo.dylib"), "darwin")).toBe(false);
+  expect(isMissingOpenSslLoadError(loadError("libfoo.3.dylib"), "darwin")).toBe(false);
+  expect(
+    isMissingOpenSslLoadError(
+      loadError("libssl.3.dylib", " (mach-o file, but is an incompatible architecture)"),
+      "darwin",
+    ),
+  ).toBe(false);
+  expect(isMissingOpenSslLoadError(loadError("libssl.3.dylib", " (code signature invalid)"), "darwin")).toBe(false);
+  expect(isMissingOpenSslLoadError("Library not loaded: @rpath/libssl.3.dylib", "darwin")).toBe(false);
+});
 
 nativeTest("the installed addon reports the selected runtime and storage version", async () => {
   const driver = await import("../src/core/ladybug-driver");

@@ -78,6 +78,15 @@ export function supportsLadybugNative(platform: NodeJS.Platform = process.platfo
   return platform !== "win32";
 }
 
+/** macOS only: dyld's text is the sole signal; the error code is the same for every load failure. */
+export function isMissingOpenSslLoadError(cause: unknown, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== "darwin" || !(cause instanceof Error)) return false;
+  return (
+    /Library not loaded: \S*lib(?:ssl|crypto)\.3\.dylib/u.test(cause.message) &&
+    !/incompatible architecture|code signature/iu.test(cause.message)
+  );
+}
+
 /** Dynamically evaluate and verify the exact private native driver. */
 export async function loadLadybugNativeDriver(): Promise<LadybugNativeDriver> {
   const driver = await import("./ladybug-driver");

@@ -4,6 +4,7 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { LoreError, WarningCollector } from "../errors";
 import { reconcileLadybugProjection } from "./ladybug-lifecycle";
 import {
+  isMissingOpenSslLoadError,
   type LadybugIndexedReader,
   type LadybugNativeLoader,
   loadLadybugNativeDriver,
@@ -129,7 +130,7 @@ export async function loadWorkspaceRetrievalGraph(options: LoadWorkspaceRetrieva
     // a partial indexed candidate.
     try {
       const reference = await loadReference(options);
-      warnReferenceFallback(options.warnings, workspaceFallbackReason(cause));
+      warnReferenceFallback(options.warnings, workspaceFallbackReason(cause, options.platform));
       return reference;
     } catch {
       throw cause;
@@ -226,10 +227,11 @@ function warnReferenceFallback(warnings: WarningCollector | undefined, reason: R
  * path has no preflight/native-reached distinction to draw: everything here happens after the
  * boundary, so the only question is whether the snapshot disagreed with its records.
  */
-function workspaceFallbackReason(cause: unknown): ReferenceFallbackReason {
+function workspaceFallbackReason(cause: unknown, platform?: NodeJS.Platform): ReferenceFallbackReason {
   if (cause instanceof LoreError) {
     return cause.type === "validation" && isIndexedVerificationFailure(cause) ? "verification-failed" : "unexpected";
   }
+  if (isMissingOpenSslLoadError(cause, platform)) return "openssl-missing";
   return cause instanceof Error ? "driver-unavailable" : "unexpected";
 }
 

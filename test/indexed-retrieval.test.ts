@@ -737,6 +737,36 @@ nativeDescribe("indexed/reference retrieval conformance", () => {
     expect(readdirSync(cacheRoot).some((name) => name.startsWith(".corrupt-"))).toBe(false);
   });
 
+  test("a missing OpenSSL library names the library and the fix, plain and --json (OCTX-956)", async () => {
+    const loader: RetrievalGraphLoader = (options) =>
+      loadRetrievalGraph({
+        ...options,
+        adapter,
+        platform: "darwin",
+        resolveGitCommit: () => null,
+        loadNativeDriver: async () => {
+          throw new Error(
+            "dlopen(/private/tmp/secret.node, 0x0001): Library not loaded: @rpath/libssl.3.dylib\n" +
+              "  Referenced from: <D857588D-F94D-3620-AC53-193FF4E13905> /private/tmp/secret.node\n" +
+              "  Reason: tried: '/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib' (no such file)",
+          );
+        },
+      });
+    const sentence =
+      "indexed retrieval needs OpenSSL 3 (libssl.3.dylib and libcrypto.3.dylib), which was not found; run `brew install openssl@3`; using the in-memory reference backend";
+
+    const plain = await invoke(loader, ["graph"]);
+    expect(plain.code).toBe(0);
+    expect(plain.stderr).toContain(sentence);
+    expect(plain.stderr).not.toContain("secret.node");
+
+    const json = await invoke(loader, ["graph", "--json"]);
+    expect(json.code).toBe(0);
+    expect(json.stderr).toContain(sentence);
+    expect(json.stderr).not.toContain("secret.node");
+    expect(backendOf(json)).toBe("reference");
+  });
+
   test("source preflight failures fall back without blaming or loading the native runtime", async () => {
     const privateDetail = "private Backlog source-read detail";
     const failingAdapter: BacklogAdapter = {
