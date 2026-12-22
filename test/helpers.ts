@@ -52,6 +52,7 @@ export function cleanGitSpawn(): GitSpawn & { calls: string[][] } {
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
+    if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
     return gitOk("");
   }) as GitSpawn & { calls: string[][] };
   spawn.calls = calls;
@@ -61,14 +62,15 @@ export function cleanGitSpawn(): GitSpawn & { calls: string[][] } {
 /**
  * A scripted {@link GitSpawn} reporting **one dirty** `backlog/` file, then succeeding `add`/`commit`.
  * Mirrors `commitBacklogIfDirty`'s call sequence: `git rev-parse --show-prefix` (answered `""` — not
- * a nested bundle), `git status` (identified by inspecting `args[0]`, answered with the given
- * `-z`/NUL-terminated porcelain entry regardless of call position), then `add`/`commit` succeed.
- * Records every call's args on `.calls`.
+ * a nested bundle; the combined work-tree probe is answered `true`), `git status` (identified by
+ * inspecting `args[0]`, answered with the given `-z`/NUL-terminated porcelain entry regardless of
+ * call position), then `add`/`commit` succeed. Records every call's args on `.calls`.
  */
 export function dirtyGitSpawn(porcelainEntry: string): GitSpawn & { calls: string[][] } {
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
+    if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
     return args[0] === "status" ? gitOk(`${porcelainEntry}\0`) : gitOk("");
   }) as GitSpawn & { calls: string[][] };
   spawn.calls = calls;
@@ -85,6 +87,7 @@ export function failingCommitGitSpawn(porcelainEntry: string): GitSpawn & { call
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
+    if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
     if (args[0] === "status") return gitOk(`${porcelainEntry}\0`);
     if (args[0] === "commit") return { exitCode: 1, stdout: "", stderr: "hook rejected" };
     return gitOk("");
