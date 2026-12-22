@@ -124,6 +124,7 @@ Using only `npx` or `bunx` leaves the command off `PATH`; with the new package a
 `npx @opum-ai/context <command>` always works, and a global install makes
 `opum-context` available by name. `lore` is only for those who have the older
 `@opum-ai/lore` package installed; with `@opum-ai/context` alone, use `opum-context`.
+
 If `opum-tasks` is not found, install it first with
 `npm install -g @opum-ai/tasks@1.0.0`. `quest` is only for those who have the older
 `@opum-ai/quest` package installed; it takes the same arguments.
