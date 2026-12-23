@@ -1,54 +1,37 @@
-# MEASUREMENT ONLY (OCTX-926): never merges. How often does a synchronous child
-# process return empty output with exit 0, per Bun version, idle and under load?
-name: Lost child output per Bun version (OCTX-926)
+# MEASUREMENT ONLY (OCTX-926): never merges. Installs the packed 1.0.0
+# candidates of Context and Tasks and runs their commands on Node 18.
+name: Node 18 with the installed candidates (OCTX-926)
 on:
   push:
     branches: ["measure/OCTX-926-node-18"]
-permissions: { contents: read }
+permissions: { actions: read, contents: read }
 jobs:
-  loss:
-    name: bun ${{ matrix.bun }} on ${{ matrix.os }} part ${{ matrix.part }}
+  node18:
+    name: node ${{ matrix.node }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, bun: "1.3.14", part: "1 file", modes: "helper,helperin", mix: "small" }
-          - { os: macos-latest, bun: "1.3.14", part: "2 file", modes: "helper,helperin", mix: "small" }
-          - { os: macos-latest, bun: "1.3.14", part: "3 file", modes: "helper,helperin", mix: "small" }
-          - { os: macos-latest, bun: "1.3.14", part: "4 control", modes: "bun,node,stdin,inputpipe", mix: "large" }
-          - { os: macos-latest, bun: "1.3.14", part: "5 control and input", modes: "input,bun,stdin", mix: "large" }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with: { ref: "8d6e64927859a337e1c1ca05c03598d75feff558", path: repair }
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with: { bun-version: "${{ matrix.bun }}" }
-      - name: loaded
-        run: |
-          set -euo pipefail
-          bun build --compile scripts/measure/child-output.mjs --outfile loss
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do ./loss 960 ${{ matrix.modes }} ${{ matrix.mix }} & done; wait
-  speed:
-    name: speed on ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest] } }
+        os: [ubuntu-24.04, windows-latest]
+        node: ["18.0.0", "18"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with: { ref: "180f471fce8102bbca732f78806c04211018bf40", path: old }
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with: { ref: "8d6e64927859a337e1c1ca05c03598d75feff558", path: new }
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with: { bun-version: "1.3.14" }
-      - run: |
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: "${{ matrix.node }}" }
+      - name: Fetch both stored candidates
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
           set -euo pipefail
-          for d in old new; do (cd $d && bun install --frozen-lockfile --linker=isolated > /dev/null && bun build --compile src/compiled.ts --outfile "../prog-$d"); done
-          x=""; [ "$RUNNER_OS" = Windows ] && x=.exe
-          export OLDPWD_START="$PWD"; here="$PWD"; [ "$RUNNER_OS" = Windows ] && here=$(cygpath -m "$PWD")
-          bash scripts/measure/speed.sh "$here/prog-old$x" "$here/prog-new$x"
-          bash scripts/measure/speed.sh "$here/prog-old$x" "$here/prog-old$x" | sed 's/SPEED/CONTROL old against old/'
+          gh run download 51274036346 -R opum-ai/opum-context -n candidate-tarballs -D c/context
+          gh run download 51239468239 -R opum-ai/opum-tasks -n candidate-tarballs -D c/tasks
+      - name: Install and run
+        run: |
+          set -euo pipefail
+          p="$(node -p 'process.platform + "-" + process.arch')"; root="$PWD"
+          mkdir -p "$root/i" && cd "$root/i" && echo '{"private":true}' > package.json
+          files=(../c/context/opum-ai-context-1.0.0.tgz ../c/context/opum-ai-lore-1.0.0.tgz "../c/context/opum-ai-context-$p-1.0.0.tgz" ../c/tasks/opum-ai-tasks-1.0.0.tgz ../c/tasks/opum-ai-quest-1.0.0.tgz "../c/tasks/opum-ai-tasks-$p-1.0.0.tgz")
+          sha256sum "${files[@]}"
+          npm install --no-audit --no-fund --ignore-scripts "${files[@]}"
+          bash "$root/scripts/measure/node18.sh" "$root/i" "$RUNNER_TEMP/n18"
