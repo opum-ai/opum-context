@@ -89,16 +89,18 @@ function exitCodeForSignal(signal) {
 
 /**
  * Windows Bun executables can lose output when they inherit a redirected file
- * handle through Node. Give the executable real Node-owned pipes instead, then
- * stream those pipes to the launcher's own stdout/stderr. This preserves live
- * output without imposing spawnSync's maxBuffer limit.
+ * handle through Node. Give a redirected stdout/stderr a real Node-owned pipe
+ * and stream it to the launcher's own stream, without imposing spawnSync's
+ * maxBuffer limit. A terminal is not a redirected file handle, so inherit it
+ * there and the program still sees it is interactive (OCTX-771). Each stream
+ * is decided on its own.
  */
 function spawnWindowsBinary(binaryPath) {
   const child = spawn(binaryPath, process.argv.slice(2), {
-    stdio: ["inherit", "pipe", "pipe"],
+    stdio: ["inherit", isatty(1) ? "inherit" : "pipe", isatty(2) ? "inherit" : "pipe"],
   });
-  child.stdout.pipe(process.stdout);
-  child.stderr.pipe(process.stderr);
+  if (child.stdout) child.stdout.pipe(process.stdout);
+  if (child.stderr) child.stderr.pipe(process.stderr);
 
   let spawnFailed = false;
   child.once("error", (err) => {
