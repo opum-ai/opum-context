@@ -288,17 +288,42 @@ the managed `lore:agents` blocks. It never commits.
 It refuses rather than merging: both directories present, a symbolic link at
 `.lore/`, `.opum/` or `.opum/context/`, a dirty tree under the paths it would
 touch, or a gitignored file it would have to rewrite (git cannot back that up
-and `git add` cannot stage it). In a worktree the move and the rewrites are
-staged with `git mv`/`git add` and HEAD is untouched; if staging fails the
-workspace is left migrated on disk and the command exits `6`, naming the git
-command that finishes the job, because a retry would only report "already
-migrated".
+and `git add` cannot stage it). In a worktree the directory is renamed and then
+one `git update-index` records the move and the rewrites, so the move is recorded
+or it is not; HEAD is untouched. Files that were ignored or untracked in the old
+folder stay unstaged. A file whose name differs from git's index only in case, or
+only in how an accent is stored, is the same file where git treats it so
+(`core.ignorecase`, and `core.precomposeunicode` on macOS); it keeps the index's
+spelling.
+
+Before writing anything, `migrate` exits `6` with the git command that ends the
+cause when git could not record the move: an entry under `.lore/`, or a docs or
+instruction file it would rewrite, flagged assume-unchanged or skip-worktree (so
+private edits behind the flag are never staged), a submodule inside `.lore/`, or a
+sparse checkout that does not include `.opum/context/` (git older than 2.41 cannot
+say, so any sparse checkout is refused there). Afterwards it reads the index, and
+reports "staged" (`staged: true`) only when the move is in it and every file it
+rewrote outside the folder stands there as written; an ignored `.lore/`
+is moved and reported as not tracked. Files or folders that were ignored under
+`.lore/` and are not under `.opum/context/` are named, to add to `.gitignore`.
+The printed commands use double quotes.
+
+Exit `6` means git does not record the move. If staging failed, or a run was
+killed after the rename, the message names the `git add` command that records
+it: the two folders and the docs or instruction files that hold exactly
+`migrate`'s rewrite. It also names files left out, moved files that differ from
+what git had, and files to check with `git status`. Once the old paths are gone
+from the index, a retry reports "already migrated". If git ignores
+`.opum/context/`, `migrate` names the rule, prints no command and, on a normal
+run, writes nothing: change the rule first.
 
 A failed run restores every file it rewrote from bytes held in memory, removes
-the parent directory it created, and does not move anything; a process killed
-mid-run is outside that guarantee, since there is no journal and no backup
-beyond git. A legacy skill file found at a pre-rename path is reported, never
-deleted.
+the parent directory it created, and does not move anything. A run killed
+before the rename is finished by running it again: in git, a file that already
+holds the rewrite is not rewritten twice. Outside git there is nothing to
+compare with, so a relative `$schema` in a file inside `.lore/` that points
+outside `.lore/` can gain one more `..`. A legacy skill file found at a
+pre-rename path is reported, never deleted.
 
 `--dry-run` always prints the full plan and writes nothing; its `outcome` is
 `planned`, not `migrated`, and on a dirty or gitignored tree it also lists the
@@ -314,7 +339,7 @@ lore migrate
 | **Args** | none |
 | **Key flags** | `--dry-run` (print the plan and write nothing) |
 | **Output** | `kind: context.migrated` — `outcome` (`migrated` · `planned` · `already-migrated` · `nothing-to-migrate`), `dryRun`, `from`/`to`, `moves`, `rewrites` (`schema-path` · `instruction-block`), `staged`, `leftovers`, `dirty`, `ignored`, `message` |
-| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` a path vanished between plan and write · `4` a read-only file, directory or filesystem · `5` a refusal that wrote nothing (both directories, a symbolic link, a dirty tree, a gitignored rewrite target, a rename conflict, a full disk or I/O fault) — and a `--dry-run` whose plan a real run would refuse · `6` the move and rewrites succeeded but staging with git failed |
+| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` a path vanished between plan and write · `4` a read-only file, directory or filesystem · `5` a refusal that wrote nothing (both directories, a symbolic link, a dirty tree, a gitignored rewrite target, a rename conflict, a full disk or I/O fault) — and a `--dry-run` whose plan a real run would refuse · `6` the move and rewrites succeeded but staging with git failed, the index still lists paths under the old folder after a move, git ignores the new folder, or git could not be asked |
 
 ### `new`
 
