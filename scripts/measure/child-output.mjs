@@ -20,7 +20,7 @@ const via = {
   bunfile: (a) => inFile((fd) => Bun.spawnSync(["git", ...a], { stdout: fd, stderr: "pipe" }).exitCode),
   nodefile: (a) => inFile((fd) => spawnSync("git", a, { stdio: ["ignore", fd, "pipe"] }).status),
   stdinfile: (a) => inFile((fd) => spawnSync("git", a, { input: "x\n", stdio: ["pipe", fd, "pipe"] }).status),
-  async: async (a) => { const r = Bun.spawn(["git", ...a], { stdout: "pipe", stderr: "pipe" }); const [out, code] = await Promise.all([new Response(r.stdout).bytes(), r.exited]); return [code, out]; },
+  async: async (a) => { const r = Bun.spawn(["git", ...a], { stdout: "pipe", stderr: "pipe" }); const [out, code] = await Promise.all([new Response(r.stdout).text().then((t) => Buffer.from(t)), r.exited]); return [code, out]; },
 };
 const c = {}, seen = [];
 const ask = async (v, k) => { const [code, out] = await via[v](sets[k]); return code !== 0 ? "nonzero" : out.length === 0 ? "empty" : out.length !== known[k].length ? "short" : h(out) !== hash[k] ? "changed" : "good"; };
