@@ -1054,7 +1054,7 @@ function validateRuleCheckFindings(
   state: BundleState,
 ): CheckFinding[] {
   const findings: CheckFinding[] = [];
-  const strayFence = hasStrayFrontmatterFence(bodyTextForState(file.raw, state))
+  const strayFence = hasStrayFrontmatterFence(bodyTextForState(file.raw, state), state.okfVersion)
     ? strayFenceMessage(repoPath)
     : undefined;
   for (const finding of validateConceptText(repoPath, file.raw, profile, state).findings) {

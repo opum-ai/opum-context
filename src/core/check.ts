@@ -394,7 +394,7 @@ export function collectExternalLinks(files: readonly CheckInputFile[], state?: B
   const capabilities = state === undefined ? undefined : okfCapabilities(state.okfVersion);
   for (const file of files) {
     if (capabilities?.dotPathsAreBundle === false && isDotPath(file.path)) continue;
-    const body = capabilities?.exactFences === true ? exactBody(file.raw) : bodyText(file.raw);
+    const body = bodyText(file.raw, state?.okfVersion);
     const tree = fromMarkdown(body);
     const seen = new Set<string>();
     for (const target of extractLinkTargets(tree)) {
@@ -705,7 +705,7 @@ export function checkBundle(
     findings.push(...portabilityScan(tree, file.path, source));
     const stray = capabilities.exactFences
       ? hasStrayExactFrontmatter(source, state.okfVersion)
-      : hasStrayFrontmatterFence(source);
+      : hasStrayFrontmatterFence(source, state.okfVersion);
     // Only a real block that the blank lines pushed off line one: a blank first line alone is fine.
     const blankBeforeFence = okfPaths && frontmatter === null && startsWithBlankLine(source) && stray;
     // A root index whose first line is wrong has said so already, as `validate` does.
@@ -823,7 +823,7 @@ function bodyForVersion(raw: string, exactFences: boolean): string {
 
 /** The markdown body for a bundle state, using its version's fence rules. */
 export function bodyTextForState(raw: string, state: BundleState): string {
-  return bodyForVersion(raw, okfCapabilities(state.okfVersion).exactFences);
+  return bodyText(raw, state.okfVersion);
 }
 
 /** OKF 0.3 body: the raw bytes after the exact closing fence, BOM removed and line endings normalized. */
@@ -1976,7 +1976,7 @@ export function linksInto(
   for (const file of files) {
     const dir = posix.dirname(file.path);
     const fromId = idFromPath(file.path);
-    const body = state === undefined ? bodyText(file.raw) : bodyTextForState(file.raw, state);
+    const body = bodyText(file.raw, state?.okfVersion);
     for (const target of extractLinkTargets(fromMarkdown(body))) {
       const internal = resolveInternalTarget(target, dir, fromId);
       const path = internal === null ? undefined : byId.get(internal.targetId);
@@ -2462,7 +2462,8 @@ export function tallySeverity(findings: readonly CheckFinding[]): { errorCount: 
  * preserved, BOM/CRLF still stripped, frontmatter path untouched — has a direct unit-level
  * regression test, not only an indirect one through {@link checkBundle}'s findings.
  */
-export function bodyText(raw: string): string {
+export function bodyText(raw: string, version?: OkfVersion): string {
+  if (version !== undefined && okfCapabilities(version).exactFences) return exactBody(raw);
   const normalized = normalizeInput(raw);
   if (!normalized.startsWith("---")) {
     // No frontmatter fence attempted anywhere in this file: normalize BOM and line endings only

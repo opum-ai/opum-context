@@ -24,7 +24,7 @@ import {
   type ProjectionEdgeRecord,
   type ProjectionTaskRecord,
 } from "./ladybug-source";
-import { type OkfVersion, resolveBundleState } from "./okf-version";
+import { type OkfVersion, snapshotBundleState } from "./okf-version";
 import {
   type Bm25Index,
   type QueryResult as LoreQueryResult,
@@ -599,7 +599,7 @@ export async function readLadybugBundleGraph(
       return value;
     };
     return {
-      state: resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state,
+      state: snapshotBundleState(source.manifest.bundle.okfVersion),
       concepts,
       edges,
       tokenEstimate,
@@ -907,7 +907,7 @@ function bundleGraph(
   const neighbors = buildNeighborIndex(edges);
   let total: number | undefined;
   return {
-    state: resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state,
+    state: snapshotBundleState(source.manifest.bundle.okfVersion),
     concepts,
     edges,
     neighbors: (id) => neighbors.get(id) ?? EMPTY_NEIGHBORS,
@@ -1260,7 +1260,7 @@ type CsvValue = string | number | boolean | null;
 
 /** The OKF version whose reading rules apply to a projection's records. */
 function projectionVersion(source: LadybugProjectionSource): OkfVersion {
-  return resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state.okfVersion;
+  return snapshotBundleState(source.manifest.bundle.okfVersion).okfVersion;
 }
 
 function buildProjectionLexicalIndex(source: LadybugProjectionSource): Bm25Index {

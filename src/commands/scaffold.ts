@@ -40,7 +40,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
-import { profileForWrittenFile } from "../core/bundle";
+import { loadBundleStateOrLegacy, profileForWrittenFile } from "../core/bundle";
 import { tryReadFrontmatter } from "../core/concept";
 import {
   buildDocusaurusScaffold,
@@ -52,6 +52,7 @@ import {
   TAGS_INDEX_REL_PATH,
 } from "../core/consumer-scaffold";
 import { loadProfile } from "../core/profile";
+import { DOCS_DIR } from "../core/scaffold";
 import { SCHEMAS_DIR } from "../core/schema";
 import { EXIT_OK, LoreError, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
@@ -267,7 +268,8 @@ function preservedTagsTimestamp(root: string, clock: () => Date): string {
   }
   let frontmatter: Record<string, unknown> | null;
   try {
-    frontmatter = tryReadFrontmatter(TAGS_INDEX_REL_PATH, raw);
+    const version = loadBundleStateOrLegacy(join(root, DOCS_DIR)).okfVersion;
+    frontmatter = tryReadFrontmatter(TAGS_INDEX_REL_PATH, raw, version);
   } catch {
     return fresh(); // unparseable YAML -- let the normal "differs" collision path handle the file itself
   }

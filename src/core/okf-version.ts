@@ -268,3 +268,14 @@ function describeValue(value: unknown): string {
   if (typeof value === "object") return "a mapping";
   return `${typeof value} ${JSON.stringify(value)}`;
 }
+
+/**
+ * The semantics for a projection stored in a snapshot. A workspace manifest carries
+ * `"workspace/1"`, which is not an OKF version, so a workspace snapshot keeps the default rules;
+ * any other stored version resolves as a bundle declaration would.
+ */
+export function snapshotBundleState(version: string): BundleState {
+  return version === "workspace/1"
+    ? { okfVersion: DEFAULT_OKF_VERSION, source: "future-best-effort", declaredVersion: version }
+    : resolveBundleState({ okf_version: version }).state;
+}

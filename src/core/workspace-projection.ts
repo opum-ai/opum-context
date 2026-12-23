@@ -15,7 +15,7 @@ import {
   type ProjectionTaskRecord,
   prepareLadybugProjectionSource,
 } from "./ladybug-source";
-import { DEFAULT_OKF_VERSION } from "./okf-version";
+import { snapshotBundleState } from "./okf-version";
 import {
   PROJECTION_NORMALIZATION_VERSION,
   PROJECTION_SCHEMA_VERSION,
@@ -402,11 +402,7 @@ function workspaceGraph(
 ): BundleGraph {
   let total: number | undefined;
   return {
-    state: {
-      okfVersion: DEFAULT_OKF_VERSION,
-      source: "future-best-effort",
-      declaredVersion: "workspace/1",
-    },
+    state: snapshotBundleState("workspace/1"),
     concepts,
     edges,
     tokenEstimate(id?: string): number {
@@ -464,7 +460,11 @@ function workspaceTasksUnavailableReason(
   const reasons: string[] = [];
   for (const member of members) {
     const linksPresent =
-      member.source.concepts.some((record) => toRefList(record.frontmatter.tasks).length > 0) ||
+      member.source.concepts.some(
+        (record) =>
+          toRefList(record.frontmatter.tasks, snapshotBundleState(member.source.manifest.bundle.okfVersion).okfVersion)
+            .length > 0,
+      ) ||
       manifest.links.some(
         (link) =>
           (link.from.memberId === member.memberId && link.from.kind === "task") ||

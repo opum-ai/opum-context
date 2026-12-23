@@ -74,6 +74,7 @@ import {
   idFromPath,
   serializeConcept,
   tryParseConcept,
+  tryReadDeclaredFrontmatter,
   tryReadFrontmatter,
   visibleOkfVersion,
 } from "./concept";
@@ -486,7 +487,7 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
   // the concept boundary, never an I/O not_found/denied error.
   let frontmatter: Record<string, unknown> | null = null;
   try {
-    if (raw !== undefined) frontmatter = tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
+    if (raw !== undefined) frontmatter = tryReadDeclaredFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
   } catch (err) {
     // A link out of a 0.3 bundle is refused even when what it points at cannot be parsed.
     if (raw !== undefined && visibleOkfVersion(raw) === "0.3") refuseRootIndexLinkOutOfBundle(root, rootIndex, "0.3");

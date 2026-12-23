@@ -10,6 +10,7 @@ import type {
   ProjectionTaskRecord,
 } from "./ladybug-source";
 import { canonicalJson } from "./ladybug-source";
+import { snapshotBundleState } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { taskReadUnavailableReason } from "./task-read";
 import type { WorkspaceRecordProvenance, WorkspaceResultRepository } from "./workspace-contract";
@@ -251,7 +252,11 @@ export function buildRepositoryRetainedSnapshot(source: LadybugProjectionSource)
   const conceptByKey = new Map(source.concepts.map((record) => [record.key, record]));
   const tasksUnavailableReason = taskReadUnavailableReason(
     source.taskRead,
-    source.concepts.some((record) => toRefList(record.frontmatter.tasks).length > 0),
+    source.concepts.some(
+      (record) =>
+        toRefList(record.frontmatter.tasks, snapshotBundleState(source.manifest.bundle.okfVersion).okfVersion).length >
+        0,
+    ),
   );
   return finalizeSnapshot({
     scopeKind: "repository",

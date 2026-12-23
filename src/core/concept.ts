@@ -83,7 +83,7 @@ import { posix } from "node:path";
 import type { Document, DumpOptions, LoadOptions, Node } from "js-yaml";
 import * as yaml from "js-yaml";
 import { deriveMessage, LoreError, singleLine, type WarningCollector } from "../errors";
-import { type BundleState, type OkfVersion, okfCapabilities } from "./okf-version";
+import { type BundleState, type OkfVersion, okfCapabilities, resolveBundleState } from "./okf-version";
 import { defaultProfile, type Profile, profileForBundle } from "./profile";
 import { validateFrontmatter } from "./schema";
 
@@ -451,6 +451,8 @@ const MAX_EXPANDED_YAML_UNITS = 100_000;
  */
 function assertBoundedYamlExpansion(value: unknown): void {
   const ancestors = new Set<object>();
+  const seen = new Set<object>();
+  let aliased = false;
   let units = 0;
 
   const walk = (node: unknown): void => {
@@ -462,6 +464,10 @@ function assertBoundedYamlExpansion(value: unknown): void {
       if (ancestors.has(node)) {
         throw new Error("frontmatter contains a cyclic YAML anchor (an anchor referencing one of its own ancestors)");
       }
+      if (seen.has(node)) {
+        aliased = true;
+      }
+      seen.add(node);
       ancestors.add(node);
       if (Array.isArray(node)) {
         units += 1;
@@ -478,8 +484,11 @@ function assertBoundedYamlExpansion(value: unknown): void {
       ancestors.delete(node);
     }
     if (units > MAX_EXPANDED_YAML_UNITS) {
+      const limit = MAX_EXPANDED_YAML_UNITS.toLocaleString();
       throw new Error(
-        `frontmatter's YAML anchors/aliases would expand to over ${MAX_EXPANDED_YAML_UNITS.toLocaleString()} characters when fully resolved — refusing rather than risk unbounded memory/CPU use`,
+        aliased
+          ? `frontmatter's YAML anchors/aliases would expand to over ${limit} characters when fully resolved — refusing rather than risk unbounded memory/CPU use`
+          : `frontmatter is too large: it is over ${limit} units, refusing rather than risk unbounded memory/CPU use`,
       );
     }
   };
@@ -572,6 +581,19 @@ function hasVisibleType(frontmatter: Record<string, unknown>): boolean {
 export function tryReadFrontmatter(path: string, raw: string, version?: OkfVersion): Record<string, unknown> | null {
   const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
   return split.present ? split.frontmatter : null;
+}
+
+/**
+ * Read a bundle-root index's frontmatter by the rules of the version it declares. The declaration
+ * is read first under the default rules; the frontmatter is then read again under the declared
+ * version's rules (OKF 0.3's exact fences and YAML core schema), so a file whose fence the
+ * declared version does not accept has no frontmatter at all.
+ */
+export function tryReadDeclaredFrontmatter(path: string, raw: string): Record<string, unknown> | null {
+  const initial = tryReadFrontmatter(path, raw);
+  if (initial === null) return null;
+  const version = resolveBundleState(initial).state.okfVersion;
+  return tryReadFrontmatter(path, raw, version);
 }
 
 /** Whether a page's frontmatter block holds something that is no mapping: a list or a bare value. */
@@ -905,9 +927,9 @@ function splitFrontmatter(path: string, raw: string, version?: OkfVersion): Fron
  * already draws that exact distinction for the top-level parse, and this reuses it rather than
  * re-deriving a looser heuristic that would false-positive on ordinary Markdown.
  */
-export function hasStrayFrontmatterFence(body: string): boolean {
+export function hasStrayFrontmatterFence(body: string, version?: OkfVersion): boolean {
   try {
-    return splitFrontmatter("<body>", body.replace(/^\n+/, "")).present;
+    return splitFrontmatter("<body>", body.replace(/^\n+/, ""), version).present;
   } catch {
     return false;
   }

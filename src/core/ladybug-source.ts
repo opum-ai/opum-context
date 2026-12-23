@@ -17,7 +17,7 @@ import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
 import { loadBundle, readRootIndexFrontmatter, toRefList, walkMarkdown } from "./bundle";
 import { inStartedName } from "./command-name";
-import { okfCapabilities } from "./okf-version";
+import { okfCapabilities, snapshotBundleState } from "./okf-version";
 import { loadProfile, PROFILE_JSON_REL_PATH, PROFILE_REL_PATH } from "./profile";
 import {
   buildProjection,
@@ -322,7 +322,10 @@ export function prepareLadybugProjectionSource(
   const taskRead: TaskReadState = options.taskRead ?? { status: "complete" };
   const taskReadId = taskReadFingerprint(taskRead);
   const repositoryScopeKey = digest(`lore-repository-scope/1\0${manifest.bundle.id}\0${manifest.bundle.docsRoot}`);
-  const linksPresent = concepts.some((record) => toRefList(record.frontmatter.tasks).length > 0);
+  const linksPresent = concepts.some(
+    (record) =>
+      toRefList(record.frontmatter.tasks, snapshotBundleState(manifest.bundle.okfVersion).okfVersion).length > 0,
+  );
   const tasksUnavailableReason = taskReadUnavailableReason(taskRead, linksPresent);
   const snapshotKey = digest(
     tasksUnavailableReason === undefined

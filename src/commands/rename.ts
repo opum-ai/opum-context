@@ -459,7 +459,7 @@ function mergeIndexWrites(
   // Current on-disk bytes of every index file, the determinism seam generateIndexes splices into —
   // overridden by the plan's rewritten bytes where a (concept) index was already repointed.
   const caps = okfCapabilities(graph.state.okfVersion);
-  const diskIndexBytes = readIndexBytes(docsRoot, caps.reservedFilesAreConcepts);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle);
   const existing = new Map(diskIndexBytes);
   const writes = new Map(planByPath);
   const textMismatches: LinkTextMismatch[] = [];
