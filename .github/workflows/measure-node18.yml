@@ -12,10 +12,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, bun: "1.4.2", part: "1", modes: "bun,node,stdin" }
-          - { os: macos-latest, bun: "1.4.2", part: "2", modes: "bun,node,stdin" }
+          - { os: macos-latest, bun: "1.3.14", part: "1 control", modes: "bun,node,stdin" }
+          - { os: macos-latest, bun: "1.3.14", part: "2 control", modes: "bun,node,stdin" }
           - { os: macos-latest, bun: "1.3.14", part: "3 control", modes: "bun,node,stdin" }
-          - { os: macos-latest, bun: "1.3.14", part: "4", modes: "async" }
+          - { os: macos-latest, bun: "1.4.2", part: "4", modes: "bun,node,stdin" }
+          - { os: macos-latest, bun: "1.4.2", part: "5", modes: "bun,node,stdin" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults: { run: { shell: bash } }

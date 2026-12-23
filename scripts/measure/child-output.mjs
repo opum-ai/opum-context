@@ -25,7 +25,7 @@ const via = {
 const c = {}, seen = [];
 const ask = async (v, k) => { const [code, out] = await via[v](sets[k]); return code !== 0 ? "nonzero" : out.length === 0 ? "empty" : out.length !== known[k].length ? "short" : h(out) !== hash[k] ? "changed" : "good"; };
 const add = (key) => { c[key] = (c[key] ?? 0) + 1; };
-const use = process.argv[3].split(","); let i = 0; const order = ["small", "small", "small", "small", "over64k", "large"];
+const use = process.argv[3].split(","); let i = 0; const order = ["large", "large", "small", "large", "large", "over64k"];
 while (Date.now() < end) {
   const v = use[i % use.length], k = order[Math.floor(i / use.length) % order.length]; i++;
   const r = await ask(v, k); add(`${v}/${k}/${r}`);
