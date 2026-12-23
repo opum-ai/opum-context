@@ -13,6 +13,8 @@ timestamp: 2026-12-22T00:00:00Z
 
 # Move a bundle to OKF 0.3
 
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
 Lore 1.0.0 reads and writes a bundle as OKF 0.3 when the bundle declares it.
 New bundles still start on OKF 0.2 (`okf_version: "0.2"`, DEC-317 (a67)), and no
 command moves a bundle without asking. Lore has no command that moves a bundle

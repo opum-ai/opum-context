@@ -19,8 +19,8 @@ okf_version: "0.1"
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
 **lore** is a thin, OKF-native documentation CLI — Bun + TypeScript, published
-on npm as [`@opum-ai/lore`](https://www.npmjs.com/package/@opum-ai/lore)
-(bin `lore`); the current version and its release evidence live in
+on npm as [`@opum-ai/context`](https://www.npmjs.com/package/@opum-ai/context)
+(command `opum-context`); the current version and its release evidence live in
 [Lore CLI release truth](reference/lore-cli-release-truth.md). It makes
 repo-resident markdown a first-class, agent-readable
 [Open Knowledge Format](reference/okf-conformance.md)
@@ -85,7 +85,7 @@ How lore is built and how its pieces fit together.
   — what to build to lead the field: the delivered `--as-of` determinism fix,
   the cheap credibility layer, and what to reject outright.
 - [Local graph platform roadmap](specs/local-graph-platform-roadmap.md) — the
-  completed M6–M8 sequence for indexed `graph`/`query`/`context`, packaging
+  completed M6–M8 sequence for indexed `graph`/`query`/`pack`, packaging
   gates, the local graph explorer, workspace impact, and provenance.
 - [Architecture](reference/architecture.md) — the deterministic-core /
   thin-transport shape: `core/` library, the CLI as primary transport, the
@@ -107,7 +107,7 @@ docs and tools rely on.
 
 - [CLI surface](reference/cli-surface.md) — every `opum-context` command, its flags,
   and what it does (`init`, `new`, `link`, `sync`, `check`, `validate`,
-  `query`, `context`, `graph`, `replace`, `rename`, `supersede`, `scaffold`,
+  `query`, `pack`, `graph`, `replace`, `rename`, `supersede`, `scaffold`,
   `instructions`).
 - [CLI contract](reference/cli-contract.md) — the additive-only output and
   behavior contract: `--json` / `--plain` / pretty precedence, the
@@ -192,7 +192,7 @@ Operational procedures for working on and with lore.
 - [Historical Lore CLI development kickoff](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/historical-lore-cli-development-kickoff.md)
   — non-executable provenance for the superseded development cursor.
 - [Docker E2E testing environment](runbooks/docker-e2e-testing-environment.md) —
-  build real `opum-context`/`backlog` binaries and exercise the full command surface
+  build real `lore`/`backlog` binaries and exercise the full command surface
   against a real, mutating backlog project; how to run it and triage findings.
 - [Release publishing](runbooks/release-publishing.md) — how to configure npm
   trusted publishing and cut a release once the dry-run pipeline is verified.

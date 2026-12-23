@@ -6,7 +6,7 @@ description: >-
   The authoritative catalog of every lore subcommand — purpose, arguments,
   key flags, output kind, and exit codes — for the CLI that is lore's primary
   interface for humans, Claude Code, Codex, and CI. Covers init, new, validate,
-  check, sync, link/unlink, tasks, orphans, graph, path, impact, explorer, query, context, replace,
+  check, sync, link/unlink, rollup, orphans, graph, path, impact, explorer, query, pack, replace,
   rename, supersede, scaffold, schema, types, agents, instructions, help, and the
   deferred publish/mcp commands.
 tags: [reference, cli, commands, flags, exit-codes, agent, ci]
@@ -695,7 +695,7 @@ the doc↔task coupling has gaps.
 These are deterministic, no-LLM operations (see
 [ADR-0014](../adr/0014-core-has-no-llm-dependency.md) and
 [ADR-0018](../adr/0018-persistent-local-graph-projection-with-ladybugdb.md)).
-`graph`, `path`, `impact`, `changed`, `provenance`, `query`, and `context` use canonical records from a fully verified,
+`graph`, `path`, `impact`, `changed`, `provenance`, `query`, and `pack` use canonical records from a fully verified,
 immutable local LadybugDB generation on supported hosts. Missing, stale, known
 incompatible, or corrupt state rebuilds only under the frozen ownership policy;
 contention, a newer unsupported format, an unavailable native backend, or a
@@ -785,7 +785,7 @@ with no proof relations is legitimately empty. See
 
 ### The retrieval backend, reported
 
-`graph`, `query`, `context`, `path` and `impact` all load through the same
+`graph`, `query`, `pack`, `path` and `impact` all load through the same
 retrieval layer, which prefers a verified indexed generation and falls back to
 an in-memory reference load. Their `--json` `data` carries **`backend`** —
 `"indexed"` or `"reference"` — naming the one that actually served the request.

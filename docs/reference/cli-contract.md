@@ -290,7 +290,7 @@ share a shape on purpose, but are versioned independently.
 
 ## 3. Bounded output and truncation hints
 
-Read-heavy commands (`query`, `graph`, `orphans`, `context`, the `check`/
+Read-heavy commands (`query`, `graph`, `orphans`, `pack`, the `check`/
 `validate` findings lists) **cap** their output rather than dumping unbounded
 text that could exhaust an agent's context window or blow a CI log budget.
 Truncation is always **explicit** — a caller is never silently given a partial
