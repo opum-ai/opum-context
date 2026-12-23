@@ -1,40 +1,27 @@
-# MEASUREMENT ONLY (OCTX-926): never merges. Installs the packed 1.0.0
-# candidates of Context and Tasks and runs their commands on Node 18.
-name: Strict engine install, 0.15.1 and the candidate (OCTX-926)
+# MEASUREMENT ONLY (OCTX-926): never merges. How often does a synchronous child
+# process return empty output with exit 0, per Bun version, idle and under load?
+name: Lost child output per Bun version (OCTX-926)
 on:
   push:
     branches: ["measure/OCTX-926-node-18"]
-permissions: { actions: read, contents: read }
+permissions: { contents: read }
 jobs:
-  node18:
-    name: node ${{ matrix.node }} on ${{ matrix.os }}
+  loss:
+    name: bun ${{ matrix.bun }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
-        node: ["18", "20", "22"]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        bun: ["1.3.14", "1.4.2"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with: { node-version: "${{ matrix.node }}" }
-      - name: Fetch both stored candidates
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: "${{ matrix.bun }}" }
+      - name: idle, then loaded
         run: |
           set -euo pipefail
-          gh run download 51242639936 -R opum-ai/opum-context -n candidate-tarballs -D c/context
-          gh run download 51239468239 -R opum-ai/opum-tasks -n candidate-tarballs -D c/tasks
-      - name: Install four ways and print what happens
-        run: |
-          set +e; set -uo pipefail
-          echo "node $(node --version) npm $(npm --version)"; root="$PWD"; n=0
-          t() { n=$((n+1)); mkdir -p "$RUNNER_TEMP/s$n"; cd "$RUNNER_TEMP/s$n"; echo '{"private":true}' > package.json
-            label="$1"; shift; npm install --no-audit --no-fund --ignore-scripts "$@" > log.txt 2>&1; code=$?
-            echo "RESULT node=$(node --version) $label exit=$code warnings=$(grep -c 'EBADENGINE' log.txt) codes=$(grep -oE 'code [A-Z]+' log.txt | sort -u | tr '\n' ' ')"; cd "$root"; }
-          c=("$root/c/tasks/opum-ai-tasks-1.0.0.tgz" "$root/c/tasks/opum-ai-tasks-linux-x64-1.0.0.tgz")
-          t "0.15.1 default" @opum-ai/quest@0.15.1
-          t "0.15.1 strict" --engine-strict=true @opum-ai/quest@0.15.1
-          t "candidate default" "${c[@]}"
-          t "candidate strict" --engine-strict=true "${c[@]}"
+          echo "IDLE"; bun scripts/measure/child-output.mjs bunsync 120
+          echo "LOADED"; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do bun scripts/measure/child-output.mjs bunsync 180 & done; for i in 1 2; do bun scripts/measure/child-output.mjs bunasync 180 & done; wait
