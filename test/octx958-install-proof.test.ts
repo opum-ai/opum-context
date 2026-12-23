@@ -9,13 +9,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  FALLBACK_LINE,
-  PLUGIN_SKILL_REL_PATH,
   extractCommands,
+  FALLBACK_LINE,
   findFallbackLines,
   findPluginSkillInPackage,
   isFallbackLine,
   judgeText,
+  PLUGIN_SKILL_REL_PATH,
   parseTopicKeys,
   replaceCommandName,
   selectPluginSkill,

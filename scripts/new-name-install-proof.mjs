@@ -224,6 +224,8 @@ export function replaceCommandName(command, name = "lore") {
 /**
  * The plugin skill inside a packed/installed package root, or null when the package carries none.
  * A package that ships the plugin skill puts it at {@link PLUGIN_SKILL_REL_PATH}.
+ * @param {string | null | undefined} packageRoot
+ * @returns {string | null}
  */
 export function findPluginSkillInPackage(packageRoot) {
   if (typeof packageRoot !== "string" || packageRoot === "") return null;
@@ -239,6 +241,8 @@ export function findPluginSkillInPackage(packageRoot) {
  * Pick the plugin skill to judge: an explicit `--plugin-skill` wins; otherwise the packed package's
  * own copy when it contains one; otherwise the repository copy, and the returned `message` says
  * plainly that the packed package carried no plugin skill.
+ * @param {{ explicit?: string | null, packedPackageRoot?: string | null, repoRoot: string }} input
+ * @returns {{ path: string, source: "explicit" | "packed-package" | "repository", message: string }}
  */
 export function selectPluginSkill({ explicit = null, packedPackageRoot = null, repoRoot }) {
   if (explicit !== null) {
