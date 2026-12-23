@@ -484,7 +484,7 @@ describeOnPosix(
         `view ${LAUNCHER} dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
       );
       expect(r.calls).toContain(
-        `stage publish staging-tarball/opum-ai-lore-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+        `stage publish ./staging-tarball/opum-ai-lore-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
       );
       expect(r.calls).not.toContain("unpublish");
       expect(r.calls).not.toContain("dist-tag add");
@@ -600,7 +600,7 @@ describeOnPosix(
         );
       }
       expect(r.calls).toContain(
-        `stage publish staging-tarball/opum-ai-context-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+        `stage publish ./staging-tarball/opum-ai-context-${VERSION}.tgz --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
       );
       expect(r.calls.match(/^dist-tag add /gm) ?? []).toHaveLength(6);
       expect(r.calls).not.toContain("unpublish");

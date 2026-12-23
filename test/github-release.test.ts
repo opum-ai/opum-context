@@ -288,8 +288,9 @@ describe("changelogSection: Keep a Changelog headings (LCLI-622)", () => {
   });
 });
 
-test("title: 'Lore CLI X', and a never-published heading says so (quest's rule, kept for symmetry)", () => {
+test("title: 'Opum Context X' from 1.0.0 on, 'Lore CLI X' before, and a never-published heading says so (quest's rule, kept for symmetry)", () => {
   expect(releaseTitle("0.10.0", "## [0.10.0] - 2026-09-24")).toBe("Lore CLI 0.10.0");
+  expect(releaseTitle("1.0.0", "## [1.0.0] - 2026-12-23")).toBe("Opum Context 1.0.0");
   expect(releaseTitle("0.0.9", "## [0.0.9] - 2026-08-01 (tagged, never published)")).toBe(
     "Lore CLI 0.0.9 (tagged, never published)",
   );
@@ -739,7 +740,7 @@ describe("ensureGitHubRelease: the calls it makes", () => {
     expect(out).toEqual({
       ok: true,
       action: "created",
-      detail: 'created release v1.2.3 "Lore CLI 1.2.3", marked latest',
+      detail: 'created release v1.2.3 "Opum Context 1.2.3", marked latest',
     });
     const create = stub.calls.find((a) => a[1] === "create") as string[];
     const notesFile = create[create.indexOf("--notes-file") + 1] as string;
@@ -751,7 +752,7 @@ describe("ensureGitHubRelease: the calls it makes", () => {
       REPO,
       "--verify-tag",
       "--title",
-      "Lore CLI 1.2.3",
+      "Opum Context 1.2.3",
       "--notes-file",
       notesFile,
       "--latest=true",

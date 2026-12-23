@@ -1217,7 +1217,7 @@ jobs:
               "$npm_bin" "$@" </dev/null
           }
           if [ "$STAGE_NEEDED" = "true" ]; then
-            tarball="staging-tarball/${TARBALL_BASENAME}"
+            tarball="./staging-tarball/${TARBALL_BASENAME}"
             [ -f "$tarball" ] || { echo "::error::the downloaded tarball ${tarball} is missing; refusing. Nothing was staged."; exit 1; }
             got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
             [ "$got" = "${TARBALL_SHA512:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${TARBALL_SHA512:-}; refusing. Nothing was staged."; exit 1; }
@@ -1252,7 +1252,7 @@ jobs:
             echo "::endgroup::"
           done
           if [ "$STAGE_NEEDED" = "true" ]; then
-            tarball="staging-tarball/${TARBALL_BASENAME}"
+            tarball="./staging-tarball/${TARBALL_BASENAME}"
             got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
             [ "$got" = "${LAUNCHER_INTEGRITY:-}" ] || { echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the gate's launcher_integrity ${LAUNCHER_INTEGRITY:-}; refusing. Nothing was staged."; exit 1; }
             echo "::group::@opum-ai/context@${VERSION}"
@@ -1836,7 +1836,7 @@ jobs:
               "$npm_bin" "$@" </dev/null
           }
           if [ "$STAGE_NEEDED" = "true" ]; then
-            tarball="staging-tarball/${TARBALL_BASENAME}"
+            tarball="./staging-tarball/${TARBALL_BASENAME}"
             [ -f "$tarball" ] || { echo "::error::the downloaded tarball ${tarball} is missing; refusing. Nothing was staged."; exit 1; }
             got="sha512-$(/usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl dgst -sha512 -binary "$tarball" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/openssl base64 -A)"
             [ "$got" = "${ALIAS_INTEGRITY:-}" ] || { echo "::error::the alias tarball ${TARBALL_BASENAME} hashes to ${got}, not the gate's alias_integrity ${ALIAS_INTEGRITY:-} (the candidate receipt @opum-ai/lore row); refusing. Nothing was staged."; exit 1; }

@@ -848,7 +848,7 @@ describe("scripts/promote-latest.mjs: the clean case (LCLI-621)", () => {
       expect(checklist).toContain(
         `  2. GitHub Release for v${V}: DONE. It ran automatically, from CHANGELOG.md's [${V}] section at the commit v${V} peels to; its outcome:`,
       );
-      expect(checklist).toContain(`         created release v${V} "Lore CLI ${V}", marked latest`);
+      expect(checklist).toContain(`         created release v${V} "Opum Context ${V}", marked latest`);
       // LCLI-616 review F4: the four handshake values, RESOLVED, the skills/ tree through gh api.
       expect(checklist).toContain(`         tag object     ${TAG_OBJECT}`);
       expect(checklist).toContain(`         peeled commit  ${COMMIT}`);
@@ -1897,7 +1897,7 @@ describe("scripts/promote-latest.mjs: the post-latest checklist (LCLI-618)", () 
     commit: COMMIT,
     skillsTree: { sha: SKILLS_TREE },
     readback: { state: READBACK_PASSED, verdict: PASSED_VERDICT },
-    githubRelease: { ok: true, action: "created", detail: 'created release v1.2.3 "Lore CLI 1.2.3", marked latest' },
+    githubRelease: { ok: true, action: "created", detail: 'created release v1.2.3 "Opum Context 1.2.3", marked latest' },
   };
   const notCut = {
     ok: false,
@@ -1913,7 +1913,7 @@ describe("scripts/promote-latest.mjs: the post-latest checklist (LCLI-618)", () 
       `         ${PASSED_VERDICT}`,
       "     Record that line in the release-truth record (item 5).",
       "  2. GitHub Release for v1.2.3: DONE. It ran automatically, from CHANGELOG.md's [1.2.3] section at the commit v1.2.3 peels to; its outcome:",
-      '         created release v1.2.3 "Lore CLI 1.2.3", marked latest',
+      '         created release v1.2.3 "Opum Context 1.2.3", marked latest',
       "  3. Tell quest-cli that lore 1.2.3 is live on latest; tell opum-e2e the same, for information; and",
       "     opum-agent, whose go this was. Resolve each session with ListAgents and match on repository;",
       "     session names change on every restart.",
@@ -2903,7 +2903,7 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
     try {
       expect(await h.go(["--record", h.record, "--dry-run"], w)).toBe(0);
       expect(releaseCalls(w)).toEqual(["view"]);
-      const planned = `would create release v${V} "Lore CLI ${V}" (${Buffer.byteLength(V_NOTES)} bytes of notes), marked latest`;
+      const planned = `would create release v${V} "Opum Context ${V}" (${Buffer.byteLength(V_NOTES)} bytes of notes), marked latest`;
       expect(h.out).toContain(`GitHub Release (checked, read-only): ${planned}.`);
       expect(h.out).toContain(
         `  would    cut the GitHub Release after step 7, once the private npmrc is removed: ${planned}`,
@@ -2951,7 +2951,7 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
       expect(w.envs.length).toBe(RELEASE_PACKAGES.length);
       expect(w.envs.every((e) => typeof e.npm_config_userconfig === "string")).toBe(true);
       expect(w.state.npmrcAtReleaseWrite).toBe(false);
-      // The created release's shape: the CHANGELOG section as its notes, "Lore CLI X", latest.
+      // The created release's shape: the CHANGELOG section as its notes, "Opum Context X", latest.
       const argv = w.calls[create] as string[];
       expect(argv.slice(1)).toEqual([
         "release",
@@ -2961,13 +2961,13 @@ describe("scripts/promote-latest.mjs: the GitHub Release (LCLI-622)", () => {
         "github.com/opum-ai/opum-context",
         "--verify-tag",
         "--title",
-        `Lore CLI ${V}`,
+        `Opum Context ${V}`,
         "--notes-file",
         argv[argv.indexOf("--notes-file") + 1] as string,
         "--latest=true",
       ]);
       expect(w.state.releaseNotes).toBe(`${V_NOTES}\n`);
-      expect(h.out).toContain(`\nGitHub Release: created release v${V} "Lore CLI ${V}", marked latest.`);
+      expect(h.out).toContain(`\nGitHub Release: created release v${V} "Opum Context ${V}", marked latest.`);
     } finally {
       h.cleanup();
     }
