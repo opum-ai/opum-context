@@ -28,7 +28,7 @@ jobs:
           gh run download 51239468239 -R opum-ai/opum-tasks -n candidate-tarballs -D c/tasks
       - name: Install four ways and print what happens
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           echo "node $(node --version) npm $(npm --version)"; root="$PWD"; n=0
           t() { n=$((n+1)); mkdir -p "$RUNNER_TEMP/s$n"; cd "$RUNNER_TEMP/s$n"; echo '{"private":true}' > package.json
             label="$1"; shift; npm install --no-audit --no-fund --ignore-scripts "$@" > log.txt 2>&1; code=$?
