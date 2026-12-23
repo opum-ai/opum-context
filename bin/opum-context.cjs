@@ -299,6 +299,14 @@ function reraise(signal) {
 }
 
 function main() {
+  // OCTX-953: materialise stderr now, while the terminal is still alive. When the lifeline pipe
+  // (stdio[3], below) closes, Node's net Socket._destroy reads process.stderr; on a terminal its
+  // getter lazily creates the tty stream, and uv_tty_init opens the terminal's device again. macOS
+  // blocks that open when the terminal's other end is already gone, which left the launcher asleep
+  // for ever after its native program had ended. Reading stderr here, before the spawn, does the
+  // open while the terminal exists. Node does not touch stdin or stdout there.
+  if (process.platform !== "win32" && isatty(2)) void process.stderr;
+
   let binaryPath;
   try {
     binaryPath = resolveBinaryPath();

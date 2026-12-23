@@ -11,7 +11,16 @@
  */
 import { expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -284,3 +293,193 @@ process.exitCode = 3;`,
     }),
   );
 }
+
+// Point 4: the warning is stderr-only; a command's `--json` document on stdout stays valid JSON.
+test.skipIf(!posix)("the not-started warning leaves stdout a valid --json document", () =>
+  withDir(async (dir) => {
+    const workspace = join(dir, "ws");
+    mkdirSync(join(workspace, "docs", "reference"), { recursive: true });
+    writeFileSync(join(workspace, "docs", "index.md"), "# Docs\n\nRoot.\n");
+    writeFileSync(
+      join(workspace, "docs", "reference", "orders.md"),
+      "---\ntype: Reference\ntitle: Orders\nsummary: Orders reference.\n---\n# Orders\n\nBody.\n",
+    );
+    const preload = join(dir, "no-worker.cjs");
+    writeFileSync(preload, 'globalThis.Worker = class { constructor() { throw new Error("no worker\\ntoday"); } };\n');
+    const compiled = join(import.meta.dir, "..", "src", "compiled.ts");
+    const native = Bun.spawn([process.execPath, "--preload", preload, compiled, "check", "--json"], {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        NO_COLOR: "1",
+        OPUM_CONTEXT_AGENT_PLUGINS: "off",
+        OPUM_CONTEXT_LIFELINE: `${process.pid}:shared`,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(native.stdout).text(),
+      new Response(native.stderr).text(),
+      native.exited,
+    ]);
+    expect(JSON.parse(stdout)).toMatchObject({ kind: "check.report" });
+    expect(stderr.startsWith(WARNING)).toBe(true);
+    expect(stderr).toContain("no worker today");
+    expect(stderr.trimEnd().split("\n")).toHaveLength(1);
+    expect(code).toBe(0);
+  }),
+);
+
+// OCTX-953: the launcher holds the lifeline pipe on fd 3; when a terminal closes under a running
+// `check`, the native dies and the pipe closes, and Node's Socket._destroy reads process.stderr.
+// On macOS that lazy tty open blocks for ever once the terminal's other end is gone, so without the
+// launcher's early `void process.stderr` the launcher never ends. The terminal is closed at six
+// moments during a 400-page `check`; both the launcher and the native must end within 5 seconds.
+const LAUNCHER = join(import.meta.dir, "..", "bin", "opum-context.cjs");
+const CLI_ENTRY = join(import.meta.dir, "..", "src", "cli.ts");
+const PKG_NAME = `@opum-ai/context-${process.platform}-${process.arch}`;
+
+function canOpenTerminal(): boolean {
+  try {
+    const terminal = new Bun.Terminal({ cols: 80, rows: 24, data() {} });
+    terminal.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+const CAN_OPEN_TERMINAL = posix && canOpenTerminal();
+
+test.skipIf(!posix || (!CAN_OPEN_TERMINAL && !process.env.CI))(
+  "closing the terminal ends the launcher and the native program at six moments during check",
+  () =>
+    withDir(async (dir) => {
+      const workspace = join(dir, "ws");
+      mkdirSync(join(workspace, "docs", "reference"), { recursive: true });
+      writeFileSync(join(workspace, "docs", "index.md"), "# Docs\n\nRoot.\n");
+      const PAGES = 400;
+      for (let i = 0; i < PAGES; i++) {
+        const name = `page-${String(i).padStart(3, "0")}.md`;
+        const previous = i === 0 ? "../index.md" : `../reference/page-${String(i - 1).padStart(3, "0")}.md`;
+        writeFileSync(
+          join(workspace, "docs", "reference", name),
+          [
+            "---",
+            "type: Reference",
+            `title: Page ${i}`,
+            `summary: Reference page ${i}.`,
+            "---",
+            `# Page ${i}`,
+            "",
+            `Body text for page ${i}. `.repeat(400),
+            `See [previous](${previous}).`,
+            "",
+          ].join("\n"),
+        );
+      }
+
+      // The launcher gets its native program from a fake platform package under NODE_PATH, as in
+      // test/bin-lore.test.ts. The native is the real CLI entry with the real lifeline; it writes
+      // its pid immediately before `main()`, so the moments below are measured from check's start.
+      const fixtureDir = join(dir, "fixture");
+      mkdirSync(fixtureDir, { recursive: true });
+      const launcher = join(fixtureDir, "opum-context.cjs");
+      copyFileSync(LAUNCHER, launcher);
+      const pkgDir = join(fixtureDir, PKG_NAME);
+      mkdirSync(join(pkgDir, "bin"), { recursive: true });
+      writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: PKG_NAME, version: "0.0.0" }));
+      const pidFile = join(fixtureDir, "native.pid");
+      const nativeScript = join(fixtureDir, "native.ts");
+      writeFileSync(
+        nativeScript,
+        [
+          `import { armLifeline } from ${JSON.stringify(LIFELINE)};`,
+          `import { main } from ${JSON.stringify(CLI_ENTRY)};`,
+          'import { writeFileSync } from "node:fs";',
+          "armLifeline();",
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          "await main();",
+          "",
+        ].join("\n"),
+      );
+      const nativeBin = join(pkgDir, "bin", "opum-context");
+      writeFileSync(
+        nativeBin,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(nativeScript)} "$@"\n`,
+      );
+      chmodSync(nativeBin, 0o755);
+
+      const stateOf = (pid: number): string =>
+        Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" })
+          .stdout.toString()
+          .trim();
+      const ended = (pid: number): boolean => {
+        const state = stateOf(pid);
+        return state === "" || state.startsWith("Z");
+      };
+
+      for (const delay of [20, 40, 60, 80, 100, 120]) {
+        rmSync(pidFile, { force: true });
+        const proc = Bun.spawn(["node", launcher, "check", "--json"], {
+          cwd: workspace,
+          env: {
+            ...process.env,
+            NODE_PATH: fixtureDir,
+            NO_COLOR: "1",
+            OPUM_CONTEXT_AGENT_PLUGINS: "off",
+          },
+          terminal: { cols: 80, rows: 24, data() {} },
+        });
+        const terminal = proc.terminal;
+        if (terminal === undefined) throw new Error("Bun.spawn did not attach a terminal");
+        let nativePid = 0;
+        let launcherEnded = false;
+        void proc.exited.then(
+          () => {
+            launcherEnded = true;
+          },
+          () => {
+            launcherEnded = true;
+          },
+        );
+        try {
+          const startDeadline = Date.now() + 15_000;
+          while (Date.now() < startDeadline && nativePid <= 0) {
+            if (existsSync(pidFile)) {
+              const parsed = Number(readFileSync(pidFile, "utf8"));
+              if (Number.isInteger(parsed) && parsed > 0) nativePid = parsed;
+            }
+            if (nativePid <= 0) await Bun.sleep(5);
+          }
+          expect(nativePid).toBeGreaterThan(0);
+          await Bun.sleep(delay);
+          expect(ended(nativePid), `check ended before the terminal was closed at ${delay} ms`).toBe(false);
+          terminal.close();
+          const endDeadline = Date.now() + 5000;
+          while (Date.now() < endDeadline && !(launcherEnded && ended(nativePid))) await Bun.sleep(10);
+          expect(launcherEnded, `launcher still alive 5 s after the terminal closed at ${delay} ms`).toBe(true);
+          expect(ended(nativePid), `native program still alive 5 s after the terminal closed at ${delay} ms`).toBe(
+            true,
+          );
+        } finally {
+          try {
+            if (!terminal.closed) terminal.close();
+          } catch {}
+          if (nativePid > 0 && !ended(nativePid)) {
+            try {
+              process.kill(nativePid, "SIGKILL");
+            } catch {}
+          }
+          if (!launcherEnded) {
+            try {
+              proc.kill("SIGKILL");
+            } catch {}
+          }
+          await Promise.race([proc.exited.catch(() => {}), Bun.sleep(1000)]);
+        }
+      }
+    }),
+  120_000,
+);
