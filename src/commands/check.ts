@@ -43,7 +43,12 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
 import { gitTrackedState, resolveHeadCommitDate } from "../adapters/git";
 import { measureAgentProfileCapacity } from "../core/agent-context";
-import { type AgentProfile, loadAgentProfiles, validateAgentProfileReferences } from "../core/agent-profile";
+import {
+  AGENT_PROFILES_DIR,
+  type AgentProfile,
+  loadAgentProfiles,
+  validateAgentProfileReferences,
+} from "../core/agent-profile";
 import { type BundleGraph, effectiveProfileFor, loadBundle, loadBundleState, walkFiles } from "../core/bundle";
 import {
   type AgentProfileCounts,
@@ -320,7 +325,8 @@ function checkAfterSchemaPass(
     // profile reference is still reported, rather than hidden by those malformed pages (E1 note 1).
     agentProfileCounts = { read: 0, overCapacity: 0, unmeasurable: agentProfiles.profiles.size };
     if (agentBundle.error !== null) {
-      agentProfileFindings.push(agentProfileReferenceFinding(agentBundle.error));
+      const agentProfilesDir = agentProfiles.agentProfilesDir ?? dataPath(options.root, AGENT_PROFILES_DIR);
+      agentProfileFindings.push(agentProfileReferenceFinding(agentBundle.error, agentProfilesDir));
     }
   } else if (agentBundle !== undefined) {
     const { graph, constitutionPath } = agentBundle;
@@ -594,13 +600,13 @@ function agentProfileBundle(
 }
 
 /** A broken profile reference hidden by malformed pages, reported as a gate finding. */
-function agentProfileReferenceFinding(err: unknown): CheckFinding {
+function agentProfileReferenceFinding(err: unknown, agentProfilesDir: string): CheckFinding {
   const message = err instanceof Error ? err.message : String(err);
   const input =
     err instanceof LoreError && typeof err.input === "object" && err.input !== null && !Array.isArray(err.input)
       ? (err.input as Record<string, unknown>)
       : undefined;
-  const file = typeof input?.path === "string" ? input.path : ".lore/agents";
+  const file = typeof input?.path === "string" ? input.path : agentProfilesDir;
   return { severity: "error", rule: "agent-profile-reference", file, message };
 }
 
