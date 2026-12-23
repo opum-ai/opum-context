@@ -274,17 +274,15 @@ await Bun.sleep(1000);
 console.log("the command's own output");
 process.exitCode = 3;`,
       );
-      const native = Bun.spawn([process.execPath, script], {
+      // Synchronous: awaited here, this child timed out on Ubuntu with Bun 1.3.14, while the same child
+      // started from Node, or by this test alone, ended every time (compare OCTX-891).
+      const native = Bun.spawnSync([process.execPath, script], {
         env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:shared` },
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
       });
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(native.stdout).text(),
-        new Response(native.stderr).text(),
-        native.exited,
-      ]);
+      const [stdout, stderr, code] = [native.stdout.toString("utf8"), native.stderr.toString("utf8"), native.exitCode];
       expect(stdout).toBe("the command's own output\n");
       expect(stderr.startsWith(WARNING)).toBe(true);
       expect(stderr).toContain(reason);
@@ -307,7 +305,7 @@ test.skipIf(!posix)("the not-started warning leaves stdout a valid --json docume
     const preload = join(dir, "no-worker.cjs");
     writeFileSync(preload, 'globalThis.Worker = class { constructor() { throw new Error("no worker\\ntoday"); } };\n');
     const compiled = join(import.meta.dir, "..", "src", "compiled.ts");
-    const native = Bun.spawn([process.execPath, "--preload", preload, compiled, "check", "--json"], {
+    const native = Bun.spawnSync([process.execPath, "--preload", preload, compiled, "check", "--json"], {
       cwd: workspace,
       env: {
         ...process.env,
@@ -319,11 +317,7 @@ test.skipIf(!posix)("the not-started warning leaves stdout a valid --json docume
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(native.stdout).text(),
-      new Response(native.stderr).text(),
-      native.exited,
-    ]);
+    const [stdout, stderr, code] = [native.stdout.toString("utf8"), native.stderr.toString("utf8"), native.exitCode];
     expect(JSON.parse(stdout)).toMatchObject({ kind: "check.report" });
     expect(stderr.startsWith(WARNING)).toBe(true);
     expect(stderr).toContain("no worker today");
@@ -341,18 +335,52 @@ const LAUNCHER = join(import.meta.dir, "..", "bin", "opum-context.cjs");
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "cli.ts");
 const PKG_NAME = `@opum-ai/context-${process.platform}-${process.arch}`;
 
-function canOpenTerminal(): boolean {
-  try {
-    const terminal = new Bun.Terminal({ cols: 80, rows: 24, data() {} });
-    terminal.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-const CAN_OPEN_TERMINAL = posix && canOpenTerminal();
+/**
+ * Python opens and closes the terminal, not Bun: after `terminal.close()` Bun 1.3.14 returns
+ * `Bun.spawnSync` results without stdout in the same process, so every later check is blind.
+ * Prints one JSON line per moment: what lived before the close and what was left 5 s after it.
+ */
+const TERMINAL_DRIVER = `
+import json, os, pty, select, subprocess, sys, time
+launcher, workspace, pid_file = sys.argv[1:4]
+def ended(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return state == "" or state.startswith("Z")
+def drain(fd, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if select.select([fd], [], [], 0.005)[0]:
+            try:
+                if not os.read(fd, 65536): return
+            except OSError: return
+for delay in [20, 40, 60, 80, 100, 120]:
+    if os.path.exists(pid_file): os.remove(pid_file)
+    launcher_pid, terminal = pty.fork()
+    if launcher_pid == 0:
+        os.chdir(workspace)
+        os.execvp("node", ["node", launcher, "check", "--json"])
+    native, limit = 0, time.time() + 15
+    while native == 0 and time.time() < limit:
+        drain(terminal, 0.005)
+        try: native = int(open(pid_file).read() or 0)
+        except (OSError, ValueError): pass
+    drain(terminal, delay / 1000)
+    result = {"delay": delay, "native": native, "alive_before": native > 0 and not ended(native)}
+    os.close(terminal)
+    limit, launcher_ended = time.time() + 5, False
+    while time.time() < limit:
+        if not launcher_ended: launcher_ended = os.waitpid(launcher_pid, os.WNOHANG)[0] == launcher_pid
+        if launcher_ended and (native == 0 or ended(native)): break
+        time.sleep(0.01)
+    result.update(launcher_ended=launcher_ended, native_ended=native > 0 and ended(native))
+    for pid, gone in ((launcher_pid, launcher_ended), (native, native == 0 or result["native_ended"])):
+        if not gone: os.kill(pid, 9)
+    if not launcher_ended: os.waitpid(launcher_pid, 0)
+    print(json.dumps(result), flush=True)
+`;
+const HAS_PTY = posix && Bun.spawnSync(["python3", "-c", "import pty; pty.openpty()"]).exitCode === 0;
 
-test.skipIf(!posix || (!CAN_OPEN_TERMINAL && !process.env.CI))(
+test.skipIf(!posix || (!HAS_PTY && !process.env.CI))(
   "closing the terminal ends the launcher and the native program at six moments during check",
   () =>
     withDir(async (dir) => {
@@ -411,74 +439,23 @@ test.skipIf(!posix || (!CAN_OPEN_TERMINAL && !process.env.CI))(
       );
       chmodSync(nativeBin, 0o755);
 
-      const stateOf = (pid: number): string =>
-        Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" })
-          .stdout.toString()
-          .trim();
-      const ended = (pid: number): boolean => {
-        const state = stateOf(pid);
-        return state === "" || state.startsWith("Z");
-      };
-
-      for (const delay of [20, 40, 60, 80, 100, 120]) {
-        rmSync(pidFile, { force: true });
-        const proc = Bun.spawn(["node", launcher, "check", "--json"], {
-          cwd: workspace,
-          env: {
-            ...process.env,
-            NODE_PATH: fixtureDir,
-            NO_COLOR: "1",
-            OPUM_CONTEXT_AGENT_PLUGINS: "off",
-          },
-          terminal: { cols: 80, rows: 24, data() {} },
-        });
-        const terminal = proc.terminal;
-        if (terminal === undefined) throw new Error("Bun.spawn did not attach a terminal");
-        let nativePid = 0;
-        let launcherEnded = false;
-        void proc.exited.then(
-          () => {
-            launcherEnded = true;
-          },
-          () => {
-            launcherEnded = true;
-          },
-        );
-        try {
-          const startDeadline = Date.now() + 15_000;
-          while (Date.now() < startDeadline && nativePid <= 0) {
-            if (existsSync(pidFile)) {
-              const parsed = Number(readFileSync(pidFile, "utf8"));
-              if (Number.isInteger(parsed) && parsed > 0) nativePid = parsed;
-            }
-            if (nativePid <= 0) await Bun.sleep(5);
-          }
-          expect(nativePid).toBeGreaterThan(0);
-          await Bun.sleep(delay);
-          expect(ended(nativePid), `check ended before the terminal was closed at ${delay} ms`).toBe(false);
-          terminal.close();
-          const endDeadline = Date.now() + 5000;
-          while (Date.now() < endDeadline && !(launcherEnded && ended(nativePid))) await Bun.sleep(10);
-          expect(launcherEnded, `launcher still alive 5 s after the terminal closed at ${delay} ms`).toBe(true);
-          expect(ended(nativePid), `native program still alive 5 s after the terminal closed at ${delay} ms`).toBe(
-            true,
-          );
-        } finally {
-          try {
-            if (!terminal.closed) terminal.close();
-          } catch {}
-          if (nativePid > 0 && !ended(nativePid)) {
-            try {
-              process.kill(nativePid, "SIGKILL");
-            } catch {}
-          }
-          if (!launcherEnded) {
-            try {
-              proc.kill("SIGKILL");
-            } catch {}
-          }
-          await Promise.race([proc.exited.catch(() => {}), Bun.sleep(1000)]);
-        }
+      const driver = join(dir, "terminal.py");
+      writeFileSync(driver, TERMINAL_DRIVER);
+      const run = Bun.spawnSync(["python3", driver, launcher, workspace, pidFile], {
+        env: { ...process.env, NODE_PATH: fixtureDir, NO_COLOR: "1", OPUM_CONTEXT_AGENT_PLUGINS: "off" },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run.stderr.toString("utf8")).toBe("");
+      const moments = run.stdout.toString("utf8").trim().split("\n");
+      expect(moments).toHaveLength(6);
+      for (const line of moments) {
+        const moment = JSON.parse(line) as Record<string, unknown>;
+        expect(moment.native, `the native program did not start: ${line}`).toBeGreaterThan(0);
+        expect(moment.alive_before, `check ended before the terminal was closed: ${line}`).toBe(true);
+        expect(moment.launcher_ended, `launcher still alive 5 s after the terminal closed: ${line}`).toBe(true);
+        expect(moment.native_ended, `native program still alive 5 s after the terminal closed: ${line}`).toBe(true);
       }
     }),
   120_000,
