@@ -16,6 +16,8 @@ okf_version: "0.1"
 
 # lore documentation
 
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
 **lore** is a thin, OKF-native documentation CLI — Bun + TypeScript, published
 on npm as [`@opum-ai/lore`](https://www.npmjs.com/package/@opum-ai/lore)
 (bin `lore`); the current version and its release evidence live in
@@ -33,7 +35,7 @@ tracker backends, Confluence, or the documentation consumers (MkDocs, Docusaurus
 Obsidian). Its core is deterministic with **no LLM dependency** — every command
 is reproducible, idempotent, CI- and agent-safe (non-interactive by default,
 stable exit codes, machine-readable `--json`). The agent bridge is a generated
-`.claude/skills/lore/SKILL.md` plus `lore instructions`; an MCP server is a
+`.claude/skills/lore/SKILL.md` plus `opum-context instructions`; an MCP server is a
 secondary, deferred transport over the same core.
 
 This file is the OKF bundle's reserved **root `index.md`** — the only file in the
@@ -103,7 +105,7 @@ How lore is built and how its pieces fit together.
 Stable, factual concepts: contracts, schemas, and conformance facts that other
 docs and tools rely on.
 
-- [CLI surface](reference/cli-surface.md) — every `lore` command, its flags,
+- [CLI surface](reference/cli-surface.md) — every `opum-context` command, its flags,
   and what it does (`init`, `new`, `link`, `sync`, `check`, `validate`,
   `query`, `context`, `graph`, `replace`, `rename`, `supersede`, `scaffold`,
   `instructions`).
@@ -181,7 +183,7 @@ Operational procedures for working on and with lore.
   #790's pinned merge commit to published Backlog.md `v1.49.0`.
 - [Agent onboarding](runbooks/agent-onboarding.md) — how a coding agent (e.g.
   Claude Code) discovers and uses lore: the generated `SKILL.md`, the CLAUDE.md
-  nudge, and `lore instructions`.
+  nudge, and `opum-context instructions`.
 - [Move a bundle to OKF 0.3](runbooks/move-a-bundle-to-okf-0.3.md) — the
   explicit migration steps, how to go back with git, and the checks before and
   after.
@@ -190,7 +192,7 @@ Operational procedures for working on and with lore.
 - [Historical Lore CLI development kickoff](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/historical-lore-cli-development-kickoff.md)
   — non-executable provenance for the superseded development cursor.
 - [Docker E2E testing environment](runbooks/docker-e2e-testing-environment.md) —
-  build real `lore`/`backlog` binaries and exercise the full command surface
+  build real `opum-context`/`backlog` binaries and exercise the full command surface
   against a real, mutating backlog project; how to run it and triage findings.
 - [Release publishing](runbooks/release-publishing.md) — how to configure npm
   trusted publishing and cut a release once the dry-run pipeline is verified.

@@ -10,6 +10,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 # lore CLI contract (the agent/CI API)
 
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
 This is the **normative** specification of how the `lore` CLI behaves toward
 non-human callers: Claude Code (via the generated agent bridge), CI pipelines,
 and shell scripts. Where the human-facing command catalog ("what commands exist
@@ -32,8 +34,8 @@ LLM in the core
 so callers may treat lore as a pure function of repo state plus command inputs.
 
 **Exception: marketplace-plugin detection reads the host, not the repository**
-(LCLI-592). `lore init --claude`/`--agents`/`--codex` (and the wizard's
-equivalent selections) and `lore agents --check` or `--force` report the
+(LCLI-592). `opum-context init --claude`/`--agents`/`--codex` (and the wizard's
+equivalent selections) and `opum-context agents --check` or `--force` report the
 lore marketplace plugin state, under either id (`opum-context@opum` or `opum-lore@opum`), by running `claude plugin list --json` and `codex plugin list --json`
 from `PATH`. That state depends on which runtimes are installed on this machine,
 which plugins they hold at which scope, and whether they answer at all, so
@@ -44,12 +46,12 @@ process is started. The module reads `OPUM_CONTEXT_*`, and the legacy `LORE_*` n
 until at least 2027-04-01 (the alias window). If both are set, the new name wins.
 Using only a legacy name prints a one-line deprecation notice on stderr, never on
 stdout (DEC-317 Q5). This is not the only host read, and the list here is not
-exhaustive: `lore init`'s `trackerEnvironment` also reports `PATH` state. Which
+exhaustive: `opum-context init`'s `trackerEnvironment` also reports `PATH` state. Which
 tracker binary the module runs, and what it refuses with when there is none, is
 its own contract: see [Tracker binary contract](tracker-binary-contract.md).
 
 **A second exception, and the one place lore changes the host rather than only
-reading it: `lore agents --target <runtime> --force` updates that runtime's
+reading it: `opum-context agents --target <runtime> --force` updates that runtime's
 installed lore plugin, under whichever id the report chose** (LCLI-593; opum-doc ADR Amendment 5, ruling 27,
 with rulings 19, 21, 25 and 26(iii)). It runs `claude plugin update
 <the reported id> --scope <deciding scope>`, or `codex plugin marketplace upgrade
@@ -77,16 +79,16 @@ deciding row reports `update: not-run` and its `remedy` is prose naming the
 administrator's managed settings, not a command the user can run.
 
 **Plugin state is reported only under `--check` or `--force`.** A plain
-write-mode `lore agents`, with or without `--target`, starts no runtime process
+write-mode `opum-context agents`, with or without `--target`, starts no runtime process
 and reports no plugin state. When state is reported, **`data.plugin` appears
 exactly when `--target` names a runtime, and `data.plugins.<runtime>`
 otherwise** — one entry per runtime whose bridge the call covered, so a bare
 field's meaning never depends on which runtime happened to be checked first.
 The two are never both present.
 
-`docs/log.md` is generated output refreshed from git history by `lore sync`.
+`docs/log.md` is generated output refreshed from git history by `opum-context sync`.
 It renders each documentation commit once, assigning a multi-folder commit to
-its deepest common folder. It is intentionally outside `lore check`'s drift
+its deepest common folder. It is intentionally outside `opum-context check`'s drift
 gate: a sync's own commit changes the history it records, and check must remain
 usable in shallow or read-only checkouts. Consumers that need a current log
 should run sync in a checkout with the required history before reading it;
@@ -116,8 +118,8 @@ Skipping unparseable content is deliberate, not a gap. The parse is **total** �
 it never throws and never rejects a document — so a malformed or hand-edited
 `log.md` degrades to "carry forward the entries still legible in it" instead of
 failing the command. That is the failure direction that loses nothing. The
-alternative, rejecting the file, would leave a repository unable to run `lore
-sync` at all because of a file lore itself generated, blocking every other
+alternative, rejecting the file, would leave a repository unable to run `opum-context
+sync` at all because of a file Opum Context itself generated, blocking every other
 reconciliation the command performs in order to protect content this contract
 never promised to keep. A consumer's validation suite once asserted that
 authored prose in `docs/log.md` would survive a sync; the failing test was
@@ -195,7 +197,7 @@ Every `--json` success response on stdout is a single JSON object:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schemaVersion` | integer | Version of the envelope contract (§7) for this envelope's `kind`. Bumped only on a breaking change, and scoped to the `kind` it breaks: `1` for every `kind` except those the `lore help --json` manifest lists under `kindSchemaVersions` — today `agent.context.export` at `3` and `agent.workflow.projection` at `2` (§5.6). |
+| `schemaVersion` | integer | Version of the envelope contract (§7) for this envelope's `kind`. Bumped only on a breaking change, and scoped to the `kind` it breaks: `1` for every `kind` except those the `opum-context help --json` manifest lists under `kindSchemaVersions` — today `agent.context.export` at `3` and `agent.workflow.projection` at `2` (§5.6). |
 | `kind` | string | Names the payload shape so a caller can switch on it without inferring structure. Dotted `command.payload` form. |
 | `data` | object \| array | The typed body for that `kind`. Its internal shape is governed per-`kind`. |
 | `principal` | `null` | Reserved for a future ratified principal reference. Always `null` today — no command sets it to anything else. It is present on every envelope so its position is stable once it is ratified, but it is **not yet part of the stable contract**: consumers must not depend on its value, and must not treat its mere presence as meaningful beyond "reserved, unset." |
@@ -210,7 +212,7 @@ never after `principal`, and never one of the four keys above (a result that
 tries is refused). An extension describes the **read** rather than the payload,
 which is why it is not a `data` field: a caller comparing two answers must still
 see it when both payloads are empty. Exactly one result uses this today —
-`lore query --across-refs` emits `coverage`
+`opum-context query --across-refs` emits `coverage`
 `{complete, population, discoveredAt, refsRead[], refsUnreadable[]}` there
 (LCLI-652), at the position agreed byte-for-byte with quest-cli so a consumer of
 both CLIs reads one convention. Additive under §7.1; the example above is a
@@ -221,7 +223,7 @@ envelope.
 
 `kind` is a stable, enumerated string. Each command that supports `--json`
 declares one or more `kind` values; the same logical payload always carries the
-same `kind`. The machine-readable registry is `lore help --json` — the capability
+same `kind`. The machine-readable registry is `opum-context help --json` — the capability
 manifest, which enumerates every shipped command's `kind`, flags, and exit codes
 from live source. This table mirrors it **exhaustively**: every kind the manifest
 declares appears here and every kind here is manifest-declared, with a test
@@ -233,40 +235,40 @@ build. It also carries the two **meta** envelopes emitted by the `--version` /
 
 | `kind` | Emitted by | `data` shape (summary) |
 |---|---|---|
-| `version` / `help` | `lore --version` / `lore --help` (global flags) | the version string / the top-level usage text |
-| `init.result` | `lore init` | created/skipped paths, bundle root, `interactive`/`scaffolds` always, `tracker` after a wizard or explicit choice, and `agents` (Claude), `codex`, and `backlog` only when they ran; `plugins.<runtime>` (the `opum-lore` marketplace plugin state, LCLI-592) only when a Claude or Codex bridge was selected |
-| `new.result` | `lore new` | new concept id, path, applied template/vars |
-| `validate.report` | `lore validate` | tiered findings (errors/warnings), counts |
-| `check.report` | `lore check` | bundle-scoped drift/link/anchor/portability findings and counts, plus `lore validate`'s own `required-section` and error-tier `frontmatter` findings for every type (LCLI-606) and its error-tier `quote-safety` findings (LCLI-612; same rule names, additive), including informational `skippedOutOfBundleLinkCount` for relative `.md` targets above the selected bundle root, optional informational `readCounts` (per registered type, e.g. Constants: `entries`, `comparableSources`, `notComparableSources`, `references`; LCLI-596), and optional informational `agentProfileCounts` — `{ read, overCapacity, unmeasurable }` over the repository's `.lore/agents/*.toml` profiles, present whenever it declares any (LCLI-642). The `agent-profile-capacity` finding is **warning-tier for one release, then an error** (DEC-11; the flip is LCLI-646); a second, independent finding — `agent-profile-pin-capacity` (LCLI-702, DEC-172 (4at)) — is **error-tier from its first release** and fails the gate when a source several profiles name (in `pinned` or `sources`) leaves ANY of those profiles over capacity, naming each; it is computed from the declaration and the bundle, never from a compiled task pack — the measured size reserves the worst-case bundle-wide query section and renders score annotations at full width, so it stands for the largest pack a task can compile, with ADR-0025's recorded residual (the pack header's task line, which grows with the task text) as the one bound outside it (LCLI-662, DEC-98 B) |
-| `replace.result` | `lore replace` | per-file match/replace counts; skipped managed regions |
-| `rename.result` / `supersede.result` | `lore rename` / `supersede` | rewritten inbound links + frontmatter refs (`rename` also: moved back-refs + the `backlog/` commit) |
-| `link.result` / `unlink.result` | `lore link` / `unlink` | frontmatter refs incl. `decisions`, task labels + `backlog/` commit |
-| `sync.result` | `lore sync` | what changed (status rewrites, managed-block diffs, regen) + the `backlog/` commit |
-| `tasks.rollup` | `lore rollup` | a concept's linked tasks' live configured-tracker status — `{ concept, status?, tasks: [{id,title,status}] }` |
-| `orphans.report` | `lore orphans` | coupling gaps — `{ orphanTasks[], danglingLinks[] }` (either section omitted under `--tasks-only`/`--docs-only`) |
-| `backlog.adoption.preview` / `backlog.adoption.apply` / `backlog.adoption.status` / `backlog.adoption.rollback` | `lore backlog adopt <verb>` | the four Backlog-only adoption operations — `preview` a byte-stable plan with source provenance, proposed ids/handles, collisions, fidelity gaps and an approval receipt; `apply` only against that receipt's digest, returning every created id/path; `status` the migration identity, receipt/source evidence, owned artifacts and lifecycle state; `rollback` every removed id/path, or `blocked-incomplete` evidence (see the [adoption contract](../specs/backlog-knowledge-adoption-contract.md)) |
-| `schema.result` | `lore schema` | schema files written |
-| `types.report` | `lore types` | the active profile's declared type vocabulary — fields, requiredness, sections |
-| `graph.export` | `lore graph` | nodes, edges, per-doc/bundle token estimates |
-| `path.result` | `lore path` | normalized typed scope, selected edge kinds, effective limits, shortest exact edge chains, endpoint and edge provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-path-result/1`) |
-| `impact.result` | `lore impact` | normalized typed root, selected edge kinds, effective limits, direct/transitive impacts, exact evidence chains and provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-impact-result/1`) |
-| `context.migrated` | `lore migrate` | the data-directory migration report — `outcome` (`migrated`, `already-migrated`, `nothing-to-migrate`, or `planned` for a `--dry-run`), `dryRun`, `from`/`to`, `moves`, `rewrites` (each `schema-path` or `instruction-block`), `staged`, `leftovers`, `dirty` and `ignored` (the entries that make a real run refuse; both always present and empty when clean), and `message` |
-| `cache.result` | `lore cache` | `cleared` or `absent` action and the canonical `.lore/cache` path |
-| `snapshot.result` | `lore snapshot` | retained/unchanged/listed/deleted action, exact snapshot descriptors, count, maximum |
-| `changed.result` | `lore changed` | normalized filters/bounds, paired fact deltas, shown/total/scanned, truncation, completeness (schema `lore-changed-result/1`) |
-| `provenance.result` | `lore provenance` | snapshot descriptor, authored fact, complete locator-free provenance (schema `lore-provenance-result/1`) |
-| `explorer.artifact` | `lore explorer` | artifact/snapshot versions, snapshot key, path, create/update/unchanged action, byte length, SHA-256 digest, graph-health counts |
-| `projection.export` | `lore export` | the OKF projection records — manifest, concepts, concept edges, tasks, task edges, trailer (JSONL by default; `--json` wraps the same records) |
-| `query.results` | `lore query` | ranked hits with `total`/`shown`/`truncated` (§3) |
-| `context.export` | `lore pack` | concept body + neighbor summaries; token budget accounting |
-| `read.concept` | `lore read` | `id` (`conceptId#anchor` when a section was named), `path`, `type`, `frontmatter`, `body`, `tokenEstimate` |
-| `instructions.text` | `lore instructions` | guidance body + the full topic index |
-| `agents.result` | `lore agents` | bridge files written/updated; `target` whenever `--target <runtime>` is named (LCLI-593); under `--check` or `--force` only, the `opum-lore` marketplace plugin state as `plugin` when a target is named, or as `plugins.<runtime>`, one per covered runtime, when none is (LCLI-592) — never both, ADR Amendment 5 ruling 27; on a `--force` run (not `--check`) each plugin entry also carries `update` (`ran`\|`not-run`), `updateOk` when it ran, and `updateDetail` |
-| `agent.profiles` / `agent.profile` | `lore agent list` / `show` | profile summaries / one normalized profile |
-| `agent.context.export` | `lore agent context` | a profile-bounded evidence pack (pins, ranked sections, catalog, budget accounting) plus `queryHits` — up to three bundle-wide `lore query` hits not already in the pack, as `id`/`title`/`snippet`/`score` (added LCLI-575, additive under §7.1); `queryHitsOmitted`, the count of those hits the token budget cut (always present, `0` when none; §3); `queryHitsSectionOmitted: true` when the budget left no room for the section at all; and `profileMissing: true` when the named profile did not exist and the pack degraded to those hits. Envelope `schemaVersion` `3`: `2` since LCLI-575 for that exit-code remap, raised to `3` by LCLI-680 because `total`/`shown`/`truncated` now count the eligible deck (§5.6). Additive (LCLI-682, DEC-187): `budgets` is present when the profile declares a `[targets]` table — each class the pack composes measured with `measuredBy: "chars/4 estimate"` against its declared target, a class over its target naming the content that required it, plus the 8k authored-bootstrap and 16k task-evidence AC3 ceilings, with `codeMap` and `harnessAndTools` reported not-applicable (`measured: null`, `composed by opum-cli`); `taskEvidence.omittedSections` lists every ranked section the class considered and did not carry, each as `{reference, section?, reason}` in declaration order, where `reason` is `cut-by-task-evidence-cap` (the declared `task_evidence` target refused it and the pack's budget would have admitted it), `cut-by-max-tokens` (the pack's own `max_tokens` refused it and the target would have admitted it), `cut-by-both-ceilings` (both refused it, so neither alone unblocks it) or `scored-zero` (the zero-score filter dropped it before any budget was spent) — kept apart because the remedy differs by cause, so a reader learns which ceiling to raise without opening the profile (LCLI-722 AC4, DEC-194 (11) and (12), additive: `content` keeps its shape and the rendered footer is unchanged); `providerUsage` (`{inputTokens, source}`) is additive, and both are absent when unsupplied (§1, additive only) |
-| `agent.workflow.projection` | `lore agent project`, `lore agent context --contract` | the read-only opum-agent-workflow/v1 projection wrapping the same evidence pack **without** the query-hit fields — no `queryHits`, `queryHitsOmitted` or `queryHitsSectionOmitted` and no query section in its Markdown, so no document outside the profile's catalog can move a pinned `packDigest`. The embedded pack is compiled by the *same* selection code, so it carries LCLI-680's eligible-deck `total`/`shown`/`truncated` change and its bytes are no longer the pre-LCLI-575 ones. The embedded pack also carries the same budget report as `agent.context.export` above — `taskEvidence.omittedSections` included, with its four omission reasons `cut-by-task-evidence-cap`, `cut-by-max-tokens`, `cut-by-both-ceilings` and `scored-zero` — since it is the same class the compiler measures. `schemaVersion` `2` (LCLI-680) |
-| `help.manifest` | `lore help` | the capability manifest — every command's flags, `kind`, exit codes, plus `kindSchemaVersions`, the per-`kind` `schemaVersion` overrides (§7.1) |
-| `scaffold.result` | `lore scaffold` | files written (`mkdocs`, `docusaurus`, `obsidian` all shipped — see [CLI surface](cli-surface.md)) |
+| `version` / `help` | `opum-context --version` / `opum-context --help` (global flags) | the version string / the top-level usage text |
+| `init.result` | `opum-context init` | created/skipped paths, bundle root, `interactive`/`scaffolds` always, `tracker` after a wizard or explicit choice, and `agents` (Claude), `codex`, and `backlog` only when they ran; `plugins.<runtime>` (the `opum-lore` marketplace plugin state, LCLI-592) only when a Claude or Codex bridge was selected |
+| `new.result` | `opum-context new` | new concept id, path, applied template/vars |
+| `validate.report` | `opum-context validate` | tiered findings (errors/warnings), counts |
+| `check.report` | `opum-context check` | bundle-scoped drift/link/anchor/portability findings and counts, plus `opum-context validate`'s own `required-section` and error-tier `frontmatter` findings for every type (LCLI-606) and its error-tier `quote-safety` findings (LCLI-612; same rule names, additive), including informational `skippedOutOfBundleLinkCount` for relative `.md` targets above the selected bundle root, optional informational `readCounts` (per registered type, e.g. Constants: `entries`, `comparableSources`, `notComparableSources`, `references`; LCLI-596), and optional informational `agentProfileCounts` — `{ read, overCapacity, unmeasurable }` over the repository's `.lore/agents/*.toml` profiles, present whenever it declares any (LCLI-642). The `agent-profile-capacity` finding is **warning-tier for one release, then an error** (DEC-11; the flip is LCLI-646); a second, independent finding — `agent-profile-pin-capacity` (LCLI-702, DEC-172 (4at)) — is **error-tier from its first release** and fails the gate when a source several profiles name (in `pinned` or `sources`) leaves ANY of those profiles over capacity, naming each; it is computed from the declaration and the bundle, never from a compiled task pack — the measured size reserves the worst-case bundle-wide query section and renders score annotations at full width, so it stands for the largest pack a task can compile, with ADR-0025's recorded residual (the pack header's task line, which grows with the task text) as the one bound outside it (LCLI-662, DEC-98 B) |
+| `replace.result` | `opum-context replace` | per-file match/replace counts; skipped managed regions |
+| `rename.result` / `supersede.result` | `opum-context rename` / `opum-context supersede` | rewritten inbound links + frontmatter refs (`rename` also: moved back-refs + the `backlog/` commit) |
+| `link.result` / `unlink.result` | `opum-context link` / `opum-context unlink` | frontmatter refs incl. `decisions`, task labels + `backlog/` commit |
+| `sync.result` | `opum-context sync` | what changed (status rewrites, managed-block diffs, regen) + the `backlog/` commit |
+| `tasks.rollup` | `opum-context rollup` | a concept's linked tasks' live configured-tracker status — `{ concept, status?, tasks: [{id,title,status}] }` |
+| `orphans.report` | `opum-context orphans` | coupling gaps — `{ orphanTasks[], danglingLinks[] }` (either section omitted under `--tasks-only`/`--docs-only`) |
+| `backlog.adoption.preview` / `backlog.adoption.apply` / `backlog.adoption.status` / `backlog.adoption.rollback` | `opum-context backlog adopt <verb>` | the four Backlog-only adoption operations — `preview` a byte-stable plan with source provenance, proposed ids/handles, collisions, fidelity gaps and an approval receipt; `apply` only against that receipt's digest, returning every created id/path; `status` the migration identity, receipt/source evidence, owned artifacts and lifecycle state; `rollback` every removed id/path, or `blocked-incomplete` evidence (see the [adoption contract](../specs/backlog-knowledge-adoption-contract.md)) |
+| `schema.result` | `opum-context schema` | schema files written |
+| `types.report` | `opum-context types` | the active profile's declared type vocabulary — fields, requiredness, sections |
+| `graph.export` | `opum-context graph` | nodes, edges, per-doc/bundle token estimates |
+| `path.result` | `opum-context path` | normalized typed scope, selected edge kinds, effective limits, shortest exact edge chains, endpoint and edge provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-path-result/1`) |
+| `impact.result` | `opum-context impact` | normalized typed root, selected edge kinds, effective limits, direct/transitive impacts, exact evidence chains and provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-impact-result/1`) |
+| `context.migrated` | `opum-context migrate` | the data-directory migration report — `outcome` (`migrated`, `already-migrated`, `nothing-to-migrate`, or `planned` for a `--dry-run`), `dryRun`, `from`/`to`, `moves`, `rewrites` (each `schema-path` or `instruction-block`), `staged`, `leftovers`, `dirty` and `ignored` (the entries that make a real run refuse; both always present and empty when clean), and `message` |
+| `cache.result` | `opum-context cache` | `cleared` or `absent` action and the canonical `.lore/cache` path |
+| `snapshot.result` | `opum-context snapshot` | retained/unchanged/listed/deleted action, exact snapshot descriptors, count, maximum |
+| `changed.result` | `opum-context changed` | normalized filters/bounds, paired fact deltas, shown/total/scanned, truncation, completeness (schema `lore-changed-result/1`) |
+| `provenance.result` | `opum-context provenance` | snapshot descriptor, authored fact, complete locator-free provenance (schema `lore-provenance-result/1`) |
+| `explorer.artifact` | `opum-context explorer` | artifact/snapshot versions, snapshot key, path, create/update/unchanged action, byte length, SHA-256 digest, graph-health counts |
+| `projection.export` | `opum-context export` | the OKF projection records — manifest, concepts, concept edges, tasks, task edges, trailer (JSONL by default; `--json` wraps the same records) |
+| `query.results` | `opum-context query` | ranked hits with `total`/`shown`/`truncated` (§3) |
+| `context.export` | `opum-context pack` | concept body + neighbor summaries; token budget accounting |
+| `read.concept` | `opum-context read` | `id` (`conceptId#anchor` when a section was named), `path`, `type`, `frontmatter`, `body`, `tokenEstimate` |
+| `instructions.text` | `opum-context instructions` | guidance body + the full topic index |
+| `agents.result` | `opum-context agents` | bridge files written/updated; `target` whenever `--target <runtime>` is named (LCLI-593); under `--check` or `--force` only, the `opum-lore` marketplace plugin state as `plugin` when a target is named, or as `plugins.<runtime>`, one per covered runtime, when none is (LCLI-592) — never both, ADR Amendment 5 ruling 27; on a `--force` run (not `--check`) each plugin entry also carries `update` (`ran`\|`not-run`), `updateOk` when it ran, and `updateDetail` |
+| `agent.profiles` / `agent.profile` | `opum-context agent list` / `opum-context agent show` | profile summaries / one normalized profile |
+| `agent.context.export` | `opum-context agent context` | a profile-bounded evidence pack (pins, ranked sections, catalog, budget accounting) plus `queryHits` — up to three bundle-wide `opum-context query` hits not already in the pack, as `id`/`title`/`snippet`/`score` (added LCLI-575, additive under §7.1); `queryHitsOmitted`, the count of those hits the token budget cut (always present, `0` when none; §3); `queryHitsSectionOmitted: true` when the budget left no room for the section at all; and `profileMissing: true` when the named profile did not exist and the pack degraded to those hits. Envelope `schemaVersion` `3`: `2` since LCLI-575 for that exit-code remap, raised to `3` by LCLI-680 because `total`/`shown`/`truncated` now count the eligible deck (§5.6). Additive (LCLI-682, DEC-187): `budgets` is present when the profile declares a `[targets]` table — each class the pack composes measured with `measuredBy: "chars/4 estimate"` against its declared target, a class over its target naming the content that required it, plus the 8k authored-bootstrap and 16k task-evidence AC3 ceilings, with `codeMap` and `harnessAndTools` reported not-applicable (`measured: null`, `composed by opum-cli`); `taskEvidence.omittedSections` lists every ranked section the class considered and did not carry, each as `{reference, section?, reason}` in declaration order, where `reason` is `cut-by-task-evidence-cap` (the declared `task_evidence` target refused it and the pack's budget would have admitted it), `cut-by-max-tokens` (the pack's own `max_tokens` refused it and the target would have admitted it), `cut-by-both-ceilings` (both refused it, so neither alone unblocks it) or `scored-zero` (the zero-score filter dropped it before any budget was spent) — kept apart because the remedy differs by cause, so a reader learns which ceiling to raise without opening the profile (LCLI-722 AC4, DEC-194 (11) and (12), additive: `content` keeps its shape and the rendered footer is unchanged); `providerUsage` (`{inputTokens, source}`) is additive, and both are absent when unsupplied (§1, additive only) |
+| `agent.workflow.projection` | `opum-context agent project`, `opum-context agent context --contract` | the read-only opum-agent-workflow/v1 projection wrapping the same evidence pack **without** the query-hit fields — no `queryHits`, `queryHitsOmitted` or `queryHitsSectionOmitted` and no query section in its Markdown, so no document outside the profile's catalog can move a pinned `packDigest`. The embedded pack is compiled by the *same* selection code, so it carries LCLI-680's eligible-deck `total`/`shown`/`truncated` change and its bytes are no longer the pre-LCLI-575 ones. The embedded pack also carries the same budget report as `agent.context.export` above — `taskEvidence.omittedSections` included, with its four omission reasons `cut-by-task-evidence-cap`, `cut-by-max-tokens`, `cut-by-both-ceilings` and `scored-zero` — since it is the same class the compiler measures. `schemaVersion` `2` (LCLI-680) |
+| `help.manifest` | `opum-context help` | the capability manifest — every command's flags, `kind`, exit codes, plus `kindSchemaVersions`, the per-`kind` `schemaVersion` overrides (§7.1) |
+| `scaffold.result` | `opum-context scaffold` | files written (`mkdocs`, `docusaurus`, `obsidian` all shipped — see [CLI surface](cli-surface.md)) |
 
 A caller should branch on `kind` and tolerate **unknown** `kind` values
 gracefully — new ones may appear under the same `schemaVersion` (§7), mirroring
@@ -332,7 +334,7 @@ whole bundle so callers can budget context. These are a labeled **estimate**
 using the deterministic `chars / 4` heuristic — never presented as an exact
 tokenizer count. In `--json` they appear as numeric fields (e.g.
 `estimatedTokens`); in pretty/plain they are labeled "(est.)". The
-`lore pack` budget honored via `--max-tokens` uses the same heuristic, and is
+`opum-context pack` budget honored via `--max-tokens` uses the same heuristic, and is
 **enforced** against it: a supplied budget is a ceiling the emitted pack never
 exceeds, with whatever was dropped named in `omitted`. The heuristic is what is
 approximate, not the enforcement (see [CLI surface](cli-surface.md) and
@@ -342,8 +344,8 @@ approximate, not the enforcement (see [CLI surface](cli-surface.md) and
 
 ## 4. Stream discipline: stdout = data, stderr = diagnostics
 
-This separation is absolute and is what makes `lore … --json | jq` and
-`lore … > out.json` always safe.
+This separation is absolute and is what makes `opum-context … --json | jq` and
+`opum-context … > out.json` always safe.
 
 - **stdout carries only the payload** for the resolved mode — the pretty view,
   the plain text, or the `--json` envelope. In `--json` mode stdout is
@@ -376,11 +378,11 @@ commands non-fatal on advisory findings while letting gates enforce them.
 
 ### 4.2 Read-only commands and clone-local coordination state
 
-A command documented as **read-only** (`lore check` is the one that matters) does not mutate the
+A command documented as **read-only** (`opum-context check` is the one that matters) does not mutate the
 working tree, `.lore/`, or the docs bundle, and does not change any tracked or authored byte. One
 exception is named exactly, ruled by DEC-282 (a17) under ODOC-610 (2026-11-22): **lore's own
 coordination state under `<git-common-dir>/lore/advisory/` is not authored state, so a read-only
-command may create or update it.** It exists because `lore check` and `lore sync` take an advisory
+command may create or update it.** It exists because `opum-context check` and `opum-context sync` take an advisory
 lock per git common directory, so concurrent runs from different worktrees of one clone serialize
 instead of multiplying `quest` processes, and a waiter whose input tree hash matches a finished
 result reuses it (LCLI-792, DEC-282 items 2, (a7) and (a8); shipped in `0.15.1`).
@@ -398,11 +400,11 @@ The exception is scoped exactly, and the ruling states the scope:
 - It covers only `<git-common-dir>/lore/advisory/`. Nothing else under `.git` is exempt (refs,
   index, config, objects), and nothing in any worktree.
 - The exempt path stays inside the git common directory, is untracked, and is never committed.
-- A recorded result can hold `lore check` output. It stays local and is never pushed.
+- A recorded result can hold `opum-context check` output. It stays local and is never pushed.
 
 A qualification row that asserts a read-only command left the repository untouched must therefore
 treat that one directory as outside the comparison, and must still assert every other byte is
-unchanged. Before `0.15.1`, `lore check` wrote nothing there; a consumer comparing against an older
+unchanged. Before `0.15.1`, `opum-context check` wrote nothing there; a consumer comparing against an older
 release will see the directory appear.
 
 ---
@@ -423,8 +425,8 @@ unrelated condition.
 | `3` | not_found | A referenced thing does not exist: concept id, task id, file path, link target. |
 | `4` | denied | The operation is refused: e.g. an edit targeting a lore-managed region, or a guarded destructive op without the required confirmation. |
 | `5` | conflict | Already-exists / write-race: id collision on `new`, supersede target already superseded, concurrent-write conflict. |
-| `6` | `validation` / `drift` | A gate failed: `lore validate` non-conformance (`validation`), or `lore check` drift / bundle-scoped broken-link / heading-anchor / portability failure, or an error-tier `required-section`, `frontmatter` or `quote-safety` finding that `lore validate` also reports (every type since LCLI-606; `quote-safety` since LCLI-612), or a Constants `source-of-truth` or `zero-entries-read` finding (`drift`, LCLI-596), or an `agent-profile-capacity` finding once DEC-11's flip lands — warning-tier until then (LCLI-642; flip held by LCLI-646) — or an `agent-profile-pin-capacity` finding (error-tier from its first release; a source several profiles name with any pinning profile over capacity, LCLI-702, DEC-172 (4at)). Relative `.md` links that resolve above the selected bundle root are counted in `skippedOutOfBundleLinkCount`, not resolved or failed. Two distinct `error_type` strings sharing exit `6` (§5.3). |
-| `7` | `indeterminate` | A gate looked and **cannot judge from here**, so it neither passes nor reports a repairable failure. Today: `lore check` on a committed `.lore/schemas/*.schema.json` no profile type owns whose generator stamp is absent or is not this binary's (`schema-unattributable`); it never advises a prune. When one run has both a `6`-class failure and an indeterminate finding it exits `7`, and the `check.report` still lists every finding with its own class. Added 2026-09-22 (§5.5). |
+| `6` | `validation` / `drift` | A gate failed: `opum-context validate` non-conformance (`validation`), or `opum-context check` drift / bundle-scoped broken-link / heading-anchor / portability failure, or an error-tier `required-section`, `frontmatter` or `quote-safety` finding that `opum-context validate` also reports (every type since LCLI-606; `quote-safety` since LCLI-612), or a Constants `source-of-truth` or `zero-entries-read` finding (`drift`, LCLI-596), or an `agent-profile-capacity` finding once DEC-11's flip lands — warning-tier until then (LCLI-642; flip held by LCLI-646) — or an `agent-profile-pin-capacity` finding (error-tier from its first release; a source several profiles name with any pinning profile over capacity, LCLI-702, DEC-172 (4at)). Relative `.md` links that resolve above the selected bundle root are counted in `skippedOutOfBundleLinkCount`, not resolved or failed. Two distinct `error_type` strings sharing exit `6` (§5.3). |
+| `7` | `indeterminate` | A gate looked and **cannot judge from here**, so it neither passes nor reports a repairable failure. Today: `opum-context check` on a committed `.lore/schemas/*.schema.json` no profile type owns whose generator stamp is absent or is not this binary's (`schema-unattributable`); it never advises a prune. When one run has both a `6`-class failure and an indeterminate finding it exits `7`, and the `check.report` still lists every finding with its own class. Added 2026-09-22 (§5.5). |
 
 **Code `1` is intentionally NOT used for any expected, classifiable
 condition.** It is reserved to mean "unexpected / uncaught" — a crash or bug.
@@ -442,11 +444,11 @@ throw and never collides with a classifiable category.
 This taxonomy lets shell- and CI-level branching stay free of JSON parsing:
 
 ```sh
-if lore check --plain; then
+if opum-context check --plain; then
   echo "docs coherent"
 else
   case $? in
-    6) echo "drift or broken links — run lore sync" >&2 ;;
+    6) echo "drift or broken links — run opum-context sync" >&2 ;;
     7) echo "lore cannot judge something here — read the report; do not auto-repair" >&2 ;;
     3) echo "a referenced id is missing" >&2 ;;
     *) echo "lore failed unexpectedly" >&2 ;;
@@ -468,7 +470,7 @@ from §5.1:
 {
   "error_type": "not_found",
   "message": "Concept 'reference/orders' not found in bundle.",
-  "hint": "Run `lore query --type Reference` to list reference concepts.",
+  "hint": "Run `opum-context query --type Reference` to list reference concepts.",
   "input": { "id": "reference/orders" }
 }
 ```
@@ -501,7 +503,7 @@ either signal:
 | `drift` | `6` |
 | `indeterminate` | `7` |
 
-`indeterminate` is carried by a gate's own report today (`lore check` emits its
+`indeterminate` is carried by a gate's own report today (`opum-context check` emits its
 `check.report` on stdout and returns `7`, exactly as it returns `6`), not by a
 thrown error envelope; the string is reserved in the taxonomy so a future
 cannot-judge failure outside a gate (LCLI-548) uses the same spelling.
@@ -511,7 +513,7 @@ cannot-judge failure outside a gate (LCLI-548) uses the same spelling.
 can tell "my frontmatter is malformed" from "my managed block is stale".
 
 An error envelope may carry the data it is about in `input`, so a caller never
-has to parse the message to recover the structure. `lore query --across-refs`
+has to parse the message to recover the structure. `opum-context query --across-refs`
 uses that: an incomplete read is `drift` at exit `6` with the coverage object at
 `input.coverage` — the nesting agreed with `quest` in the same cross-CLI pair
 (QCLI-417), so one reader serves both — and the unreadable refs named in
@@ -530,7 +532,7 @@ Recorded as an amendment rather than folded silently into the tables above,
 because adding a code is a contract change (§7.2). Exit `7` is the third leg of
 a gate's verified / failed / cannot-judge trichotomy. It exists so that
 "cannot judge" never collapses into a pass (`0`) or into a repairable failure
-(`6`) whose automatic remedy could be destructive: before it, `lore check`
+(`6`) whose automatic remedy could be destructive: before it, `opum-context check`
 advised pruning a committed schema that a binary older than the tree merely did
 not recognise, and an unattended hook repairing exit `6` deleted it. The
 mechanism is specified in
@@ -539,15 +541,15 @@ the rationale is in [ADR-0005](../adr/0005-cli-contract.md)'s 2026-09-22
 amendment; the binding decision is opum-doc's
 `docs/adr/require-generator-provenance-in-committed-lore-schemas-and-a-third-lore-check-outcome.md`,
 and the 7-over-6 precedence is opum-agent's ruling OPAG-373. The
-`lore help --json` manifest's `exitCodes` taxonomy carries it as
+`opum-context help --json` manifest's `exitCodes` taxonomy carries it as
 `indeterminate: 7` (nine keys). Callers that branch only on zero versus
 non-zero need no change; callers that branch on `6` must not fold `7` into it.
 
-### 5.6 Amendment: `agent context <unknown profile>` exits `0`, not `3` (2026-09-24)
+### 5.6 Amendment: `opum-context agent context <unknown profile>` exits `0`, not `3` (2026-09-24)
 
 Recorded as an amendment for the same reason as §5.5: it changes what an
 existing invocation exits with, which §7.2 names a contract-level change and
-§7.1 lists as "remapping an existing exit code". Before LCLI-575, `lore agent
+§7.1 lists as "remapping an existing exit code". Before LCLI-575, `opum-context agent
 context <name>` naming a profile with no `.lore/agents/<name>.toml` was
 `not_found`, exit `3`. It now exits `0` with a degraded pack: the bundle-wide
 query section only, `profileMissing: true` in `--json`, a `> Warning:` line in
@@ -570,7 +572,7 @@ The ADR's decision 4 called the whole change additive and reversible; its
 the bump is for the `agent.context` kind. `queryHits`, `queryHitsOmitted` and
 `queryHitsSectionOmitted` stay additive and would not have bumped it on their
 own. The bump is scoped to that one `kind` (§7.1): at the time every other
-envelope stayed `schemaVersion` `1`, and `lore help --json` advertised the
+envelope stayed `schemaVersion` `1`, and `opum-context help --json` advertised the
 override as `kindSchemaVersions: {"agent.context.export": 2}` (LCLI-680 has since
 raised that value to `3` and put `agent.workflow.projection` at `2` — both
 below). A caller pinned to `schemaVersion` `1` for `agent.context.export` should
@@ -584,7 +586,7 @@ contract — rather than the full declared deck. Their values therefore move for
 identical inputs, which §7.1 counts (repurposing an existing field) as
 requiring a bump. This is a second, independent bump on the same `kind`, not a
 correction of LCLI-575's: the scope is `agent.context.export` alone here, and
-the new `omitted-by-relevance` catalog reason stays additive. `lore help --json`
+the new `omitted-by-relevance` catalog reason stays additive. `opum-context help --json`
 now advertises the `agent.context.export` entry at `3` — the
 `agent.workflow.projection` bump below makes the map two keys, not this one
 alone. A consumer pinned to `schemaVersion` `2` should read the footer as "of
@@ -597,13 +599,13 @@ for identical inputs — the same §7.1 meaning change as the context kind, in a
 second `kind` that carries its own copy of the moved fields. opum-doc DEC-163
 amendment (4) (opum-ai/opum-doc#750) ruled that the projection is a consumer
 contract and **rejected** exempting it, so it is bumped rather than left at `1`.
-`lore help --json` now advertises
+`opum-context help --json` now advertises
 `kindSchemaVersions: {"agent.context.export": 3, "agent.workflow.projection": 2}`.
 This is the *envelope* version: the embedded pack stays hit-free, so it still
 lists every input that can move a pinned `packDigest`.
 
 The same amendment narrows where the query section appears: **only the plain
-`lore agent context` pack carries it.** The opum-agent-workflow/v1 projection
+`opum-context agent context` pack carries it.** The opum-agent-workflow/v1 projection
 (`agent project`, `agent context --contract`) stays hit-free, because its
 `inputRevisions` lists only the profile's catalog sources while the section
 ranks the whole bundle — so a hit would let a document `inputRevisions` never
@@ -624,7 +626,7 @@ undecided design question.
 - `--plain` and `--json` are **always** ANSI-free regardless of `NO_COLOR`.
 - Color is purely cosmetic and **never load-bearing**: no status, severity, or
   result is conveyed by color alone, so a non-color or piped consumer loses no
-  information. For example, `lore agents --check` renders a protected bridge
+  information. For example, `opum-context agents --check` renders a protected bridge
   file as `out of date (protected; needs --force)` in pretty output and
   `out-of-date-protected` in `--plain`; its yellow color is redundant.
 
@@ -644,7 +646,7 @@ The `--json` envelope is a **public, additive-only versioned contract**:
   of an existing `kind`; remapping an existing exit code or `error_type`.
 - **A bump is scoped to the `kind` it breaks.** The envelope carries its own
   kind's version; a `kind` with no override carries the base version (`1`).
-  The overrides are listed in the `lore help --json` manifest as
+  The overrides are listed in the `opum-context help --json` manifest as
   `kindSchemaVersions`: `agent.context.export` at `3` (LCLI-575 set `2`;
   LCLI-680 raised it to `3`, §5.6) and `agent.workflow.projection` at `2`
   (LCLI-680, §5.6), so a consumer of every other `kind` is untouched by a break

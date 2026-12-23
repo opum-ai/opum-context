@@ -10,6 +10,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 # Consumer compatibility
 
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
 lore produces exactly **one** OKF bundle under `docs/`. The same files —
 unmodified, with or without lore installed — are meant to render and navigate
 across five consumers:
@@ -18,8 +20,8 @@ across five consumers:
 |---|---|---|
 | **GitHub** | Default browse/diff/review surface | none — relative `.md` links just work |
 | **Obsidian** | Local editing + the *only* graph/backlinks view | recommended vault settings; optional committed `app.json` preset |
-| **MkDocs + Material** | Polished, searchable, browsable web site | `lore scaffold mkdocs` (`mkdocs.yml` at the repo root, plus the `docs/tags.md` tag-index page) |
-| **Docusaurus** | Richer React docs site | `lore scaffold docusaurus` (all config outside `docs/`) |
+| **MkDocs + Material** | Polished, searchable, browsable web site | `opum-context scaffold mkdocs` (`mkdocs.yml` at the repo root, plus the `docs/tags.md` tag-index page) |
+| **Docusaurus** | Richer React docs site | `opum-context scaffold docusaurus` (all config outside `docs/`) |
 | **Confluence** | One-way *publish* target (deferred) | publish-time rewrite, no on-disk constraint |
 
 This all hinges on **one load-bearing decision** and **two consumer-side config
@@ -98,10 +100,10 @@ managed-block escape case are in
 ## 3. Per-tool setup
 
 lore never mutates the bundle to satisfy a consumer. The browsable consumers get
-**additive config files** via `lore scaffold` — files are only ever added, never moved,
+**additive config files** via `opum-context scaffold` — files are only ever added, never moved,
 renamed, or rewritten. Most land outside `docs/`, but two consumers require a file inside
 the bundle (`mkdocs`'s `docs/tags.md` §3.3, `obsidian`'s `docs/.obsidian/*` §3.2); both are
-ordinary OKF-legal content, so a scaffolded bundle still passes `lore validate --strict`.
+ordinary OKF-legal content, so a scaffolded bundle still passes `opum-context validate --strict`.
 See [cli-surface.md](./cli-surface.md) for the command surface. Scaffolded configs
 are user-owned — lore writes them once and does not re-overwrite.
 
@@ -129,7 +131,7 @@ Recommended manual setup:
    This guarantees any link a human authors inside Obsidian comes out
    GitHub-compatible.
 
-`lore scaffold obsidian` (optional) writes:
+`opum-context scaffold obsidian` (optional) writes:
 
 - `docs/.obsidian/app.json` with `useMarkdownLinks: true`, `newLinkFormat:
   "relative"`, `alwaysUpdateLinks: true` (committed, shared preset).
@@ -144,7 +146,7 @@ community plugins are documented options, never dependencies.
 
 ### 3.3 MkDocs + Material
 
-`lore scaffold mkdocs` writes a repo-root `mkdocs.yml` (sibling to `docs/`),
+`opum-context scaffold mkdocs` writes a repo-root `mkdocs.yml` (sibling to `docs/`),
 pins `mkdocs >= 1.6` and `mkdocs-material >= 9.x`, and adds a `docs/tags.md`
 index page (given a valid `type:` so it stays OKF-legal). Key settings:
 
@@ -177,7 +179,7 @@ failing the build.
 
 ### 3.4 Docusaurus
 
-`lore scaffold docusaurus` writes a `website/` directory beside `docs/` with a
+`opum-context scaffold docusaurus` writes a `website/` directory beside `docs/` with a
 `docusaurus.config.js` whose docs `path` points at `../docs` (it does **not**
 copy or mutate the bundle). The single most important line is
 `markdown.format: 'detect'`.
@@ -291,6 +293,6 @@ These are degradations and a division of labor, not breakage:
 
 - [portable-markdown.md](./portable-markdown.md) — the link convention and full lint rules
 - [okf-conformance.md](./okf-conformance.md) — OKF tolerance and §5 reconciliation
-- [cli-surface.md](./cli-surface.md) — `lore scaffold` and other commands
+- [cli-surface.md](./cli-surface.md) — `opum-context scaffold` and other commands
 - [backlog-cli-contract.md](./backlog-cli-contract.md) — task-file naming behind `backlog/` links
 - [ADR-0009](../adr/0010-multi-consumer-docs-layer.md) — portable cross-link decision
