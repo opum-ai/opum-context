@@ -398,7 +398,9 @@ export function collectExternalLinks(files: readonly CheckInputFile[], state?: B
     const tree = fromMarkdown(body);
     const seen = new Set<string>();
     const okfPaths = capabilities?.pathFields === "okf-paths";
-    for (const target of extractLinkTargets(tree, okfPaths)) {
+    const targets = extractLinkTargets(tree, okfPaths);
+    if (okfPaths) targets.push(...usedFootnoteAddresses(tree));
+    for (const target of targets) {
       const url = target.trim();
       if (HTTP_URL.test(url) && !seen.has(url)) {
         seen.add(url);
@@ -407,6 +409,30 @@ export function collectExternalLinks(files: readonly CheckInputFile[], state?: B
     }
   }
   return links;
+}
+
+/**
+ * OKF 0.3 reads `[^label]: …` as a footnote, so {@link extractLinkTargets} only takes markdown
+ * links out of its text. A used footnote whose text is itself an `http(s)` address is still an
+ * external link target, as it was on 0.2; an unused definition stays orphaned, and a footnote that
+ * is only a local path stays prose.
+ */
+function usedFootnoteAddresses(tree: Nodes): string[] {
+  const used = new Set<string>();
+  walkMdast(tree, (node) => {
+    if (node.type === "linkReference" && node.identifier.startsWith("^")) {
+      used.add(node.identifier);
+    }
+  });
+  const targets: string[] = [];
+  walkMdast(tree, (node) => {
+    if (node.type !== "definition" || !used.has(node.identifier)) return;
+    const footnote = footnoteDefinitionLinks(node);
+    if (footnote === null) return;
+    const url = footnote.text.trim();
+    if (HTTP_URL.test(url)) targets.push(url);
+  });
+  return targets;
 }
 
 /** An `http`/`https` URL — the only externally-probeable link scheme. */

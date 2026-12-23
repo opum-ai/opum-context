@@ -910,6 +910,42 @@ describe("collectExternalLinks (LORE-48)", () => {
   test("a bundle with no external links yields an empty worklist", () => {
     expect(collectExternalLinks([{ path: "a.md", raw: ref("A", "Just [internal](./b.md).") }])).toEqual([]);
   });
+
+  const V3 = { okfVersion: "0.3", source: "declared" } as const;
+  const V2 = { okfVersion: "0.2", source: "declared" } as const;
+
+  test("0.3: a used footnote whose text is a bare http(s) address counts as an external link (OCTX-954)", () => {
+    const raw = ref("A", "Claim.[^1]\n\n[^1]: https://example.com/dead");
+    expect(collectExternalLinks([{ path: "a.md", raw }], V3)).toEqual([
+      { file: "a.md", url: "https://example.com/dead" },
+    ]);
+  });
+
+  test("0.3: a used footnote whose text is an angle-bracketed http(s) address counts as an external link", () => {
+    const raw = ref("A", "Claim.[^1]\n\n[^1]: <https://example.com/dead>");
+    expect(collectExternalLinks([{ path: "a.md", raw }], V3)).toEqual([
+      { file: "a.md", url: "https://example.com/dead" },
+    ]);
+  });
+
+  test("0.3: an unused footnote http(s) address is not an external link", () => {
+    const raw = ref("A", "No footnote reference here.\n\n[^1]: https://example.com/dead");
+    expect(collectExternalLinks([{ path: "a.md", raw }], V3)).toEqual([]);
+  });
+
+  test("0.3: a used footnote whose text is a local path stays prose, not an external link", () => {
+    const raw = ref("A", "Claim.[^s]\n\n[^s]: notes.md");
+    expect(collectExternalLinks([{ path: "a.md", raw }], V3)).toEqual([]);
+  });
+
+  test("0.2: a used footnote http(s) address is still an external link, bare or angle-bracketed", () => {
+    for (const dest of ["https://example.com/dead", "<https://example.com/dead>"]) {
+      const raw = ref("A", `Claim.[^1]\n\n[^1]: ${dest}`);
+      expect(collectExternalLinks([{ path: "a.md", raw }], V2)).toEqual([
+        { file: "a.md", url: "https://example.com/dead" },
+      ]);
+    }
+  });
 });
 
 describe("checkBundle — clean bundle and aggregation", () => {
