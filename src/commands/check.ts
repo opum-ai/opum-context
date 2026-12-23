@@ -49,7 +49,14 @@ import {
   loadAgentProfiles,
   validateAgentProfileReferences,
 } from "../core/agent-profile";
-import { type BundleGraph, effectiveProfileFor, loadBundle, loadBundleState, walkFiles } from "../core/bundle";
+import {
+  type BundleGraph,
+  effectiveProfileFor,
+  loadBundle,
+  loadBundleState,
+  profileForSchemas,
+  walkFiles,
+} from "../core/bundle";
 import {
   type AgentProfileCounts,
   agentProfileCapacityFindings,
@@ -261,7 +268,7 @@ export function runCheck(options: CheckOptions): number | Promise<number> {
   // later 6-class throw must not reach the caller as exit 6 — the code unattended repair acts on —
   // so it is escalated to `indeterminate` (exit 7). The profile load above is the one step that
   // cannot be moved behind it: without a profile there is nothing to regenerate or compare.
-  const schemaFindings = schemaDriftForRoot(options.root, profile);
+  const schemaFindings = schemaDriftForRoot(options.root, profileForSchemas(options.root, profile));
   const unattributable = schemaFindings.filter(isIndeterminateFinding).map((finding) => finding.file);
   const escalate = (err: unknown): never => {
     throw escalateToIndeterminate(err, unattributable);

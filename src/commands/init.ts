@@ -128,7 +128,7 @@ import {
   renderPluginPretty,
   thenMaybe,
 } from "../core/agent-plugins";
-import { profileForWrittenFile } from "../core/bundle";
+import { profileForSchemas } from "../core/bundle";
 import { inStartedName, startedName, tasksName, tasksRunAdvice } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildScaffold, DOCS_DIR } from "../core/scaffold";
@@ -501,7 +501,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
   assertWriterSeesCheckVersion(join(options.root, DOCS_DIR), { legacyOnParseError: true });
   const plan = buildScaffold({
     timestamp: clock().toISOString(),
-    profile: profileForWrittenFile(options.root, loadProfile({ root: options.root })),
+    profile: profileForSchemas(options.root, loadProfile({ root: options.root })),
     dataDirectory: resolveDataDirectorySync(options.root),
   });
   assertScaffoldPathsFree(

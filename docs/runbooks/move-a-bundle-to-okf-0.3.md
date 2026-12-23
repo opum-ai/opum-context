@@ -37,11 +37,13 @@ The rules are in [OKF conformance](../reference/okf-conformance.md) and
 1. **Set `okf_version = "0.3"` in the profile.** In `.lore/profile.toml` (or
    `.opum/context/profile.toml` in a repository using the new data directory),
    change `[profile] okf_version` from `"0.2"` (or `"0.1"`) to `"0.3"`. If the
-   repository has committed schema files, the version change can make them
-   stale: `opum-context check` then reports `schema-drift` naming
+   repository has no profile file, the built-in profile follows the bundle's
+   declared version, so there is no file to edit. If the repository has
+   committed schema files, either edit can make them stale — changing the
+   profile's version or declaring `"0.3"` in the root index alone (step 2) does
+   too: `opum-context check` then reports `schema-drift` naming
    `schema export`. Run `opum-context schema export` and commit the regenerated
-   schema files. If the repository has no profile file, the built-in
-   profile follows the bundle's declared version, so there is no file to edit.
+   schema files after either edit.
 2. **Set the root index to `"0.3"` and remove its `type`.** In the bundle-root
    `docs/index.md`, quote the version: `okf_version: "0.3"`. Remove `type` from
    that frontmatter: on OKF 0.3 every `index.md` and every `log.md` is a

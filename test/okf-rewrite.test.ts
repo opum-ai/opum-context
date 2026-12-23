@@ -8,6 +8,7 @@ import { buildPostRenameGraph, runRename } from "../src/commands/rename";
 import { type ReplaceReport, runReplace } from "../src/commands/replace";
 import { runSupersede } from "../src/commands/supersede";
 import { buildGraph, walkMdast } from "../src/core/bundle";
+import { checkBundle } from "../src/core/check";
 import { type Concept, parseConcept, splitRawConcept } from "../src/core/concept";
 import { decodeTarget, isExternalTarget, pathPart } from "../src/core/links";
 import { defaultProfile, profileForBundle } from "../src/core/profile";
@@ -966,5 +967,170 @@ describe("OCTX-954 slice G second repair", () => {
     const before = snapshot();
     await expect(renameCmd(["reference/orders", "reference/sales-orders"])).rejects.toThrow();
     expect(snapshot()).toEqual(before);
+  });
+});
+
+describe("OCTX-954 footnotes in OKF 0.3", () => {
+  const inlinePage = (body: string): string => `---\ntype: Reference\nsummary: X.\n---\n${body}\n`;
+
+  const FORMS: Array<{ name: string; raw: string; renamed: string }> = [
+    {
+      name: "an inline link",
+      raw: inlinePage("Claim.[^t]\n\n[^t]: [b](a/b.md)"),
+      renamed: inlinePage("Claim.[^t]\n\n[^t]: [b](a/bb.md)"),
+    },
+    {
+      name: "an inline link with a title",
+      raw: inlinePage('Claim.[^t]\n\n[^t]: [b](a/b.md "Title")'),
+      renamed: inlinePage('Claim.[^t]\n\n[^t]: [b](a/bb.md "Title")'),
+    },
+    {
+      name: "an angle-bracket link",
+      raw: inlinePage("Claim.[^t]\n\n[^t]: [b](<a/b.md>)"),
+      renamed: inlinePage("Claim.[^t]\n\n[^t]: [b](a/bb.md)"),
+    },
+    {
+      name: "an angle-bracket link with a title",
+      raw: inlinePage('Claim.[^t]\n\n[^t]: [b](<a/b.md> "Angle title")'),
+      renamed: inlinePage('Claim.[^t]\n\n[^t]: [b](a/bb.md "Angle title")'),
+    },
+    {
+      name: "a reference link inside a footnote",
+      raw: inlinePage("Claim.[^t]\n\n[^t]: [b][r]\n\n[r]: a/b.md"),
+      renamed: inlinePage("Claim.[^t]\n\n[^t]: [b][r]\n\n[r]: a/bb.md"),
+    },
+    {
+      name: "an image inside a footnote (left alone inbound)",
+      raw: inlinePage("Claim.[^t]\n\n[^t]: ![i](a/b.md)"),
+      renamed: inlinePage("Claim.[^t]\n\n[^t]: ![i](a/b.md)"),
+    },
+    {
+      name: "several footnotes",
+      raw: inlinePage("One[^a] two[^b].\n\n[^a]: [x](a/b.md)\n\n[^b]: [y](a/b.md) and [keep](a/other.md)"),
+      renamed: inlinePage("One[^a] two[^b].\n\n[^a]: [x](a/bb.md)\n\n[^b]: [y](a/bb.md) and [keep](a/other.md)"),
+    },
+    {
+      name: "two links inside one footnote",
+      raw: inlinePage("Claim.[^t]\n\n[^t]: [b](a/b.md)[c](a/c.md)"),
+      renamed: inlinePage("Claim.[^t]\n\n[^t]: [b](a/bb.md)[c](a/c.md)"),
+    },
+    {
+      name: "CRLF line endings",
+      raw: "---\r\ntype: Reference\r\nsummary: X.\r\n---\r\nClaim.[^t]\r\n\r\n[^t]: [b](a/b.md)\r\n",
+      renamed: "---\r\ntype: Reference\r\nsummary: X.\r\n---\r\nClaim.[^t]\r\n\r\n[^t]: [b](a/bb.md)\r\n",
+    },
+    {
+      name: "a footnote whose text is only a path (untouched)",
+      raw: inlinePage("Claim.[^s]\n\n[^s]: a/b.md"),
+      renamed: inlinePage("Claim.[^s]\n\n[^s]: a/b.md"),
+    },
+  ];
+
+  function writeFootnoteBundle(raw: string, withSuccessor = false): void {
+    writeDoc("index.md", '---\nokf_version: "0.3"\n---\n# Docs\n');
+    writeDoc("a/b.md", "---\ntype: Reference\nsummary: B.\n---\nB.\n");
+    writeDoc("a/c.md", "---\ntype: Reference\nsummary: C.\n---\nC.\n");
+    writeDoc("a/other.md", "---\ntype: Reference\nsummary: Other.\n---\nOther.\n");
+    if (withSuccessor) {
+      writeDoc("a/bb.md", "---\ntype: Reference\nsummary: BB.\n---\nBB.\n");
+    }
+    writeDoc("use.md", raw);
+  }
+
+  async function brokenLinkMessages(): Promise<string[]> {
+    const stdout = capture();
+    const stderr = capture();
+    await runCheck({ root, output: JSON_CTX, args: [], stdout, stderr });
+    const report = JSON.parse(stdout.text()) as {
+      data: { findings: Array<{ rule: string; message: string }> };
+    };
+    return report.data.findings.filter((finding) => finding.rule === "broken-link").map((finding) => finding.message);
+  }
+
+  for (const form of FORMS) {
+    test(`rename rewrites ${form.name} and check finds no broken link`, async () => {
+      writeFootnoteBundle(form.raw);
+      const { code } = await renameCmd(["a/b", "a/bb"]);
+      expect(code).toBe(EXIT_OK);
+      expect(readDoc("use.md")).toBe(form.renamed);
+      expect(await brokenLinkMessages()).toEqual([]);
+    });
+
+    test(`supersede rewrites ${form.name} and check finds no broken link`, async () => {
+      writeFootnoteBundle(form.raw, true);
+      const { code } = supersedeCmd(["a/b", "a/bb", "--rewrite-links"]);
+      expect(code).toBe(EXIT_OK);
+      expect(readDoc("use.md")).toBe(form.renamed);
+      expect(await brokenLinkMessages()).toEqual([]);
+    });
+  }
+
+  test("a moved page recomputes links and images inside its footnotes, leaving prose alone", () => {
+    const review = doc(
+      "Claim.[^t] and [^i] and [^s].",
+      "",
+      "[^t]: [b](b.md)",
+      "",
+      "[^i]: ![pic](img.png)",
+      "",
+      "[^s]: notes.md",
+    );
+    expect(movedBytes(V3, "a/x", "b/x", review)).toBe(
+      doc(
+        "Claim.[^t] and [^i] and [^s].",
+        "",
+        "[^t]: [b](../a/b.md)",
+        "",
+        "[^i]: ![pic](../a/img.png)",
+        "",
+        "[^s]: notes.md",
+      ),
+    );
+  });
+
+  test("a moved page recomputes a reference link used inside a footnote through its definition", () => {
+    const review = doc("Claim.[^t].", "", "[^t]: [b][r]", "", "[r]: b.md");
+    expect(movedBytes(V3, "a/x", "b/x", review)).toBe(doc("Claim.[^t].", "", "[^t]: [b][r]", "", "[r]: ../a/b.md"));
+  });
+
+  test("graph and check agree on the same page's footnote links", () => {
+    const pageRaw =
+      "---\ntype: Reference\ndescription: Page.\n---\nClaim.[^s] and [^t] and [^u].\n\n" +
+      "[^s]: prose.md\n\n[^t]: [b](target.md)\n\n[^u]: [d][r]\n\n[r]: missing.md\n";
+    const targetRaw = "---\ntype: Reference\ndescription: Target.\n---\n# Target\n";
+    const report = checkBundle(
+      [
+        { path: "a/page.md", raw: pageRaw },
+        { path: "a/target.md", raw: targetRaw },
+      ],
+      V3,
+    );
+    const broken = report.findings.filter((finding) => finding.rule === "broken-link");
+    expect(broken).toHaveLength(1);
+    expect(broken[0]?.message).toContain('link "missing.md"');
+    expect(broken[0]?.message).not.toContain("prose.md");
+
+    const page = parseConcept("a/page.md", pageRaw, { bundleState: V3, profile: PROFILE3 });
+    const target = parseConcept("a/target.md", targetRaw, { bundleState: V3, profile: PROFILE3 });
+    const graph = graph3([page, target]);
+    const targets = graph.edges
+      .filter((edge) => edge.from === "a/page" && edge.kind === "link")
+      .map((edge) => edge.target);
+    expect(targets).toEqual(["target.md", "missing.md"]);
+  });
+
+  test("the 0.2 twin keeps its recorded answers and bytes", () => {
+    const inline = doc("Claim.[^t]", "", "[^t]: [b](b.md)");
+    expect(movedBytes(V2, "a/x", "b/x", inline)).toBe(inline);
+    const pathOnly = doc("Claim.[^s]", "", "[^s]: b.md");
+    expect(movedBytes(V2, "a/x", "b/x", pathOnly)).toBe(doc("Claim.[^s]", "", "[^s]: ../a/b.md"));
+    const profile2 = profileForBundle(defaultProfile(), V2);
+    const target = parseConcept("a/b.md", doc("B."), { bundleState: V2, profile: profile2 });
+    const page = parseConcept("a/x.md", pathOnly, { bundleState: V2, profile: profile2 });
+    const graph2 = buildGraph([page, target], V2, profile2);
+    expect(graph2.edges.filter((edge) => edge.from === "a/x").map((edge) => edge.target)).toEqual(["b.md"]);
+    const inlinePage = parseConcept("a/x.md", inline, { bundleState: V2, profile: profile2 });
+    const inlineGraph = buildGraph([inlinePage, target], V2, profile2);
+    expect(inlineGraph.edges.filter((edge) => edge.from === "a/x")).toEqual([]);
   });
 });
