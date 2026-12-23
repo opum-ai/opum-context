@@ -69,6 +69,7 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
+import { inStartedName } from "./command-name";
 import {
   type Concept,
   idFromPath,
@@ -78,6 +79,7 @@ import {
   tryReadFrontmatter,
   visibleOkfVersion,
 } from "./concept";
+import { destRangeForDefinition } from "./link-destination";
 import { decodeTarget, isExternalTarget, pathPart } from "./links";
 import { listOf } from "./okf-fields";
 import { isReservedPath, okfPathFields, okfPathTarget } from "./okf-paths";
@@ -640,6 +642,28 @@ export function profileForWrittenFile(root: string, fallback: Profile): Profile 
     : fallback;
 }
 
+/**
+ * The profile whose editor schemas a repository's bundle writes and `check` expects: a bundle whose
+ * root index declares OKF 0.3 gets the profile made for 0.3 (as a written page does); 0.1, 0.2,
+ * versionless bundles and a declaration this build does not support keep `fallback`, which is what
+ * `schema export` has always used for them. Shared by `init`, `schema export` and `check`'s
+ * schema-drift pass so all three agree on the declared version.
+ */
+export function profileForSchemas(root: string, fallback: Profile): Profile {
+  const bundleRoot = join(root, DOCS_DIR);
+  try {
+    const stat = lstatSync(join(bundleRoot, "index.md"));
+    if (!stat.isFile() && !stat.isSymbolicLink()) return fallback;
+  } catch {
+    return fallback;
+  }
+  const state = loadBundleStateOrLegacy(bundleRoot);
+  if (state.source !== "declared" || readableRootIndexPath(bundleRoot, state.okfVersion) === null) {
+    return fallback;
+  }
+  return okfCapabilities(state.okfVersion).summaryKey === "description" ? profileForBundle(fallback, state) : fallback;
+}
+
 // ── Filesystem walk ────────────────────────────────────────────────────────────
 
 /**
@@ -912,7 +936,7 @@ function collectBodyEdges(
   out: Edge[],
   okfPaths: boolean,
 ): void {
-  for (const target of extractBodyTargets(concept.body)) {
+  for (const target of extractBodyTargets(concept.body, okfPaths)) {
     if (okfPaths) {
       const path = okfPathTarget(target, dir);
       if (path === null || !path.endsWith(".md") || isReservedPath(path)) {
@@ -942,7 +966,7 @@ export function conceptNotInBundle(id: string): LoreError {
   return new LoreError(
     "not_found",
     `concept "${id}" is not in the bundle`,
-    "run `lore query` or `lore graph` to see known concept ids",
+    inStartedName("run `opum-context query` or `opum-context graph` to see known concept ids"),
     { id },
   );
 }
@@ -1191,7 +1215,7 @@ function makeTokenEstimate(
       throw new LoreError(
         "not_found",
         `concept "${id}" is not in the bundle`,
-        "run `lore query` to find the right id, or check the path",
+        inStartedName("run `opum-context query` to find the right id, or check the path"),
         { id },
       );
     }
@@ -1233,6 +1257,68 @@ export function walkMdast(root: Nodes, visit: (node: Nodes) => void): void {
 }
 
 /**
+ * The links inside one OKF 0.3 footnote definition, or `null` when `node` is not a footnote
+ * definition. CommonMark without GFM reads `[^label]:` as a link reference definition whose
+ * destination is the whole authored footnote text; parsing that text as Markdown is what decides
+ * whether it holds links (as opposed to being prose, or a bare path). `check`, the bundle graph
+ * and the rewrite engine all read a footnote's links through this one function.
+ *
+ * When `source` is supplied, the authored destination token is sliced out of it and parsed, so
+ * node offsets are relative to `text` and {@link offset} maps them back to `source`. Otherwise
+ * the definition's decoded `url` is parsed and `offset` is `null`.
+ */
+export interface FootnoteDefinitionLinks {
+  /** The footnote text the links were parsed from. */
+  readonly text: string;
+  /** Byte offset of `text` in `source`, or `null` when it was parsed from `node.url` or not found. */
+  readonly offset: number | null;
+  /** Link, image and reference nodes inside the footnote text, in document order. */
+  readonly links: readonly Nodes[];
+}
+
+export function footnoteDefinitionLinks(
+  node: Nodes,
+  source?: string,
+  definitions: readonly string[] = [],
+): FootnoteDefinitionLinks | null {
+  if (node.type !== "definition" || !node.identifier.startsWith("^")) {
+    return null;
+  }
+  let text = node.url;
+  let offset: number | null = null;
+  if (source !== undefined) {
+    const range = destRangeForDefinition(source, node);
+    if (range !== null) {
+      const raw = source.slice(range.start, range.end);
+      if (raw.startsWith("<") && raw.endsWith(">")) {
+        text = raw.slice(1, -1);
+        offset = range.start + 1;
+      } else {
+        text = raw;
+        offset = range.start;
+      }
+    }
+  }
+  // CommonMark recognises a reference link only when a matching definition exists in the
+  // document, so append synthetic definitions for the document's own non-footnote labels. They
+  // follow the footnote text, leaving every node offset inside the footnote unchanged.
+  const parsed =
+    definitions.length === 0 ? text : `${text}\n\n${definitions.map((identifier) => `[${identifier}]: x`).join("\n")}`;
+  const links: Nodes[] = [];
+  walkMdast(fromMarkdown(parsed), (child) => {
+    if (
+      child.type === "link" ||
+      child.type === "image" ||
+      child.type === "linkReference" ||
+      child.type === "imageReference"
+    ) {
+      links.push(child);
+    }
+  });
+  return { text, offset, links };
+}
+
+/**
  * Extract the link destinations from a concept body, in document order, using a
  * CommonMark parser (`mdast-util-from-markdown`). Walking the AST is what makes
  * extraction correct where a regex is not: a link inside a code span or
@@ -1251,9 +1337,11 @@ export function walkMdast(root: Nodes, visit: (node: Nodes) => void): void {
  *   (`<a href="../x.md">`) parses to an opaque `html` node and is *not* an edge;
  *   raw HTML is non-portable and the portability lint flags it. lore never emits
  *   it, so it stays out of the graph rather than dragging an HTML parser into core.
- * - **Plain CommonMark, no GFM extensions.** Without the footnote extension a
+ * - **Plain CommonMark, no GFM extensions.** With `okfPaths` false (0.1/0.2) a
  *   `[^1]: …` line is ordinary text, so any markdown link inside it is a normal
- *   link and an edge — which is correct: it *is* a rendered link.
+ *   link and an edge — which is correct: it *is* a rendered link. With `okfPaths`
+ *   true (0.3) a `[^label]:` definition is a footnote and its links are read by
+ *   {@link footnoteDefinitionLinks}; a footnote whose text is only a path is prose.
  *
  * Exported so `lore check`'s link/anchor pass (LORE-30) extracts a file's link
  * destinations through the *same* code-span-safe, reference-resolving walk the graph
@@ -1261,8 +1349,8 @@ export function walkMdast(root: Nodes, visit: (node: Nodes) => void): void {
  * returned destinations keep their `#fragment`/`?query` intact (the resolver strips
  * them; the anchor check needs them).
  */
-export function extractBodyTargets(body: string): string[] {
-  return extractLinkTargets(fromMarkdown(compactPlainTextLines(body)));
+export function extractBodyTargets(body: string, okfPaths = false): string[] {
+  return extractLinkTargets(fromMarkdown(compactPlainTextLines(body)), okfPaths);
 }
 
 /**
@@ -1292,22 +1380,39 @@ function compactPlainTextLines(body: string): string {
  * that also needs the tree's headings or text nodes (e.g. `lore check`) parses the body
  * **once** and shares the tree across every consumer, instead of re-parsing it per pass.
  */
-export function extractLinkTargets(tree: Nodes): string[] {
-  // One walk records, in document order, each inline link's url (a `string`) and
-  // each reference link's identifier (a `{ ref }`), and indexes every definition —
-  // because a `linkReference` may appear before its definition, resolution waits
-  // until the walk is done and every definition is known.
+export function extractLinkTargets(tree: Nodes, okfPaths = false): string[] {
+  // First index every definition, so a `linkReference` may appear before its definition and a
+  // footnote's reference links can be recognised against the document's definitions; then record,
+  // in document order, each inline link's url (a `string`) and each reference link's identifier
+  // (a `{ ref }`).
   const definitions = new Map<string, string>();
+  walkMdast(tree, (node) => {
+    if (node.type === "definition" && !(okfPaths && node.identifier.startsWith("^"))) {
+      if (!definitions.has(node.identifier)) {
+        definitions.set(node.identifier, node.url);
+      }
+    }
+  });
+  const labels = [...definitions.keys()];
   const events: Array<string | { ref: string }> = [];
   walkMdast(tree, (node) => {
     if (node.type === "definition") {
-      if (!definitions.has(node.identifier)) {
-        definitions.set(node.identifier, node.url);
+      const footnote = okfPaths ? footnoteDefinitionLinks(node, undefined, labels) : null;
+      if (footnote !== null) {
+        for (const child of footnote.links) {
+          if (child.type === "link") {
+            events.push(child.url);
+          } else if (child.type === "linkReference" && !child.identifier.startsWith("^")) {
+            events.push({ ref: child.identifier });
+          }
+        }
       }
     } else if (node.type === "link") {
       events.push(node.url);
     } else if (node.type === "linkReference") {
-      events.push({ ref: node.identifier });
+      if (!okfPaths || !node.identifier.startsWith("^")) {
+        events.push({ ref: node.identifier });
+      }
     }
   });
 

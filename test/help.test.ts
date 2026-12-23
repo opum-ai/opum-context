@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commandHandlerNames, run } from "../src/cli";
@@ -398,11 +398,8 @@ describe("manifest ⇔ router — bidirectional lockstep guard", () => {
   test("each command's summary is sourced from LORE_COMMANDS (no re-transcription drift)", () => {
     // The manifest derives name+summary from LORE_COMMANDS rather than re-declaring
     // them, so the SKILL.md and `lore help` catalogs can't drift; guard that here.
-    // OCTX-958: the manifest's static text carries the new command name while the
-    // generated LORE_COMMANDS text moves in the generators row.
     for (const command of LORE_COMMANDS) {
-      const summary = command.summary.replace("`lore check`", "`opum-context check`");
-      expect(findManifestCommand(command.name)?.summary).toBe(inStartedName(summary));
+      expect(findManifestCommand(command.name)?.summary).toBe(inStartedName(command.summary));
     }
   });
 });
@@ -915,5 +912,38 @@ describe("OCTX-958 — help and manifest follow the started command name", () =>
     expect(legacyInit?.examples).toContain("quest init && lore init --tracker quest --migrate-backlog");
     expect(modernSchema?.summary).toContain("`opum-context check`");
     expect(legacySchema?.summary).toContain("`lore check`");
+  });
+});
+
+describe("OCTX-958 printed help names the data folder in use", () => {
+  const rows = [
+    { command: "schema", flag: "out", stored: ".lore/schemas/" },
+    { command: "new", flag: "template", stored: ".lore/templates/" },
+    { command: "init", flag: "remove-backlog", stored: ".lore/archive/" },
+  ] as const;
+
+  test("flag summaries resolve in plain text and --json, in a new, legacy and outside repository", () => {
+    for (const layout of ["new", "legacy", "outside"] as const) {
+      const root = mkdtempSync(join(tmpdir(), `octx958-help-paths-${layout}-`));
+      try {
+        if (layout === "new") mkdirSync(join(root, ".opum/context"), { recursive: true });
+        if (layout === "legacy") mkdirSync(join(root, ".lore"), { recursive: true });
+        for (const row of rows) {
+          const expected = layout === "legacy" ? row.stored : `.opum/context/${row.stored.slice(".lore/".length)}`;
+          const stdout = capture();
+          const code = runHelp({ root, output: PLAIN_CTX, args: [row.command], stdout });
+          expect(code).toBe(0);
+          expect(stdout.text()).toContain(expected);
+          if (layout === "legacy") expect(stdout.text()).not.toContain(".opum/context/");
+          else expect(stdout.text()).not.toContain(".lore/");
+          const { data } = helpJson([row.command], { root });
+          const summary = data.commands[0]?.flags.find((flag) => flag.name === row.flag)?.summary ?? "";
+          expect(summary).toContain(expected);
+          if (expected !== row.stored) expect(summary).not.toContain(row.stored);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
   });
 });

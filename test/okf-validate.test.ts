@@ -594,7 +594,7 @@ describe("OCTX-954 E2 — old bundles are judged as before", () => {
   }
 
   const DRIFT =
-    "error index.md [index-drift]: the <!-- lore:index --> block is stale — run `lore sync` to regenerate it\n" +
+    "error index.md [index-drift]: the <!-- lore:index --> block is stale — run `opum-context sync` to regenerate it\n" +
     "2 files, 1 error, 0 warnings, 0 out-of-bundle links skipped\n";
 
   test("index drift is printed for 0.2, 0.1 and no version", async () => {

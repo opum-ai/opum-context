@@ -4,7 +4,8 @@
  * The thin, read-only layer over the static topic registry in
  * `core/instructions.ts`: it parses the one optional positional, looks up the
  * topic, and emits it. There is no bundle to load and no config to read, so
- * unlike most commands this one needs neither `root` nor a `WarningCollector`.
+ * unlike most commands this one needs no `WarningCollector`; `root` is read only to
+ * name the data folder in use (OCTX-958) in the printed guide text, including `--json`.
  *
  * With no `<topic>` it prints `overview` (the canonical loop + a topic index);
  * an unrecognized `<topic>` is a `not_found` error (exit 3) whose hint lists
@@ -13,6 +14,8 @@
  * `usage` error (exit 2), matching every other command's strict parsing.
  */
 
+import { rebaseDataPathsInText } from "../adapters/data-directory";
+import { inStartedName, startedName } from "../core/command-name";
 import { findInstructionTopic, INSTRUCTION_TOPICS, type InstructionTopic } from "../core/instructions";
 import { ANSI, EXIT_OK, LoreError, paint, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
@@ -26,6 +29,8 @@ export interface InstructionsOptions {
   args: readonly string[];
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
+  /** Repository root whose data directory the printed paths name; defaults to `process.cwd()`. */
+  root?: string;
 }
 
 /** The `instructions.text` payload: the requested topic plus the full topic index, so a `--json` caller can discover the other keys without a second request. */
@@ -49,11 +54,11 @@ export function runInstructions(options: InstructionsOptions): number {
     throw new LoreError(
       "not_found",
       `unknown instructions topic "${key}"`,
-      `valid topics: ${validKeys}; run \`lore instructions\` for the overview`,
+      `valid topics: ${validKeys}; run \`${startedName()} instructions\` for the overview`,
       { topic: key },
     );
   }
-  emit(instructionsRenderable(topic), options.output, options.stdout);
+  emit(instructionsRenderable(topic, options.root ?? process.cwd()), options.output, options.stdout);
   return EXIT_OK;
 }
 
@@ -61,18 +66,21 @@ export function runInstructions(options: InstructionsOptions): number {
 function parseInstructionsArgs(args: readonly string[]): string {
   const { positionals } = parseCommandArgs(args, "instructions");
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore instructions [<topic>]`");
+    throw usage(`unexpected argument "${positionals[1]}"`, `run \`${startedName()} instructions [<topic>]\``);
   }
   return positionals[0] ?? "overview";
 }
 
-/** Build the `instructions.text` {@link Renderable} for one topic. */
-function instructionsRenderable(topic: InstructionTopic): Renderable<InstructionsData> {
+/** Build the `instructions.text` {@link Renderable} for one topic, naming the data folder in use at `root`. */
+function instructionsRenderable(topic: InstructionTopic, root: string): Renderable<InstructionsData> {
   const data: InstructionsData = {
     topic: topic.key,
-    title: topic.title,
-    body: topic.body,
-    topics: INSTRUCTION_TOPICS.map(({ key, title }) => ({ key, title })),
+    title: inStartedName(rebaseDataPathsInText(root, topic.title)),
+    body: inStartedName(rebaseDataPathsInText(root, topic.body)),
+    topics: INSTRUCTION_TOPICS.map(({ key, title }) => ({
+      key,
+      title: inStartedName(rebaseDataPathsInText(root, title)),
+    })),
   };
   return { kind: "instructions.text", data, pretty: renderPretty, plain: renderPlain };
 }

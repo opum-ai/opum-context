@@ -16,6 +16,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -23,25 +24,28 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as ts from "typescript";
+import { parseArgsTemplate, subcommandFailures } from "../scripts/new-name-install-proof.mjs";
 import { createQuestAdapter, type QuestBacklogMigration } from "../src/adapters/quest.ts";
 import { createConfiguredTrackerAdapter, createTrackerAdapter } from "../src/adapters/tracker.ts";
 import { run } from "../src/cli.ts";
 import { runAgents } from "../src/commands/agents.ts";
+import { runCheck } from "../src/commands/check.ts";
 import { runExplorer } from "../src/commands/explorer.ts";
 import { type InitPrompter, runInit } from "../src/commands/init.ts";
 import { resolveReconcileConfig } from "../src/commands/reconcile-shared.ts";
 import { loadConfig } from "../src/config.ts";
 import type { AgentPluginPort } from "../src/core/agent-plugins.ts";
-import { setStartedName, tasksName } from "../src/core/command-name.ts";
+import { PRINTED_COMMAND_VERBS, setStartedName, tasksName } from "../src/core/command-name.ts";
 import { parseExplorerSnapshot } from "../src/core/explorer-contract.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
+import { buildManifest, findManifestCommand } from "../src/core/manifest.ts";
 import { loadProfile } from "../src/core/profile.ts";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../src/core/reconcile.ts";
 import { LoreError } from "../src/errors.ts";
 import { VERSION } from "../src/meta.ts";
 import type { OutputContext } from "../src/output.ts";
 import { migrateBacklogTasksToQuest, type PendingMigrationStore } from "../src/tracker-migration.ts";
-import { capture } from "./helpers.ts";
+import { capture, fakeAdapter, makeTask } from "./helpers.ts";
 
 type Layout = "new" | "legacy" | "migrated";
 
@@ -569,47 +573,8 @@ describe("OCTX-958 hints follow literally in new, legacy, and migrated repositor
  * Comments are not AST string nodes, so they do not count. An unlisted string fails, and an
  * allow-listed string that no longer appears fails too. Each entry names why its strings remain.
  */
-const SCAN_VERBS = [
-  "backlog",
-  "init",
-  "migrate",
-  "migration",
-  "new",
-  "validate",
-  "check",
-  "replace",
-  "rename",
-  "supersede",
-  "link",
-  "unlink",
-  "sync",
-  "rollup",
-  "orphans",
-  "schema",
-  "types",
-  "scaffold",
-  "graph",
-  "path",
-  "impact",
-  "cache",
-  "snapshot",
-  "changed",
-  "provenance",
-  "explorer",
-  "export",
-  "query",
-  "pack",
-  "read",
-  "agent",
-  "instructions",
-  "agents",
-  "help",
-  "context",
-  "tasks",
-  "task",
-  "search",
-  "manifest",
-] as const;
+/** The command list is shared with the print-time rename ({@link PRINTED_COMMAND_VERBS}). */
+const SCAN_VERBS = PRINTED_COMMAND_VERBS;
 const LEGACY_PRINTED = new RegExp(
   `\\.lore\\/|\\.quest\\/|\\b(?:lore|quest)\\s+(?:(?:${SCAN_VERBS.join("|")})\\b|\\$\\{)`,
 );
@@ -661,8 +626,8 @@ interface AllowEntry {
   readonly hashes: readonly string[];
 }
 
-// src/core/log.ts is also left for the OKF slices, but has no matching string today; an entry is
-// added only when one appears, and the scan catches that addition.
+// src/core/log.ts has no matching string today; an entry is added only when one appears, and the
+// scan catches that addition.
 const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/adapters/quest-data-directory.ts",
@@ -702,11 +667,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["d80dd1955c8b1161"],
   },
   {
-    file: "src/commands/check.ts",
-    reason: "left for the OKF slices",
-    hashes: ["db6687988d5f2a23"],
-  },
-  {
     file: "src/commands/explorer.ts",
     reason: "generated file with a fixed name (explorer artifact default path)",
     hashes: ["4181b8a5631316ad"],
@@ -717,24 +677,9 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["31f8fb2bb882ab75", "31f8fb2bb882ab75", "08398e694cde35f3", "4f1019304c39b760", "f895a4d7cc63070d"],
   },
   {
-    file: "src/commands/instructions.ts",
-    reason: "printed guide text (guidance slice)",
-    hashes: ["6046834defd4a2a4", "fda26733f5a48336"],
-  },
-  {
     file: "src/commands/link.ts",
-    reason: "left for the OKF slices",
-    hashes: [
-      "5a10ae217cb1d894",
-      "a2cb67ab0b829257",
-      "408221f5ed4f2f6a",
-      "c5138ce3a398e9b1",
-      "8244ee37c666ebd2",
-      "f596518c7f450935",
-      "f12a241e2e2cb37e",
-      "eea5f7619839632b",
-      "e10c2316e894feec",
-    ],
+    reason: "generated commit messages (fixed text)",
+    hashes: ["5a10ae217cb1d894", "a2cb67ab0b829257"],
   },
   {
     file: "src/commands/new.ts",
@@ -747,35 +692,9 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["ce4a8935c62c9453"],
   },
   {
-    file: "src/commands/scaffold.ts",
-    reason: "left for the OKF slices",
-    hashes: ["4f4f1d1656e61187", "bb927bd6b6ffeb8a", "6efc55545e684799"],
-  },
-  {
-    file: "src/commands/sync.ts",
-    reason: "left for the OKF slices",
-    hashes: ["4a80fd8d51dae89d", "d122cd11dfc02d96", "30120a4783bfd9df"],
-  },
-  {
     file: "src/config.ts",
     reason: "fixed legacy-relative path (config)",
     hashes: ["bdba881a647dbbed"],
-  },
-  {
-    file: "src/core/agent-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Claude agent bridge)",
-    hashes: [
-      "ead9ca5fa3d57b1c",
-      "bb4844c6c4ef38ee",
-      "77132aa48a174ad2",
-      "9eb160a70c8f743a",
-      "9a3c8cb32a49adc6",
-      "92f7ad28c404c7fe",
-      "b154f7865d5f44a5",
-      "bda9ea9797a4b494",
-      "f03626be58473b43",
-      "d7259b3361da25dc",
-    ],
   },
   {
     file: "src/core/agent-profile.ts",
@@ -783,37 +702,17 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["3f6e4101226d373f"],
   },
   {
-    file: "src/core/antigravity-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Antigravity bridge)",
-    hashes: ["187fc87645783868"],
-  },
-  {
-    file: "src/core/bundle.ts",
-    reason: "left for the OKF slices",
-    hashes: ["0a9390afb1166a59", "88f7e89f4789655b"],
-  },
-  {
     file: "src/core/check.ts",
-    reason: "left for the OKF slices",
+    reason:
+      "stored check finding messages (kept fixed in JSON, rendered in the started name when printed) and the unattributable message's running-program name",
     hashes: [
       "45e98264b9ec1b71",
       "d8bab81b98e74a20",
       "f9228acdce83e8fd",
-      "4fa576ac3e407c52",
-      "25bbb937b20612fc",
+      "d829217ae1b100d2",
+      "1da32370eb68b8e0",
       "afeeabc4020cca3e",
-      "880c5ffa82e7219d",
     ],
-  },
-  {
-    file: "src/core/codex-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Codex bridge)",
-    hashes: ["a3eeb221f91936eb", "ab61b737e619d260", "3fb0b438489fc221"],
-  },
-  {
-    file: "src/core/consumer-scaffold.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated scaffold file header)",
-    hashes: ["881944de3c26ef1c"],
   },
   {
     file: "src/core/cross-ref.ts",
@@ -826,31 +725,14 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["031d8da2681694a6", "fcb9175262dd055e", "99a29e867bad976e"],
   },
   {
-    file: "src/core/hermes-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Hermes bridge)",
-    hashes: ["aa3785fa1817b7b0"],
+    file: "src/core/instructions.ts",
+    reason: "fixed legacy-relative paths in printed guide text (guidance slice)",
+    hashes: ["c2f0083d67b183d1", "e225b68c6cc53dab", "90ce5df1016cf420", "49ea1305739d909a", "f061ace323b42b6b"],
   },
   {
-    file: "src/core/instructions.ts",
-    reason: "printed guide text (guidance slice)",
-    hashes: [
-      "06907504d1c15127",
-      "350dc62bef98575e",
-      "1411c4a88de13dd0",
-      "7bc93e934511c24e",
-      "3a8547b1c097e190",
-      "28aa32f7ac1568eb",
-      "c0ad139754970610",
-      "12e4de418a8d18c9",
-      "9505b58d57146681",
-      "fd29aa03c482b9fb",
-      "7f87b08e1b9e3396",
-      "b8bbe8f6ba566fb8",
-      "c38e1f93191d4c16",
-      "783379b7682727f9",
-      "553978c331a96ff9",
-      "a533fefe0f51daba",
-    ],
+    file: "src/core/consumer-scaffold.ts",
+    reason: "old scaffold header, matched so a file 0.15.1 wrote counts as unchanged",
+    hashes: ["673bfb9b6e6bc3f7"],
   },
   {
     file: "src/core/ladybug-lifecycle.ts",
@@ -865,12 +747,12 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/core/manifest.ts",
     reason: "manifest/help command examples (help slice)",
-    hashes: ["a8d112d37dc00584", "2dba24e046b9f42b", "2576a89ee5d24afb", "bb4844c6c4ef38ee"],
+    hashes: ["a8d112d37dc00584", "2dba24e046b9f42b", "2576a89ee5d24afb"],
   },
   {
     file: "src/core/migrate.ts",
-    reason: "legacy detection (old generated marker rewritten by migrate)",
-    hashes: ["62da91a98ad7bf59"],
+    reason: "legacy detection (old generated markers kept beside the new ones)",
+    hashes: ["62da91a98ad7bf59", "a733de63089e24fb"],
   },
   {
     file: "src/core/profile.ts",
@@ -879,33 +761,19 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/scaffold.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated scaffold templates; also fixed paths)",
-    hashes: [
-      "3fc9a725ff1c774d",
-      "bbc4b4d24475e76c",
-      "f8f0f49c735d24ac",
-      "87e1b96295387c89",
-      "18e6f3cd3894ee6e",
-      "10be2b7bbef8c34b",
-      "a209ed4127a85b07",
-      "dc629a1ba88daa86",
-      "c8af7615a120405e",
-    ],
+    reason: "generated scaffold templates that say lore as the product name; also fixed paths",
+    hashes: ["3fc9a725ff1c774d", "bbc4b4d24475e76c", "f8f0f49c735d24ac", "87e1b96295387c89", "18e6f3cd3894ee6e"],
   },
   {
     file: "src/core/schema.ts",
-    reason: "left for the OKF slices",
+    reason:
+      "recorded output-golden.json hint, printed message naming the historical supersede command, and fixed legacy-relative schema path",
     hashes: ["824e3d12cac62da4", "e8a7de4843b77823", "3fc9a725ff1c774d"],
   },
   {
     file: "src/core/snapshot-store.ts",
     reason: "fixed legacy-relative cache path",
     hashes: ["0302a6bf19655c02"],
-  },
-  {
-    file: "src/core/template.ts",
-    reason: "left for the OKF slices",
-    hashes: ["d474ca9f064b0deb", "9110a02cad8e791c", "86ca6c45bd62c0c3"],
   },
   {
     file: "src/core/workspace-retrieval.ts",
@@ -987,6 +855,21 @@ test("every legacy directory or command string in the source is allow-listed wit
 // Each entry says who reads the fixed name. Anything a person reads is passed through `inStartedName`.
 const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
   {
+    file: "src/core/agent-bridge.ts",
+    reason: "generated files (Claude skill and CLAUDE.md nudge), read by whoever opens them, whoever generated them",
+    hashes: [
+      "cd25153b3dafd79b",
+      "b95b5f8503aff998",
+      "45e94c291b290357",
+      "cee8f11cf5b81d3a",
+      "649fd9f94ca3fb7f",
+      "25613b96a0d46a4c",
+      "ad8bcd054916792d",
+      "2023ae842e8ec454",
+      "3a6953ffce33a3ea",
+    ],
+  },
+  {
     file: "src/core/agent-context.ts",
     reason:
       "context pack text, read by the agent given the pack, so its digest never depends on the started name; " +
@@ -999,6 +882,11 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     hashes: ["08d92c82ba045de1", "45734d7762c1b5d7", "60e9386371ee8a5b"],
   },
   {
+    file: "src/core/antigravity-bridge.ts",
+    reason: "generated file (GEMINI.md context), read by whoever opens it, whoever generated it",
+    hashes: ["ff5d41dc8fc04094"],
+  },
+  {
     file: "src/core/command-name.ts",
     reason:
       "stored task-read advice (explorer HTML and digest, search index, JSON), fixed whoever wrote it; " +
@@ -1006,14 +894,46 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     hashes: ["d9487e881b7ce51d"],
   },
   {
+    file: "src/core/codex-bridge.ts",
+    reason: "generated files (Codex skill and AGENTS.md nudge), read by whoever opens them, whoever generated them",
+    hashes: ["3045509844fcec9e", "6240e6102690d820", "3781ff128c75594a"],
+  },
+  {
     file: "src/core/explorer.ts",
     reason: "generated file (the explorer HTML), read by whoever opens it, whoever generated it",
     hashes: ["f4e7b8b989c15352"],
   },
   {
+    file: "src/core/instructions.ts",
+    reason: "printed guide text; the instructions printer renders every title and body through inStartedName",
+    hashes: [
+      "30ad909d444e23db",
+      "8482092081d9ad28",
+      "992818661ed7b70c",
+      "197340f581ecef98",
+      "276ca69c33a0be11",
+      "48738e09f5f5c8c8",
+      "e4e6b796314e7db3",
+      "c2f0083d67b183d1",
+      "d72fabdaf2e82acf",
+      "e225b68c6cc53dab",
+      "aa15135ab2dd6a22",
+      "90ce5df1016cf420",
+      "49ea1305739d909a",
+      "855eaf5340569770",
+      "f061ace323b42b6b",
+      "d65b3d9f8869c26c",
+    ],
+  },
+  {
     file: "src/commands/help.ts",
     reason: "help text a person reads; the enclosing inStartedName call of the finished text renames it",
     hashes: ["53e4903ca03517af", "b505be2b31e894c6", "384209b4392b7b4b"],
+  },
+  {
+    file: "src/core/hermes-bridge.ts",
+    reason: "generated file (.hermes.md context), read by whoever opens it, whoever generated it",
+    hashes: ["3805b15376dfae83"],
   },
   {
     file: "src/core/manifest.ts",
@@ -1102,9 +1022,20 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     ],
   },
   {
+    file: "src/core/migrate.ts",
+    reason: "generated marker prefix recognised when migrating a leftover skill (fixed text)",
+    hashes: ["0c1ebe38f26184ac"],
+  },
+  {
     file: "src/core/scaffold.ts",
-    reason: "generated file (the OKF 0.3 root index), read by whoever opens it, whoever generated it",
-    hashes: ["c8a9d759fad4bbd9"],
+    reason:
+      "generated files (root index, config.toml, profile.toml), read by whoever opens them, whoever generated them",
+    hashes: ["c8a9d759fad4bbd9", "15132ae33ffe9949", "d2382197f0d95eb5", "6b476e19958a91f1"],
+  },
+  {
+    file: "src/core/template.ts",
+    reason: "generated file text (Constitution and Constants bodies)",
+    hashes: ["9d11e7ed22c66918", "4baf1885d5f97a20"],
   },
 ];
 
@@ -1520,4 +1451,408 @@ describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
       "unchanged",
     );
   });
+
+  test("two converted usage texts name the command the program was started with", async () => {
+    const repo = await makeRepo("new");
+    const rows = [
+      {
+        args: ["scaffold"],
+        modern: "`opum-context scaffold` needs a target",
+        legacy: "`lore scaffold` needs a target",
+      },
+      {
+        args: ["link"],
+        modern: "`opum-context link` needs a concept id",
+        legacy: "`lore link` needs a concept id",
+      },
+    ] as const;
+    for (const row of rows) {
+      const modern = await cli(repo.root, row.args);
+      expect(modern.code).toBe(2);
+      expect(modern.stderr).toContain(row.modern);
+      expect(modern.stderr).not.toContain(row.legacy);
+      const legacy = await cli(repo.root, row.args, true);
+      expect(legacy.code).toBe(2);
+      expect(legacy.stderr).toContain(row.legacy);
+      expect(legacy.stderr).not.toContain(row.modern);
+    }
+  });
+});
+
+describe("OCTX-958 a printed finding names the command the program was started with", () => {
+  async function checkAs(
+    root: string,
+    legacy: boolean,
+    mode: "plain" | "json",
+  ): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+    setStartedName(legacy);
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runCheck({
+      root,
+      output: { mode, color: false },
+      args: [],
+      stdout: { write: (chunk: string) => void stdout.push(chunk) },
+      stderr: { write: (chunk: string) => void stderr.push(chunk) },
+      adapter: fakeAdapter([makeTask("LORE-1", { status: "Done" })]),
+      headCommitDate: () => "2026-12-22",
+    });
+    return { code, stdout: stdout.join(""), stderr: stderr.join("") };
+  }
+
+  function fixture(name: string): string {
+    const root = mkdtempSync(join(tmpdir(), `octx958-finding-${name}-`));
+    roots.push(root);
+    return root;
+  }
+
+  test("index-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("index");
+    write(
+      root,
+      "docs/index.md",
+      '---\ntype: Reference\nokf_version: "0.2"\ntitle: Docs\nsummary: Root.\n---\n# Docs\n\n<!-- lore:index:begin -->\n<!-- lore:index:end -->\n',
+    );
+    write(root, "docs/a.md", "---\ntype: Reference\ntitle: A\nsummary: Page.\n---\nBody.\n");
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.code).toBe(6);
+    expect(modern.stdout).toContain("run `opum-context sync` to regenerate it");
+    expect(modern.stdout).not.toContain("run `lore sync`");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore sync` to regenerate it");
+    expect(legacy.stdout).not.toContain("run `opum-context sync`");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore sync` to regenerate it");
+  });
+
+  test("status-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("status");
+    write(
+      root,
+      "docs/index.md",
+      '---\ntype: Reference\nokf_version: "0.2"\ntitle: Docs\nsummary: Root.\n---\n# Docs\n',
+    );
+    write(
+      root,
+      "docs/stories/x.md",
+      "---\ntype: Story\ntitle: X\nsummary: X.\nstatus: deprecated\nlore_task_status: todo\ntasks:\n  - lore-1\n---\n# X\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+    );
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.code).toBe(6);
+    expect(modern.stdout).toContain("run `opum-context sync` to reconcile");
+    expect(modern.stdout).not.toContain("run `lore sync` to reconcile");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore sync` to reconcile");
+    expect(legacy.stdout).not.toContain("run `opum-context sync` to reconcile");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore sync` to reconcile");
+  });
+
+  test("managed-block-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("managed");
+    write(
+      root,
+      "docs/index.md",
+      '---\ntype: Reference\nokf_version: "0.2"\ntitle: Docs\nsummary: Root.\n---\n# Docs\n',
+    );
+    write(
+      root,
+      "docs/stories/x.md",
+      "---\ntype: Story\ntitle: X\nsummary: X.\nstatus: deprecated\nlore_task_status: done\ntasks:\n  - lore-1\n---\n# X\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+    );
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.stdout).toContain("run `opum-context sync` to regenerate it from live task data");
+    expect(modern.stdout).not.toContain("run `lore sync` to regenerate it from live task data");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore sync` to regenerate it from live task data");
+    expect(legacy.stdout).not.toContain("run `opum-context sync` to regenerate it from live task data");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore sync` to regenerate it from live task data");
+  });
+
+  test("schema-drift: the printed remedy names the folder in use in both layouts, JSON keeps the stored bytes", async () => {
+    for (const layout of ["new", "legacy"] as const) {
+      const root = fixture(`schema-${layout}`);
+      await runInit({
+        root,
+        args: ["--allow-no-git"],
+        output: JSON_OUTPUT,
+        stdout: capture(),
+        clock: () => new Date("2026-06-25T12:00:00Z"),
+      });
+      if (layout === "legacy") {
+        renameSync(join(root, ".opum/context"), join(root, ".lore"));
+      }
+      const schemasDir = layout === "legacy" ? ".lore/schemas" : ".opum/context/schemas";
+      const storyPath = join(root, schemasDir, "story.schema.json");
+      const schema = JSON.parse(readFileSync(storyPath, "utf8")) as { properties: Record<string, unknown> };
+      const dropped = Object.keys(schema.properties).find((key) => key.startsWith("claim_") || key === "relations");
+      expect(dropped).toBeDefined();
+      delete schema.properties[dropped as string];
+      writeFileSync(storyPath, `${JSON.stringify(schema, null, 2)}\n`);
+      const modern = await checkAs(root, false, "plain");
+      expect(modern.code).toBe(6);
+      expect(modern.stdout).toContain(`run \`opum-context schema export\` and commit \`${schemasDir}/\``);
+      expect(modern.stdout).not.toContain("run `lore schema export`");
+      const legacy = await checkAs(root, true, "plain");
+      expect(legacy.stdout).toContain(`run \`lore schema export\` and commit \`${schemasDir}/\``);
+      expect(legacy.stdout).not.toContain("run `opum-context schema export`");
+      const modernJson = await checkAs(root, false, "json");
+      const legacyJson = await checkAs(root, true, "json");
+      expect(legacyJson.stdout).toBe(modernJson.stdout);
+      expect(modernJson.stdout).toContain(`run \`lore schema export\` and commit \`${schemasDir}/\``);
+      expect(modernJson.stdout).toContain('"rule":"schema-drift"');
+    }
+  });
+
+  test("schema-unattributable: the message names the profile file in use in both layouts", async () => {
+    for (const layout of ["new", "legacy"] as const) {
+      const root = fixture(`orphan-${layout}`);
+      await runInit({
+        root,
+        args: ["--allow-no-git"],
+        output: JSON_OUTPUT,
+        stdout: capture(),
+        clock: () => new Date("2026-06-25T12:00:00Z"),
+      });
+      if (layout === "legacy") {
+        renameSync(join(root, ".opum/context"), join(root, ".lore"));
+      }
+      const dataDir = layout === "legacy" ? ".lore" : ".opum/context";
+      writeFileSync(join(root, dataDir, "schemas", "gone.schema.json"), "{}\n");
+      for (const mode of ["plain", "json"] as const) {
+        const result = await checkAs(root, false, mode);
+        expect(result.stdout).toContain(`on the profile (\`${dataDir}/profile.toml\`, or`);
+        if (layout === "new") expect(result.stdout).not.toContain(".lore/");
+        if (mode === "json") expect(result.stdout).toContain('"rule":"schema-unattributable"');
+      }
+    }
+  });
+
+  test("frontmatter refusal hint prints the started name and keeps the JSON hint fixed", async () => {
+    const repo = await makeRepo("new");
+    write(
+      repo.root,
+      "docs/reference/bad.md",
+      "---\ntype: Reference\ntitle: Bad\nsummary: Bad.\ntags: not-a-list\n---\n# Bad\n",
+    );
+    const hint = "fix the field(s) named above to match the type's schema, or run";
+    const modern = await cli(repo.root, ["sync"], false);
+    expect(modern.code).toBe(6);
+    expect(modern.stderr).toContain(`${hint} \`opum-context validate\``);
+    expect(modern.stderr).not.toContain("run `lore validate`");
+    const legacy = await cli(repo.root, ["sync"], true);
+    expect(legacy.code).toBe(6);
+    expect(legacy.stderr).toContain(`${hint} \`lore validate\``);
+    expect(legacy.stderr).not.toContain("run `opum-context validate`");
+    const modernJson = await cli(repo.root, ["sync", "--json"], false);
+    const legacyJson = await cli(repo.root, ["sync", "--json"], true);
+    expect(modernJson.code).toBe(6);
+    expect(legacyJson.stderr).toBe(modernJson.stderr);
+    expect(modernJson.stderr).toContain(`"hint":"${hint} \`lore validate\`"`);
+  });
+});
+
+/**
+ * OCTX-958 point 5: every command named in a hint or message exists, with every flag it names,
+ * against the CLI's own manifest. The command forms come out of the string literals and templates
+ * in src/ and hooks/, including the forms built with the started-name helper (`startedName()` and
+ * `inStartedName(...)`). A minimum count fails an empty read.
+ */
+interface NamedCommandForm {
+  readonly file: string;
+  readonly text: string;
+  readonly binary: "opum-context" | "lore";
+  readonly command: string;
+  readonly flags: readonly string[];
+  /** True when the text introduces this as a command, not a product-word coincidence in prose. */
+  readonly introduced: boolean;
+}
+
+function renderedCommandText(node: ts.Node): string | null {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (!ts.isTemplateExpression(node)) return null;
+  let value = node.head.text;
+  for (const span of node.templateSpans) {
+    const expr = span.expression;
+    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
+      if (expr.expression.text === "startedName") {
+        value += "opum-context";
+      } else if (expr.expression.text === "inStartedName") {
+        const arg = expr.arguments[0];
+        const inner = arg === undefined ? null : renderedCommandText(arg);
+        value += inner ?? "<expr>";
+      } else {
+        value += "<expr>";
+      }
+    } else if (ts.isIdentifier(expr)) {
+      value += `<${expr.text}>`;
+    } else {
+      value += "<expr>";
+    }
+    value += span.literal.text;
+  }
+  return value;
+}
+
+function commandFormsIn(file: string, text: string, strictStart = false): NamedCommandForm[] {
+  const forms: NamedCommandForm[] = [];
+  const parts = text.split("`");
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index] ?? "";
+    const inCode = index % 2 === 1;
+    for (const token of ["opum-context", "lore"] as const) {
+      let from = 0;
+      while (true) {
+        const at = part.indexOf(token, from);
+        if (at < 0) break;
+        from = at + 1;
+        const before = at === 0 ? "" : (part[at - 1] ?? "");
+        if (/[\w@./:_-]/.test(before)) continue;
+        const after = part[at + token.length] ?? "";
+        if (token === "opum-context") {
+          if (/[\w@-]/.test(after) || after === "/" || after === ".") continue;
+        } else if (after !== " " && after !== "\t") {
+          continue;
+        }
+        let scope = part.slice(at);
+        if (!inCode) {
+          const stop = scope.search(/\n|[.;]\s/u);
+          if (stop >= 0) scope = scope.slice(0, stop);
+        }
+        scope = scope.trimEnd();
+        const tokens = scope.split(/\s+/u).filter((entry) => entry !== "");
+        const verb = (tokens[1] ?? "").replace(/^[`'"([{]+/u, "").replace(/[`'"),.;:\]}]+$/u, "");
+        if (verb === "") continue;
+        if (verb.startsWith("-")) {
+          forms.push({
+            file,
+            text: scope,
+            binary: token,
+            command: "",
+            flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
+            introduced: true,
+          });
+          continue;
+        }
+        if (verb.startsWith("<") || verb.startsWith("$") || verb.startsWith("[")) continue;
+        const introduced =
+          inCode ||
+          (strictStart && at === 0) ||
+          /(?:^|\n)[ \t]+$/u.test(part.slice(0, at)) ||
+          /(?:^|[\s(])(?:run|rerun|e\.g\.|use|then|via|like|stop)\s+$/iu.test(part.slice(0, at));
+        const known = findManifestCommand(verb, token === "lore") !== undefined;
+        if (!known) {
+          if (introduced) {
+            forms.push({ file, text: scope, binary: token, command: verb, flags: [], introduced });
+          }
+          continue;
+        }
+        forms.push({
+          file,
+          text: scope,
+          binary: token,
+          command: verb,
+          flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
+          introduced,
+        });
+      }
+    }
+  }
+  return forms;
+}
+
+function commandFormsInSource(): NamedCommandForm[] {
+  const files = [
+    ...[...new Bun.Glob("src/**/*.ts").scanSync({ cwd: join(import.meta.dir, "..") })],
+    ...[...new Bun.Glob("hooks/**/*.{ts,tsx}").scanSync({ cwd: join(import.meta.dir, "..") })],
+  ]
+    .map((file) => file.replaceAll("\\", "/"))
+    .sort();
+  const forms: NamedCommandForm[] = [];
+  for (const file of files) {
+    const text = readFileSync(join(import.meta.dir, "..", file), "utf8");
+    const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const seen = new Set<string>();
+    const add = (found: readonly NamedCommandForm[]): void => {
+      for (const form of found) {
+        const key = `${form.file}\0${form.text}\0${form.command}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        forms.push(form);
+      }
+    };
+    const visit = (node: ts.Node): void => {
+      const rendered = renderedCommandText(node);
+      if (rendered !== null) add(commandFormsIn(file, rendered));
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "inStartedName") {
+        const arg = node.arguments[0];
+        const renderedArg = arg === undefined ? null : renderedCommandText(arg);
+        if (renderedArg !== null) add(commandFormsIn(file, renderedArg, true));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return forms;
+}
+
+test("every command named in a hint or message exists with the flags it names, checked against the manifest", () => {
+  // A form spelled `opum-context` is checked against the new package's manifest, where the
+  // alias-only `context` and `tasks` do not exist; a form spelled `lore` is checked against the
+  // alias manifest, which carries them (OCTX-958).
+  const manifests = {
+    "opum-context": buildManifest(false),
+    lore: buildManifest(true),
+  } as const;
+  const commandsByBinary = {
+    "opum-context": new Map(manifests["opum-context"].commands.map((command) => [command.name, command])),
+    lore: new Map(manifests.lore.commands.map((command) => [command.name, command])),
+  } as const;
+  const globalFlagsByBinary = {
+    "opum-context": new Set(manifests["opum-context"].globalFlags.map((flag) => flag.name)),
+    lore: new Set(manifests.lore.globalFlags.map((flag) => flag.name)),
+  } as const;
+  const forms = commandFormsInSource();
+  expect(forms.length).toBeGreaterThanOrEqual(80);
+  const failures: string[] = [];
+  for (const form of forms) {
+    const globalFlags = globalFlagsByBinary[form.binary];
+    if (form.command === "") {
+      const bad = form.flags.filter((flag) => !globalFlags.has(flag));
+      if (bad.length > 0) {
+        failures.push(`${form.file}: unknown global flag --${bad.join(", --")} in ${JSON.stringify(form.text)}`);
+      }
+      continue;
+    }
+    const command = commandsByBinary[form.binary].get(form.command);
+    if (command === undefined) {
+      failures.push(`${form.file}: unknown command "${form.command}" in ${JSON.stringify(form.text)}`);
+      continue;
+    }
+    const allowed = new Set([...command.flags.map((flag) => flag.name), ...globalFlags]);
+    const bad = [...new Set(form.flags.filter((flag) => !allowed.has(flag)))];
+    if (bad.length > 0) {
+      failures.push(
+        `${form.file}: unknown flag(s) --${bad.join(", --")} for ${form.command} in ${JSON.stringify(form.text)}`,
+      );
+    }
+    if (form.introduced) {
+      failures.push(
+        ...subcommandFailures({
+          source: form.file,
+          command: form.text,
+          expectedName: form.binary,
+          templateTokens: parseArgsTemplate(command.args),
+        }),
+      );
+    }
+  }
+  expect(failures).toEqual([]);
 });

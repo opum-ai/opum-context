@@ -16,6 +16,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 # Portable Markdown
 
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
 A `docs/` bundle produced by lore has to render correctly in four very different
 places at once: rendered on **GitHub**, edited and graphed in **Obsidian**,
 built as a static site by **MkDocs (Material)**, and built as a static site by
@@ -37,8 +39,8 @@ broader link rules and how they interact with OKF §5, see
 > will **not** rewrite your prose. An automatic `--fix` converter (wikilinks →
 > relative links, callouts → admonitions, etc.) is **deferred**; today the human
 > or agent fixes the flagged lines. The one exception is link *form* on files
-> lore itself authors (`lore new`, `lore rename`, `lore supersede`,
-> `lore link`): there lore always emits the portable link form to begin with.
+> Opum Context itself authors (`opum-context new`, `opum-context rename`, `opum-context supersede`,
+> `opum-context link`): there Opum Context always emits the portable link form to begin with.
 
 ---
 
@@ -50,7 +52,7 @@ what lore writes:
 
 - **ATX headings** (`#`–`######`). One H1 per document, matching the
   frontmatter `title`. Anchors are GitHub-style slugs (lowercased, spaces →
-  `-`, punctuation stripped); `lore check` validates that every in-bundle
+  `-`, punctuation stripped); `opum-context check` validates that every in-bundle
   `#anchor` link resolves to a real heading.
 - **GFM tables**, **fenced code blocks** with language hints, **task lists**
   (`- [ ]`), **blockquotes**, ordered/unordered lists, **strikethrough**
@@ -97,8 +99,8 @@ load-bearing:
 | **`.md` suffix kept** | GitHub and Obsidian link to the **file**; they need the extension. MkDocs and Docusaurus strip/rewrite `.md` → clean URL at build time, so keeping it is harmless there but mandatory for the first two. (Extensionless links break GitHub and Obsidian.) |
 | **URL-encoded** | Paths with spaces or other reserved characters (`task-42%20-%20Bulk%20archive.md`) must be percent-encoded or GitHub and several Markdown parsers will not resolve them. lore encodes when it authors links and warns when it finds raw spaces in a link target. |
 
-lore **enforces** this form on every link it writes itself (`lore new`,
-`lore rename`, `lore supersede`, `lore link`, managed task blocks), and the
+Opum Context **enforces** this form on every link it writes itself (`opum-context new`,
+`opum-context rename`, `opum-context supersede`, `opum-context link`, managed task blocks), and the
 portability lint **detects** deviations (`/`-absolute, missing `.md`,
 unencoded characters) and warns.
 
@@ -127,7 +129,7 @@ lore detects each and emits a **warning** — it does **not** rewrite them.
 These checks are pure pattern detection over the Markdown body (lore skips
 [lore-managed regions](consumer-compatibility.md) and code/fenced spans where
 the same characters are legitimate). They never fail the build on their own —
-they surface as warnings in `lore check`'s portability lint.
+they surface as warnings in `opum-context check`'s portability lint.
 
 ---
 
@@ -156,7 +158,7 @@ lore's rules for staying MDX-safe:
   lint flags neither.
 - **Files stay `.md`, never `.mdx`.** Keeping the `.md` extension is what makes
   the same file portable to GitHub/Obsidian/MkDocs. lore therefore never writes
-  `.mdx`; instead, [`lore scaffold`](consumer-compatibility.md) configures
+  `.mdx`; instead, [`opum-context scaffold`](consumer-compatibility.md) configures
   Docusaurus with `markdown.format: 'detect'`, so Docusaurus treats a `.md` file
   as MDX only when it actually contains JSX — minimizing the raw-`<`/`{` blast
   radius for ordinary docs.
@@ -179,7 +181,7 @@ To restate the boundary, because it is the most common misunderstanding:
   form, no Obsidian-isms, MDX-safe — so a fresh bundle is portable by
   construction.
 - **lore detects non-portable Markdown** you (or an agent) wrote, via the
-  portability lint, and **warns**. Warnings are surfaced by `lore check` and in
+  portability lint, and **warns**. Warnings are surfaced by `opum-context check` and in
   the [CLI contract](cli-contract.md); on their own they do **not** fail the
   build (drift and broken internal links do — see
   [OKF conformance](okf-conformance.md)).
@@ -197,7 +199,7 @@ errors) on all four targets. See
 ## The portability lint
 
 The portability lint is the mechanism behind everything above. It runs as part
-of [`lore check`](cli-contract.md) over the whole bundle and reports:
+of [`opum-context check`](cli-contract.md) over the whole bundle and reports:
 
 - non-portable **link form** — `/`-absolute, missing `.md`, unencoded spaces,
   wikilinks/embeds, accidental-colon filenames (`notes:2026.md`, read as a

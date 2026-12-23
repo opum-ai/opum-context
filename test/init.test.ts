@@ -35,6 +35,7 @@ import {
   type TrackerEnvironmentEntry,
   trackerEntry,
 } from "../src/adapters/tracker-environment";
+import { runCheck } from "../src/commands/check";
 import {
   createRealPrompter,
   type InitOptions,
@@ -44,12 +45,15 @@ import {
   runInit,
   wizardSkippedNotice,
 } from "../src/commands/init";
+import { runSchema } from "../src/commands/schema";
 import { loadConfig } from "../src/config";
 import { buildGeminiContextDoc, GEMINI_MD_REL_PATH } from "../src/core/antigravity-bridge";
 import { loadBundle } from "../src/core/bundle";
 import { parseConcept } from "../src/core/concept";
 import { buildHermesContextDoc, HERMES_CONTEXT_REL_PATH } from "../src/core/hermes-bridge";
 import { findInstructionTopic } from "../src/core/instructions";
+import { defaultProfile } from "../src/core/profile";
+import { emitSchemaFiles } from "../src/core/schema";
 import { EXIT_CODES, exitCodeFor, LoreError, reportError, WarningCollector } from "../src/errors";
 import { VERSION } from "../src/meta";
 import type { OutputContext } from "../src/output";
@@ -332,6 +336,56 @@ function legacyBundle(): void {
   mkdirSync(join(root, "backlog", "tasks"), { recursive: true });
   writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - To Do\n  - In Progress\n  - Done\n");
 }
+
+/**
+ * OCTX-958: every `.lore/` text `init` may write into a new repository, exactly as it is written.
+ * Anyone who follows such a path creates `.lore/`, and later writes then refuse.
+ */
+const LEGACY_PATH_LINES_INIT_MAY_WRITE: ReadonlyArray<{ file: string; line: string; reason: string }> = [];
+
+describe("opum-context init — no file it writes points at the legacy folder (OCTX-958)", () => {
+  const written = (dir: string): string[] => treeDigest(dir).map((line) => line.slice(0, line.lastIndexOf(" ")));
+
+  test.each(["0.2", "0.3"])("OKF %s, every bridge and scaffold", async (okf) => {
+    const seeded = ".opum/context/profile.toml";
+    if (okf === "0.3") {
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      writeFileSync(
+        join(root, seeded),
+        '[profile]\nname = "demo"\nokf_version = "0.3"\n[base.fields]\ntype = { required = true }\n[[types]]\nname = "Reference"\n',
+      );
+    }
+    const bridges = ["--claude", "--codex", "--hermes", "--antigravity"];
+    const { code } = await init({
+      args: [...bridges, "--no-tracker", "--obsidian", "--scaffold", "mkdocs", "--scaffold", "docusaurus"],
+    });
+    expect(code).toBe(0);
+    const files = written(root).filter((file) => !(okf === "0.3" && file === seeded));
+    // Positive controls: the files this check exists for were written and are read.
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "CLAUDE.md",
+        "AGENTS.md",
+        ".hermes.md",
+        "GEMINI.md",
+        "mkdocs.yml",
+        "docs/index.md",
+        ".opum/context/config.toml",
+      ]),
+    );
+    expect(files.length).toBeGreaterThanOrEqual(15);
+    expect(readFileSync(join(root, "docs/index.md"), "utf8")).toContain(okf);
+
+    const offending = files.flatMap((file) =>
+      readFileSync(join(root, file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(".lore/"))
+        .filter((line) => !LEGACY_PATH_LINES_INIT_MAY_WRITE.some((known) => known.file === file && known.line === line))
+        .map((line) => `${file}: ${line}`),
+    );
+    expect(offending).toEqual([]);
+  });
+});
 
 describe("lore init — fresh bundle (AC#1)", () => {
   test("creates the full scaffold and exits 0", async () => {
@@ -2149,7 +2203,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
 
     const guidance = findInstructionTopic("agents")?.body.replace(/\s+/g, " ") ?? "";
     expect(guidance).toContain(
-      "A bare `lore init` -- no bridge flag, run non-interactively -- creates NO bridge at all",
+      "A bare `opum-context init` -- no bridge flag, run non-interactively -- creates NO bridge at all",
     );
     expect(guidance).not.toContain("still bootstraps Claude by default");
   });
@@ -4151,5 +4205,74 @@ describe("lore init — the wizard gate as a pure function (LCLI-771, ODOC-556)"
     };
     console.log(`tty-baseline ${JSON.stringify(report)}`);
     expect(typeof report.platform).toBe("string");
+  });
+});
+
+describe("lore init — schemas follow the declared OKF version (OCTX-954)", () => {
+  const schemaPath = (root: string): string => join(root, ".opum/context/schemas/arc.schema.json");
+  const default02Schema = (): string =>
+    emitSchemaFiles(defaultProfile()).find((file) => file.path.endsWith("arc.schema.json"))?.contents ?? "";
+
+  async function checkAfterInit(): Promise<{ code: number; rules: string[] }> {
+    const stdout = capture();
+    const stderr = capture();
+    const code = await runCheck({ root, output: JSON_CTX, args: [], stdout, stderr });
+    const envelope = JSON.parse(stdout.text()) as { data: { findings: Array<{ rule: string }> } };
+    return { code, rules: envelope.data.findings.map((finding) => finding.rule) };
+  }
+
+  test("a bundle whose docs/index.md declares 0.3 writes 0.3 schemas and check has no schema-drift", async () => {
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(
+      join(root, "docs/index.md"),
+      '---\nokf_version: "0.3"\ntitle: Docs\ndescription: Root.\n---\n# Docs\n',
+    );
+    const { code } = await init();
+    expect(code).toBe(0);
+    expect(readFileSync(schemaPath(root), "utf8")).not.toBe(default02Schema());
+    const checked = await checkAfterInit();
+    expect(checked.rules.filter((rule) => rule === "schema-drift")).toEqual([]);
+    expect(checked.code).toBe(0);
+  });
+
+  test("an existing 0.2 bundle keeps the 0.2 schema bytes and check has no schema-drift", async () => {
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(
+      join(root, "docs/index.md"),
+      '---\ntype: Reference\ntitle: Docs\nsummary: Root.\nokf_version: "0.2"\n---\n# Docs\n',
+    );
+    const { code } = await init();
+    expect(code).toBe(0);
+    expect(readFileSync(schemaPath(root), "utf8")).toBe(default02Schema());
+    const checked = await checkAfterInit();
+    expect(checked.rules.filter((rule) => rule === "schema-drift")).toEqual([]);
+    expect(checked.code).toBe(0);
+  });
+
+  test("a new bundle still starts on 0.2, writes the same 0.2 schemas and check has no schema-drift", async () => {
+    const { code } = await init();
+    expect(code).toBe(0);
+    expect(readFileSync(join(root, "docs/index.md"), "utf8")).toContain('okf_version: "0.2"');
+    expect(readFileSync(schemaPath(root), "utf8")).toBe(default02Schema());
+    const checked = await checkAfterInit();
+    expect(checked.rules.filter((rule) => rule === "schema-drift")).toEqual([]);
+    expect(checked.code).toBe(0);
+  });
+
+  test("an unknown declared version gets the same schemas schema export writes today", async () => {
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(
+      join(root, "docs/index.md"),
+      '---\nokf_version: "0.4"\ntitle: Docs\ndescription: Root.\n---\n# Docs\n',
+    );
+    const { code } = await init();
+    expect(code).toBe(0);
+    const fromInit = readFileSync(schemaPath(root), "utf8");
+    expect(fromInit).toBe(default02Schema());
+    // `schema export` today ignores the unknown declaration, exits 0 and writes the profile's
+    // version (the built-in default 0.2 here); init now writes those same bytes.
+    const exported = runSchema({ root, output: JSON_CTX, args: ["export"], stdout: capture(), stderr: capture() });
+    expect(exported).toBe(0);
+    expect(readFileSync(schemaPath(root), "utf8")).toBe(fromInit);
   });
 });

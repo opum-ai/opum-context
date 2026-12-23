@@ -49,7 +49,14 @@ import {
   loadAgentProfiles,
   validateAgentProfileReferences,
 } from "../core/agent-profile";
-import { type BundleGraph, effectiveProfileFor, loadBundle, loadBundleState, walkFiles } from "../core/bundle";
+import {
+  type BundleGraph,
+  effectiveProfileFor,
+  loadBundle,
+  loadBundleState,
+  profileForSchemas,
+  walkFiles,
+} from "../core/bundle";
 import {
   type AgentProfileCounts,
   agentProfileCapacityFindings,
@@ -100,6 +107,7 @@ import { compareCodeUnits } from "../core/order";
 import {
   activeProfilePath,
   loadProfile,
+  PROFILE_REL_PATH,
   type Profile,
   profileForBundle,
   profileTypeDeclaresField,
@@ -260,7 +268,7 @@ export function runCheck(options: CheckOptions): number | Promise<number> {
   // later 6-class throw must not reach the caller as exit 6 — the code unattended repair acts on —
   // so it is escalated to `indeterminate` (exit 7). The profile load above is the one step that
   // cannot be moved behind it: without a profile there is nothing to regenerate or compare.
-  const schemaFindings = schemaDriftForRoot(options.root, profile);
+  const schemaFindings = schemaDriftForRoot(options.root, profileForSchemas(options.root, profile));
   const unattributable = schemaFindings.filter(isIndeterminateFinding).map((finding) => finding.file);
   const escalate = (err: unknown): never => {
     throw escalateToIndeterminate(err, unattributable);
@@ -290,7 +298,7 @@ export function escalateToIndeterminate(err: unknown, unattributable: readonly s
   }
   return new LoreError(
     "indeterminate",
-    `${err.message} — and lore cannot judge ${unattributable.join(", ")} (an unattributable committed schema, exit 7): do NOT run \`lore schema export\` or \`lore sync\` as a repair; read \`git log\` on it`,
+    `${err.message} — and ${inStartedName("opum-context")} cannot judge ${unattributable.join(", ")} (an unattributable committed schema, exit 7): do NOT run \`${inStartedName("opum-context")} schema export\` or \`${inStartedName("opum-context")} sync\` as a repair; read \`git log\` on it`,
     err.hint,
     err.input,
     err.printedHint,
@@ -1161,6 +1169,9 @@ function schemaDriftForRoot(root: string, profile: Profile): CheckFinding[] {
     regenerated,
     profileDigest: profileDigest(profile),
     loreVersion: VERSION,
+    schemasDir,
+    // The populated profile file when there is one (either form), else where the folder's would be.
+    profilePath: activeProfilePath(root) ?? dataPath(root, PROFILE_REL_PATH),
   });
 }
 
@@ -1655,7 +1666,7 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
       continue;
     }
     if (ignoredByGit(enclosing, folder)) {
-      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context checked")} 0 files in it`);
+      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context")} checked 0 files in it`);
     }
     const index = loaded.get(enclosing);
     if (index !== undefined) {
@@ -2173,12 +2184,13 @@ function agentProfileCountsLine(counts: AgentProfileCounts): string {
  * extra finding row once `renderReport` joins lines with `\n`. Both fields are run through the
  * shared {@link stripAnsiAndControls} (LORE-181's single home for this strip) before
  * interpolation, matching every sibling surface (`output.ts`, `commands/query.ts`,
- * `core/validate.ts`, `core/links.ts`).
+ * `core/validate.ts`, `core/links.ts`). The stored message keeps its fixed command
+ * spelling for `--json`; the printed line renders it in the started name (OCTX-958).
  */
 function findingLine(finding: CheckFinding, color: boolean): string {
   const tone = finding.severity === "error" ? ANSI.red : ANSI.yellow;
   const file = stripAnsiAndControls(finding.file);
-  const message = stripAnsiAndControls(finding.message);
+  const message = inStartedName(stripAnsiAndControls(finding.message));
   return `${paint(finding.severity, tone, color)} ${file} [${finding.rule}]: ${message}`;
 }
 

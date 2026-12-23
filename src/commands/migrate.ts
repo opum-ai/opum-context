@@ -12,6 +12,7 @@ import { inStartedName } from "../core/command-name";
 import {
   leftoverSkillLines,
   MigrationConflict,
+  MigrationElsewhere,
   type MigrationReport,
   MigrationStagingFailure,
   migrateDataDirectory,
@@ -52,6 +53,15 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
       ...(options.writeFile === undefined ? {} : { writeFile: options.writeFile }),
     });
   } catch (error) {
+    if (error instanceof MigrationElsewhere) {
+      // The command alone is renamed: the folder's path may itself contain the command's name.
+      const command = inStartedName("`opum-context migrate`");
+      throw new LoreError(
+        "not_found",
+        `${error.message}. Nothing was written.`,
+        `run ${command} in ${error.workspace}`,
+      );
+    }
     if (error instanceof MigrationConflict) throw new LoreError("conflict", error.message);
     if (error instanceof MigrationStagingFailure) throw new LoreError("drift", error.message);
     // A raw filesystem failure would otherwise escape as exit 1 (uncaught) and make the command's

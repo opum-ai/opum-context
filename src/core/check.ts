@@ -62,7 +62,7 @@ import * as yaml from "js-yaml";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { AgentProfileCapacity } from "./agent-context";
-import { extractLinkTargets, nodeText, resolveRef, walkMdast } from "./bundle";
+import { extractLinkTargets, footnoteDefinitionLinks, nodeText, resolveRef, walkMdast } from "./bundle";
 import { hasStrayFrontmatterFence, idFromPath, normalizeInput, splitRawConcept, tryReadFrontmatter } from "./concept";
 import { type Finding, isAdviceOnlyFinding as isAdviceOnly, type Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
@@ -77,10 +77,16 @@ import {
   type TaskRollupField,
 } from "./okf-version";
 import { compareCodeUnits } from "./order";
-import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeDeclaresField } from "./profile";
+import {
+  ATTESTED_COMPUTATION_TYPE,
+  PROFILE_REL_PATH,
+  type Profile,
+  profileForBundle,
+  profileTypeDeclaresField,
+} from "./profile";
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
 import { claimVersion, RELATION_KINDS, readRelations, relationVersionState } from "./relations";
-import { foldSchemaName, readGeneratorStamp, typeDirectory } from "./schema";
+import { foldSchemaName, readGeneratorStamp, SCHEMAS_DIR, typeDirectory } from "./schema";
 import { isIsoCalendarDate, reservedFileFindings, strayFenceMessage } from "./validate";
 
 export { isIsoCalendarDate };
@@ -397,7 +403,10 @@ export function collectExternalLinks(files: readonly CheckInputFile[], state?: B
     const body = bodyText(file.raw, state?.okfVersion);
     const tree = fromMarkdown(body);
     const seen = new Set<string>();
-    for (const target of extractLinkTargets(tree)) {
+    const okfPaths = capabilities?.pathFields === "okf-paths";
+    const targets = extractLinkTargets(tree, okfPaths);
+    if (okfPaths) targets.push(...usedFootnoteAddresses(tree));
+    for (const target of targets) {
       const url = target.trim();
       if (HTTP_URL.test(url) && !seen.has(url)) {
         seen.add(url);
@@ -406,6 +415,30 @@ export function collectExternalLinks(files: readonly CheckInputFile[], state?: B
     }
   }
   return links;
+}
+
+/**
+ * OKF 0.3 reads `[^label]: …` as a footnote, so {@link extractLinkTargets} only takes markdown
+ * links out of its text. A used footnote whose text is itself an `http(s)` address is still an
+ * external link target, as it was on 0.2; an unused definition stays orphaned, and a footnote that
+ * is only a local path stays prose.
+ */
+function usedFootnoteAddresses(tree: Nodes): string[] {
+  const used = new Set<string>();
+  walkMdast(tree, (node) => {
+    if (node.type === "linkReference" && node.identifier.startsWith("^")) {
+      used.add(node.identifier);
+    }
+  });
+  const targets: string[] = [];
+  walkMdast(tree, (node) => {
+    if (node.type !== "definition" || !used.has(node.identifier)) return;
+    const footnote = footnoteDefinitionLinks(node);
+    if (footnote === null) return;
+    const url = footnote.text.trim();
+    if (HTTP_URL.test(url)) targets.push(url);
+  });
+  return targets;
 }
 
 /** An `http`/`https` URL — the only externally-probeable link scheme. */
@@ -846,22 +879,27 @@ interface ExtractedLinkTarget {
 function extractLinkTargetsFor(tree: Nodes, okfPaths: boolean): ExtractedLinkTarget[] {
   if (!okfPaths) return extractLinkTargets(tree).map((target) => ({ target }));
   const definitions = new Map<string, { readonly url: string; readonly line?: number }>();
+  walkMdast(tree, (node) => {
+    if (node.type === "definition" && !node.identifier.startsWith("^") && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, { url: node.url, line: node.position?.start.line });
+    }
+  });
+  const labels = [...definitions.keys()];
   const events: Array<
     { readonly url: string; readonly line?: number } | { readonly ref: string; readonly line?: number }
   > = [];
   walkMdast(tree, (node) => {
     if (node.type === "definition") {
       const line = node.position?.start.line;
-      if (node.identifier.startsWith("^")) {
-        walkMdast(fromMarkdown(node.url), (child) => {
+      const footnote = footnoteDefinitionLinks(node, undefined, labels);
+      if (footnote !== null) {
+        for (const child of footnote.links) {
           if (child.type === "link") {
             events.push({ url: child.url, line });
           } else if (child.type === "linkReference" && !child.identifier.startsWith("^")) {
             events.push({ ref: child.identifier, line });
           }
-        });
-      } else if (!definitions.has(node.identifier)) {
-        definitions.set(node.identifier, { url: node.url, line });
+        }
       }
     } else if (node.type === "link") {
       events.push({ url: node.url, line: node.position?.start.line });
@@ -1464,6 +1502,17 @@ export interface SchemaDriftInput {
   readonly profileDigest: string;
   /** The running lore's version, for the unattributable message only. It never decides anything. */
   readonly loreVersion: string;
+  /**
+   * The repository-relative schema folder actually in use (resolved through `dataPath` in the command
+   * layer), named verbatim in the remedy. Defaults to the legacy-relative {@link SCHEMAS_DIR} for a
+   * caller that compares raw emitter paths.
+   */
+  readonly schemasDir?: string;
+  /**
+   * The repository-relative profile file in use (resolved like `schemasDir`), named in the
+   * unattributable message. Defaults to the legacy-relative {@link PROFILE_REL_PATH}.
+   */
+  readonly profilePath?: string;
 }
 
 /**
@@ -1517,10 +1566,13 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
   // check has to derive that step (opum-marketplace, 2026-09-19: 7/7 schemas, exit 6, and the
   // changelog named neither the command nor the commit). Same inline-hint idiom the status-drift and
   // managed-block-drift findings above already use: a local const interpolated into the message.
-  const hint = "run `lore schema export` and commit `.lore/schemas/`";
+  // The folder in use is resolved by the command layer through the one data-directory helper; JSON
+  // keeps the stored command spelling (rendered in the started name when printed, OCTX-958).
+  const schemasDir = `${input.schemasDir ?? SCHEMAS_DIR}/`;
+  const hint = `run \`lore schema export\` and commit \`${schemasDir}\``;
   // Orphaned prunes rather than writes, so it gets its own wording -- for the same reason, and in the
   // same idiom.
-  const pruneHint = "run `lore schema export` to prune it, then commit `.lore/schemas/`";
+  const pruneHint = `run \`lore schema export\` to prune it, then commit \`${schemasDir}\``;
   // A committed name that differs from an owned one only in letter case may BE that file on a
   // case-insensitive filesystem (LCLI-565 review). It stands in for the owned schema ONLY when the
   // exact owned name is absent AND the variant carries this binary's own stamp — the APFS state an
@@ -1596,7 +1648,7 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
         rule: "schema-unattributable",
         schemaClass: "unattributable",
         file: path,
-        message: unattributableMessage(stamp, input.loreVersion),
+        message: unattributableMessage(stamp, input.loreVersion, input.profilePath ?? PROFILE_REL_PATH),
       });
     }
   }
@@ -1608,7 +1660,7 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
  * taken on the digest), says what the reader cannot be told, and routes them to `git log` rather
  * than to any command, because there is no command whose effect here is known to be safe.
  */
-function unattributableMessage(stamp: string | null, loreVersion: string): string {
+function unattributableMessage(stamp: string | null, loreVersion: string, profilePath: string): string {
   const provenance =
     stamp === null
       ? "it carries no generator stamp (it predates stamping, or was written by hand)"
@@ -1616,7 +1668,7 @@ function unattributableMessage(stamp: string | null, loreVersion: string): strin
   return (
     `no type in the active profile owns this schema, and ${provenance}; this is lore ${loreVersion}, ` +
     "which cannot tell a removed type from a lore older than this tree — do NOT prune it: read " +
-    "`git log` on this file and on the profile (`.lore/profile.toml`, or the lore release supplying the built-in profile) and delete it by hand only if the type was removed"
+    `\`git log\` on this file and on the profile (\`${profilePath}\`, or the lore release supplying the built-in profile) and delete it by hand only if the type was removed`
   );
 }
 
@@ -1978,11 +2030,12 @@ export function linksInto(
   if (targets.length === 0) {
     return links;
   }
+  const okfPaths = state !== undefined && okfCapabilities(state.okfVersion).pathFields === "okf-paths";
   for (const file of files) {
     const dir = posix.dirname(file.path);
     const fromId = idFromPath(file.path);
     const body = bodyText(file.raw, state?.okfVersion);
-    for (const target of extractLinkTargets(fromMarkdown(body))) {
+    for (const target of extractLinkTargets(fromMarkdown(body), okfPaths)) {
       const internal = resolveInternalTarget(target, dir, fromId);
       const path = internal === null ? undefined : byId.get(internal.targetId);
       if (internal !== null && path !== undefined) {

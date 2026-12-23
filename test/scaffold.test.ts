@@ -184,7 +184,7 @@ describe("scaffold — the reserved root index", () => {
 # yaml-language-server: $schema=../.lore/schemas/reference.schema.json
 type: Reference
 title: Documentation
-summary: Root index of this OKF documentation bundle, created by \`lore init\`.
+summary: Root index of this OKF documentation bundle, created by \`opum-context init\`.
 generated:
   by: lore/${VERSION}
   at: 2026-06-25T12:00:00.000Z
@@ -193,7 +193,7 @@ okf_version: "0.2"
 
 # Documentation
 
-This is the root index of an OKF documentation bundle, created by \`lore init\`.
+This is the root index of an OKF documentation bundle, created by \`opum-context init\`.
 Add concepts under \`docs/\` and link them from here. This file is the bundle's
 entry point and the only one that carries \`okf_version\`.
 `;

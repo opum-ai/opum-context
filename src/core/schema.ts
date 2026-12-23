@@ -37,6 +37,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { z } from "zod";
 import { LoreError, type WarningCollector } from "../errors";
+import { inStartedName } from "./command-name";
 import {
   type FieldIssueDescriber,
   isAbsent,
@@ -590,11 +591,13 @@ export function validateFrontmatter(fm: Record<string, unknown>, options: Valida
   const refusing = lenient ? projectRuleIssues(compiled, fm) : (compiled.schema.safeParse(fm).error?.issues ?? []);
   if (refusing.length > 0) {
     const error = new z.ZodError(refusing);
+    const hint = "fix the field(s) named above to match the type's schema, or run `lore validate`";
     throw new LoreError(
       "validation",
       `invalid ${type} frontmatter${where}: ${describeIssues(error)}`,
-      "fix the field(s) named above to match the type's schema, or run `lore validate`",
+      hint,
       { path: options.path, type, issues: issueList(error) },
+      inStartedName(hint),
     );
   }
   if (lenient) {

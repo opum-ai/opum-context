@@ -41,6 +41,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { loadBundleStateOrLegacy, profileForWrittenFile } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { tryReadFrontmatter } from "../core/concept";
 import {
   buildDocusaurusScaffold,
@@ -50,6 +51,7 @@ import {
   type ConsumerScaffoldOptions,
   type ConsumerScaffoldPlan,
   TAGS_INDEX_REL_PATH,
+  withOldHeader,
 } from "../core/consumer-scaffold";
 import { loadProfile } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
@@ -197,7 +199,7 @@ export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
     // file as a collision regardless of its content.
     const statuses = plan.files.map((file) => ({
       file,
-      status: classifyExistingFile(join(root, file.path), file.contents),
+      status: classifyPlanned(join(root, file.path), file.contents),
     }));
     const differingFiles = statuses.filter((s) => s.status === "differs").map((s) => s.file.path);
     const collisions = [...blockedDirs, ...differingFiles];
@@ -215,6 +217,17 @@ export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
   const files = writeAllOrRollback(root, plan.dirs, filesToWrite, { force });
 
   return { target, force, files, notes: plan.notes ?? [] };
+}
+
+/**
+ * {@link classifyExistingFile}, but a file equal byte for byte to the plan with the old `lore`
+ * header is also `unchanged` (it is left as it is).
+ */
+function classifyPlanned(path: string, contents: string): ReturnType<typeof classifyExistingFile> {
+  const status = classifyExistingFile(path, contents);
+  if (status !== "differs") return status;
+  const old = withOldHeader(contents);
+  return old !== contents && classifyExistingFile(path, old) === "unchanged" ? "unchanged" : status;
 }
 
 /**
@@ -348,12 +361,15 @@ function parseScaffoldArgs(args: readonly string[]): ScaffoldArgs {
   const target = positionals[0];
   if (target === undefined) {
     throw usage(
-      "`lore scaffold` needs a target",
-      "pass a target, e.g. `lore scaffold mkdocs` (mkdocs | docusaurus | obsidian)",
+      inStartedName("`opum-context scaffold` needs a target"),
+      inStartedName("pass a target, e.g. `opum-context scaffold mkdocs` (mkdocs | docusaurus | obsidian)"),
     );
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore scaffold <target> [--force]`");
+    throw usage(
+      `unexpected argument "${positionals[1]}"`,
+      inStartedName("run `opum-context scaffold <target> [--force]`"),
+    );
   }
   if (!TARGETS.has(target)) {
     throw usage(`unknown scaffold target "${target}"`, "valid targets are mkdocs, docusaurus, obsidian");

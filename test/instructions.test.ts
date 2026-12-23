@@ -143,7 +143,7 @@ describe("runInstructions — topic resolution", () => {
     const { data } = instructions(["agents"]);
     const normalized = data.body.replace(/\s+/g, " ");
     expect(normalized).toContain("presence-based");
-    expect(normalized).toContain("lore init --codex");
+    expect(normalized).toContain("opum-context init --codex");
     expect(normalized).toContain("a repository that selected Codex alone");
     expect(normalized).toContain("An EXPLICIT, scoped request always means exactly what it asks for");
     expect(normalized).toContain('skill_source = "plugin"');
@@ -179,7 +179,7 @@ describe("runInstructions — output modes", () => {
     expect(code).toBe(0);
     const text = stdout.text();
     expect(text).not.toContain("\x1b[");
-    expect(text).toContain("lore check");
+    expect(text).toContain("opum-context check");
   });
 });
 

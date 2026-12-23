@@ -117,29 +117,80 @@ export function inTasksName(message: string): string {
 }
 
 /**
- * The canonical command token in static text: not part of an identifier or path
- * (`/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum`,
- * `opum-context.cjs`), and not `@opum-ai/context` or `.opum/context` (which do not
- * contain this token).
+ * The command verbs a printed command spelling may name (OCTX-958). Shared with the
+ * source scan in `test/octx958-hints.test.ts`, so the scanner and the print-time
+ * rename recognize the same commands. Used to tell `lore <verb>` as a command from
+ * `lore` as a product name in prose (e.g. "this lore", "the lore release").
  */
-const COMMAND_TOKEN = /(^|[^\w@./:_-])opum-context(?![\w@-])(?!\/)(?!\.\w)/g;
+export const PRINTED_COMMAND_VERBS = [
+  "backlog",
+  "init",
+  "migrate",
+  "migration",
+  "new",
+  "validate",
+  "check",
+  "replace",
+  "rename",
+  "supersede",
+  "link",
+  "unlink",
+  "sync",
+  "rollup",
+  "orphans",
+  "schema",
+  "types",
+  "scaffold",
+  "graph",
+  "path",
+  "impact",
+  "cache",
+  "snapshot",
+  "changed",
+  "provenance",
+  "explorer",
+  "export",
+  "query",
+  "pack",
+  "read",
+  "agent",
+  "instructions",
+  "agents",
+  "help",
+  "context",
+  "tasks",
+  "task",
+  "search",
+  "manifest",
+] as const;
 
 /**
- * Render command text in the started name: when the process was started as the
- * legacy alias, the command token `opum-context` becomes `lore`. It takes command
- * text, not whole documents: any bare `opum-context` token in the text, including
- * in prose such as `Run opum-context check`, is rendered. Pass only static command
- * text we wrote ourselves — never document content or generated files, which are
- * fixed text and do not depend on who generated them.
+ * The command token in static text: not part of an identifier or path
+ * (`/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum`,
+ * `opum-context.cjs`), and not `@opum-ai/context` or `.opum/context` (which do not
+ * contain this token). The fixed legacy spelling `lore <verb>` is the same command
+ * with the older name, recognized only before a verb in
+ * {@link PRINTED_COMMAND_VERBS} so `lore` as a product name is left alone.
+ */
+const COMMAND_TOKEN = new RegExp(
+  `(^|[^\\w@./:_-])(?:opum-context(?![\\w@-])(?!\\/)(?!\\.\\w)|lore(?=\\s+(?:${PRINTED_COMMAND_VERBS.join("|")})\\b))`,
+  "g",
+);
+
+/**
+ * Render command text in the started name: the command token `opum-context`, or the
+ * fixed stored spelling `lore <verb>`, becomes the name the process was started
+ * under (`opum-context` or `lore`). It takes command text, not whole documents: any
+ * bare `opum-context` token in the text, including in prose such as `Run
+ * opum-context check`, is rendered, and a stored `lore <verb>` is rendered in the
+ * started name too. Pass only static command text (or stored finding text) we wrote
+ * ourselves — never document content or generated files, which are fixed text and
+ * do not depend on who generated them.
  *
  * Identifiers that merely contain the token are skipped: `@opum-ai/context`,
  * `/opum-context:context`, `mcp__opum-context__…`, `opum-context@opum` and
  * `.opum/context`, as well as paths such as `opum-context.cjs`.
  */
 export function inStartedName(text: string): string {
-  if (name === CANONICAL_COMMAND) return text;
-  return text.replace(
-    COMMAND_TOKEN,
-    (whole: string, lead: string) => `${lead}${name}${whole.slice(lead.length + CANONICAL_COMMAND.length)}`,
-  );
+  return text.replace(COMMAND_TOKEN, (_whole: string, lead: string) => `${lead}${name}`);
 }

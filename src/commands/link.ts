@@ -60,6 +60,7 @@ import { isQuestActorContextFailure, referenceKey } from "../adapters/quest";
 import { createConfiguredTrackerAdapter } from "../adapters/tracker";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, conceptNotInBundle, loadBundle, toRefList } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { type Concept, frontmatterCodec, idFromPath, serializeConcept } from "../core/concept";
 import { qualifyDecisionRef, resolveDecisionQualifier } from "../core/decision-ref";
 import { editFrontmatter, REMOVE } from "../core/frontmatter-edit";
@@ -1433,7 +1434,10 @@ function parseLinkArgs(args: readonly string[], command: "link" | "unlink"): Lin
 
   const id = positionals[0];
   if (id === undefined) {
-    throw usage(`\`lore ${command}\` needs a concept id`, `run \`lore ${command} <id> <taskId…>\``);
+    throw usage(
+      `\`${inStartedName("opum-context")} ${command}\` needs a concept id`,
+      `run \`${inStartedName("opum-context")} ${command} <id> <taskId…>\``,
+    );
   }
   const taskIds = positionals.slice(1);
   const decisions = optionValues(parsed, "decision");
@@ -1444,12 +1448,15 @@ function parseLinkArgs(args: readonly string[], command: "link" | "unlink"): Lin
   // task link. The two write different fields and only one of them has a tracker back-reference, so
   // mixing them is refused rather than silently half-applied.
   if (taskIds.length > 0 && decisions.length > 0) {
-    throw usage(`\`lore ${command}\` cannot mix task ids and --decision`, "pass task ids OR --decision ids, not both");
+    throw usage(
+      `\`${inStartedName("opum-context")} ${command}\` cannot mix task ids and --decision`,
+      "pass task ids OR --decision ids, not both",
+    );
   }
   if (taskIds.length === 0 && decisions.length === 0) {
     throw usage(
-      `\`lore ${command}\` needs at least one task id or --decision id`,
-      `pass one or more ids, e.g. \`lore ${command} ${id} task-42\` or \`lore link ${id} --decision DEC-187\``,
+      `\`${inStartedName("opum-context")} ${command}\` needs at least one task id or --decision id`,
+      `pass one or more ids, e.g. \`${inStartedName("opum-context")} ${command} ${id} task-42\` or \`${inStartedName("opum-context")} link ${id} --decision DEC-187\``,
     );
   }
   if (repo !== undefined && repo.trim() === "") {
@@ -1559,8 +1566,8 @@ function backRefFailure(kind: "link" | "unlink", report: TaskReportLike): LoreEr
   }
   return new LoreError(
     "drift",
-    `\`lore ${kind}\`: ${summary} failed`,
-    `${reasons.join("; ")} — re-run \`lore ${kind}\` with the same arguments to retry the failure(s)`,
+    `\`${inStartedName("opum-context")} ${kind}\`: ${summary} failed`,
+    `${reasons.join("; ")} — re-run \`${inStartedName("opum-context")} ${kind}\` with the same arguments to retry the failure(s)`,
     { concept: report.concept, changed: report.changed, tasks: report.tasks, backlogCommit: report.backlogCommit },
   );
 }

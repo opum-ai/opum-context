@@ -19,6 +19,7 @@
  * separately-maintained `USAGE` literal to drift.
  */
 
+import { rebaseDataPathsInText } from "../adapters/data-directory";
 import { inStartedName } from "../core/command-name";
 import { buildManifest, type Manifest, type ManifestCommand, type ManifestFlag } from "../core/manifest";
 import { EXIT_OK, LoreError, type Writer } from "../errors";
@@ -40,13 +41,16 @@ export interface HelpOptions {
    * command the caller typed; the module's own help never lists them (DEC-317 (a4)).
    */
   legacy?: boolean;
+  /** Repository root whose data directory printed help names; defaults to `process.cwd()`. */
+  root?: string;
 }
 
 /** Run `lore help`: parse the optional `<command>`, resolve it, emit its (or the whole) manifest, and return `0`. */
 export function runHelp(options: HelpOptions): number {
   const name = parseHelpArgs(options.args);
   const legacy = options.legacy ?? false;
-  const manifest = buildManifest(legacy);
+  const root = options.root ?? process.cwd();
+  const manifest = withDataPaths(buildManifest(legacy), root);
   if (name !== undefined) {
     const command = manifest.commands.find((c) => c.name === name);
     if (command === undefined) {
@@ -58,11 +62,33 @@ export function runHelp(options: HelpOptions): number {
         { command: name },
       );
     }
-    emit(commandHelpRenderable(manifest, command), options.output, options.stdout);
+    emit(commandHelpRenderable(manifest, command, root), options.output, options.stdout);
     return EXIT_OK;
   }
-  emit(topLevelHelpRenderable(manifest), options.output, options.stdout);
+  emit(topLevelHelpRenderable(manifest, root), options.output, options.stdout);
   return EXIT_OK;
+}
+
+/** Rebase every data path in a manifest's human-readable texts onto `root`'s data directory (OCTX-958). */
+function withDataPaths(manifest: Manifest, root: string): Manifest {
+  const commands = manifest.commands.map((command) => {
+    const summary = rebaseDataPathsInText(root, command.summary);
+    const examples = command.examples.map((example) => rebaseDataPathsInText(root, example));
+    const flags = command.flags.map((flag) => {
+      const text = rebaseDataPathsInText(root, flag.summary);
+      return text === flag.summary ? flag : { ...flag, summary: text };
+    });
+    const examplesChanged = examples.some((example, index) => example !== command.examples[index]);
+    const flagsChanged = flags.some((flag, index) => flag !== command.flags[index]);
+    if (summary === command.summary && !examplesChanged && !flagsChanged) return command;
+    return {
+      ...command,
+      summary,
+      flags: flagsChanged ? flags : command.flags,
+      examples: examplesChanged ? examples : command.examples,
+    };
+  });
+  return commands.some((command, index) => command !== manifest.commands[index]) ? { ...manifest, commands } : manifest;
 }
 
 /** Parse `help`'s tokens via the shared parser (no known flags): at most one positional (the command name); a flag or second positional is a `usage` error. */
@@ -75,14 +101,14 @@ function parseHelpArgs(args: readonly string[]): string | undefined {
 }
 
 /** The whole-manifest {@link Renderable}: `data` is the full manifest; pretty/plain are the top-level command catalog. */
-function topLevelHelpRenderable(manifest: Manifest): Renderable<Manifest> {
-  const text = renderTopLevelHelp(manifest);
+function topLevelHelpRenderable(manifest: Manifest, root: string): Renderable<Manifest> {
+  const text = renderTopLevelHelp(manifest, root);
   return { kind: "help.manifest", data: manifest, pretty: () => text, plain: () => text };
 }
 
 /** One command's {@link Renderable}: `data` is the manifest scoped to that command (same shape as the full one); pretty/plain are its detailed help. */
-function commandHelpRenderable(manifest: Manifest, command: ManifestCommand): Renderable<Manifest> {
-  const text = renderCommandHelp(command);
+function commandHelpRenderable(manifest: Manifest, command: ManifestCommand, root: string): Renderable<Manifest> {
+  const text = renderCommandHelp(command, root);
   const data: Manifest = { ...manifest, commands: [command] };
   return { kind: "help.manifest", data, pretty: () => text, plain: () => text };
 }
@@ -93,14 +119,16 @@ function commandHelpRenderable(manifest: Manifest, command: ManifestCommand): Re
  * `lore --help` flag (which the router feeds this same text) are byte-identical.
  * Exported for the router's `--help`/no-command short-circuit.
  */
-export function renderTopLevelHelp(manifest: Manifest = buildManifest()): string {
+export function renderTopLevelHelp(manifest: Manifest = buildManifest(), root: string = process.cwd()): string {
   const nameWidth = Math.max(...manifest.commands.map((c) => c.name.length));
   const commands = manifest.commands
     .map((c) => `  ${c.name.padEnd(nameWidth)}  ${c.summary}${c.args ? ` (opum-context ${c.name} ${c.args})` : ""}`)
     .join("\n");
   const optWidth = Math.max(...manifest.globalFlags.map((f) => globalFlagLabel(f).length));
   const options = manifest.globalFlags.map((f) => `  ${globalFlagLabel(f).padEnd(optWidth)}  ${f.summary}`).join("\n");
-  return inStartedName(`opum-context ${VERSION} — OKF-native documentation CLI
+  return rebaseDataPathsInText(
+    root,
+    inStartedName(`opum-context ${VERSION} — OKF-native documentation CLI
 
 Usage:
   opum-context <command> [options]
@@ -113,11 +141,12 @@ Run \`opum-context help <command>\` for a command's arguments, flags, output, an
 Options:
 ${options}
 
-Docs: docs/index.md`);
+Docs: docs/index.md`),
+  );
 }
 
 /** Render one command's detailed help: usage line, flags, output kind, exit codes, and examples. */
-function renderCommandHelp(command: ManifestCommand): string {
+function renderCommandHelp(command: ManifestCommand, root: string = process.cwd()): string {
   const lines: string[] = [
     `opum-context ${command.name} — ${command.summary}`,
     "",
@@ -145,7 +174,7 @@ function renderCommandHelp(command: ManifestCommand): string {
       lines.push(`  ${example}`);
     }
   }
-  return inStartedName(lines.join("\n"));
+  return rebaseDataPathsInText(root, inStartedName(lines.join("\n")));
 }
 
 /**

@@ -111,7 +111,7 @@ export function buildScaffold(options: ScaffoldOptions): ScaffoldPlan {
       dirs: [".lore", ".lore/schemas", ".lore/templates", ".lore/cache", DOCS_DIR],
       files: [
         { path: CONFIG_REL_PATH, contents: DEFAULT_CONFIG_TOML },
-        { path: PROFILE_REL_PATH, contents: DEFAULT_PROFILE_TOML },
+        { path: PROFILE_REL_PATH, contents: defaultProfileToml(activeDataDirectory(kind)) },
         { path: ".lore/.gitignore", contents: LORE_GITIGNORE },
         ...schemaFiles(profile),
         // Materialize the templates directory without committing to per-type content:
@@ -174,7 +174,7 @@ function rootIndexDocument(timestamp: string, profile: Profile, schemasDir: stri
     // which imports scaffold.ts; they must match INDEX_BLOCK_BEGIN/INDEX_BLOCK_END exactly.
     const indexBlockBegin = "<!-- lore:index:begin -->";
     const indexBlockEnd = "<!-- lore:index:end -->";
-    return `---\nokf_version: "${profile.okfVersion}"\ntitle: "Documentation"\ndescription: "Root index of this OKF documentation bundle."\n---\n${ROOT_INDEX_BODY_03}\n${indexBlockBegin}\n\n${indexBlockEnd}\n`;
+    return `---\nokf_version: "${profile.okfVersion}"\ntitle: "Documentation"\ndescription: "Root index of this OKF documentation bundle."\n---\n${ROOT_INDEX_BODY}\n${indexBlockBegin}\n\n${indexBlockEnd}\n`;
   }
   const concept: Concept = {
     id: idFromPath(ROOT_INDEX_PATH),
@@ -183,7 +183,7 @@ function rootIndexDocument(timestamp: string, profile: Profile, schemasDir: stri
     frontmatter: {
       type: ROOT_INDEX_TYPE,
       title: "Documentation",
-      summary: "Root index of this OKF documentation bundle, created by `lore init`.",
+      summary: "Root index of this OKF documentation bundle, created by `opum-context init`.",
       ...versionedProvenance(timestamp, profile.okfVersion),
       okf_version: profile.okfVersion,
     },
@@ -225,17 +225,8 @@ export function serializeStructuralConcept(
 /** The reserved root index's `type` — lore's bundle entry point is conventionally a `Reference`. */
 const ROOT_INDEX_TYPE = "Reference";
 
-/** The body of the scaffolded root index (after the frontmatter fence). */
+/** The body of the scaffolded root index (after the frontmatter fence), naming the fixed CLI name. */
 const ROOT_INDEX_BODY = `
-# Documentation
-
-This is the root index of an OKF documentation bundle, created by \`lore init\`.
-Add concepts under \`docs/\` and link them from here. This file is the bundle's
-entry point and the only one that carries \`okf_version\`.
-`;
-
-/** The body of the scaffolded 0.3 root index, naming the fixed CLI name. */
-const ROOT_INDEX_BODY_03 = `
 # Documentation
 
 This is the root index of an OKF documentation bundle, created by \`opum-context init\`.
@@ -255,12 +246,12 @@ cache/
  * changes nothing until a team uncomments a knob. The committed-token guard in
  * config.ts still applies; the Confluence token is environment-only.
  */
-const DEFAULT_CONFIG_TOML = `# lore configuration — committed, team-shared knobs for \`lore sync\` / \`lore check\`.
+const DEFAULT_CONFIG_TOML = `# lore configuration — committed, team-shared knobs for \`opum-context sync\` / \`opum-context check\`.
 # Every setting is OPTIONAL: with this file absent, or every line below commented,
 # lore uses the documented defaults. See docs/adr/0013-lore-state-directory.md.
 
 # [reconcile]
-# Status roll-up policy applied by \`lore sync\` / \`lore check\`.
+# Status roll-up policy applied by \`opum-context sync\` / \`opum-context check\`.
 # mode = "task-rollup"   # all tasks Done -> done; any In Progress -> in-progress; else todo
 
 # [validate]
@@ -295,7 +286,9 @@ const DEFAULT_CONFIG_TOML = `# lore configuration — committed, team-shared kno
  * types. It is separate from `config.toml`: config carries operational knobs, the profile carries
  * the type system. See docs/adr/0006-schema-types-templates.md.
  */
-const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type vocabulary for this bundle.
+const defaultProfileToml = (
+  dataDirectory: string,
+): string => `# lore profile — committed, declarative type vocabulary for this bundle.
 # OPTIONAL: with this file absent, or every line below commented, lore uses the built-in
 # built-in profile (Epic/Story/Spec/ADR/Runbook/Reference/Constitution/Constants plus Attested Computation). Define your
 # own types. lore generates its runtime validators + editor JSON Schemas from this file at load.
@@ -304,7 +297,7 @@ const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type voc
 # name = "my-project"      # required once any line below is uncommented
 # okf_version = "0.2"      # required; supported targets are 0.1, 0.2 and 0.3
 # case = "Title"           # type-name casing convention (advisory only; does not power the
-#                          # unknown-type did-you-mean hint -- run \`lore types\` to see the
+#                          # unknown-type did-you-mean hint -- run \`opum-context types\` to see the
 #                          # valid set instead)
 # resource_base = ""       # prefix for the stamped \`resource\` link (empty = none)
 # strict_types = false     # true = an unknown \`type:\` fails \`new\`/\`check\`/\`validate\` outright,
@@ -322,9 +315,9 @@ const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type voc
 # [[types]]
 # name = "Spec"                       # the OKF \`type\` value
 # sections = ["Summary", "Design"]    # required body headings (## …)
-# template = "spec.md"                # template under .lore/templates/
+# template = "spec.md"                # template under ${dataDirectory}/templates/
 # fields = { feature = { required = true }, status = { enum = ["draft", "approved"] } }
-# superseded_status = "approved"      # the \`status\` lore supersede writes when it retires one of
+# superseded_status = "approved"      # the \`status\` \`opum-context supersede\` writes when it retires one of
 #                                     # these documents. Valid on ANY type, not only the one this
 #                                     # example happens to show, and validated against THAT type's own
 #                                     # effective \`status\` enum (its own \`fields\`, else [base.fields],
@@ -333,5 +326,5 @@ const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type voc
 #                                     # Declare it only where that enum has no "deprecated": when it
 #                                     # does, supersede writes "deprecated" and this key is unused.
 #                                     # It is profile configuration, not a document field, so it is
-#                                     # never emitted into .lore/schemas/<slug>.schema.json.
+#                                     # never emitted into ${dataDirectory}/schemas/<slug>.schema.json.
 `;

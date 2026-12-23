@@ -89,6 +89,7 @@ import { LoreError } from "../errors";
 import {
   type BundleGraph,
   conceptNotInBundle,
+  footnoteDefinitionLinks,
   internalTarget,
   nodeText,
   REF_FIELDS,
@@ -99,6 +100,7 @@ import {
 import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConcept, splitRawConcept } from "./concept";
 import { editFrontmatter, type FrontmatterEdit } from "./frontmatter-edit";
 import { INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, locateManagedBlock } from "./indexes";
+import { type ByteRange, destRangeForDefinition, destRangeForLink, positionOf } from "./link-destination";
 import { decodeTarget, encodePathSegments, isExternalTarget, normalizeLink, pathPart } from "./links";
 import { okfPathFields, okfPathTarget } from "./okf-paths";
 import { okfCapabilities } from "./okf-version";
@@ -106,12 +108,6 @@ import { compareCodeUnits } from "./order";
 import type { Profile } from "./profile";
 import { RELATIONS_FIELD } from "./relations";
 import { DOCS_DIR } from "./scaffold";
-
-/** A half-open `[start, end)` byte range within a body, locating a link destination to splice. */
-interface ByteRange {
-  readonly start: number;
-  readonly end: number;
-}
 
 /** One file the plan writes: its bundle-relative path and the new bytes (full file contents). */
 export interface RewriteWrite {
@@ -712,10 +708,29 @@ function computeBodyEdits(
   // Parse the original body: micromark skips one leading BOM itself, so every node offset already
   // counts from `source` (the body minus that one BOM), not from the BOM-prefixed text.
   const tree = fromMarkdown(body);
-  const links: Nodes[] = [];
+  interface BodyCandidate {
+    readonly node: Nodes;
+    readonly isDefinition: boolean;
+    /** Footnote text and its source offset when this node was parsed inside a footnote definition. */
+    readonly footnote?: { readonly text: string; readonly offset: number };
+  }
+  const links: BodyCandidate[] = [];
   const usedIdentifiers = new Set<string>();
   const firstDefinition = new Map<string, Nodes>();
   const allDefinitions: Nodes[] = [];
+  // First collect the document's non-footnote definitions, both because a reference link inside
+  // a footnote needs their labels to parse and because the candidate list keeps definitions in
+  // document order after the inline links.
+  walkMdast(tree, (node) => {
+    if (node.type !== "definition" || (okfPaths && node.identifier.startsWith("^"))) {
+      return;
+    }
+    allDefinitions.push(node);
+    if (!firstDefinition.has(node.identifier)) {
+      firstDefinition.set(node.identifier, node); // first definition wins, as CommonMark resolves
+    }
+  });
+  const definitionLabels = [...firstDefinition.keys()];
   // The visible text of a reference-style link lives on its `linkReference` node, not on the
   // `definition` it resolves to — collected here, first occurrence wins, while the tree is walked
   // anyway for `usedIdentifiers` (LORE-262: needed only to check a definition-candidate's text
@@ -724,18 +739,29 @@ function computeBodyEdits(
   walkMdast(tree, (node) => {
     // Old bundles never had images repaired, so only OKF 0.3 does.
     if (node.type === "link" || (node.type === "image" && ctx.isMoved && okfPaths)) {
-      links.push(node);
+      links.push({ node, isDefinition: false });
     } else if (node.type === "linkReference") {
       usedIdentifiers.add(node.identifier);
       if (!linkRefText.has(node.identifier)) {
         linkRefText.set(node.identifier, nodeText(node));
       }
-    } else if (node.type === "definition" && !(okfPaths && node.identifier.startsWith("^"))) {
-      // In OKF 0.3 a `[^label]:` definition is a footnote: its text is prose, never a destination.
-      // Older bundles keep reading it as a definition, as the graph and `check` do.
-      allDefinitions.push(node);
-      if (!firstDefinition.has(node.identifier)) {
-        firstDefinition.set(node.identifier, node); // first definition wins, as CommonMark resolves
+    } else if (node.type === "definition" && okfPaths) {
+      const footnote = footnoteDefinitionLinks(node, source, definitionLabels);
+      if (footnote !== null) {
+        for (const child of footnote.links) {
+          if (child.type === "linkReference" && !child.identifier.startsWith("^")) {
+            usedIdentifiers.add(child.identifier);
+            if (!linkRefText.has(child.identifier)) {
+              linkRefText.set(child.identifier, nodeText(child));
+            }
+          } else if (footnote.offset !== null && (child.type === "link" || (child.type === "image" && ctx.isMoved))) {
+            links.push({
+              node: child,
+              isDefinition: false,
+              footnote: { text: footnote.text, offset: footnote.offset },
+            });
+          }
+        }
       }
     }
   });
@@ -744,10 +770,7 @@ function computeBodyEdits(
   // moved file *every* definition is recomputed (it moves with the file, even an orphan/unused one
   // that renders as nothing); for an inbound file only the **used** definitions are edges, so an
   // orphan definition is left alone — mirroring how the bundle graph counts edges.
-  const candidates: Array<{ node: Nodes; isDefinition: boolean }> = links.map((node) => ({
-    node,
-    isDefinition: false,
-  }));
+  const candidates: BodyCandidate[] = [...links];
   if (ctx.isMoved) {
     for (const def of allDefinitions) {
       candidates.push({ node: def, isDefinition: true });
@@ -767,12 +790,17 @@ function computeBodyEdits(
 
   const edits: BodyEdit[] = [];
   const textMismatches: LinkTextMismatch[] = [];
-  for (const { node, isDefinition } of candidates) {
+  for (const { node, isDefinition, footnote } of candidates) {
     const newPath = newDestPathFor((node as { url: string }).url, conceptPath, ctx, byId, okfPaths);
     if (newPath === null) {
       continue; // external/non-.md, or (inbound) not a link to the renamed concept
     }
-    const range = isDefinition ? destRangeForDefinition(source, node) : destRangeForLink(source, node);
+    const range =
+      footnote !== undefined
+        ? shiftedRange(destRangeForLink(footnote.text, node), footnote.offset)
+        : isDefinition
+          ? destRangeForDefinition(source, node)
+          : destRangeForLink(source, node);
     if (range === null) {
       continue; // defensive: a well-formed link/definition always locates, but never corrupt on a miss
     }
@@ -786,7 +814,7 @@ function computeBodyEdits(
     }
     edits.push({ start: range.start, end: range.end, dest: newDest });
 
-    if (oldIdCandidates !== null && !inRange(node, suppressMismatchRange)) {
+    if (oldIdCandidates !== null && !inRange(node, suppressMismatchRange, footnote?.offset ?? 0)) {
       // Reference-style: the visible text is the linkReference's, looked up by identifier — a
       // definition candidate here always has one (only *used* definitions are candidates when
       // `!ctx.isMoved`), so this lookup cannot miss. Inline: the text lives on the link node itself.
@@ -799,18 +827,23 @@ function computeBodyEdits(
   return { edits, textMismatches };
 }
 
+/** Shift a range parsed from footnote text back into the containing body's offsets. */
+function shiftedRange(range: ByteRange | null, offset: number): ByteRange | null {
+  return range === null ? null : { start: range.start + offset, end: range.end + offset };
+}
+
 /** A body minus the one leading BOM micromark skips before assigning node offsets. */
 function stripBom(body: string): string {
   return body.startsWith("\uFEFF") ? body.slice(1) : body;
 }
 
 /** Whether a node starts inside `range` (used to silence mismatch warnings in generated index entries). */
-function inRange(node: Nodes, range: ByteRange | null): boolean {
+function inRange(node: Nodes, range: ByteRange | null, offset = 0): boolean {
   if (range === null) {
     return false;
   }
   const span = positionOf(node);
-  return span !== null && span.start >= range.start && span.start < range.end;
+  return span !== null && span.start + offset >= range.start && span.start + offset < range.end;
 }
 
 /**
@@ -1084,189 +1117,6 @@ function applyBodyEdits(body: string, edits: BodyEdit[]): string {
     result = result.slice(0, edit.start) + edit.dest + result.slice(edit.end);
   }
   return body.slice(0, bomOffset) + result;
-}
-
-// ── Destination range location (structural, not a text search) ─────────────────────
-
-/**
- * The `[start, end)` byte range of an **inline** link's destination token (`[label](DEST)` or
- * `[label](<DEST>)`, with an optional `"title"` after `DEST`), located structurally from the
- * link node's offsets — because `node.url` is not byte-equal to the source (see the module
- * header). Returns the full token including a `<…>` wrapper (so it is replaced by the canonical,
- * wrapper-free form) and any `#fragment`/`?query`, but excludes a following `"title"`. `null` if
- * the structure cannot be located (never expected for a parsed link).
- */
-function destRangeForLink(body: string, node: Nodes): ByteRange | null {
-  const span = positionOf(node);
-  if (span === null) {
-    return null;
-  }
-  let rb: number;
-  if (node.type === "image") {
-    // An image node carries its alt text as a string, not children, so locate its closing `]`
-    // with an escape- and nesting-aware bracket scan starting just after `![`.
-    rb = findBracketClose(body, span.start + 2, span.end);
-  } else {
-    // End of the label content: the last child's end offset, or just past `[` for an empty label.
-    const contentEnd = maxChildEnd(node) ?? span.start + 1;
-    rb = body.indexOf("]", contentEnd); // the label's closing `]`
-  }
-  if (rb === -1 || body[rb + 1] !== "(") {
-    return null;
-  }
-  return scanDestination(body, rb + 2, span.end, true);
-}
-
-/** The closing `]` for a label starting after `from`, honoring `\` escapes and nested brackets. */
-function findBracketClose(body: string, from: number, end: number): number {
-  let depth = 0;
-  for (let i = from; i < end; i++) {
-    const c = body[i];
-    if (c === "\\") {
-      i++;
-      continue;
-    }
-    if (c === "[") {
-      depth++;
-    } else if (c === "]") {
-      if (depth === 0) {
-        return i;
-      }
-      depth--;
-    }
-  }
-  return -1;
-}
-
-/**
- * The `[start, end)` byte range of a **reference definition**'s destination (`[label]: DEST
- * "title"`), located structurally from the node's offsets. Unlike an inline link, the raw form
- * has no enclosing `()`, so the destination ends at whitespace (a following title) or the node's
- * end — not at a closing paren. `null` if the structure cannot be located.
- *
- * Unlike {@link destRangeForLink}, a `definition` node carries no parsed `children` to derive the
- * label's end from structurally (mdast gives only its decoded `identifier`/`label` strings, whose
- * lengths are not byte-equal to the raw source once escapes are involved — the same reason
- * `node.url` can't drive a text search, see the module header) — so the closing `]` is located by
- * an escape-aware raw scan ({@link findLabelClose}) instead of a plain `indexOf`, which would
- * match an escaped `\]` *inside* the label rather than the real closing bracket (LORE-87).
- */
-function destRangeForDefinition(body: string, node: Nodes): ByteRange | null {
-  const span = positionOf(node);
-  if (span === null) {
-    return null;
-  }
-  const rb = findLabelClose(body, span.start + 1, span.end); // the label's closing `]`
-  if (rb === -1) {
-    return null;
-  }
-  const colon = body.indexOf(":", rb);
-  if (colon === -1) {
-    return null;
-  }
-  return scanDestination(body, colon + 1, span.end, false);
-}
-
-/**
- * The index of a reference definition's label-closing `]`, scanned from just after the opening
- * `[` (`from`) and honoring `\` escapes — the same escape convention {@link scanDestination}
- * applies to a destination, so `\]` inside the label is skipped rather than mistaken for the real
- * closing bracket (LORE-87). `-1` if none is found before `end`.
- */
-function findLabelClose(body: string, from: number, end: number): number {
-  let j = from;
-  while (j < end) {
-    if (body[j] === "\\") {
-      j += 2;
-      continue;
-    }
-    if (body[j] === "]") {
-      return j;
-    }
-    j++;
-  }
-  return -1;
-}
-
-/**
- * Scan a link destination starting at `from` (just after `(` for an inline link, or after `:`
- * for a definition), bounded by `end` (the node's end offset). Leading whitespace is skipped;
- * then either an angle-bracket `<…>` form (scanned to its closing `>`, honoring `\` escapes) or
- * a raw form (honoring `\` escapes and — for an inline link — balanced `()`, stopping at
- * unescaped whitespace before a title, or at the inline link's closing `)`). `inline` selects
- * whether an unescaped depth-0 `)` ends the destination.
- */
-function scanDestination(body: string, from: number, end: number, inline: boolean): ByteRange | null {
-  let i = from;
-  while (i < end && isWhitespace(body[i])) {
-    i++;
-  }
-  if (i >= end) {
-    return null;
-  }
-  const start = i;
-  if (body[i] === "<") {
-    let j = i + 1;
-    while (j < end && body[j] !== ">") {
-      j += body[j] === "\\" ? 2 : 1;
-    }
-    return { start, end: Math.min(j + 1, end) }; // include the closing `>`
-  }
-  let depth = 0;
-  let j = i;
-  while (j < end) {
-    const c = body[j];
-    if (c === "\\") {
-      j += 2;
-      continue;
-    }
-    if (isWhitespace(c)) {
-      break; // a title (or nothing) follows
-    }
-    if (c === "(") {
-      depth++;
-    } else if (c === ")") {
-      if (inline && depth === 0) {
-        break; // the inline link's closing `)`
-      }
-      if (depth > 0) {
-        depth--;
-      }
-    }
-    j++;
-  }
-  return { start, end: Math.min(j, end) };
-}
-
-/** Whether `c` is ASCII whitespace that bounds a link destination (space, tab, newline, CR, FF). */
-function isWhitespace(c: string | undefined): boolean {
-  return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
-}
-
-/** The max end offset among a node's direct children, or `null` when it has none (an empty label). */
-function maxChildEnd(node: Nodes): number | null {
-  if (!("children" in node) || node.children.length === 0) {
-    return null;
-  }
-  let max = 0;
-  let seen = false;
-  for (const child of node.children) {
-    const span = positionOf(child);
-    if (span !== null) {
-      max = Math.max(max, span.end);
-      seen = true;
-    }
-  }
-  return seen ? max : null;
-}
-
-/** A node's `[start, end)` source offsets, or `null` when position info is absent (defensive). */
-function positionOf(node: Nodes): ByteRange | null {
-  const position = node.position;
-  if (position?.start.offset === undefined || position.end.offset === undefined) {
-    return null;
-  }
-  return { start: position.start.offset, end: position.end.offset };
 }
 
 // ── Frontmatter ref rewriting ──────────────────────────────────────────────────────

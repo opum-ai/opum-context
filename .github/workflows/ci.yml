@@ -970,6 +970,25 @@ jobs:
           source-ref: ${{ env.QUEST_SOURCE_REF }}
       - name: README quickstart runs verbatim and its examples match real output
         run: scripts/readme-quickstart.sh dist/opum-context
+      # OCTX-958: a clean install of only the packed new package, and of only the alias package,
+      # answers every command the plugin skill, the generated bridges and the printed guides name.
+      # Pack the launcher, the linux-x64 package carrying the binary compiled above and the alias
+      # into dist/trial (gitignored), then let scripts/new-name-install-proof.sh install each into
+      # an empty prefix with its own HOME on a PATH that has no Bun.
+      - name: Clean-install proof of the command names (OCTX-958)
+        shell: bash
+        run: |
+          packed="dist/trial/new-name-install-proof-packed"
+          rm -rf "$packed"
+          mkdir -p "$packed/platform/package/bin"
+          npm pack --ignore-scripts --pack-destination "$packed" .
+          npm pack --ignore-scripts --pack-destination "$packed" ./npm/lore-alias
+          cp npm/linux-x64/package.json "$packed/platform/package/package.json"
+          cp dist/opum-context "$packed/platform/package/bin/opum-context"
+          chmod +x "$packed/platform/package/bin/opum-context"
+          npm pack --ignore-scripts --pack-destination "$packed" "$PWD/$packed/platform/package"
+          bash scripts/new-name-install-proof.sh --packed-dir "$packed" --platform linux-x64
+          rm -rf "$packed"
 
   explorer-browser-qualification:
     name: explorer browser qualification (chromium · firefox · webkit)

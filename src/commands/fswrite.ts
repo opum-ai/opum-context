@@ -355,15 +355,16 @@ function renameRetryDelayMs(attempt: number): number {
 
 /**
  * A synchronous, blocking sleep for {@link renameOverDestination}'s backoff — `Bun.sleepSync`, not a
- * busy-wait spin. This package's `src/` runs on Bun only (`package.json` `engines.bun >= 1.3.14`;
- * `src/` already uses `Bun.spawn`, `Bun.spawnSync`, `Bun.Glob`, `Bun.TOML` elsewhere — only
- * `bin/lore.cjs` runs under Node), so `Bun.sleepSync` is a first-party synchronous sleep, not an
- * unverified cross-platform primitive: no busy-wait, no wall-clock (`Date.now()`) dependency, no
- * CPU pegged for the duration, and no event-loop-pegging spin. Kept as its own named function
- * (rather than calling `Bun.sleepSync` directly from {@link renameOverDestination}) as the single
- * seam for the backoff delay, matching this module's convention of factoring each discrete step of
- * a write discipline into its own named helper. This path currently has no dedicated test guard —
- * mutating the delay to zero still leaves every test in this suite passing.
+ * busy-wait spin. The program is compiled with Bun into a self-contained binary, and the source
+ * already uses `Bun.spawn`, `Bun.spawnSync`, `Bun.Glob`, `Bun.TOML` elsewhere — only the
+ * `bin/opum-context.cjs` launcher runs under Node and execs it — so `Bun.sleepSync` is a
+ * first-party synchronous sleep, not an unverified cross-platform primitive: no busy-wait, no
+ * wall-clock (`Date.now()`) dependency, no CPU pegged for the duration, and no event-loop-pegging
+ * spin. Kept as its own named function (rather than calling `Bun.sleepSync` directly from
+ * {@link renameOverDestination}) as the single seam for the backoff delay, matching this module's
+ * convention of factoring each discrete step of a write discipline into its own named helper. This
+ * path currently has no dedicated test guard — mutating the delay to zero still leaves every test
+ * in this suite passing.
  */
 function blockingSleep(ms: number): void {
   Bun.sleepSync(ms);

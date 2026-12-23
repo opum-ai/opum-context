@@ -25,6 +25,7 @@
 import type { SkillSource } from "../config";
 import { DETAIL_TOPICS } from "./instructions";
 import { upsertManagedBlock } from "./managed-block";
+import { isUneditedOldAgentFile } from "./old-agent-files";
 
 /** The repo-relative path of the generated skill bridge (pinned by ADR-0004 §3 and cli-surface §agents). */
 export const SKILL_REL_PATH = ".claude/skills/lore/SKILL.md";
@@ -39,6 +40,14 @@ export const CLAUDE_MD_REL_PATH = "CLAUDE.md";
  * because `--check` idempotency depends on the exact bytes.
  */
 export const AGENT_BLOCK_LABEL = "lore:agents";
+
+/**
+ * The one line on the older package name every generated skill, managed block and context file
+ * carries (OCTX-958): the canonical name is `opum-context`, and `lore` still works with the same
+ * arguments for whoever installs only the older package.
+ */
+export const OLD_NAME_FALLBACK =
+  "If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.";
 
 /** One `lore` subcommand and its one-line summary, as advertised to an agent by the generated bridge. */
 export interface CommandSummary {
@@ -70,7 +79,8 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
   { name: "new", summary: "Scaffold a typed concept from a template (rejects an unknown type under strict_types)" },
   {
     name: "validate",
-    summary: "Check concept files against OKF + the lore profile (per-file); strict_types escalates an unknown type",
+    summary:
+      "Check concept files against OKF + the Opum Context profile (per-file); strict_types escalates an unknown type",
   },
   {
     name: "check",
@@ -94,7 +104,8 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
   { name: "orphans", summary: "Report tasks with no owning doc + docs whose linked task vanished" },
   {
     name: "schema",
-    summary: "Export the profile's editor JSON schemas (the fix for `lore check`'s schema-drift; commit the result)",
+    summary:
+      "Export the profile's editor JSON schemas (the fix for `opum-context check`'s schema-drift; commit the result)",
   },
   {
     name: "types",
@@ -106,7 +117,7 @@ export const LORE_COMMANDS: readonly CommandSummary[] = [
   { name: "impact", summary: "Expand bounded impact across exact authored concept and task edges" },
   {
     name: "cache",
-    summary: "Clear this checkout's read-only lore cache, which an outside recursive delete cannot remove",
+    summary: "Clear this checkout's read-only Opum Context cache, which an outside recursive delete cannot remove",
   },
   { name: "snapshot", summary: "Explicitly retain, list, or delete bounded projection snapshots" },
   { name: "changed", summary: "Compare two retained snapshots with bounded authored-fact deltas" },
@@ -169,26 +180,26 @@ export const PLUGIN_SKILL_REL_PATH = "skills/context/SKILL.md";
  */
 export function buildSkillDoc(variant: SkillVariant = "repo"): string {
   const description =
-    "Author, retrieve, and maintain OKF documentation with the lore CLI, including explicit " +
+    "Author, retrieve, and maintain OKF documentation with the Opum Context CLI, including explicit " +
     "multi-repository workspaces. Use whenever reading, writing, linking, moving, querying, or " +
     "checking docs, so Story/Task coupling, managed blocks, provenance, and cross-links stay coherent. " +
-    "Run `lore instructions` for the canonical " +
-    "agent loop and `lore instructions <topic>` for just-in-time detail.";
+    "Run `opum-context instructions` for the canonical " +
+    "agent loop and `opum-context instructions <topic>` for just-in-time detail.";
 
   const topicList = twoColumn(INSTRUCTION_DETAIL_TOPICS.map((t) => ({ left: t.key, right: t.blurb })));
   const commandList = twoColumn(LORE_COMMANDS.map((c) => ({ left: c.name, right: c.summary })));
   const intro =
     variant === "plugin"
-      ? `\`lore\` is a deterministic, CLI-first documentation engine (no LLM dependency) for authoring,
+      ? `**Opum Context** (\`opum-context\`) is a deterministic, CLI-first documentation engine (no LLM dependency) for authoring,
 retrieving, and maintaining an OKF bundle, typically under \`docs/\`. This skill is a thin pointer —
-**\`lore instructions\` is the source of truth for how to drive lore in the repository you're in.**`
-      : `\`lore\` is this repo's documentation engine: a deterministic, CLI-first tool (no LLM dependency)
+**\`opum-context instructions\` is the source of truth for how to drive Opum Context in the repository you're in.**`
+      : `**Opum Context** (\`opum-context\`) is this repo's documentation engine: a deterministic, CLI-first tool (no LLM dependency)
 for authoring, retrieving, and maintaining the OKF bundle under \`docs/\`. This skill is a thin pointer —
-**\`lore instructions\` is the source of truth for how to drive lore.**`;
+**\`opum-context instructions\` is the source of truth for how to drive Opum Context.**`;
   const footer =
     variant === "plugin"
       ? "<!-- Generated from src/core/agent-bridge.ts by `bun run scripts/plugin-skill.ts --write`; do not hand-edit. -->"
-      : "<!-- Generated by `lore agents`; do not hand-edit. Re-run `lore agents --force` to refresh. -->";
+      : "<!-- Generated by `opum-context agents`; do not hand-edit. Re-run `opum-context agents --force` to refresh. -->";
   // The pane verb (LCLI-668) is the plugin's alone: it routes to a tool the `opum-context` mod
   // registers, and only an installed plugin has that mod. A per-repository bridge tells a
   // repository whose Claude Code loads no mod to call a tool that does not exist there, so
@@ -204,7 +215,7 @@ routes the \`dashboard\` verb to it, in plain words too ("context dashboard", "o
 pane"): \`/opum-context:context dashboard\` opens the pane as it stands, \`/opum-context:context dashboard full\` is the tool's
 \`full: true\`, \`/opum-context:context dashboard <doc-id>\` is its \`doc\`, and \`/opum-context:context dashboard search <text>\` is
 its \`query\`. No other argument opens the pane — anything that does not start with \`dashboard\` goes
-to the \`lore\` CLI. The tool never takes the keyboard, so the person presses Tab or clicks to use the
+to the \`opum-context\` CLI. The tool never takes the keyboard, so the person presses Tab or clicks to use the
 pane.
 
 Where the pane waits undrawn — a terminal below the engine's width floor, which is where an open
@@ -215,7 +226,7 @@ A click needs no focus. The band is gone once the pane is up.
 
 **Fallback:** where that tool is unavailable — Claude Code older than 2.1.287, a \`claude -p\` run, or
 mods turned off — say the pane is unavailable here and answer from the CLI instead, with
-\`lore read <id>\` or \`lore query "<text>"\`. Every other request goes through the \`lore\` CLI as it
+\`opum-context read <id>\` or \`opum-context query "<text>"\`. Every other request goes through the \`opum-context\` CLI as it
 does today.
 `
       : "";
@@ -225,17 +236,19 @@ name: ${variant === "plugin" ? "context" : "lore"}
 description: "${description}"
 ---
 
-# lore — OKF documentation CLI
+# Opum Context — OKF documentation CLI
+
+${OLD_NAME_FALLBACK}
 
 ${intro}
 
 ## When to use it
 
-Reach for \`lore\` — not a plain editor or \`grep\` — whenever you read, write, link, move, retrieve,
-or verify docs in a lore-managed bundle or an explicitly selected workspace, so Story <-> Task
+Reach for \`opum-context\` — not a plain editor or \`grep\` — whenever you read, write, link, move, retrieve,
+or verify docs in an Opum Context-managed bundle or an explicitly selected workspace, so Story <-> Task
 coupling, managed blocks, provenance, and cross-links stay coherent.
 
-\`lore link\`, \`lore unlink\`, \`lore rename\`, and \`lore sync\` commit tracker files only when the
+\`opum-context link\`, \`opum-context unlink\`, \`opum-context rename\`, and \`opum-context sync\` commit tracker files only when the
 configured tracker is Backlog; Quest and Jira keep their own storage. Check the repository's own
 instructions (its CLAUDE.md or AGENTS.md) for any commit-authority rule before running them.
 ${paneSection}
@@ -244,18 +257,18 @@ ${paneSection}
 To answer a question from the docs, search before you browse — do not start from
 \`docs/index.md\` or \`grep\`:
 
-1. \`lore query "<a few words from the question>" --limit 5\` — full-text search over every concept.
-2. \`lore read <id>\` — the best hit exactly as authored, with no budget.
-3. \`lore pack <id> --max-tokens <n>\` — only when you need the neighbors too. \`--max-tokens\` is a
+1. \`opum-context query "<a few words from the question>" --limit 5\` — full-text search over every concept.
+2. \`opum-context read <id>\` — the best hit exactly as authored, with no budget.
+3. \`opum-context pack <id> --max-tokens <n>\` — only when you need the neighbors too. \`--max-tokens\` is a
    hard ceiling: if the concept's own body does not fit, the body is dropped rather than exceeding
-   the budget, so use \`lore read\` for the body.
+   the budget, so use \`opum-context read\` for the body.
 
-\`lore instructions retrieval\` has the detail.
+\`opum-context instructions retrieval\` has the detail.
 
 ## Start here
 
-Run \`lore instructions\` for the canonical agent loop and the topic index, then pull just-in-time
-detail with \`lore instructions <topic>\`:
+Run \`opum-context instructions\` for the canonical agent loop and the topic index, then pull just-in-time
+detail with \`opum-context instructions <topic>\`:
 
 ${topicList}
 
@@ -278,13 +291,13 @@ the claim's own evidence before relying on it.
 
 ## Optional task-scoped context
 
-When native Claude Code instructions name a committed Lore profile, use this stable opt-in line:
+When native Claude Code instructions name a committed Opum Context profile, use this stable opt-in line:
 
-> Lore profile: \`<name>\`. Before working, run \`lore agent context <name> --task "<assigned task>"\`
+> Opum Context profile: \`<name>\`. Before working, run \`opum-context agent context <name> --task "<assigned task>"\`
 > and ground decisions in the returned source IDs.
 
 A profile pack selects only among the sources its profile lists, so a question outside the profile
-still needs \`lore query\`. Lore supplies evidence only. It does not create or patch native agents,
+still needs \`opum-context query\`. Opum Context supplies evidence only. It does not create or patch native agents,
 prompts, tools, models, permissions, or execution settings.
 
 ${footer}
@@ -307,17 +320,19 @@ ${footer}
 export function buildNudgeBody(skillSource: SkillSource, governance: readonly string[] = []): string {
   const skillLine =
     skillSource === "plugin"
-      ? "- **Skill:** installed from the `opum-lore` Claude Code plugin, not this repository — how to drive lore."
-      : `- **Skill:** \`${SKILL_REL_PATH}\` — how to drive lore.`;
+      ? "- **Skill:** installed from the `opum-lore` Claude Code plugin, not this repository — how to drive Opum Context."
+      : `- **Skill:** \`${SKILL_REL_PATH}\` — how to drive Opum Context.`;
   return withGovernance(
-    `This repo uses **lore** — an OKF-native documentation CLI — for the docs bundle under \`docs/\`.
-Drive docs work through \`lore\` (not a plain editor or \`grep\`) so Story <-> Task coupling, managed
+    `This repo uses **Opum Context** (\`opum-context\`), an OKF-native documentation CLI, for the docs bundle under \`docs/\`.
+Drive docs work through \`opum-context\` (not a plain editor or \`grep\`) so Story <-> Task coupling, managed
 blocks, and cross-links stay coherent.
 
-- **Find and read docs:** \`lore query "<words>" --limit 5\`, then \`lore read <id>\` for the best hit.
+${OLD_NAME_FALLBACK}
+
+- **Find and read docs:** \`opum-context query "<words>" --limit 5\`, then \`opum-context read <id>\` for the best hit.
 ${skillLine}
-- **Just-in-time detail:** run \`lore instructions\` for the canonical agent loop, then
-  \`lore instructions <topic>\` (${instructionTopicKeys()}).`,
+- **Just-in-time detail:** run \`opum-context instructions\` for the canonical agent loop, then
+  \`opum-context instructions <topic>\` (${instructionTopicKeys()}).`,
     governance,
   );
 }
@@ -469,6 +484,11 @@ function planSkill(input: PlanBridgeInput): BridgeFilePlan {
   }
   if (input.skillOnDisk === desired) {
     return { path: SKILL_REL_PATH, action: "unchanged", contents: null };
+  }
+  // A file an earlier release wrote and nobody edited is ours, only outdated: the normal command
+  // updates it without --force (OCTX-958). One changed byte no longer matches and stays protected.
+  if (isUneditedOldAgentFile("claude-skill", input.skillOnDisk)) {
+    return { path: SKILL_REL_PATH, action: "updated", contents: desired };
   }
   if (input.force && !input.check) {
     return { path: SKILL_REL_PATH, action: "updated", contents: desired };

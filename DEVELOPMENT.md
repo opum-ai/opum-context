@@ -8,7 +8,7 @@ that selects a toolchain:
 - [`.bun-version`](.bun-version) — read by `oven-sh/setup-bun` in CI and by `bun`
   itself.
 - [`package.json`](package.json) — `packageManager: "bun@1.3.14"` and
-  `engines.bun: ">=1.3.14"`.
+  `engines.node: ">=18"`.
 
 CI asserts this value before any build (see M0 / LCLI-8). The pin is enforced so
 lore behaves identically across every developer, CI runner, and shipped artifact —
@@ -57,7 +57,7 @@ line. It remains the release the first Windows ARM64 cross-compile was qualified
 Per ADR-0001 the pin is a *floor + tested ceiling*, not a cage — contributors may
 run a newer Bun locally. To move the blessed value:
 
-1. Update `.bun-version`, `package.json` (`packageManager`, `engines.bun`, and
+1. Update `.bun-version`, `package.json` (`packageManager`, `engines.node`, and
    `@types/bun`), the digest-pinned Docker E2E base, and any qualification
    constants or strict-action pins found by searching for the old version.
 2. Run `bun install`, `bun run typecheck`, and `bun test`, then execute the
