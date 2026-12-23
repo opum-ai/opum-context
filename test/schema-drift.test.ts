@@ -33,9 +33,8 @@ import type { OutputContext } from "../src/output";
 import { capture } from "./helpers";
 
 const JSON_CTX: OutputContext = { mode: "json", color: false };
-// The fixtures use the NEW data directory. The `.lore/schemas/` strings in the expected MESSAGES
-// below are the product's own hint text (check.ts hardcodes them), so they stay legacy-relative;
-// the agent-profile path is rebased through the resolver and follows the fixture directory.
+// The fixtures use the NEW data directory. The schema folder named in the expected MESSAGES below
+// follows the data directory in use, resolved through the command layer's `dataPath` helper.
 const SCHEMAS = ".opum/context/schemas";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
@@ -48,7 +47,13 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     [`${SCHEMAS}/spec.schema.json`, '{"b":2}\n'],
   ]);
   const findingsFor = (committed: Map<string, string> | null) =>
-    schemaDriftFindings({ committed, regenerated, profileDigest: DIGEST, loreVersion: "9.9.9-test" });
+    schemaDriftFindings({
+      committed,
+      regenerated,
+      profileDigest: DIGEST,
+      loreVersion: "9.9.9-test",
+      schemasDir: SCHEMAS,
+    });
 
   test("an exactly-matching committed set is not drift", () => {
     expect(findingsFor(new Map(regenerated))).toEqual([]);
@@ -72,7 +77,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings[0]?.message).toMatch(/no longer matches/);
     // LCLI-545: the remedy is named IN FULL — regenerating is not enough, the result must be
     // committed, and the failure output is where the reader is when it matters.
-    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.opum/context/schemas/`");
   });
 
   test("a profile type with no committed schema at all is MISSING", () => {
@@ -83,7 +88,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings[0]?.schemaClass).toBe("missing");
     expect(findings[0]?.file).toBe(`${SCHEMAS}/spec.schema.json`);
     expect(findings[0]?.message).toMatch(/no schema is committed/);
-    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.opum/context/schemas/`");
   });
 
   test("an orphan whose stamp EQUALS this binary's digest is ORPHANED — drift, prune advised", () => {
@@ -95,7 +100,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings[0]?.schemaClass).toBe("orphaned");
     expect(findings[0]?.file).toBe(`${SCHEMAS}/removed-type.schema.json`);
     expect(findings[0]?.message).toMatch(/no type in the active profile owns.*to prune it/);
-    expect(findings[0]?.message).toContain("then commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("then commit `.opum/context/schemas/`");
   });
 
   test("an orphan whose stamp DIFFERS is UNATTRIBUTABLE — indeterminate, never a prune", () => {
@@ -152,6 +157,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
         regenerated: stampedRegenerated,
         profileDigest: DIGEST,
         loreVersion: "9.9.9-test",
+        schemasDir: SCHEMAS,
       });
 
     test("UNSTAMPED: it does not stand in — it is unattributable under its OWN path, and the owned file is missing", () => {
@@ -278,7 +284,7 @@ describe("runCheck — committed-schema drift gates the bundle (LCLI-539)", () =
     expect(findings[0]?.file).toBe(`${SCHEMAS}/story.schema.json`);
     expect(findings[0]?.message).toMatch(/no longer matches what this profile generates/);
     // LCLI-545: the remedy rides on the real `lore check` output, not only the pure pass's finding.
-    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.opum/context/schemas/`");
   });
 
   test("deleting a committed schema fails the gate rather than passing for want of something to compare", async () => {
@@ -305,7 +311,7 @@ describe("runCheck — committed-schema drift gates the bundle (LCLI-539)", () =
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ rule: "schema-drift", schemaClass: "orphaned" });
     expect(findings[0]?.message).toMatch(/run `lore schema export` to prune it/);
-    expect(findings[0]?.message).toContain("then commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("then commit `.opum/context/schemas/`");
   });
 
   test("an orphan with NO stamp is unattributable: exit 7, and no prune is advised", async () => {

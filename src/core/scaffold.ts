@@ -111,7 +111,7 @@ export function buildScaffold(options: ScaffoldOptions): ScaffoldPlan {
       dirs: [".lore", ".lore/schemas", ".lore/templates", ".lore/cache", DOCS_DIR],
       files: [
         { path: CONFIG_REL_PATH, contents: DEFAULT_CONFIG_TOML },
-        { path: PROFILE_REL_PATH, contents: DEFAULT_PROFILE_TOML },
+        { path: PROFILE_REL_PATH, contents: defaultProfileToml(activeDataDirectory(kind)) },
         { path: ".lore/.gitignore", contents: LORE_GITIGNORE },
         ...schemaFiles(profile),
         // Materialize the templates directory without committing to per-type content:
@@ -286,7 +286,9 @@ const DEFAULT_CONFIG_TOML = `# lore configuration — committed, team-shared kno
  * types. It is separate from `config.toml`: config carries operational knobs, the profile carries
  * the type system. See docs/adr/0006-schema-types-templates.md.
  */
-const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type vocabulary for this bundle.
+const defaultProfileToml = (
+  dataDirectory: string,
+): string => `# lore profile — committed, declarative type vocabulary for this bundle.
 # OPTIONAL: with this file absent, or every line below commented, lore uses the built-in
 # built-in profile (Epic/Story/Spec/ADR/Runbook/Reference/Constitution/Constants plus Attested Computation). Define your
 # own types. lore generates its runtime validators + editor JSON Schemas from this file at load.
@@ -313,7 +315,7 @@ const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type voc
 # [[types]]
 # name = "Spec"                       # the OKF \`type\` value
 # sections = ["Summary", "Design"]    # required body headings (## …)
-# template = "spec.md"                # template under .lore/templates/
+# template = "spec.md"                # template under ${dataDirectory}/templates/
 # fields = { feature = { required = true }, status = { enum = ["draft", "approved"] } }
 # superseded_status = "approved"      # the \`status\` \`opum-context supersede\` writes when it retires one of
 #                                     # these documents. Valid on ANY type, not only the one this
@@ -324,5 +326,5 @@ const DEFAULT_PROFILE_TOML = `# lore profile — committed, declarative type voc
 #                                     # Declare it only where that enum has no "deprecated": when it
 #                                     # does, supersede writes "deprecated" and this key is unused.
 #                                     # It is profile configuration, not a document field, so it is
-#                                     # never emitted into .lore/schemas/<slug>.schema.json.
+#                                     # never emitted into ${dataDirectory}/schemas/<slug>.schema.json.
 `;

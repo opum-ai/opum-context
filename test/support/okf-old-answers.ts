@@ -199,8 +199,9 @@ function snapshot(root: string): Map<string, string> {
 
 /**
  * The generated texts that name `opum-context` since OCTX-958, put back into the spelling the
- * golden was recorded with: only the command name in them changed. Each entry is one exact command,
- * so any other difference still shows.
+ * golden was recorded with: only the command name in them changed, plus the two folder paths in the
+ * scaffolded `profile.toml` comments, which now name the folder `init` writes. Each entry is one
+ * exact text, so any other difference still shows.
  */
 const RENAMED_IN_GENERATED_TEXT = ["init", "sync", "check", "types", "supersede", "scaffold"] as const;
 
@@ -208,7 +209,10 @@ function withRecordedNames(text: string): string {
   return RENAMED_IN_GENERATED_TEXT.reduce(
     (out, command) => out.replace(new RegExp(`\`opum-context ${command}(?=[\` ])`, "g"), `\`lore ${command}`),
     text,
-  ).replace(/`lore supersede` writes when/g, "lore supersede writes when");
+  )
+    .replace(/`lore supersede` writes when/g, "lore supersede writes when")
+    .replace(/template under \.opum\/context\/templates\//g, "template under .lore/templates/")
+    .replace(/never emitted into \.opum\/context\/schemas\/<slug>/g, "never emitted into .lore/schemas/<slug>");
 }
 
 /**

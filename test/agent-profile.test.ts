@@ -351,8 +351,8 @@ describe("lore agent command", () => {
 
   test("generated Claude and Codex guidance carries the stable opt-in without native-agent generation", () => {
     for (const guidance of [buildSkillDoc(), buildCodexSkillDoc()]) {
-      expect(guidance).toContain("Lore profile:");
-      expect(guidance).toContain("lore agent context <name> --task");
+      expect(guidance).toContain("Opum Context profile:");
+      expect(guidance).toContain("opum-context agent context <name> --task");
       expect(guidance).toContain("does not create or patch native agents");
       // LCLI-573 retired the Backlog/.codex preflight section; what survives is the accurate fact
       // that only the Backlog backend makes these commands commit.

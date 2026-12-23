@@ -100,6 +100,7 @@ import { compareCodeUnits } from "../core/order";
 import {
   activeProfilePath,
   loadProfile,
+  PROFILE_REL_PATH,
   type Profile,
   profileForBundle,
   profileTypeDeclaresField,
@@ -1161,6 +1162,9 @@ function schemaDriftForRoot(root: string, profile: Profile): CheckFinding[] {
     regenerated,
     profileDigest: profileDigest(profile),
     loreVersion: VERSION,
+    schemasDir,
+    // The populated profile file when there is one (either form), else where the folder's would be.
+    profilePath: activeProfilePath(root) ?? dataPath(root, PROFILE_REL_PATH),
   });
 }
 
@@ -1655,7 +1659,7 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
       continue;
     }
     if (ignoredByGit(enclosing, folder)) {
-      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context checked")} 0 files in it`);
+      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context")} checked 0 files in it`);
     }
     const index = loaded.get(enclosing);
     if (index !== undefined) {

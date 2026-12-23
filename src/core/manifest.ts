@@ -480,7 +480,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
   },
   {
     name: "validate",
-    summary: "Check concept files against OKF + the lore profile (per-file); strict_types escalates an unknown type",
+    summary:
+      "Check concept files against OKF + the Opum Context profile (per-file); strict_types escalates an unknown type",
     args: "[paths…]",
     flags: [
       { name: "type", takesValue: true, summary: "Limit the report to one concept type" },
@@ -832,7 +833,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
   },
   {
     name: "cache",
-    summary: "Clear this checkout's read-only lore cache, which an outside recursive delete cannot remove",
+    summary: "Clear this checkout's read-only Opum Context cache, which an outside recursive delete cannot remove",
     args: "clear <path>",
     flags: [],
     json: true,
@@ -1065,7 +1066,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     flags: [],
     json: true,
     kind: "instructions.text",
-    // Static registry, no filesystem seam; `extra` 3 is the unknown-topic not_found.
+    // Static registry; the one filesystem read names the data folder in printed paths and cannot
+    // fail. `extra` 3 is the unknown-topic not_found.
     exitCodes: exitCodesFor([], [3]),
     examples: ["opum-context instructions", "opum-context instructions linking"],
   },
@@ -1096,7 +1098,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     flags: [],
     json: true,
     kind: "help.manifest",
-    // Static registry, no filesystem seam; `extra` 3 is the unknown-command not_found.
+    // Static registry; the one filesystem read names the data folder in printed paths and cannot
+    // fail. `extra` 3 is the unknown-command not_found.
     exitCodes: exitCodesFor([], [3]),
     examples: ["opum-context help", "opum-context help new", "opum-context help --json"],
   },

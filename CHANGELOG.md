@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Guides and agent files name `opum-context`** (OCTX-958). The `instructions` guides and every generated skill, managed block and context file name `opum-context` in every command, with one line saying `lore` is the older package's command; a printed guide names the command the program was started with. An old generated agent file from 0.15.1 that nobody edited is updated by the normal command; `--force` is only needed for a hand-edited one.
+
 - The npm package no longer asks for Bun; it needs Node 18 or newer.
 
 - **OKF 0.3 bundles follow OKF 0.3 in `check` and `validate`.** A malformed optional field, an unquoted `yes`, `no`, `on` or `off`, an unknown `status`, a different spelling of a profile type, and a `.md` file without `type` (skipped with a warning) warn and keep their values; a broken body link warns (`--strict` exits 6). `index.md` and `log.md` are reserved files, not concepts, and only the root `index.md` may carry frontmatter. `check --as-of` takes a date-time with an offset as well as a date.

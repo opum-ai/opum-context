@@ -95,7 +95,7 @@ describe("generated content (AC#2) — small, grounded, points at `lore instruct
   test("SKILL.md carries the skill frontmatter and points the agent at `lore instructions`", () => {
     const skill = buildSkillDoc();
     expect(skill.startsWith("---\nname: lore\n")).toBe(true);
-    expect(skill).toContain("lore instructions");
+    expect(skill).toContain("opum-context instructions");
     expect(skill).toContain("source of truth");
   });
 
@@ -108,7 +108,7 @@ describe("generated content (AC#2) — small, grounded, points at `lore instruct
     expect(start).toBeGreaterThan(0);
     const before = skill.slice(0, start);
     for (const command of ["link", "unlink", "rename", "sync"]) {
-      expect(before).toContain(`\`lore ${command}\``);
+      expect(before).toContain(`\`opum-context ${command}\``);
     }
     expect(before).toContain("only when the\nconfigured tracker is Backlog");
     expect(skill).not.toContain("Commit-side-effect preflight");
@@ -117,14 +117,14 @@ describe("generated content (AC#2) — small, grounded, points at `lore instruct
   test("the CLAUDE.md nudge points at both the skill and `lore instructions`", () => {
     const nudge = buildNudgeBody("repo");
     expect(nudge).toContain(SKILL_REL_PATH);
-    expect(nudge).toContain("lore instructions");
+    expect(nudge).toContain("opum-context instructions");
   });
 
   test("under skill_source=plugin, the nudge points at the plugin instead of a per-repo path (LCLI-443)", () => {
     const nudge = buildNudgeBody("plugin");
     expect(nudge).not.toContain(SKILL_REL_PATH);
     expect(nudge).toContain("opum-lore");
-    expect(nudge).toContain("lore instructions");
+    expect(nudge).toContain("opum-context instructions");
   });
 
   test("generated guidance routes cross-repository work through workspace instructions", () => {

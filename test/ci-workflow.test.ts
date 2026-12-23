@@ -499,6 +499,17 @@ describe("ci.yml docs gate (LCLI-504)", () => {
     expect(steps.some((step) => step.uses === "./.github/actions/setup-quest")).toBe(true);
   });
 
+  test("the clean-install proof stands in compile smoke (ubuntu) without continue-on-error or a condition", () => {
+    const job = loadWorkflow().jobs["build"] as (WorkflowJob & { name?: string }) | undefined;
+    expect(job?.name).toBe("compile smoke (ubuntu)");
+    const steps = job?.steps ?? [];
+    const proof = steps.find((step) => step.name === "Clean-install proof of the command names (OCTX-958)");
+    expect(proof).toBeDefined();
+    expect(proof?.run).toContain("bash scripts/new-name-install-proof.sh --packed-dir");
+    expect(proof?.if).toBeUndefined();
+    expect(proof?.["continue-on-error"]).toBeUndefined();
+  });
+
   test("README quickstart stops without a real opum-tasks and has no quest fallback", () => {
     const script = readFileSync(join(import.meta.dir, "..", "scripts", "readme-quickstart.sh"), "utf8");
     expect(script).toContain("command -v opum-tasks");

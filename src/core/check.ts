@@ -77,10 +77,16 @@ import {
   type TaskRollupField,
 } from "./okf-version";
 import { compareCodeUnits } from "./order";
-import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeDeclaresField } from "./profile";
+import {
+  ATTESTED_COMPUTATION_TYPE,
+  PROFILE_REL_PATH,
+  type Profile,
+  profileForBundle,
+  profileTypeDeclaresField,
+} from "./profile";
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
 import { claimVersion, RELATION_KINDS, readRelations, relationVersionState } from "./relations";
-import { foldSchemaName, readGeneratorStamp, typeDirectory } from "./schema";
+import { foldSchemaName, readGeneratorStamp, SCHEMAS_DIR, typeDirectory } from "./schema";
 import { isIsoCalendarDate, reservedFileFindings, strayFenceMessage } from "./validate";
 
 export { isIsoCalendarDate };
@@ -1464,6 +1470,17 @@ export interface SchemaDriftInput {
   readonly profileDigest: string;
   /** The running lore's version, for the unattributable message only. It never decides anything. */
   readonly loreVersion: string;
+  /**
+   * The repository-relative schema folder actually in use (resolved through `dataPath` in the command
+   * layer), named verbatim in the remedy. Defaults to the legacy-relative {@link SCHEMAS_DIR} for a
+   * caller that compares raw emitter paths.
+   */
+  readonly schemasDir?: string;
+  /**
+   * The repository-relative profile file in use (resolved like `schemasDir`), named in the
+   * unattributable message. Defaults to the legacy-relative {@link PROFILE_REL_PATH}.
+   */
+  readonly profilePath?: string;
 }
 
 /**
@@ -1517,10 +1534,13 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
   // check has to derive that step (opum-marketplace, 2026-09-19: 7/7 schemas, exit 6, and the
   // changelog named neither the command nor the commit). Same inline-hint idiom the status-drift and
   // managed-block-drift findings above already use: a local const interpolated into the message.
-  const hint = "run `lore schema export` and commit `.lore/schemas/`";
+  // The folder in use is resolved by the command layer through the one data-directory helper; JSON
+  // keeps the stored command spelling (rendered in the started name when printed, OCTX-958).
+  const schemasDir = `${input.schemasDir ?? SCHEMAS_DIR}/`;
+  const hint = `run \`lore schema export\` and commit \`${schemasDir}\``;
   // Orphaned prunes rather than writes, so it gets its own wording -- for the same reason, and in the
   // same idiom.
-  const pruneHint = "run `lore schema export` to prune it, then commit `.lore/schemas/`";
+  const pruneHint = `run \`lore schema export\` to prune it, then commit \`${schemasDir}\``;
   // A committed name that differs from an owned one only in letter case may BE that file on a
   // case-insensitive filesystem (LCLI-565 review). It stands in for the owned schema ONLY when the
   // exact owned name is absent AND the variant carries this binary's own stamp — the APFS state an
@@ -1596,7 +1616,7 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
         rule: "schema-unattributable",
         schemaClass: "unattributable",
         file: path,
-        message: unattributableMessage(stamp, input.loreVersion),
+        message: unattributableMessage(stamp, input.loreVersion, input.profilePath ?? PROFILE_REL_PATH),
       });
     }
   }
@@ -1608,7 +1628,7 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
  * taken on the digest), says what the reader cannot be told, and routes them to `git log` rather
  * than to any command, because there is no command whose effect here is known to be safe.
  */
-function unattributableMessage(stamp: string | null, loreVersion: string): string {
+function unattributableMessage(stamp: string | null, loreVersion: string, profilePath: string): string {
   const provenance =
     stamp === null
       ? "it carries no generator stamp (it predates stamping, or was written by hand)"
@@ -1616,7 +1636,7 @@ function unattributableMessage(stamp: string | null, loreVersion: string): strin
   return (
     `no type in the active profile owns this schema, and ${provenance}; this is lore ${loreVersion}, ` +
     "which cannot tell a removed type from a lore older than this tree — do NOT prune it: read " +
-    "`git log` on this file and on the profile (`.lore/profile.toml`, or the lore release supplying the built-in profile) and delete it by hand only if the type was removed"
+    `\`git log\` on this file and on the profile (\`${profilePath}\`, or the lore release supplying the built-in profile) and delete it by hand only if the type was removed`
   );
 }
 

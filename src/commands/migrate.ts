@@ -56,7 +56,11 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
     if (error instanceof MigrationElsewhere) {
       // The command alone is renamed: the folder's path may itself contain the command's name.
       const command = inStartedName("`opum-context migrate`");
-      throw new LoreError("not_found", `${error.message}. Nothing was written.`, `run ${command} in ${error.workspace}`);
+      throw new LoreError(
+        "not_found",
+        `${error.message}. Nothing was written.`,
+        `run ${command} in ${error.workspace}`,
+      );
     }
     if (error instanceof MigrationConflict) throw new LoreError("conflict", error.message);
     if (error instanceof MigrationStagingFailure) throw new LoreError("drift", error.message);
