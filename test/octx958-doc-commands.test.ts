@@ -38,7 +38,7 @@ const FORMER_VERBS: ReadonlyMap<string, string> = new Map([
 
 /** The note every checked page that names the 1.0.0 data directory carries, exactly once. */
 const LEGACY_FOLDER_NOTE =
-  "A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.";
+  "A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.";
 
 /**
  * Exact `.lore/` occurrences allowed in a checked page's text: the repository's own `$schema`

@@ -18,7 +18,7 @@ okf_version: "0.1"
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
-A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.
 
 **lore** is a thin, OKF-native documentation CLI — Bun + TypeScript, published
 on npm as [`@opum-ai/context`](https://www.npmjs.com/package/@opum-ai/context)
@@ -30,7 +30,7 @@ bundle, couples that bundle to a **task tracker** — Quest or
 [Backlog.md](runbooks/backlog-json-patch.md), selected per bundle — and serves it
 to both humans and coding agents through a deterministic, non-interactive CLI.
 The repository is the single source of truth. Its canonical GitHub location is
-[`opum-ai/lore-cli`](https://github.com/opum-ai/lore-cli).
+[`opum-ai/opum-context`](https://github.com/opum-ai/opum-context).
 
 lore is deliberately **thin** and **zero-config**: it does not reimplement its
 tracker backends, Confluence, or the documentation consumers (MkDocs, Docusaurus,

@@ -12,7 +12,7 @@ timestamp: 2026-06-21T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
-A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.
 
 lore produces exactly **one** OKF bundle under `docs/`. The same files —
 unmodified, with or without lore installed — are meant to render and navigate

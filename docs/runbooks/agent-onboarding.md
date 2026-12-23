@@ -20,7 +20,7 @@ timestamp: 2026-06-21T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
-A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.
 
 This runbook is the operational source of truth for **how a coding agent
 (including Claude Code and Codex) discovers and uses lore**. It defines the canonical
@@ -205,8 +205,9 @@ depends on the backend:
   `delegated-agent`) before `opum-context link` or `opum-context unlink`, plus
   `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` for a `delegated-agent`. Without them the
   command fails closed with exit `6`. Quest writes its own records under
-  `.quest/`, and lore commits nothing. Commit the resulting changes with the
-  rest of your work.
+  `.opum/tasks/`, and lore commits nothing. Commit the resulting changes with the
+  rest of your work. An older repository that still has `.quest/` refuses the
+  write (exit `6`) until `opum-tasks migrate` moves it to `.opum/tasks/`.
 - **Jira:** Jira keeps its own storage, and lore commits nothing.
 - **Backlog.md:** lore is the **sole committer** of `backlog/`. Let lore
   commit task-file changes rather than staging them yourself (see
@@ -296,7 +297,7 @@ tokens until needed. The rationale and the rejection of an always-on MCP server
 ### 2.1 The generated `.claude/skills/lore/SKILL.md`
 
 The **primary bridge**. lore generates a Skill at
-`.claude/skills/lore/SKILL.md` that teaches the agent which `lore` commands
+`.claude/skills/lore/SKILL.md` that teaches the agent which `opum-context` commands
 exist, when to use each, the `--json` contract, and the semantic exit codes. It
 mirrors the canonical loop in §1. Two properties matter:
 
@@ -453,7 +454,8 @@ non-destructive.
   `opum-context new` or `opum-context sync` to fill in meaning.
 
 - **CLI is primary; do not reach around it.** Drive the tracker only through
-  its own CLI. On Quest, never hand-edit `.quest/` JSON. On Backlog.md, use
+  its own CLI. On Quest, never hand-edit `.opum/tasks/` JSON (`.quest/` in an
+  older repository). On Backlog.md, use
   only the CLI/`--json` boundary, never importing internals or hand-editing
   `backlog/tasks/*.md` (Backlog drops unknown frontmatter on edit, so lore
   metadata never lives on tasks — see

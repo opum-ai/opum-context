@@ -15,7 +15,7 @@ timestamp: 2026-12-22T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
-A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.
 
 Lore 1.0.0 reads and writes a bundle as OKF 0.3 when the bundle declares it.
 New bundles still start on OKF 0.2 (`okf_version: "0.2"`, DEC-317 (a67)), and no
