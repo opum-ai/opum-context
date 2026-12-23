@@ -3,7 +3,9 @@
  *
  * The thin layer over `core/migrate.ts`: parse the one flag, run the migration, emit the report.
  * The contract's exit codes come from the error types the core raises — `conflict` (5) for a
- * refusal that wrote nothing, `drift` (6) when the workspace moved but could not be staged.
+ * refusal that wrote nothing, `drift` (6) when the workspace moved but could not be staged, when
+ * git's index still lists the old paths, when git ignores the new folder, or when git could not be
+ * asked.
  */
 
 import { inStartedName } from "../core/command-name";

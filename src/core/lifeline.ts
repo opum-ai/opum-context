@@ -30,7 +30,9 @@
  *   - win32 (DEC-282 (a20) item 2): not armed. It has no process groups and no
  *     killpg, so a native process can outlive a wrapper that is killed. The
  *     post-1.0.0 win32 task (OCTX-842) measures first and reports before it builds.
+ *   - a SIGKILL of this process while it reaps: see THE GAP at `reap` (OCTX-953).
  */
+import { writeSync } from "node:fs";
 
 /** The parent at the moment this module is evaluated, before the rest of the
  * import graph runs. If the wrapper dies while the graph is still loading, this
@@ -87,11 +89,26 @@ function descendants(root) {
 }
 function reap() {
   // Both modes walk descendants: a child started detached (its own group) is out
-  // of reach of the group kill but its ppid is still this process. Killing a
-  // leaf first would unblock this process's main thread, which would then start
-  // the next child before we die, so freeze the whole tree first (SIGSTOP,
-  // repeated until the walk finds nothing new), then SIGKILL it and this
-  // process in one go, with no re-walk in between.
+  // of reach of the group kill but its ppid is still this process.
+  //
+  // WHY IT FREEZES. Two things must not happen while we look for processes:
+  //  (a) Killing a child unblocks this process's main thread, which waits for it
+  //      in a synchronous call and then starts the next one. A stopped child does
+  //      not unblock it. So no walk may lie between the first SIGKILL and our own
+  //      death: with 5 ms there, a new child was left in 19 of 20 runs (OCTX-953).
+  //  (b) A descendant can start a child after the walk has read the table. Once
+  //      that descendant is dead its child names pid 1 as its parent, and no later
+  //      walk from here finds it. A stopped descendant starts nothing and stays
+  //      the parent, so the next walk finds the child.
+  // Hence: SIGSTOP, walk again until nothing is new, then SIGKILL the tree and this
+  // process in one go, with no walk in between.
+  //
+  // THE GAP THAT REMAINS (OCTX-953). From the first SIGSTOP to the last SIGKILL,
+  // which is at least one walk, a SIGKILL of THIS process leaves the descendants
+  // stopped so far stopped for ever: nobody is left to kill or to continue them.
+  // (b) needs a walk while they are stopped, so no order of these steps closes it.
+  // The shipped launchers do not run this code themselves, so the launcher's sweep
+  // of our group does not meet a reaper there.
   const frozen = new Set();
   try {
     for (let round = 0; round < 5; round++) {
@@ -129,12 +146,24 @@ export function armLifeline(
   try {
     const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
     // A worker that fails to load must not take the run down with it; the
-    // lifeline is then inert, which is the pre-change behaviour.
-    worker.onerror = () => {};
+    // lifeline is then inert, and says so.
+    worker.onerror = (event) => reportNotStarted(event.message);
     // Bun's Worker has unref(); the web Worker typing does not declare it.
     (worker as unknown as { unref(): void }).unref();
-  } catch {
+  } catch (error) {
+    reportNotStarted(error instanceof Error ? error.message : String(error));
     return false;
   }
   return true;
+}
+
+/** One line on stderr, never on stdout; the command goes on. Written synchronously, so that a stderr
+ * nobody reads any more is an error caught here and not an event that ends the command. */
+function reportNotStarted(reason: string): void {
+  const line = reason.replace(/\s+/g, " ").trim() || "unknown error";
+  try {
+    writeSync(2, `warning: the protection against left-over processes did not start: ${line}\n`);
+  } catch {
+    // No stderr to say it on.
+  }
 }

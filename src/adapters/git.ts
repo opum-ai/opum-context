@@ -46,6 +46,34 @@ function literalPathspec(path: string): string {
   return `:(literal)${path}`;
 }
 
+/**
+ * The signal that ended a `git` child (`exitCode` is `null` when it was killed), or `null` when the
+ * child exited on its own. A killed child's empty stdout is NOT an answer: it must never be read as
+ * "no commits", "untracked", or an empty list (OCTX-964).
+ */
+function signalThatEnded(proc: ReturnType<typeof Bun.spawnSync>): string | null {
+  const signalCode = (proc as { readonly signalCode?: NodeJS.Signals | null }).signalCode ?? null;
+  if (signalCode !== null) return signalCode;
+  return proc.exitCode === null ? "a signal" : null;
+}
+
+/**
+ * The `drift` error a signal-killed `git` child raises: the same named error a failing git gives,
+ * never a silent default answer (OCTX-964).
+ */
+function signalKilledError(
+  command: string,
+  signal: string,
+  consequence: string,
+  hint: string,
+  input: Record<string, unknown>,
+): LoreError {
+  return new LoreError("drift", `\`${command}\` was terminated by ${signal}: ${consequence}`, hint, {
+    ...input,
+    signal,
+  });
+}
+
 /** Build the real {@link GitAdapter}, shelling `git` in `cwd` (the repo root). */
 export function realGitAdapter(cwd: string): GitAdapter {
   return {
@@ -79,6 +107,17 @@ export function realGitAdapter(cwd: string): GitAdapter {
         literalPathspec(root),
       ];
       const proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      const signal = signalThatEnded(proc);
+      if (signal !== null) {
+        throw signalKilledError(
+          "git log",
+          signal,
+          "could not build log.md",
+          stderrHint(proc.stderr.toString("utf8")) ??
+            "check that this is a git repository and the given range is valid",
+          { range },
+        );
+      }
       if (proc.exitCode !== 0) {
         throw new LoreError(
           "drift",
@@ -134,10 +173,20 @@ export function realGitAdapter(cwd: string): GitAdapter {
  * that corruption as the benign unborn-branch case.
  *
  * @throws LoreError `drift` (exit 6) when `HEAD` fails to resolve for any reason OTHER than the
- *   repository being real but commit-less.
+ *   repository being real but commit-less, or when either git child is ended by a signal (OCTX-964).
  */
 export function resolveHeadSha(cwd: string): string | null {
   const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd, stdout: "pipe", stderr: "pipe" });
+  const headSignal = signalThatEnded(head);
+  if (headSignal !== null) {
+    throw signalKilledError(
+      "git rev-parse HEAD",
+      headSignal,
+      "could not resolve the repository's history",
+      stderrHint(head.stderr.toString("utf8")) ?? "check that this is a git repository",
+      {},
+    );
+  }
   if (head.exitCode === 0) {
     return head.stdout.toString("utf8").trim();
   }
@@ -146,6 +195,16 @@ export function resolveHeadSha(cwd: string): string | null {
     stdout: "pipe",
     stderr: "pipe",
   });
+  const symbolicSignal = signalThatEnded(symbolicRef);
+  if (symbolicSignal !== null) {
+    throw signalKilledError(
+      "git symbolic-ref -q HEAD",
+      symbolicSignal,
+      "could not tell an unborn branch from a broken repository",
+      stderrHint(symbolicRef.stderr.toString("utf8")) ?? "check that this is a git repository",
+      {},
+    );
+  }
   if (symbolicRef.exitCode === 0) {
     return null; // a real repository whose HEAD is a well-formed symbolic ref with no commits yet
   }
@@ -176,6 +235,16 @@ export function resolveHeadCommitDate(cwd: string): string | null {
     stdout: "pipe",
     stderr: "pipe",
   });
+  const signal = signalThatEnded(proc);
+  if (signal !== null) {
+    throw signalKilledError(
+      "git show -s --format=%cI <HEAD>",
+      signal,
+      "could not resolve HEAD's commit date",
+      stderrHint(proc.stderr.toString("utf8")) ?? "check that HEAD names a readable commit",
+      {},
+    );
+  }
   if (proc.exitCode !== 0) {
     throw new LoreError(
       "drift",
@@ -216,6 +285,16 @@ function countCommits(cwd: string, range: GitLogRange, root: string): number {
     stdout: "pipe",
     stderr: "pipe",
   });
+  const signal = signalThatEnded(proc);
+  if (signal !== null) {
+    throw signalKilledError(
+      "git rev-list --count",
+      signal,
+      "could not build log.md",
+      stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid",
+      { range },
+    );
+  }
   if (proc.exitCode !== 0) {
     throw new LoreError(
       "drift",
@@ -268,7 +347,9 @@ export type GitTrackedState = "tracked" | "untracked" | "no-repository";
  * when the index holds it, so an untracked or ignored file is `untracked`, and a `cwd` outside any
  * repository (or no `git` at all) is `no-repository`. Used by `lore check`'s Constants rules
  * (LCLI-596) so a `source_of_truth` is read only when a fresh clone would have it too, keeping a
- * local run and a CI run in agreement (ADR-0007). Never throws.
+ * local run and a CI run in agreement (ADR-0007). Never throws for a failing git, but a git child
+ * ended by a signal throws the `drift` LoreError a failing git gives (OCTX-964): a killed child is
+ * not an answer, and its empty output must never read as `untracked`.
  */
 export function gitTrackedState(cwd: string, path: string): GitTrackedState {
   let proc: ReturnType<typeof Bun.spawnSync>;
@@ -280,6 +361,16 @@ export function gitTrackedState(cwd: string, path: string): GitTrackedState {
     });
   } catch {
     return "no-repository";
+  }
+  const signal = signalThatEnded(proc);
+  if (signal !== null) {
+    throw signalKilledError(
+      "git ls-files --error-unmatch",
+      signal,
+      `could not tell whether ${path} is tracked`,
+      "check that git is healthy and rerun the command",
+      { path },
+    );
   }
   if (proc.exitCode === 0) {
     return "tracked";

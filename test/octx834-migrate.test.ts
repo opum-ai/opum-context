@@ -5,7 +5,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -20,6 +22,7 @@ import {
   leftoverSkillPaths,
   MigrationConflict,
   type MigrationReport,
+  MigrationStagingFailure,
   migrateDataDirectory,
   rewriteManagedBlock,
   rewriteSchemaPaths,
@@ -145,6 +148,160 @@ async function cli(root: string, ...args: string[]) {
     run(["bun", "lore", "migrate", ...args], { cwd: root, stdout, stderr, isTTY: false, env: {} }),
   );
   return { code, stdout: stdout.text(), stderr: stderr.text() };
+}
+
+/**
+ * {@link cli} in a child process whose PATH is an empty folder, so it finds no git. A child, because
+ * Bun.spawnSync looks a program up in the PATH its process started with.
+ */
+function cliWithoutGit(root: string, ...args: string[]) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+  const script = `
+    import { run } from ${JSON.stringify(new URL("../src/cli.ts", import.meta.url).href)};
+    let stdout = "";
+    let stderr = "";
+    const code = await run(${JSON.stringify(["bun", "lore", "migrate", ...args])}, {
+      cwd: ${JSON.stringify(root)},
+      stdout: { write: (s) => { stdout += s; } },
+      stderr: { write: (s) => { stderr += s; } },
+      isTTY: false,
+      env: {},
+    });
+    console.log(JSON.stringify({ code, stdout, stderr }));
+  `;
+  const proc = Bun.spawnSync([process.execPath, "-e", script], {
+    env: { ...env, PATH: fixture() },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) throw new Error(`cli child: ${proc.stderr.toString("utf8")}`);
+  return JSON.parse(proc.stdout.toString("utf8")) as Awaited<ReturnType<typeof cli>>;
+}
+
+/** A git worktree whose `.lore/` has two tracked files, so the old-path count is meaningful. */
+function trackedWorkspace(): string {
+  const root = fixture();
+  write(root, ".gitignore", "node_modules/\n");
+  write(
+    root,
+    ".lore/stories/one.md",
+    "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+  );
+  write(root, ".lore/config.toml", 'root = "docs"\n');
+  gitCommitAll(root);
+  return root;
+}
+
+/** The exact state a kill between the move on disk and git's index update leaves behind. */
+function halfRecorded(root: string): void {
+  mkdirSync(join(root, ".opum"), { recursive: true });
+  renameSync(join(root, ".lore"), join(root, ".opum/context"));
+}
+
+/** A real workspace with `$schema` pages, a managed instruction file, and an unrelated file. */
+function gitDocsInstructionWorkspace(): string {
+  const root = fixture();
+  write(root, ".gitignore", "node_modules/\n");
+  write(root, "README.md", "# Readme\n");
+  write(
+    root,
+    "CLAUDE.md",
+    "# CLAUDE\n\n<!-- lore:agents:begin -->\nThe data directory is .lore/ today.\n<!-- lore:agents:end -->\n",
+  );
+  write(
+    root,
+    ".lore/stories/one.md",
+    "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\ntype: Story\n---\n",
+  );
+  write(root, ".lore/config.toml", 'root = "docs"\n');
+  write(
+    root,
+    `${DOCS_DIR}/adr/0001-x.md`,
+    "---\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\ntype: ADR\n---\n",
+  );
+  write(
+    root,
+    `${DOCS_DIR}/specs/two.md`,
+    "---\n# yaml-language-server: $schema=../../.lore/schemas/spec.schema.json\ntype: Spec\n---\n",
+  );
+  write(root, `${DOCS_DIR}/notes.md`, "# Notes\n");
+  gitCommitAll(root);
+  return root;
+}
+
+/** Put git's index back to HEAD while leaving migrate's move and rewrites on disk. */
+function unstageMigrate(root: string): void {
+  gitRun(root, ["reset", "-q", "HEAD"]);
+}
+
+/** The unstaged paths git reports (index vs disk). */
+function diffNameOnly(root: string): string[] {
+  const proc = Bun.spawnSync(["git", "diff", "--name-only"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  if (proc.exitCode !== 0) throw new Error(`git diff failed: ${proc.stderr.toString("utf8")}`);
+  return proc.stdout
+    .toString("utf8")
+    .split("\n")
+    .filter((line) => line.length > 0);
+}
+
+/** Split one printed command into argv, honoring shell-style quotes and backslash escapes. */
+function splitPrintedArgv(command: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string;
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (quote === '"' && ch === "\\" && i + 1 < command.length) {
+        current += command[++i] as string;
+      } else {
+        current += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "\\" && i + 1 < command.length) {
+      current += command[++i] as string;
+    } else if (/\s/.test(ch)) {
+      if (current !== "") {
+        args.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current !== "") args.push(current);
+  return args;
+}
+
+/** The argv of the command migrate printed after `Run: `, taken from the message itself. */
+function printedAddCommand(message: string): string[] {
+  const marker = "Run: ";
+  const at = message.lastIndexOf(marker);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return splitPrintedArgv(message.slice(at + marker.length).trim());
+}
+
+/** Run the command migrate printed, exactly as printed, in `root`. */
+async function runPrintedCommand(root: string, message: string): Promise<void> {
+  const command = message.slice(message.lastIndexOf("Run: ") + "Run: ".length);
+  const proc = Bun.spawnSync(["sh", "-c", command], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  if (proc.exitCode !== 0) {
+    throw new Error(`printed command failed: ${proc.stderr.toString("utf8")}`);
+  }
+  expect(proc.exitCode).toBe(0);
+}
+
+/** A rejection caught as a value, so its class and message can be asserted. */
+async function failureOf(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    () => {
+      throw new Error("expected the promise to reject, but it resolved");
+    },
+    (error: unknown) => error,
+  );
 }
 
 describe("migrate — the pure rewrites", () => {
@@ -505,7 +662,7 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "add", ".gitignore"]);
     gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "ignore target"]);
 
-    await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(/gitignored/);
+    await expect(migrateDataDirectory(root, { dryRun: false })).rejects.toThrow(/git ignores \.opum\/context\//);
     expect(existsSync(join(root, ".lore"))).toBe(true);
     expect(existsSync(join(root, ".opum"))).toBe(false);
   });
@@ -544,6 +701,469 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     expect(existsSync(join(root, ".opum"))).toBe(false);
     expect(read(root, ".lore/stories/one.md")).toBe(before);
     expect(existsSync(join(root, ".lore"))).toBe(true);
+  });
+});
+
+describe("migrate — a half-recorded move (OCTX-961)", () => {
+  test("the new folder in place with the old paths still indexed is exit 6, changes nothing, and names the command", async () => {
+    const root = trackedWorkspace();
+    halfRecorded(root);
+    const before = read(root, ".opum/context/stories/one.md");
+    const statusBefore = porcelain(root);
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("git's index still lists 2 paths under .lore/");
+    expect(message).toContain("Run: git add -A -- .lore .opum/context");
+    expect(read(root, ".opum/context/stories/one.md")).toBe(before);
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(porcelain(root)).toBe(statusBefore);
+  });
+
+  test("running the printed command completes the move, and the next migrate is already migrated exit 0", async () => {
+    const root = trackedWorkspace();
+    halfRecorded(root);
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+
+    await runPrintedCommand(root, (error as Error).message);
+
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    const envelope = JSON.parse(done.stdout) as { data: MigrationReport };
+    expect(envelope.data.outcome).toBe("already-migrated");
+    expect(envelope.data.message).toContain("Already migrated");
+  });
+
+  test("--dry-run and --json follow the same rule, with no new envelope kind or field", async () => {
+    const root = trackedWorkspace();
+    halfRecorded(root);
+
+    const json = await cli(root, "--json");
+    expect(json.code).toBe(6);
+    expect(json.stdout).toBe("");
+    const envelope = JSON.parse(json.stderr) as Record<string, unknown>;
+    expect(Object.keys(envelope).sort()).toEqual(["error_type", "message", "principal"]);
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toContain("git's index still lists 2 paths under .lore/");
+    expect(envelope.message).toContain("Run: git add -A -- .lore .opum/context");
+
+    const dryJson = await cli(root, "--dry-run", "--json");
+    expect(dryJson.code).toBe(6);
+    expect(dryJson.stdout).toBe("");
+    expect((JSON.parse(dryJson.stderr) as { error_type: string }).error_type).toBe("drift");
+
+    const dryPlain = await cli(root, "--dry-run", "--plain");
+    expect(dryPlain.code).toBe(6);
+    expect(dryPlain.stderr).toContain("Run: git add -A -- .lore .opum/context");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(existsSync(join(root, ".opum/context"))).toBe(true);
+  });
+
+  test("a failed staging step names the command, and that command completes the move", async () => {
+    const root = gitWorkspace();
+    writeFileSync(join(root, ".git/index.lock"), "stale lock\n");
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("staging them failed");
+    expect(message).toContain(".git/index.lock");
+    expect(message).toMatch(/remove it only when no git process is running/);
+    expect(printedAddCommand(message)).toEqual(["git", "add", "-A", "--", ".lore", ".opum/context"]);
+
+    rmSync(join(root, ".git/index.lock"));
+    await runPrintedCommand(root, message);
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("a leftover index.lock is named with remove-only-when-idle guidance, and the user path ends at exit 0", async () => {
+    const root = trackedWorkspace();
+    halfRecorded(root);
+    writeFileSync(join(root, ".git/index.lock"), "left by the kill\n");
+
+    const blocked = await cli(root, "--json");
+    expect(blocked.code).toBe(6);
+    const envelope = JSON.parse(blocked.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toContain(".git/index.lock");
+    expect(envelope.message).toContain("remove it only when no git process is running");
+    expect(envelope.message).toMatch(/then run the command/);
+    expect(envelope.message).toContain("Run: git add -A -- .lore .opum/context");
+    expect(envelope.message.indexOf(".git/index.lock")).toBeLessThan(envelope.message.indexOf("Run: "));
+
+    rmSync(join(root, ".git/index.lock"));
+    await runPrintedCommand(root, envelope.message);
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("a damaged index is reported as could not ask git, exit 6, not already migrated", async () => {
+    const root = trackedWorkspace();
+    halfRecorded(root);
+    writeFileSync(join(root, ".git/index"), "not an index\n");
+
+    const result = await cli(root, "--json");
+
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe("");
+    const envelope = JSON.parse(result.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toMatch(/Could not ask git whether \.lore\/ is still in its index: .+/);
+    expect(envelope.message).toContain("index");
+    expect(existsSync(join(root, ".opum/context/stories/one.md"))).toBe(true);
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+  });
+
+  test("a .git entry makes git failure an error where the same folder without one stays exit 0", async () => {
+    const withGit = fixture();
+    write(withGit, ".opum/context/config.toml", 'root = "docs"\n');
+    write(withGit, ".git", "gitdir: ./missing-git-dir\n");
+    const broken = await cli(withGit, "--json");
+    expect(broken.code).toBe(6);
+    expect(broken.stdout).toBe("");
+    const envelope = JSON.parse(broken.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toMatch(/Could not ask git whether \.lore\/ is still in its index: .+/);
+
+    const withoutGit = fixture();
+    write(withoutGit, ".opum/context/config.toml", 'root = "docs"\n');
+    const clean = await cli(withoutGit, "--json");
+    expect(clean.code).toBe(0);
+    expect((JSON.parse(clean.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("a repository-free folder without git installed stays exit 0, while a .git folder without git is exit 6", async () => {
+    const repoFree = fixture();
+    write(repoFree, ".opum/context/config.toml", 'root = "docs"\n');
+    const withGit = trackedWorkspace();
+    halfRecorded(withGit);
+    const clean = cliWithoutGit(repoFree, "--json");
+    expect(clean.code).toBe(0);
+    expect((JSON.parse(clean.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+
+    const blocked = cliWithoutGit(withGit, "--json");
+    expect(blocked.code).toBe(6);
+    expect(blocked.stdout).toBe("");
+    const envelope = JSON.parse(blocked.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toMatch(/Could not ask git whether \.lore\/ is still in its index: .+/);
+  });
+
+  test("no false alarm after a staged move: the next migrate is already-migrated exit 0", async () => {
+    const root = gitWorkspace();
+    await migrateDataDirectory(root, { dryRun: false });
+
+    const result = await cli(root, "--json");
+
+    expect(result.code).toBe(0);
+    expect((JSON.parse(result.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("no false alarm after a committed move: the next migrate is already-migrated exit 0", async () => {
+    const root = gitWorkspace();
+    await migrateDataDirectory(root, { dryRun: false });
+    gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "migrate"]);
+
+    const result = await cli(root, "--json");
+
+    expect(result.code).toBe(0);
+    expect((JSON.parse(result.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("no false alarm when the old folder was never tracked", async () => {
+    const root = fixture();
+    write(root, "README.md", "readme\n");
+    gitCommitAll(root);
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    halfRecorded(root);
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("already-migrated");
+    expect(report.message).toContain("Already migrated");
+  });
+
+  test("no false alarm for an ignored folder", async () => {
+    const root = fixture();
+    write(root, ".gitignore", ".lore/\n");
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    gitCommitAll(root);
+    halfRecorded(root);
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("already-migrated");
+    expect(report.message).toContain("Already migrated");
+  });
+
+  test("an untracked folder leaves nothing to stage, so no git step can fail", async () => {
+    const root = fixture();
+    write(root, ".gitignore", ".lore/\n");
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    gitCommitAll(root);
+    writeFileSync(join(root, ".git/index.lock"), "stale lock\n");
+
+    expect((await migrateDataDirectory(root, { dryRun: false })).outcome).toBe("migrated");
+
+    rmSync(join(root, ".git/index.lock"));
+    // What was ignored under the old folder stays unstaged.
+    expect(porcelain(root)).toBe("?? .opum/\n");
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("a path with a space is quoted in the printed command and runs from a workspace with a space", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "octx961 space-"));
+    roots.push(parent);
+    const root = join(parent, "workspace with a space");
+    mkdirSync(root, { recursive: true });
+    write(root, ".gitignore", "node_modules/\n");
+    write(
+      root,
+      ".lore/stories/one.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+    );
+    write(
+      root,
+      "docs/adr/0001 format check.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\n---\n",
+    );
+    gitCommitAll(root);
+    writeFileSync(join(root, ".git/index.lock"), "stale lock\n");
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain('Run: git add -A -- .lore .opum/context "docs/adr/0001 format check.md"');
+    rmSync(join(root, ".git/index.lock"));
+    await runPrintedCommand(root, message);
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("a workspace below the top of the repository prints and runs the command from that root", async () => {
+    const top = fixture();
+    write(top, ".gitignore", "node_modules/\n");
+    write(top, "sub/.lore/stories/one.md", "one\n");
+    gitCommitAll(top);
+    const root = join(top, "sub");
+    halfRecorded(root);
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("git's index still lists 1 path under .lore/");
+    expect(message).toContain("Run: git -C ");
+    expect(message).toContain(" add -A -- .lore .opum/context");
+    await runPrintedCommand(top, message);
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("a linked git worktree prints and runs the command in that worktree", async () => {
+    const main = fixture();
+    write(main, ".gitignore", "node_modules/\n");
+    write(main, ".lore/stories/one.md", "one\n");
+    gitCommitAll(main);
+    const worktree = join(main, "linked-wt");
+    gitRun(main, ["worktree", "add", "--detach", worktree, "HEAD"]);
+    expect(statSync(join(worktree, ".git")).isFile()).toBe(true);
+    halfRecorded(worktree);
+
+    const error = await failureOf(migrateDataDirectory(worktree, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("git's index still lists 1 path under .lore/");
+    expect(message).toContain("Run: git add -A -- .lore .opum/context");
+    await runPrintedCommand(worktree, message);
+    const done = await cli(worktree, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+});
+
+describe("migrate — the named command covers everything migrate changed (OCTX-961-M)", () => {
+  test("the printed command covers docs and instruction rewrites too, leaving an unrelated file and a user-edited page unstaged", async () => {
+    const root = gitDocsInstructionWorkspace();
+    await migrateDataDirectory(root, { dryRun: false });
+    unstageMigrate(root);
+    // The whole half-done state is now on disk with the index still old; the user then edits a page
+    // migrate also rewrote and changes an unrelated file.
+    const editedPage = `${DOCS_DIR}/adr/0001-x.md`;
+    writeFileSync(join(root, editedPage), `${read(root, editedPage)}\nuser note\n`);
+    writeFileSync(join(root, "README.md"), `${read(root, "README.md")}\nlocal change\n`);
+    const statusBefore = porcelain(root);
+    const editedBefore = read(root, editedPage);
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("git's index still lists 2 paths under .lore/");
+    const argv = printedAddCommand(message);
+    expect(argv.slice(0, 4)).toEqual(["git", "add", "-A", "--"]);
+    expect(argv).toContain(".lore");
+    expect(argv).toContain(".opum/context");
+    expect(argv).toContain(`${DOCS_DIR}/specs/two.md`);
+    expect(argv).toContain("CLAUDE.md");
+    expect(argv).not.toContain(editedPage);
+    expect(argv).not.toContain("README.md");
+    expect(message).toContain("These files hold other changes too");
+    expect(message).toContain("git status");
+    expect(message).toContain(editedPage);
+    expect(message).not.toContain("README.md");
+    // Refusing writes nothing to the workspace or the index.
+    expect(porcelain(root)).toBe(statusBefore);
+    expect(read(root, editedPage)).toBe(editedBefore);
+
+    await runPrintedCommand(root, message);
+
+    // Only the unrelated change and the user-edited page remain unstaged.
+    expect(diffNameOnly(root).sort()).toEqual(["README.md", editedPage]);
+    const cached = Bun.spawnSync(["git", "diff", "--cached", "--name-only"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+      .stdout.toString("utf8")
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(cached).toContain(`${DOCS_DIR}/specs/two.md`);
+    expect(cached).toContain("CLAUDE.md");
+    expect(cached.some((path) => path.startsWith(".opum/context/"))).toBe(true);
+
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("the uncertain-files sentence names at most five files and then a count for the rest", async () => {
+    const root = fixture();
+    write(root, ".gitignore", "node_modules/\n");
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    for (let i = 1; i <= 7; i++) {
+      write(
+        root,
+        `${DOCS_DIR}/pages/page-${i}.md`,
+        "---\n# yaml-language-server: $schema=../../.lore/schemas/page.schema.json\ntype: Reference\n---\n",
+      );
+    }
+    gitCommitAll(root);
+    await migrateDataDirectory(root, { dryRun: false });
+    unstageMigrate(root);
+    for (let i = 1; i <= 7; i++) {
+      const page = `${DOCS_DIR}/pages/page-${i}.md`;
+      writeFileSync(join(root, page), `${read(root, page)}\nuser-${i}\n`);
+    }
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("These files hold other changes too");
+    expect(message).toContain("and 2 more");
+    expect(printedAddCommand(message)).toEqual(["git", "add", "-A", "--", ".lore", ".opum/context"]);
+    const sentence = message.slice(message.indexOf("These files"), message.indexOf(" Run: "));
+    expect(sentence.match(/docs\/pages\/page-\d+\.md/g) ?? []).toHaveLength(5);
+  });
+
+  test("core.autocrlf=true: CRLF on disk against LF in the index still proves the rewrite certain", async () => {
+    const root = fixture();
+    write(root, ".gitignore", "node_modules/\n");
+    write(root, "README.md", "# Readme\r\n");
+    write(
+      root,
+      "CLAUDE.md",
+      "# CLAUDE\r\n\r\n<!-- lore:agents:begin -->\r\nThe data directory is .lore/ today.\r\n<!-- lore:agents:end -->\r\n",
+    );
+    write(
+      root,
+      ".lore/stories/one.md",
+      "---\r\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\r\n---\r\n",
+    );
+    write(
+      root,
+      `${DOCS_DIR}/adr/0001-x.md`,
+      "---\r\n# yaml-language-server: $schema=../../.lore/schemas/adr.schema.json\r\ntype: ADR\r\n---\r\n",
+    );
+    gitRun(root, ["init", "-q"]);
+    gitRun(root, ["config", "core.autocrlf", "true"]);
+    gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "add", "-A"]);
+    gitRun(root, ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "base"]);
+    // The index holds LF under autocrlf; the disk holds CRLF.
+    const indexed = Bun.spawnSync(["git", "show", ":./docs/adr/0001-x.md"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    }).stdout.toString("utf8");
+    expect(indexed).not.toContain("\r\n");
+    expect(read(root, `${DOCS_DIR}/adr/0001-x.md`)).toContain("\r\n");
+
+    await migrateDataDirectory(root, { dryRun: false });
+    unstageMigrate(root);
+    writeFileSync(join(root, "README.md"), `${read(root, "README.md")}local\r\n`);
+    expect(read(root, `${DOCS_DIR}/adr/0001-x.md`)).toContain("\r\n");
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("git's index still lists 1 path under .lore/");
+    expect(message).not.toContain("hold other changes too");
+    const argv = printedAddCommand(message);
+    expect(argv).toContain(`${DOCS_DIR}/adr/0001-x.md`);
+    expect(argv).toContain("CLAUDE.md");
+    expect(argv).not.toContain("README.md");
+
+    await runPrintedCommand(root, message);
+    expect(diffNameOnly(root)).toEqual(["README.md"]);
+    const done = await cli(root, "--json");
+    expect(done.code).toBe(0);
+    expect((JSON.parse(done.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+  });
+
+  test("the old folder is there and git cannot be read: exit 6, nothing moved", async () => {
+    const broken = fixture();
+    write(
+      broken,
+      ".lore/stories/one.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+    );
+    write(broken, ".git", "gitdir: ./missing-git-dir\n");
+    const before = read(broken, ".lore/stories/one.md");
+
+    const brokenResult = await cli(broken, "--json");
+    expect(brokenResult.code).toBe(6);
+    expect(brokenResult.stdout).toBe("");
+    const brokenEnvelope = JSON.parse(brokenResult.stderr) as { error_type: string; message: string };
+    expect(brokenEnvelope.error_type).toBe("drift");
+    expect(brokenEnvelope.message).toMatch(/Could not ask git whether this workspace is a git worktree: .+/);
+    expect(existsSync(join(broken, ".lore"))).toBe(true);
+    expect(existsSync(join(broken, ".opum"))).toBe(false);
+    expect(read(broken, ".lore/stories/one.md")).toBe(before);
+
+    const noGit = gitDocsInstructionWorkspace();
+    const missing = cliWithoutGit(noGit, "--json");
+    expect(missing.code).toBe(6);
+    expect(missing.stdout).toBe("");
+    const envelope = JSON.parse(missing.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toMatch(/Could not ask git whether this workspace is a git worktree: .+/);
+    expect(existsSync(join(noGit, ".lore"))).toBe(true);
+    expect(existsSync(join(noGit, ".opum"))).toBe(false);
   });
 });
 
