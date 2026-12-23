@@ -641,6 +641,28 @@ export function profileForWrittenFile(root: string, fallback: Profile): Profile 
     : fallback;
 }
 
+/**
+ * The profile whose editor schemas a repository's bundle writes and `check` expects: a bundle whose
+ * root index declares OKF 0.3 gets the profile made for 0.3 (as a written page does); 0.1, 0.2,
+ * versionless bundles and a declaration this build does not support keep `fallback`, which is what
+ * `schema export` has always used for them. Shared by `init`, `schema export` and `check`'s
+ * schema-drift pass so all three agree on the declared version.
+ */
+export function profileForSchemas(root: string, fallback: Profile): Profile {
+  const bundleRoot = join(root, DOCS_DIR);
+  try {
+    const stat = lstatSync(join(bundleRoot, "index.md"));
+    if (!stat.isFile() && !stat.isSymbolicLink()) return fallback;
+  } catch {
+    return fallback;
+  }
+  const state = loadBundleStateOrLegacy(bundleRoot);
+  if (state.source !== "declared" || readableRootIndexPath(bundleRoot, state.okfVersion) === null) {
+    return fallback;
+  }
+  return okfCapabilities(state.okfVersion).summaryKey === "description" ? profileForBundle(fallback, state) : fallback;
+}
+
 // ── Filesystem walk ────────────────────────────────────────────────────────────
 
 /**
