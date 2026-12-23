@@ -1897,7 +1897,11 @@ describe("scripts/promote-latest.mjs: the post-latest checklist (LCLI-618)", () 
     commit: COMMIT,
     skillsTree: { sha: SKILLS_TREE },
     readback: { state: READBACK_PASSED, verdict: PASSED_VERDICT },
-    githubRelease: { ok: true, action: "created", detail: 'created release v1.2.3 "Opum Context 1.2.3", marked latest' },
+    githubRelease: {
+      ok: true,
+      action: "created",
+      detail: 'created release v1.2.3 "Opum Context 1.2.3", marked latest',
+    },
   };
   const notCut = {
     ok: false,
