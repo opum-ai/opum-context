@@ -11,7 +11,19 @@ export const PLACEHOLDER: RegExp;
 export const FALLBACK_LINE: string;
 export const PLUGIN_SKILL_REL_PATH: string;
 export function normalizeCommandText(raw: string): string;
+export const UNKNOWN_VERB_EXCEPTIONS: Readonly<Record<string, string>>;
 export function extractCommands(text: string): string[];
+export function findUnknownCommandForms(
+  text: string,
+): Array<{ text: string; verb: string; context: "code" | "fence" | "indented" }>;
+export function parseArgsTemplate(args: string): string[];
+export function parseUsageTemplate(helpText: string, expectedName: string, verb: string): string[] | null;
+export function subcommandFailures(input: {
+  source: string;
+  command: string;
+  expectedName?: string;
+  templateTokens: readonly string[];
+}): string[];
 export function isFallbackLine(line: string): boolean;
 export function findFallbackLines(text: string): string[];
 export function replaceCommandName(command: string, name?: string): string;

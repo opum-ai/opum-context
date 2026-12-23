@@ -24,6 +24,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as ts from "typescript";
+import { parseArgsTemplate, subcommandFailures } from "../scripts/new-name-install-proof.mjs";
 import { createQuestAdapter, type QuestBacklogMigration } from "../src/adapters/quest.ts";
 import { createConfiguredTrackerAdapter, createTrackerAdapter } from "../src/adapters/tracker.ts";
 import { run } from "../src/cli.ts";
@@ -1654,6 +1655,8 @@ interface NamedCommandForm {
   readonly binary: "opum-context" | "lore";
   readonly command: string;
   readonly flags: readonly string[];
+  /** True when the text introduces this as a command, not a product-word coincidence in prose. */
+  readonly introduced: boolean;
 }
 
 function renderedCommandText(node: ts.Node): string | null {
@@ -1718,6 +1721,7 @@ function commandFormsIn(file: string, text: string, strictStart = false): NamedC
             binary: token,
             command: "",
             flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
+            introduced: true,
           });
           continue;
         }
@@ -1725,10 +1729,13 @@ function commandFormsIn(file: string, text: string, strictStart = false): NamedC
         const introduced =
           inCode ||
           (strictStart && at === 0) ||
+          /(?:^|\n)[ \t]+$/u.test(part.slice(0, at)) ||
           /(?:^|[\s(])(?:run|rerun|e\.g\.|use|then|via|like|stop)\s+$/iu.test(part.slice(0, at));
         const known = findManifestCommand(verb, token === "lore") !== undefined;
         if (!known) {
-          if (introduced) forms.push({ file, text: scope, binary: token, command: verb, flags: [] });
+          if (introduced) {
+            forms.push({ file, text: scope, binary: token, command: verb, flags: [], introduced });
+          }
           continue;
         }
         forms.push({
@@ -1737,6 +1744,7 @@ function commandFormsIn(file: string, text: string, strictStart = false): NamedC
           binary: token,
           command: verb,
           flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
+          introduced,
         });
       }
     }
@@ -1817,6 +1825,16 @@ test("every command named in a hint or message exists with the flags it names, c
     if (bad.length > 0) {
       failures.push(
         `${form.file}: unknown flag(s) --${bad.join(", --")} for ${form.command} in ${JSON.stringify(form.text)}`,
+      );
+    }
+    if (form.introduced) {
+      failures.push(
+        ...subcommandFailures({
+          source: form.file,
+          command: form.text,
+          expectedName: form.binary,
+          templateTokens: parseArgsTemplate(command.args),
+        }),
       );
     }
   }

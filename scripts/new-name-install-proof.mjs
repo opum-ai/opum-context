@@ -115,31 +115,36 @@ export function normalizeCommandText(raw) {
   return raw.replace(/\s+/gu, " ").trim();
 }
 
-/** Return the command a candidate text spells, or null when it is prose or a product word. */
-function commandFromCandidate(raw) {
+/**
+ * Exact normalized command-like texts that are prose and may name no known verb, each mapped to the
+ * reason prose needs it. Compared as exact keys, never by pattern. Empty unless a real prose line
+ * needs an exception.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const UNKNOWN_VERB_EXCEPTIONS = Object.freeze({});
+
+/** The candidate's command spelling: normalized text plus its first token after the binary, or null. */
+function candidateShape(raw) {
   let text = normalizeCommandText(raw).replace(/^\$\s+/u, "");
   const opening = /^(opum-context|lore)(?:\s|$)/u.exec(text);
   if (opening === null) return null;
   const parts = text.split(" ");
   const rest = parts.slice(1).join(" ");
   if (rest === "") return null;
-  const first = parts[1] ?? "";
-  if (first.startsWith("-")) return text;
-  if (!KNOWN_VERBS.has(first)) return null;
   text = text.replace(/\s+/gu, " ");
-  return text;
+  const verb = parts[1] ?? "";
+  return { text, verb, isFlag: verb.startsWith("-") };
 }
 
 /**
- * Extract every command a text names, in order of first appearance, without duplicates.
- * Commands are read from inline code spans (including a span broken over two lines), fenced code
- * blocks, and bare/indented lines that begin with a command. A product word (`lore` alone or
- * followed by prose) is not a command.
+ * Every command-shaped candidate in a text, in reading order, tagged with where it was found:
+ * `code` (inline code span, including one broken over two lines), `fence` (fenced code block),
+ * `indented` (an indented example line), or `prose` (a bare line of prose).
  */
-export function extractCommands(text) {
+function candidateEntries(text) {
   const normalized = text.replace(/\r\n?/gu, "\n");
   const lines = normalized.split("\n");
-  /** @type {Array<{ index: number, text: string }>} */
+  /** @type {Array<{ index: number, text: string, context: "code" | "fence" | "indented" | "prose" }>} */
   const candidates = [];
   let offset = 0;
   /** @type {{ char: string, length: number } | null} */
@@ -147,19 +152,21 @@ export function extractCommands(text) {
   /** @type {{ start: number, lines: string[] } | null} */
   let segment = null;
 
-  const pushCandidate = (index, raw) => {
-    candidates.push({ index, text: raw });
+  const pushCandidate = (index, raw, context) => {
+    candidates.push({ index, text: raw, context });
   };
   const flushSegment = () => {
     if (segment === null) return;
     const joined = segment.lines.join("\n");
     for (const match of joined.matchAll(/(`+)([\s\S]*?)\1/gu)) {
-      pushCandidate(segment.start + (match.index ?? 0), match[2] ?? "");
+      pushCandidate(segment.start + (match.index ?? 0), match[2] ?? "", "code");
     }
     let lineOffset = segment.start;
     for (const line of segment.lines) {
       const trimmed = line.trim();
-      if (trimmed !== "") pushCandidate(lineOffset + line.indexOf(trimmed), trimmed);
+      if (trimmed !== "") {
+        pushCandidate(lineOffset + line.indexOf(trimmed), trimmed, /^[ \t]+/u.test(line) ? "indented" : "prose");
+      }
       lineOffset += line.length + 1;
     }
     segment = null;
@@ -183,23 +190,142 @@ export function extractCommands(text) {
       fence = null;
     } else {
       const trimmed = line.trim();
-      if (trimmed !== "") pushCandidate(offset, trimmed);
+      if (trimmed !== "") pushCandidate(offset, trimmed, "fence");
     }
     offset += line.length + 1;
   }
   flushSegment();
   candidates.sort((left, right) => left.index - right.index);
+  return candidates;
+}
 
+/**
+ * Extract every command a text names, in order of first appearance, without duplicates.
+ * Commands are read from inline code spans (including a span broken over two lines), fenced code
+ * blocks, and bare/indented lines that begin with a command. A product word (`lore` alone or
+ * followed by prose) is not a command.
+ */
+export function extractCommands(text) {
   /** @type {string[]} */
   const commands = [];
   const seen = new Set();
-  for (const candidate of candidates) {
-    const command = commandFromCandidate(candidate.text);
-    if (command === null || seen.has(command)) continue;
-    seen.add(command);
-    commands.push(command);
+  for (const candidate of candidateEntries(text)) {
+    const shape = candidateShape(candidate.text);
+    if (shape === null) continue;
+    if (!shape.isFlag && !KNOWN_VERBS.has(shape.verb)) continue;
+    if (seen.has(shape.text)) continue;
+    seen.add(shape.text);
+    commands.push(shape.text);
   }
   return commands;
+}
+
+/**
+ * Command-shaped texts in a code span, code block or indented example whose verb is not one the CLI
+ * knows. These are failures rather than silent drops; prose lines are exempt because `lore` is also
+ * a product word, unless the exact text carries an entry with a reason in {@link UNKNOWN_VERB_EXCEPTIONS}.
+ */
+export function findUnknownCommandForms(text) {
+  /** @type {Array<{ text: string, verb: string, context: "code" | "fence" | "indented" }>} */
+  const found = [];
+  const seen = new Set();
+  for (const candidate of candidateEntries(text)) {
+    if (candidate.context === "prose") continue;
+    const shape = candidateShape(candidate.text);
+    if (shape === null || shape.isFlag || KNOWN_VERBS.has(shape.verb)) continue;
+    if (Object.prototype.hasOwnProperty.call(UNKNOWN_VERB_EXCEPTIONS, shape.text)) {
+      const reason = UNKNOWN_VERB_EXCEPTIONS[shape.text];
+      if (typeof reason === "string" && reason.trim() !== "") continue;
+    }
+    if (seen.has(shape.text)) continue;
+    seen.add(shape.text);
+    found.push({ text: shape.text, verb: shape.verb, context: candidate.context });
+  }
+  return found;
+}
+
+/** The positional usage template tokens from a manifest-style `args` string, stopping at the first flag. */
+export function parseArgsTemplate(args) {
+  const text = normalizeCommandText(args);
+  if (text === "") return [];
+  /** @type {string[]} */
+  const tokens = [];
+  for (const token of text.split(" ")) {
+    if (token.startsWith("--")) break;
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+/**
+ * The positional usage template tokens of `<expectedName> <verb>` from a `--help` text, or null when
+ * the help carries no indented usage line for that command. Tokens stop at the first flag.
+ */
+export function parseUsageTemplate(helpText, expectedName, verb) {
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const usage = new RegExp(`^\\s+${escape(expectedName)}\\s+${escape(verb)}(?:\\s|$)`, "u");
+  const line = helpText
+    .replace(/\r\n?/gu, "\n")
+    .split("\n")
+    .find((entry) => usage.test(entry));
+  if (line === undefined) return null;
+  const rest = line.replace(usage, "").trim();
+  return parseArgsTemplate(rest);
+}
+
+/** Positional tokens of a command text after the binary and verb. */
+function positionalTokens(command, expectedName) {
+  const parts = normalizeCommandText(command).split(" ");
+  if (parts[0] !== expectedName) return [];
+  /** @type {string[]} */
+  const tokens = [];
+  for (const token of parts.slice(2)) {
+    if (token === "--") continue;
+    if (token.startsWith("-")) continue;
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+/** One constraint a usage template token places on its positional: a literal, an alternation, or none. */
+function templateConstraint(token) {
+  if (/^[a-z][a-z0-9-]*$/u.test(token)) return { kind: "literal", token };
+  const alternation = /^<([a-z][a-z0-9-]*(?:\|[a-z][a-z0-9-]*)+)>$/u.exec(token);
+  if (alternation !== null) return { kind: "oneOf", tokens: (alternation[1] ?? "").split("|") };
+  return null;
+}
+
+/**
+ * Judge the subcommand positionals of a command against its usage template. A literal or
+ * alternation placeholder in the template constrains the positional in the same slot; a generic
+ * placeholder (`<path>`, `[args…]`) or an absent positional places no constraint here.
+ */
+export function subcommandFailures({ source, command, expectedName = "opum-context", templateTokens }) {
+  const normalized = normalizeCommandText(command);
+  const parts = normalized.split(" ");
+  const verb = parts[1] ?? "";
+  const positionals = positionalTokens(normalized, expectedName);
+  /** @type {string[]} */
+  const failures = [];
+  for (let index = 0; index < templateTokens.length; index += 1) {
+    const constraint = templateConstraint(templateTokens[index] ?? "");
+    if (constraint === null) continue;
+    const actual = positionals[index];
+    if (actual === undefined) continue;
+    if (actual.startsWith("<") || actual.startsWith("$") || actual.startsWith("[")) continue;
+    const cleaned = actual.replace(/^[`'"([{]+/u, "").replace(/[`'"),.;:\]}]+$/u, "");
+    if (cleaned === "") continue;
+    if (constraint.kind === "literal" && cleaned !== constraint.token) {
+      failures.push(
+        `${source}: unknown subcommand "${cleaned}" in ${JSON.stringify(normalized)}; ${expectedName} ${verb} takes ${constraint.token}`,
+      );
+    } else if (constraint.kind === "oneOf" && !constraint.tokens.includes(cleaned)) {
+      failures.push(
+        `${source}: unknown subcommand "${cleaned}" in ${JSON.stringify(normalized)}; ${expectedName} ${verb} takes ${constraint.tokens.join(" | ")}`,
+      );
+    }
+  }
+  return failures;
 }
 
 /** Whether a single line is the ruled fallback line, byte for byte after trimming the line ends. */
@@ -288,6 +414,9 @@ export function judgeText({ source, text, minimum, expectedName = "opum-context"
     if (!command.startsWith(`${expectedName} `)) {
       failures.push(`${source}: command does not begin with ${expectedName}: ${JSON.stringify(command)}`);
     }
+  }
+  for (const form of findUnknownCommandForms(text)) {
+    failures.push(`${source}: unknown command verb "${form.verb}" in ${JSON.stringify(form.text)}`);
   }
   if (requireFallback) {
     const lines = findFallbackLines(text);
@@ -591,10 +720,16 @@ function readGuides(binaryPath, expectedName, cwd, env, label, sources, failures
 
 function checkVerbs(binaryPath, expectedName, commands, cwd, env, label, failures, requireNameInOutput) {
   const verbs = new Set();
+  /** @type {Map<string, string[]>} */
+  const commandsByVerb = new Map();
   for (const command of commands) {
     if (!command.startsWith(`${expectedName} `)) continue;
     const token = command.slice(expectedName.length + 1).split(" ")[0] ?? "";
-    if (token !== "" && !token.startsWith("-")) verbs.add(token);
+    if (token === "" || token.startsWith("-")) continue;
+    verbs.add(token);
+    const list = commandsByVerb.get(token) ?? [];
+    list.push(command);
+    commandsByVerb.set(token, list);
   }
   for (const verb of [...verbs].sort()) {
     const result = runProcess(binaryPath, [verb, "--help"], { cwd, env, timeout: 30_000 });
@@ -604,6 +739,16 @@ function checkVerbs(binaryPath, expectedName, commands, cwd, env, label, failure
     }
     if (requireNameInOutput && !/\blore\b/u.test(`${result.stdout}\n${result.stderr}`)) {
       failures.push(`${label} ${verb} --help output says no \`lore\``);
+    }
+    const templateTokens = parseUsageTemplate(result.stdout, expectedName, verb);
+    if (templateTokens === null) {
+      failures.push(`${label} ${verb} --help names no usage line for ${expectedName} ${verb}`);
+      continue;
+    }
+    for (const command of commandsByVerb.get(verb) ?? []) {
+      failures.push(
+        ...subcommandFailures({ source: label, command, expectedName, templateTokens }),
+      );
     }
   }
   return verbs;

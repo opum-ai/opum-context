@@ -13,12 +13,16 @@ import {
   FALLBACK_LINE,
   findFallbackLines,
   findPluginSkillInPackage,
+  findUnknownCommandForms,
   isFallbackLine,
   judgeText,
   PLUGIN_SKILL_REL_PATH,
+  parseArgsTemplate,
   parseTopicKeys,
+  parseUsageTemplate,
   replaceCommandName,
   selectPluginSkill,
+  subcommandFailures,
 } from "../scripts/new-name-install-proof.mjs";
 
 const FALLBACK = FALLBACK_LINE;
@@ -90,6 +94,77 @@ describe("extractCommands", () => {
   test("an empty file has no commands", () => {
     expect(extractCommands("")).toEqual([]);
     expect(findFallbackLines("")).toEqual([]);
+  });
+
+  test("an unknown verb in a code span, code block or indented example is a failure that names it", () => {
+    const codeSpan = judgeText({ source: "guide", text: "Run `opum-context grahp x` now.", minimum: 0 });
+    expect(codeSpan.failures).toEqual([
+      'guide: unknown command verb "grahp" in "opum-context grahp x"',
+    ]);
+    const fence = judgeText({ source: "guide", text: "```\nopum-context grahp x\n```", minimum: 0 });
+    expect(fence.failures).toEqual(['guide: unknown command verb "grahp" in "opum-context grahp x"']);
+    const indented = judgeText({ source: "guide", text: "Example:\n\n  opum-context grahp x\n", minimum: 0 });
+    expect(indented.failures).toEqual(['guide: unknown command verb "grahp" in "opum-context grahp x"']);
+    const lore = judgeText({ source: "guide", text: "`lore grahp x`", minimum: 0 });
+    expect(lore.failures).toEqual(['guide: unknown command verb "grahp" in "lore grahp x"']);
+    expect(extractCommands("Run `opum-context grahp x`.")).toEqual([]);
+    // Prose naming the product word is not a command failure.
+    const prose = judgeText({
+      source: "doc",
+      text: "lore is CLI-first and deterministic. The `lore` CLI is not a command here.",
+      minimum: 0,
+    });
+    expect(prose.failures).toEqual([]);
+    expect(findUnknownCommandForms("Run `opum-context grahp x`.")).toEqual([
+      { text: "opum-context grahp x", verb: "grahp", context: "code" },
+    ]);
+  });
+});
+
+describe("subcommands", () => {
+  test("a known verb's subcommand is checked against its usage template", () => {
+    const help = [
+      "opum-context schema — Export the profile's editor JSON schemas",
+      "",
+      "Usage:",
+      "  opum-context schema export",
+      "",
+      "Flags:",
+      "  --out <value>  Output directory",
+    ].join("\n");
+    const tokens = parseUsageTemplate(help, "opum-context", "schema");
+    expect(tokens).toEqual(["export"]);
+    expect(
+      subcommandFailures({
+        source: "guide",
+        command: "opum-context schema exprot",
+        templateTokens: tokens ?? [],
+      }),
+    ).toEqual(['guide: unknown subcommand "exprot" in "opum-context schema exprot"; opum-context schema takes export']);
+    expect(
+      subcommandFailures({
+        source: "guide",
+        command: "opum-context schema export --out dist",
+        templateTokens: tokens ?? [],
+      }),
+    ).toEqual([]);
+    const snapshot = parseArgsTemplate("<retain|list|delete> [snapshot-key]");
+    expect(
+      subcommandFailures({ source: "guide", command: "opum-context snapshot list", templateTokens: snapshot }),
+    ).toEqual([]);
+    expect(
+      subcommandFailures({ source: "guide", command: "opum-context snapshot lst", templateTokens: snapshot }),
+    ).toEqual([
+      'guide: unknown subcommand "lst" in "opum-context snapshot lst"; opum-context snapshot takes retain | list | delete',
+    ]);
+    expect(parseUsageTemplate(help, "lore", "schema")).toBeNull();
+    expect(
+      subcommandFailures({
+        source: "guide",
+        command: "opum-context read adr/x",
+        templateTokens: parseArgsTemplate("<id>"),
+      }),
+    ).toEqual([]);
   });
 });
 
