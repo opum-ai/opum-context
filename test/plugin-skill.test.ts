@@ -119,8 +119,8 @@ describe("agent bridges stay in lockstep with the CLI (LCLI-573)", () => {
   test("`retrieval` is a served topic and the overview starts from it, not from docs/index.md", () => {
     expect(findInstructionTopic("retrieval")).toBeDefined();
     const overview = findInstructionTopic("overview")?.body ?? "";
-    expect(overview.indexOf("lore query")).toBeGreaterThan(-1);
-    expect(overview.indexOf("lore query")).toBeLessThan(overview.indexOf("lore sync"));
+    expect(overview.indexOf("opum-context query")).toBeGreaterThan(-1);
+    expect(overview.indexOf("opum-context query")).toBeLessThan(overview.indexOf("opum-context sync"));
     expect(overview).not.toContain("read docs/index.md");
     // The old closing pointer named a file that exists in 1 of 10 fleet repositories.
     expect(overview).not.toContain("agent-onboarding.md");

@@ -2149,7 +2149,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
 
     const guidance = findInstructionTopic("agents")?.body.replace(/\s+/g, " ") ?? "";
     expect(guidance).toContain(
-      "A bare `lore init` -- no bridge flag, run non-interactively -- creates NO bridge at all",
+      "A bare `opum-context init` -- no bridge flag, run non-interactively -- creates NO bridge at all",
     );
     expect(guidance).not.toContain("still bootstraps Claude by default");
   });

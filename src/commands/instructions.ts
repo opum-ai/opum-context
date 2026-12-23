@@ -14,6 +14,7 @@
  */
 
 import { findInstructionTopic, INSTRUCTION_TOPICS, type InstructionTopic } from "../core/instructions";
+import { inStartedName, startedName } from "../core/command-name";
 import { ANSI, EXIT_OK, LoreError, paint, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, usage } from "./args";
@@ -49,7 +50,7 @@ export function runInstructions(options: InstructionsOptions): number {
     throw new LoreError(
       "not_found",
       `unknown instructions topic "${key}"`,
-      `valid topics: ${validKeys}; run \`lore instructions\` for the overview`,
+      `valid topics: ${validKeys}; run \`${startedName()} instructions\` for the overview`,
       { topic: key },
     );
   }
@@ -61,7 +62,7 @@ export function runInstructions(options: InstructionsOptions): number {
 function parseInstructionsArgs(args: readonly string[]): string {
   const { positionals } = parseCommandArgs(args, "instructions");
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore instructions [<topic>]`");
+    throw usage(`unexpected argument "${positionals[1]}"`, `run \`${startedName()} instructions [<topic>]\``);
   }
   return positionals[0] ?? "overview";
 }
@@ -70,9 +71,9 @@ function parseInstructionsArgs(args: readonly string[]): string {
 function instructionsRenderable(topic: InstructionTopic): Renderable<InstructionsData> {
   const data: InstructionsData = {
     topic: topic.key,
-    title: topic.title,
-    body: topic.body,
-    topics: INSTRUCTION_TOPICS.map(({ key, title }) => ({ key, title })),
+    title: inStartedName(topic.title),
+    body: inStartedName(topic.body),
+    topics: INSTRUCTION_TOPICS.map(({ key, title }) => ({ key, title: inStartedName(title) })),
   };
   return { kind: "instructions.text", data, pretty: renderPretty, plain: renderPlain };
 }
