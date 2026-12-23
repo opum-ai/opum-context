@@ -81,7 +81,7 @@ export function qualifyDecisionRef(raw: string, qualifier: string): string {
  * `spawn` is the SYNC `git` transport, injectable for one reason (LCLI-727 F13): the `catch` below
  * is the branch that turns "there is no `git` on PATH at all" into an ordinary "there is no remote
  * to read", and the only way to reach it for real is to remove `git` from the environment — which a
- * test cannot do safely. `Bun.spawnSync` snapshots the environment at startup, so mutating
+ * test cannot do safely. The synchronous child seam snapshots the environment at startup, so mutating
  * `process.env` mid-suite provokes nothing, and emptying `PATH` for a call would leak a
  * process-global into every other test in the same run, `windows-latest` included. Injecting a
  * thrower reaches the branch without touching either. It is deliberately the SYNC transport and not
@@ -98,10 +98,12 @@ export function originRepositoryName(
     const result = spawn(["remote", "get-url", "origin"]);
     if (result.exitCode !== 0) return undefined;
     return repositoryNameFromRemoteUrl(result.stdout.trim());
-  } catch {
-    // Bun THROWS when the binary cannot be started at all — no `git` on PATH. That is "there is no
-    // remote to read", not an internal error, and an uncaught throw would exit 1 with a code link's
-    // exit set does not name. Returning undefined routes it to the caller's own refusal.
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    // The child seam THROWS when the binary cannot be started at all — no `git` on PATH. That is
+    // "there is no remote to read", not an internal error, and an uncaught throw would exit 1 with
+    // a code link's exit set does not name. Returning undefined routes it to the caller's own
+    // refusal.
     return undefined;
   }
 }

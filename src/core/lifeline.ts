@@ -41,8 +41,22 @@ import { writeSync } from "node:fs";
 const LAUNCH_PARENT = process.ppid;
 const WATCHER_SOURCE = String.raw`
 import { createReadStream, readdirSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, ftruncateSync, openSync, readSync, unlinkSync, write, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 const own = __OWN__;
+let warned = false;
+// Once per clean-up, and never a blocking write: a full stderr nobody reads must not stop the kill
+// phase. The short wait lets the line out before this process is killed.
+function warnUnknown() {
+  if (warned) return;
+  warned = true;
+  try {
+    write(2, "warning: the list of processes could not be read, so some may still run\n", () => {});
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  } catch {}
+}
 function processTable() {
   // [pid, ppid] for every process. Linux reads /proc directly, so the walk does
   // not depend on procps being installed; other platforms ask ps, and the ps
@@ -61,13 +75,71 @@ function processTable() {
     return { rows, self: 0 };
   }
   // An absolute path on darwin, so a poisoned PATH cannot name the kill set.
-  const listing = spawnSync(process.platform === "darwin" ? "/bin/ps" : "ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
-  const rows = [];
-  for (const line of String(listing.stdout).split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-    if (match) rows.push([Number(match[1]), Number(match[2])]);
+  const command = process.platform === "darwin" ? "/bin/ps" : "ps";
+  const args = ["-A", "-o", "pid=,ppid="];
+  const path = tmpdir() + "/opum-context-" + randomUUID();
+  let stdout = "";
+  let self = 0;
+  let fromFile = false;
+  let fd = -1;
+  try {
+    fd = openSync(path, "wx+", 0o600);
+    try { unlinkSync(path); } catch {}
+    const result = spawnSync(command, args, { stdio: ["ignore", fd, "ignore"] });
+    self = result.pid;
+    const size = fstatSync(fd).size;
+    // A full disk can cut ps's write short without ps reporting it: write 8192 bytes at the end of
+    // the file by position and cut it back (as writeAfterChild does), then read every measured byte.
+    const probe = new Uint8Array(8192);
+    let written = 0;
+    while (written < probe.length) {
+      const n = writeSync(fd, probe, written, probe.length - written, size + written);
+      if (n <= 0) throw new Error("could not write to the temporary stdout file");
+      written += n;
+    }
+    ftruncateSync(fd, size);
+    const buf = new Uint8Array(size);
+    let off = 0;
+    while (off < size) {
+      const n = readSync(fd, buf, off, size - off, off);
+      if (n === 0) break;
+      off += n;
+    }
+    if (off < size) throw new Error("the temporary file ended at " + off + " of " + size + " bytes");
+    stdout = new TextDecoder().decode(buf);
+    fromFile = true;
+  } catch {
+    // fall through to the one pipe attempt below
+  } finally {
+    if (fd >= 0) { try { closeSync(fd); } catch {} }
+    try { unlinkSync(path); } catch {}
   }
-  return { rows, self: listing.pid };
+  const parse = (text) => {
+    const out = [];
+    for (const line of String(text).split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (match) out.push([Number(match[1]), Number(match[2])]);
+    }
+    return out;
+  };
+  // A whole list holds this process: an empty one, one whose last line has no newline, or one cut at
+  // a line end before this process's row, is NOT KNOWN. Rows of such a list are never used.
+  const known = (text) => {
+    if (typeof text !== "string" || text.trim() === "" || !text.endsWith("\n")) return null;
+    const listed = parse(text);
+    return listed.some((row) => row[0] === process.pid) ? listed : null;
+  };
+  let rows = fromFile ? known(stdout) : null;
+  if (rows === null) {
+    const listing = spawnSync(command, args, { encoding: "utf8" });
+    self = listing.pid;
+    rows = known(listing.stdout);
+  }
+  if (rows === null) {
+    rows = [];
+    warnUnknown();
+  }
+  return { rows, self };
 }
 function descendants(root) {
   const { rows, self } = processTable();

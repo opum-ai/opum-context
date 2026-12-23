@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { childAnswer, TempFolderError } from "../adapters/child-answer";
+import { LoreError } from "../errors";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
 import {
@@ -393,17 +394,25 @@ interface GitResult {
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 function git(root: string, args: readonly string[], input?: string): GitResult {
-  const result = spawnSync("git", ["-C", root, ...args], {
-    encoding: "utf8",
-    maxBuffer: GIT_MAX_BUFFER,
-    ...(input === undefined ? {} : { input }),
-  });
-  return {
-    code: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-    ...(result.error === undefined ? {} : { spawnError: result.error.message }),
-  };
+  try {
+    const result = childAnswer("git", ["-C", root, ...args], {
+      maxBuffer: GIT_MAX_BUFFER,
+      ...(input === undefined ? {} : { input }),
+    });
+    return {
+      code: result.exitCode ?? 1,
+      stdout: result.stdout.toString("utf8"),
+      stderr: result.stderr.toString("utf8"),
+    };
+  } catch (error) {
+    if (error instanceof LoreError) throw error;
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "",
+      spawnError: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 function gitSucceeded(result: GitResult): boolean {
@@ -553,11 +562,17 @@ function readPortion(
   blobs: Map<string, Buffer>,
 ): void {
   // The headers need room too: well under 128 bytes each.
-  const result = spawnSync("git", ["-C", root, "cat-file", "--batch"], {
-    input,
-    maxBuffer: total + asked.length * 128 + 1024,
-  });
-  if (result.status !== 0) return;
+  let result: ReturnType<typeof childAnswer>;
+  try {
+    result = childAnswer("git", ["-C", root, "cat-file", "--batch"], {
+      input,
+      maxBuffer: total + asked.length * 128 + 1024,
+    });
+  } catch (error) {
+    if (error instanceof LoreError) throw error;
+    return;
+  }
+  if (result.exitCode !== 0) return;
   const bytes = result.stdout;
   let at = 0;
   for (const path of asked) {
@@ -1356,12 +1371,18 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     // passes over one that differs in case or in the form of an accent. The paths go by stdin, so
     // no command-line limit matters, and they are names, never patterns.
     const paths = [...old.keys(), ...[...old.keys()].map(movedPath), ...outside];
-    const update =
-      paths.length === 0
-        ? null
-        : git(root, ["update-index", "-z", "--add", "--remove", "--stdin"], `${paths.join("\0")}\0`);
+    let failure: string | null = null;
+    if (paths.length > 0) {
+      try {
+        const update = git(root, ["update-index", "-z", "--add", "--remove", "--stdin"], `${paths.join("\0")}\0`);
+        if (!gitSucceeded(update)) failure = gitFailureReason(update);
+      } catch (error) {
+        // The folder is ALREADY moved: a temp-folder error must still say the workspace was moved.
+        if (!(error instanceof TempFolderError)) throw error;
+        failure = error.message;
+      }
+    }
     // The exit code alone proves nothing: look at the index.
-    let failure: string | null = update !== null && !gitSucceeded(update) ? gitFailureReason(update) : null;
     if (failure === null) {
       try {
         const contents = new Map(edits.map((edit) => [edit.source, Buffer.from(edit.content, "utf8")]));
@@ -1381,13 +1402,24 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
       }
     }
     if (failure !== null) {
-      const lock = await lockRemedy(root);
+      let lock = "";
+      try {
+        lock = await lockRemedy(root);
+      } catch (error) {
+        // Preparing the report must not replace the staging failure that says the move is done.
+        if (!(error instanceof TempFolderError)) throw error;
+        if (!failure.includes(error.message)) lock = ` A git lock file could not be looked for: ${error.message}.`;
+      }
       let remedy: string;
       try {
         const { command, notes } = await completion(root, prefix, names, old);
         remedy = `${notes} Run: ${command}`;
-      } catch {
-        remedy = " Look at git status.";
+      } catch (error) {
+        const why =
+          error instanceof TempFolderError && !failure.includes(error.message)
+            ? ` The command that records the move could not be prepared: ${error.message}.`
+            : "";
+        remedy = `${why} Look at git status.`;
       }
       // Deliberately NOT rolled back: the workspace is migrated and correct on disk.
       throw new MigrationStagingFailure(
@@ -1396,7 +1428,16 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     }
   }
   const moved = wasIgnored.map(movedPath);
-  const stillIgnored = ignoredAmong(root, moved);
+  let stillIgnored: Set<string>;
+  let unchecked = "";
+  try {
+    stillIgnored = ignoredAmong(root, moved);
+  } catch (error) {
+    // The move and its staging are done; a report helper's temp-folder error must not replace it.
+    if (!(error instanceof TempFolderError)) throw error;
+    stillIgnored = new Set(moved);
+    unchecked = ` Could not check whether git still ignores what it ignored under ${LEGACY_DATA_DIRECTORY}/: ${error.message}.`;
+  }
   const inGit = old.size > 0;
   let outcome = ".";
   if (inGit) outcome = "; staged with git, not committed.";
@@ -1410,7 +1451,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     message: `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s)${outcome}${unignoredSentence(
       moved.filter((path) => !stillIgnored.has(path)),
       "",
-    )}`,
+    )}${unchecked}`,
   };
 }
 

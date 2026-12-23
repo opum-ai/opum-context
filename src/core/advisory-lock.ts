@@ -95,7 +95,8 @@
  * `pid` is not alive (and which is past the floor) is broken on the next poll.
  *
  * **Same host, live pid: never stolen by age (F2).** A heartbeat is a `setInterval` on the same
- * event loop as the work, and a synchronous stretch (a schema pass, a bundle load, a `spawnSync`)
+ * event loop as the work, and a synchronous stretch (a schema pass, a bundle load, a synchronous
+ * child process)
  * can starve it far past any stale bound. Age is therefore consulted only for a record this host
  * cannot prove anything about — another host, an unreadable body, or a pid that cannot be probed.
  * A live-but-wedged holder is left to the wait bound (a8's pathological expiry), never stolen from.
@@ -193,7 +194,8 @@ import {
 import { hostname as osHostname } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { errnoCode } from "../errors";
+import { childAnswer } from "../adapters/child-answer";
+import { errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
 import { readModuleEnv } from "./env";
 
@@ -282,15 +284,17 @@ export interface GitResult {
 export type GitRunner = (root: string, args: readonly string[]) => GitResult;
 
 /**
- * The real transport: `Bun.spawnSync`, the same sync shell `core/cross-ref.ts` and
- * `adapters/git.ts` use. Never throws — a missing `git` or a non-zero exit is `{ ok: false }`, which
- * callers treat as "cannot lock this run" / "cannot compute a tree hash", never as a command error.
+ * The real transport: the synchronous child seam, the same sync shell `core/cross-ref.ts` and
+ * `adapters/git.ts` use. Never throws for a missing `git` or a non-zero exit — that is
+ * `{ ok: false }`, which callers treat as "cannot lock this run" / "cannot compute a tree hash",
+ * never as a command error. A temp-folder failure is not swallowed.
  */
 export const realGitRunner: GitRunner = (root, args) => {
   try {
-    const proc = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const proc = childAnswer("git", args, { cwd: root });
     return { ok: (proc.exitCode ?? 1) === 0, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
-  } catch {
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
     return { ok: false, stdout: "" };
   }
 };

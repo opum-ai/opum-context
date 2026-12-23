@@ -3,6 +3,7 @@
 import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { childAnswer, TempFolderError } from "../adapters/child-answer";
 import { resolveHeadSha } from "../adapters/git";
 import { LoreError, WarningCollector } from "../errors";
 import { EXPECTED_LADYBUG_STORAGE_VERSION, EXPECTED_LADYBUG_VERSION } from "./ladybug-native";
@@ -69,7 +70,8 @@ export async function loadWorkspaceProjection(
     try {
       members.push(await loadOneWorkspaceMember(member, manifestPath, options));
     } catch (cause) {
-      if (!options.tolerateMemberFailures) throw cause;
+      // A broken temp folder is this run's fault, not the member's: no member is skipped for it.
+      if (!options.tolerateMemberFailures || cause instanceof TempFolderError) throw cause;
       const error = cause instanceof LoreError ? cause : memberValidationFailure(member.memberId, cause);
       options.warnings?.add(`[${member.memberId}] workspace member skipped: ${error.message}`);
       skippedMembers.push({ memberId: member.memberId, error });
@@ -232,6 +234,7 @@ function safeLstat(path: string, label: string): Stats {
 }
 
 function memberValidationFailure(memberId: string, cause: unknown): LoreError {
+  if (cause instanceof TempFolderError) return cause;
   const type = cause instanceof LoreError ? cause.type : "validation";
   return new LoreError(
     type,
@@ -242,7 +245,7 @@ function memberValidationFailure(memberId: string, cause: unknown): LoreError {
 }
 
 function resolveCurrentGitRef(root: string): string | null {
-  const result = Bun.spawnSync(["git", "symbolic-ref", "-q", "HEAD"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const result = childAnswer("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root });
   if (result.exitCode === 0) return result.stdout.toString("utf8").trim();
   // Prove this is still a valid repository/detached HEAD rather than hiding a Git error.
   resolveHeadSha(root);

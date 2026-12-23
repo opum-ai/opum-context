@@ -41,6 +41,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { type ForgeAdapter, realForgeAdapter } from "../adapters/forge";
 import { LoreError, singleLine, stripAnsiAndControls, type WarningCollector } from "../errors";
 import { parseStoreZip } from "../zip-store";
@@ -585,14 +586,11 @@ export function realCrossRefGit(): CrossRefGit {
       return head;
     },
     archive(cwd, sha, path) {
-      let proc: { exitCode: number; stdout: Uint8Array; stderr: Uint8Array };
+      let proc: ChildAnswer;
       try {
-        proc = Bun.spawnSync(["git", "archive", "--format=zip", "-0", sha, path], {
-          cwd,
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-      } catch {
+        proc = childAnswer("git", ["archive", "--format=zip", "-0", sha, path], { cwd });
+      } catch (cause) {
+        if (cause instanceof LoreError) throw cause;
         return { ok: false, reason: "the `git` CLI is not installed or not on PATH" };
       }
       if (proc.exitCode !== 0) {
@@ -618,13 +616,15 @@ function run(
   args: readonly string[],
   options: { readonly keepStderr?: boolean } = {},
 ): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string } {
-  let proc: { exitCode: number; stdout: Uint8Array; stderr: Uint8Array };
+  let proc: ChildAnswer;
   try {
-    proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  } catch {
-    // Bun THROWS when the executable cannot be started at all — measured on 1.3.14 for a missing
-    // binary. Unguarded, a PATH without git would escape this module's classified-failure contract
-    // as an uncaught exit 1, which is exactly what the operator's condition forbids.
+    proc = childAnswer("git", args, { cwd });
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    // The child seam THROWS when the executable cannot be started at all — measured on 1.3.14 for
+    // a missing binary. Unguarded, a PATH without git would escape this module's
+    // classified-failure contract as an uncaught exit 1, which is exactly what the operator's
+    // condition forbids.
     return { ok: false, reason: "the `git` CLI is not installed or not on PATH" };
   }
   if (proc.exitCode !== 0) {
