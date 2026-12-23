@@ -146,7 +146,10 @@
  * the heartbeat, releases the lock through the module's own owner-checked release synchronously,
  * removes the handlers, and re-raises the same signal on this process so it ends by that signal as
  * it would have without the lock. The handlers exist only while the lock is held and are not
- * installed on Windows, where these POSIX signals do not exist. A waiter that has waited
+ * installed on Windows, where these POSIX signals do not exist. After `compute` returns and BEFORE a
+ * result is published for waiters, the holder turns the event loop once, so a signal already
+ * delivered ends the command there and nothing is published; `sync` likewise turns once before its
+ * first file write. A waiter that has waited
  * {@link ADVISORY_WAIT_NOTICE_MS} writes exactly one line to stderr (in JSON mode too, never on
  * stdout) saying it waits for another run that holds the lock path; the line names the holder's pid
  * and acquisition time when the record is readable, and the longest wait that applies to that case:
@@ -723,6 +726,12 @@ export async function withAdvisoryResult<T>(options: AdvisoryResultOptions<T>): 
         // another worktree a result computed from different inputs (round-2 verdict on #758, B2).
         // The caller still gets its own result; it just is not offered for reuse.
         if (reusable && keyHash !== null && !abandoned) {
+          // A signal already delivered while `compute` blocked the main thread (Ctrl-C killing both
+          // this process and a running git child) is queued until the event loop turns. Turn once
+          // BEFORE publishing the result: the lock's signal handler then releases the lock and ends
+          // the process by that signal, so a waiter never sees a result published from a false
+          // answer (OCTX-964).
+          await nextTurn();
           writeResult(resultPath, { schema: 1, inputHash: keyHash, finishedAt: ctx.now(), value });
         }
         return { value, reused: false, waited, forced: false };

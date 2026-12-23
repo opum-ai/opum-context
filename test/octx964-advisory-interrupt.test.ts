@@ -17,6 +17,7 @@ import {
   type AdvisoryNotice,
   advisoryDir,
   advisoryLockPath,
+  advisoryResultPath,
   resolveGitCommonDir,
   withAdvisoryResult,
 } from "../src/core/advisory-lock";
@@ -83,8 +84,13 @@ interface Running {
   readonly stderr: Promise<string>;
 }
 
-function spawnProcess(argv: readonly string[], cwd: string): Running {
-  const proc = Bun.spawn([...argv], { cwd, stdout: "pipe", stderr: "pipe" });
+function spawnProcess(argv: readonly string[], cwd: string, env?: Record<string, string | undefined>): Running {
+  const proc = Bun.spawn([...argv], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(env === undefined ? {} : { env }),
+  });
   const stdout = proc.stdout ? new Response(proc.stdout).text() : Promise.resolve("");
   const stderr = proc.stderr ? new Response(proc.stderr).text() : Promise.resolve("");
   return { proc, stdout, stderr };
@@ -92,6 +98,13 @@ function spawnProcess(argv: readonly string[], cwd: string): Running {
 
 function spawnCli(root: string, args: readonly string[]): Running {
   return spawnProcess([process.execPath, CLI, ...args], root);
+}
+
+function spawnCliWithPath(root: string, args: readonly string[], bin: string): Running {
+  return spawnProcess([process.execPath, CLI, ...args], root, {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  });
 }
 
 async function waitExit(proc: ReturnType<typeof Bun.spawn>, what: string, timeoutMs = 15_000): Promise<void> {
@@ -532,7 +545,7 @@ describe.skipIf(!posix)("real processes", () => {
     }
   }, 30_000);
 
-  test.skipIf(!HAS_PTY)(
+  test.skipIf(!HAS_PTY && !process.env.CI)(
     "through bin/opum-context.cjs in a real terminal, Ctrl-C releases the lock and ends by SIGINT",
     async () => {
       rmAdvisory(bigRoot);
@@ -564,14 +577,9 @@ describe.skipIf(!posix)("real processes", () => {
           const running: Running = { proc, stdout: Promise.resolve(""), stderr: Promise.resolve("") };
           await waitLock(bigRoot, running, "launcher check");
           await Bun.sleep(20);
-          proc.terminal?.write("\x03");
-          let exited = await Promise.race([proc.exited.then(() => true), Bun.sleep(2_000).then(() => false)]);
-          if (!exited) {
-            // Some pty hosts do not deliver the ^C byte to the foreground group; a signal still
-            // exercises the launcher's shared-tty path with the real terminal attached.
-            process.kill(proc.pid, "SIGINT");
-            exited = await Promise.race([proc.exited.then(() => true), Bun.sleep(8_000).then(() => false)]);
-          }
+          if (proc.terminal === undefined) throw new Error("Bun did not attach a terminal to the launcher");
+          proc.terminal.write("\x03");
+          const exited = await Promise.race([proc.exited.then(() => true), Bun.sleep(8_000).then(() => false)]);
           if (!exited)
             throw new Error(`launcher did not exit after Ctrl-C; terminal output: ${JSON.stringify(terminalOutput)}`);
           expect(proc.signalCode).toBe("SIGINT");
@@ -594,4 +602,316 @@ describe.skipIf(!posix)("real processes", () => {
     },
     30_000,
   );
+});
+
+const REAL_GIT = Bun.which("git");
+
+/** A `git` executable that kills ITSELF with SIGINT at the named invocation, else execs real git. */
+function writeKillingGit(dir: string, kill: "rev-parse HEAD" | "ls-files"): string {
+  if (REAL_GIT === null) throw new Error("git is not on PATH");
+  const bin = join(dir, "killing-git-bin");
+  mkdirSync(bin, { recursive: true });
+  const match =
+    kill === "rev-parse HEAD"
+      ? 'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then kill -INT $$; fi'
+      : 'if [ "$1" = "ls-files" ]; then kill -INT $$; fi';
+  const script = join(bin, "git");
+  writeFileSync(script, `#!/bin/sh\n${match}\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`);
+  chmodSync(script, 0o755);
+  return bin;
+}
+
+/** A `git` executable that sends SIGINT to its parent CLI when `command` runs, else execs real git. */
+function writeSignalingGit(dir: string, command: string): string {
+  if (REAL_GIT === null) throw new Error("git is not on PATH");
+  const bin = join(dir, "signaling-git-bin");
+  mkdirSync(bin, { recursive: true });
+  const script = join(bin, "git");
+  writeFileSync(
+    script,
+    `#!/bin/sh\nif [ "$1" = ${JSON.stringify(command)} ]; then kill -INT $PPID; fi\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`,
+  );
+  chmodSync(script, 0o755);
+  return bin;
+}
+
+/** A committed OKF 0.2 bundle whose page carries `stale_after`, so `check` resolves HEAD's date. */
+function makeDateSensitiveRepo(dir: string): void {
+  mkdirSync(join(dir, "docs", "reference"), { recursive: true });
+  writeFileSync(join(dir, "README.md"), "hello\n");
+  writeFileSync(
+    join(dir, "docs", "index.md"),
+    '---\ntype: Reference\nokf_version: "0.2"\nsummary: The docs index.\n---\n\n# Docs\n\nRoot.\n',
+  );
+  writeFileSync(
+    join(dir, "docs", "reference", "lifecycle.md"),
+    "---\ntype: Reference\nstatus: stable\nsummary: A lifecycle reference.\nstale_after: 2099-01-01\n---\n\n# Lifecycle\n",
+  );
+  expect(git(dir, "init", "--initial-branch=main").exitCode).toBe(0);
+  expect(git(dir, "config", "core.autocrlf", "false").exitCode).toBe(0);
+  expect(git(dir, "add", "-A").exitCode).toBe(0);
+  expect(git(dir, "commit", "-m", "init").exitCode).toBe(0);
+}
+
+const CONSTANTS_DOC = `---
+type: Constants
+title: Project constants
+summary: Named concrete values for the project.
+version: 2.1.0
+last_reviewed: "2026-09-01"
+owner: platform team
+---
+
+# Project constants
+
+## Service
+
+### service.http-port
+
+- value: \`8080\`
+- meaning: The port the HTTP server listens on.
+- source_of_truth: config/app.json#server.port
+- status: active
+`;
+
+/** A committed bundle with a Constants page whose source_of_truth is a tracked file. */
+function makeConstantsRepo(dir: string): void {
+  mkdirSync(join(dir, "docs", "constants"), { recursive: true });
+  mkdirSync(join(dir, "config"), { recursive: true });
+  writeFileSync(join(dir, "README.md"), "hello\n");
+  writeFileSync(join(dir, "docs", "index.md"), "# Docs\n\nRoot.\n");
+  writeFileSync(join(dir, "docs", "constants", "project.md"), CONSTANTS_DOC);
+  writeFileSync(join(dir, "config", "app.json"), '{ "server": { "port": 8080 } }\n');
+  expect(git(dir, "init", "--initial-branch=main").exitCode).toBe(0);
+  expect(git(dir, "config", "core.autocrlf", "false").exitCode).toBe(0);
+  expect(git(dir, "add", "-A").exitCode).toBe(0);
+  expect(git(dir, "commit", "-m", "init").exitCode).toBe(0);
+}
+
+describe.skipIf(!posix)("a killed git is never an answer; a late signal publishes nothing (OCTX-964)", () => {
+  test("sync: a git killed at rev-parse HEAD says so, exits with an error, log.md is unchanged, and no result is published; a waiter then runs its own", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octx964-killed-sync-"));
+    const tools = mkdtempSync(join(tmpdir(), "octx964-tools-"));
+    try {
+      makeRepo(root, 5);
+      const baseline = spawnCli(root, ["sync", "--plain"]);
+      await waitExit(baseline.proc, "baseline sync");
+      expect(baseline.proc.exitCode).toBe(0);
+      const logPath = join(root, "docs", "log.md");
+      expect(existsSync(logPath)).toBe(true);
+      const baselineLog = readFileSync(logPath, "utf8");
+      const pagePath = join(root, "docs", "page-00000.md");
+      writeFileSync(pagePath, readFileSync(pagePath, "utf8").replace("Body 00000.", "Body 00000 changed."));
+      expect(git(root, "add", "-A").exitCode).toBe(0);
+      expect(git(root, "commit", "-m", "later change").exitCode).toBe(0);
+      rmAdvisory(root);
+
+      const bin = writeKillingGit(tools, "rev-parse HEAD");
+      const killed = spawnCliWithPath(root, ["sync", "--plain"], bin);
+      await waitExit(killed.proc, "sync with killed git");
+      const [out, err] = await Promise.all([killed.stdout, killed.stderr]);
+      expect(killed.proc.exitCode).not.toBe(0);
+      expect(out).not.toContain("docs/log.md");
+      expect(err).toContain("terminated by SIGINT");
+      expect(err).toContain("git rev-parse HEAD");
+      expect(readFileSync(logPath, "utf8")).toBe(baselineLog);
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "sync"))).toBe(false);
+      expect(existsSync(lockPathOf(root))).toBe(false);
+
+      const waiter = spawnCli(root, ["sync", "--plain"]);
+      await waitExit(waiter.proc, "waiter sync");
+      const [waiterOut, waiterErr] = await Promise.all([waiter.stdout, waiter.stderr]);
+      expect(waiter.proc.exitCode).toBe(0);
+      expect(waiterErr).toBe("");
+      expect(waiterOut).toContain("docs/log.md");
+      const repaired = readFileSync(logPath, "utf8");
+      expect(repaired).toContain("later change");
+      expect(repaired).not.toBe(baselineLog);
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "sync"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(tools, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("check: a git killed at rev-parse HEAD says so, exits with an error, and publishes no result; a waiter then runs its own", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octx964-killed-check-head-"));
+    const tools = mkdtempSync(join(tmpdir(), "octx964-tools-"));
+    try {
+      makeDateSensitiveRepo(root);
+      const bin = writeKillingGit(tools, "rev-parse HEAD");
+      const killed = spawnCliWithPath(root, ["check", "--plain"], bin);
+      await waitExit(killed.proc, "check with killed HEAD git");
+      const [out, err] = await Promise.all([killed.stdout, killed.stderr]);
+      expect(killed.proc.exitCode).not.toBe(0);
+      expect(out).not.toContain("0 errors");
+      expect(err).toContain("terminated by SIGINT");
+      expect(err).toContain("git rev-parse HEAD");
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "check"))).toBe(false);
+      expect(existsSync(lockPathOf(root))).toBe(false);
+
+      const waiter = spawnCli(root, ["check", "--plain"]);
+      await waitExit(waiter.proc, "waiter check");
+      const [waiterOut, waiterErr] = await Promise.all([waiter.stdout, waiter.stderr]);
+      expect(waiter.proc.exitCode).toBe(0);
+      expect(waiterErr).toBe("");
+      expect(waiterOut).toContain("0 errors");
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "check"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(tools, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("check: a git killed at ls-files is never 'untracked'; it says so, publishes no result, and a waiter reads the tracked source", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octx964-killed-check-ls-"));
+    const tools = mkdtempSync(join(tmpdir(), "octx964-tools-"));
+    try {
+      makeConstantsRepo(root);
+      const bin = writeKillingGit(tools, "ls-files");
+      const killed = spawnCliWithPath(root, ["check", "--plain"], bin);
+      await waitExit(killed.proc, "check with killed ls-files git");
+      const [out, err] = await Promise.all([killed.stdout, killed.stderr]);
+      expect(killed.proc.exitCode).not.toBe(0);
+      expect(out).not.toContain("0 errors");
+      expect(out).not.toContain("not tracked by git");
+      expect(
+        err,
+        JSON.stringify({ exitCode: killed.proc.exitCode, signalCode: killed.proc.signalCode, out, err }),
+      ).toContain("terminated by SIGINT");
+      expect(err).toContain("git ls-files --error-unmatch");
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "check"))).toBe(false);
+      expect(existsSync(lockPathOf(root))).toBe(false);
+
+      const waiter = spawnCli(root, ["check", "--plain"]);
+      await waitExit(waiter.proc, "waiter check");
+      const [waiterOut, waiterErr] = await Promise.all([waiter.stdout, waiter.stderr]);
+      expect(waiter.proc.exitCode).toBe(0);
+      expect(waiterErr).toBe("");
+      expect(waiterOut).toContain("0 errors");
+      expect(waiterOut).not.toContain("not tracked by git");
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "check"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(tools, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("a signal sent during the last step before publication publishes nothing", async () => {
+    const commonDir = mkdtempSync(join(tmpdir(), "octx964-late-common-"));
+    const dir = mkdtempSync(join(tmpdir(), "octx964-late-"));
+    try {
+      const script = join(dir, "late.ts");
+      writeFileSync(
+        script,
+        `import { writeFileSync } from "node:fs";
+import { withAdvisoryResult } from ${JSON.stringify(MODULE_URL)};
+const outcome = await withAdvisoryResult({
+  commonDir: ${JSON.stringify(commonDir)},
+  lockName: "check-sync",
+  resultName: "check",
+  inputHash: "late-signal-hash",
+  reusable: true,
+  compute: async () => {
+    process.kill(process.pid, "SIGINT");
+    return 0;
+  },
+});
+writeFileSync(${JSON.stringify(join(dir, "survived.txt"))}, JSON.stringify(outcome));
+`,
+      );
+      const child = spawnProcess([process.execPath, script], dir);
+      await waitExit(child.proc, "late-signal child");
+      await Promise.all([child.stdout, child.stderr]);
+      expect(child.proc.signalCode).toBe("SIGINT");
+      expect(existsSync(join(dir, "survived.txt"))).toBe(false);
+      expect(existsSync(advisoryResultPath(commonDir, "check"))).toBe(false);
+      expect(existsSync(advisoryLockPath(commonDir, "check-sync"))).toBe(false);
+    } finally {
+      rmSync(commonDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("sync: a signal already delivered before its first write ends it with log.md unchanged and no result published", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octx964-late-sync-"));
+    const tools = mkdtempSync(join(tmpdir(), "octx964-tools-"));
+    try {
+      makeRepo(root, 5);
+      const baseline = spawnCli(root, ["sync", "--plain"]);
+      await waitExit(baseline.proc, "baseline sync");
+      expect(baseline.proc.exitCode).toBe(0);
+      const logPath = join(root, "docs", "log.md");
+      const baselineLog = readFileSync(logPath, "utf8");
+      const pagePath = join(root, "docs", "page-00000.md");
+      writeFileSync(pagePath, readFileSync(pagePath, "utf8").replace("Body 00000.", "Body 00000 later."));
+      expect(git(root, "add", "-A").exitCode).toBe(0);
+      expect(git(root, "commit", "-m", "late signal change").exitCode).toBe(0);
+      rmAdvisory(root);
+
+      const bin = writeSignalingGit(tools, "rev-list");
+      const proc = spawnCliWithPath(root, ["sync", "--plain"], bin);
+      await waitExit(proc.proc, "signaled sync");
+      await Promise.all([proc.stdout, proc.stderr]);
+      expect(proc.proc.signalCode).toBe("SIGINT");
+      expect(readFileSync(logPath, "utf8")).toBe(baselineLog);
+      expect(existsSync(advisoryResultPath(commonDirOf(root), "sync"))).toBe(false);
+      expect(existsSync(lockPathOf(root))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(tools, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("without git on PATH, a plain-bundle check answers as before", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octx964-nogit-"));
+    const emptyBin = mkdtempSync(join(tmpdir(), "octx964-emptybin-"));
+    try {
+      mkdirSync(join(root, "docs"), { recursive: true });
+      writeFileSync(join(root, "docs", "index.md"), "# Docs\n\nRoot.\n");
+      writeFileSync(
+        join(root, "docs", "page.md"),
+        "---\ntype: Reference\ntitle: Page\ndescription: Page for the test\nsummary: Page for the test\n---\n\nBody.\n",
+      );
+      const proc = spawnProcess([process.execPath, CLI, "check", "--plain"], root, {
+        ...process.env,
+        PATH: emptyBin,
+      });
+      await waitExit(proc.proc, "check without git");
+      const [out, err] = await Promise.all([proc.stdout, proc.stderr]);
+      expect(proc.proc.exitCode).toBe(0);
+      expect(out).toContain("0 errors");
+      expect(err).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(emptyBin, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("in a repository with no commits, check and sync answer as before", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octx964-unborn-"));
+    try {
+      mkdirSync(join(root, "docs"), { recursive: true });
+      writeFileSync(join(root, "README.md"), "hello\n");
+      writeFileSync(join(root, "docs", "index.md"), "# Docs\n\nRoot.\n");
+      writeFileSync(
+        join(root, "docs", "page.md"),
+        "---\ntype: Reference\ntitle: Page\ndescription: Page for the test\nsummary: Page for the test\n---\n\nBody.\n",
+      );
+      expect(git(root, "init", "--initial-branch=main").exitCode).toBe(0);
+      const check = spawnCli(root, ["check", "--plain"]);
+      await waitExit(check.proc, "unborn check");
+      const [checkOut, checkErr] = await Promise.all([check.stdout, check.stderr]);
+      expect(check.proc.exitCode).toBe(0);
+      expect(checkOut).toContain("0 errors");
+      expect(checkErr).toBe("");
+      const sync = spawnCli(root, ["sync", "--plain"]);
+      await waitExit(sync.proc, "unborn sync");
+      await Promise.all([sync.stdout, sync.stderr]);
+      expect(sync.proc.exitCode).toBe(0);
+      expect(existsSync(join(root, "docs", "log.md"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -918,8 +918,10 @@ function typeBundleRules(
  * repository `root`. Refused, in this order: a path that does not exist, one a symlink carries
  * outside `root`, one that is not a regular file, and one git does not TRACK — an untracked or
  * ignored file (a local `.secrets.json`) is never opened, so a local run and a fresh-clone CI run
- * see the same sources (ADR-0007). Never throws: a failure is `{ ok: false, reason }`, which the
- * rules report as an unreadable source. Memoized per run.
+ * see the same sources (ADR-0007). Never throws for an I/O failure: it is `{ ok: false, reason }`,
+ * which the rules report as an unreadable source. A {@link LoreError} from the tracked check — a
+ * git child killed by a signal (OCTX-964) — propagates instead, so the run fails loud rather than
+ * reporting a false source failure or publishing a result. Memoized per run.
  */
 function sourceReader(root: string): (path: string) => SourceRead {
   const cache = new Map<string, SourceRead>();
@@ -952,6 +954,7 @@ function sourceReader(root: string): (path: string) => SourceRead {
         }
       }
     } catch (err) {
+      if (err instanceof LoreError) throw err;
       const code = errnoCode(err);
       result = { ok: false, reason: code === "ENOENT" ? "no such file" : (code ?? String(err)) };
     }

@@ -7,13 +7,16 @@
  */
 
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
+import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { type GitCommit, generateLog } from "../src/core/log";
 import { LoreError } from "../src/errors";
 import { expectError, gitRun as run } from "./helpers";
+
+const REAL_GIT = Bun.which("git");
+const GIT_ADAPTER_URL = new URL("../src/adapters/git.ts", import.meta.url).href;
 
 function freshRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "lore-git-log-"));
@@ -376,6 +379,203 @@ describe("realGitAdapter — history()", () => {
       expect(commits).toHaveLength(1);
       expect(commits.some((c) => c.subject === "add unrelated source file")).toBe(false);
       expect(commits[0]?.subject).toBe("add doc");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+type StandInResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly type: string | null; readonly message: string };
+
+/**
+ * Evaluate `call` (an expression over the git adapter's exports) in a child Bun process whose PATH
+ * starts with a `git` stand-in running `branches` (shell) before the real git — the only way to
+ * change PATH for Bun.spawnSync, which snapshots the environment at process start (OCTX-964).
+ */
+function runWithGitStandIn(root: string, branches: string, call: string): StandInResult {
+  if (REAL_GIT === null) throw new Error("git is not on PATH");
+  const dir = mkdtempSync(join(tmpdir(), "lore-git-standin-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const gitPath = join(bin, "git");
+    writeFileSync(gitPath, `#!/bin/sh\n${branches}\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`);
+    chmodSync(gitPath, 0o755);
+    const script = join(dir, "call.ts");
+    writeFileSync(
+      script,
+      `import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from ${JSON.stringify(GIT_ADAPTER_URL)};
+const root = ${JSON.stringify(root)};
+(async () => {
+  try {
+    const value = await (${call});
+    console.log(JSON.stringify({ ok: true, value }));
+  } catch (error) {
+    const typed = error as { type?: string; message?: string };
+    console.log(JSON.stringify({ ok: false, type: typed.type ?? null, message: typed.message ?? String(error) }));
+  }
+})();
+`,
+    );
+    const proc = Bun.spawnSync([process.execPath, script], {
+      cwd: root,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.exitCode !== 0) {
+      throw new Error(`stand-in child exited ${String(proc.exitCode)}: ${proc.stderr.toString("utf8")}`);
+    }
+    return JSON.parse(proc.stdout.toString("utf8").trim()) as StandInResult;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("a git child killed by a signal is never an answer (OCTX-964)", () => {
+  test("history(): a killed `git log` is a drift error, not an empty history", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      const result = runWithGitStandIn(
+        root,
+        'for a in "$@"; do if [ "$a" = "log" ]; then kill -INT $$; fi; done',
+        'realGitAdapter(root).history({ to: "HEAD" })',
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.type).toBe("drift");
+      expect(result.message).toContain("`git log` was terminated by SIGINT");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("countCommits(): a killed `git rev-list --count` is a drift error, not a parsed zero", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      const result = runWithGitStandIn(
+        root,
+        'if [ "$1" = "rev-list" ]; then kill -INT $$; fi',
+        'realGitAdapter(root).history({ to: "HEAD" })',
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.type).toBe("drift");
+      expect(result.message).toContain("`git rev-list --count` was terminated by SIGINT");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveHeadSha(): a killed `git rev-parse HEAD` is a drift error, not 'no commits'", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      const result = runWithGitStandIn(
+        root,
+        'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then kill -INT $$; fi',
+        "resolveHeadSha(root)",
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.type).toBe("drift");
+      expect(result.message).toContain("`git rev-parse HEAD` was terminated by SIGINT");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveHeadSha(): a killed `git symbolic-ref -q HEAD` is a drift error, not 'no commits'", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      const result = runWithGitStandIn(
+        root,
+        'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then exit 128; fi\nif [ "$1" = "symbolic-ref" ]; then kill -INT $$; fi',
+        "resolveHeadSha(root)",
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.type).toBe("drift");
+      expect(result.message).toContain("`git symbolic-ref -q HEAD` was terminated by SIGINT");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveHeadCommitDate(): a killed `git show` is a drift error, not a missing date", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      const result = runWithGitStandIn(
+        root,
+        'if [ "$1" = "show" ]; then kill -INT $$; fi',
+        "resolveHeadCommitDate(root)",
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.type).toBe("drift");
+      expect(result.message).toContain("`git show -s --format=%cI <HEAD>` was terminated by SIGINT");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("gitTrackedState(): a killed `git ls-files` is a drift error, never 'untracked'", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      const result = runWithGitStandIn(
+        root,
+        'if [ "$1" = "ls-files" ]; then kill -INT $$; fi',
+        'gitTrackedState(root, "docs/a.md")',
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.type).toBe("drift");
+      expect(result.message).toContain("`git ls-files --error-unmatch` was terminated by SIGINT");
+      expect(result.message).not.toContain("untracked");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("without git or outside a repository, gitTrackedState still answers 'no-repository'", () => {
+    const root = freshRepo();
+    try {
+      commit(root, "docs/a.md", "a\n", "first");
+      expect(gitTrackedState(root, "docs/a.md")).toBe("tracked");
+      writeFileSync(join(root, "docs", "b.md"), "b\n");
+      expect(gitTrackedState(root, "docs/b.md")).toBe("untracked");
+      const plain = mkdtempSync(join(tmpdir(), "lore-not-a-repo-"));
+      try {
+        expect(gitTrackedState(plain, "docs/a.md")).toBe("no-repository");
+      } finally {
+        rmSync(plain, { recursive: true, force: true });
+      }
+      // A child with a PATH holding no git at all: the spawn failure is still "no-repository".
+      const empty = mkdtempSync(join(tmpdir(), "lore-no-git-bin-"));
+      try {
+        const script = join(empty, "call.ts");
+        writeFileSync(
+          script,
+          `import { gitTrackedState } from ${JSON.stringify(GIT_ADAPTER_URL)};\nconsole.log(gitTrackedState(${JSON.stringify(root)}, "docs/a.md"));\n`,
+        );
+        const proc = Bun.spawnSync([process.execPath, script], {
+          cwd: root,
+          env: { ...process.env, PATH: empty },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(proc.exitCode).toBe(0);
+        expect(proc.stdout.toString("utf8").trim()).toBe("no-repository");
+      } finally {
+        rmSync(empty, { recursive: true, force: true });
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

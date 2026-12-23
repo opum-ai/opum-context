@@ -185,6 +185,16 @@ function digestOf(bytes: Buffer | undefined): string | null {
   return bytes === undefined ? null : createHash("sha256").update(bytes).digest("hex");
 }
 
+/**
+ * One turn of the event loop (OCTX-964). A signal already delivered while the work above blocked the
+ * main thread is queued until the loop turns; turning BEFORE the first write lets the lock's signal
+ * handler release the lock and end the command there, so nothing is half-written and nothing is
+ * published for a waiter. Once the write loop starts, it finishes as before.
+ */
+function nextTurn(): Promise<void> {
+  return new Promise((done) => setTimeout(done, 0));
+}
+
 /** The parsed form of `lore sync`'s arguments. */
 interface SyncArgs {
   /** Concept ids/paths to scope reconciliation + managed-block regen to; empty means every concept. Index/log regeneration is always whole-bundle. */
@@ -441,6 +451,11 @@ export async function runSync(options: SyncOptions): Promise<number> {
       options.root,
       [...writes.keys()].map((path) => `${DOCS_DIR}/${path}`),
     );
+    // A signal already delivered while the work above blocked the main thread is queued until the
+    // event loop turns. Turn once BEFORE the first write (and before the plan is recorded or a
+    // result published): the lock's signal handler then releases the lock and ends the command
+    // here, so nothing is half-written and nothing is published for a waiter (OCTX-964).
+    await nextTurn();
     // All-or-nothing across the whole set (LORE-120): every parent directory is created up front
     // (mkdir -p is itself idempotent — nothing to roll back there), then the actual byte writes go
     // through writeManyAtomicOrRollback, which undoes every write already applied in this same run
@@ -561,6 +576,9 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
   // refuse outside a git work tree, or with a corrupt index, only after the pages had already been
   // written. Its prefix and status are reused by the sweep below.
   const persistence = await preflightTrackerPersistence(backend, { root });
+  // Same pre-write turn as `runSync` (OCTX-964): a signal already delivered ends the waiter before
+  // it writes the first planned file.
+  await nextTurn();
   const rollbackWrites: AtomicRollbackWrite[] = [];
   for (const { write, abs, relPath, before } of pending) {
     ensureDir(root, dirname(relPath));
