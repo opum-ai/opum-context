@@ -109,6 +109,7 @@ import { readIndexBytes, readSource } from "./discover";
 import { type AtomicRollbackWrite, assertNoSymlinkInAnyPath, ensureDir, writeManyAtomicOrRollback } from "./fswrite";
 import { gatherReconciliation, linkedConcepts, readReconcileConfig } from "./reconcile-shared";
 import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved log file name, excluded from concept scanning (mirrors `rename.ts`'s index handling). */
 const LOG_FILE = "log.md";
@@ -292,6 +293,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
   // reads (see isWriteCommand), so it is not refused here.
   assertWorkspaceWritable(options.root, "sync", options.args);
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun) assertWriterSeesCheckVersion(docsRoot);
   const advisories = new WarningCollector();
   // Loaded unconditionally, before the bundle: loadBundle validates every concept's frontmatter
   // against this profile (LORE-84), and it runs regardless of reconciliation eligibility, so the

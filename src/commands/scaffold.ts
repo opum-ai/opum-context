@@ -58,6 +58,7 @@ import { EXIT_OK, LoreError, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, usage } from "./args";
 import { classifyExistingFile, writeAllOrRollback } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** Options for {@link runScaffold}; `root`, `clock`, and the stream are injectable for tests. */
 export interface ScaffoldOptions {
@@ -152,9 +153,8 @@ export interface ApplyScaffoldOptions {
 export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
   const { root, target, force } = options;
   const clock = options.clock ?? (() => new Date());
-  // A spaced root-index fence hiding its declared version is refused before any target writes,
-  // including a target that never otherwise reads the bundle state.
-  loadBundleStateOrLegacy(join(root, DOCS_DIR));
+  // Before any target writes, including one that never otherwise reads the bundle state.
+  assertWriterSeesCheckVersion(join(root, DOCS_DIR), { legacyOnParseError: true });
   // Only mkdocs's builder reads `profile` (to decide docs/tags.md's $schema modeline and form) —
   // loading it unconditionally for every target would make `lore scaffold docusaurus` fail on a
   // malformed .lore/profile.toml/json it never reads, contradicting

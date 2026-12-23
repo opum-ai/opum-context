@@ -84,7 +84,6 @@ import {
   parseConcept,
   tryReadDeclaredFrontmatter,
   tryReadFrontmatter,
-  visibleOkfVersion,
 } from "../core/concept";
 import { generateIndexes } from "../core/indexes";
 import { isReservedPath } from "../core/okf-paths";
@@ -146,7 +145,7 @@ import { VERSION } from "../meta";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { constitutionPathFor } from "./agent-governance";
 import { parseCommandArgs, singleOptionValue } from "./args";
-import { bundleOfTarget, declaredVersionOf, docsStateOf, isOkf03State, isSymlink, pageStateOf } from "./bundle-of";
+import { bundleOfTarget, declaredVersionOf, docsStateOf, isOkf03State, pageStateOf } from "./bundle-of";
 import { canonicalIdentity, gitIgnoredEntries, readIndexBytes, readSource, toRepoRelative } from "./discover";
 import { dedupeTaskIds, defaultAdapter } from "./link";
 import {
@@ -160,6 +159,7 @@ import {
   resolveRollupDetails,
   taskBlockConcepts,
 } from "./reconcile-shared";
+import { readVersionAsCheck } from "./writer-version";
 
 /**
  * A minimal fetch — the global `fetch` satisfies it, and tests inject a deterministic fake.
@@ -1746,26 +1746,12 @@ function bundleVersionOf(
   unreadable: ReadonlyMap<string, unknown>,
 ): { state: BundleState; issues: readonly BundleVersionIssue[] } {
   const rootIndex = files.find((file) => file.path === "index.md");
-  if (rootIndex !== undefined) {
-    let frontmatter: Record<string, unknown> | null;
-    try {
-      frontmatter = tryReadFrontmatter(rootIndex.path, rootIndex.raw);
-    } catch (err) {
-      const version = visibleOkfVersion(rootIndex.raw);
-      if (!declaresOkfPaths(version)) {
-        throwFirst(unreadable);
-        throw err;
-      }
-      frontmatter = { okf_version: version }; // the page scan reports the fault itself
-    }
-    return resolveBundleState(frontmatter);
+  try {
+    return readVersionAsCheck(absRoot, rootIndex?.raw);
+  } catch (err) {
+    if (rootIndex !== undefined) throwFirst(unreadable);
+    throw err;
   }
-  if (isSymlink(join(absRoot, "index.md")) && declaresOkf03(absRoot)) {
-    // The walk skips symlinks; a symlinked root index.md that declares 0.3 is still read by
-    // loadBundleState, which refuses a link out of the bundle. Older versions stay unread here.
-    return { state: loadBundleState(absRoot), issues: [] };
-  }
-  return resolveBundleState(null);
 }
 
 /**

@@ -467,74 +467,10 @@ export function buildGraph(
   };
 }
 
-/** A validation refusal for a root index whose spaced fence hides a version the writer cannot see. */
-class HiddenRootVersionError extends LoreError {}
-
-const ROOT_FENCE_LINE = /^---([ \t]*)$/;
-
-/** The display name of the bundle root index, e.g. "docs/index.md". */
-function rootIndexDisplayPath(root: string): string {
-  const normalized = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const base = normalized.slice(normalized.lastIndexOf("/") + 1);
-  return base === "" ? BUNDLE_ROOT_INDEX_PATH : `${base}/${BUNDLE_ROOT_INDEX_PATH}`;
-}
-
-function hiddenRootVersionError(root: string, line: number, declared: unknown): HiddenRootVersionError {
-  const display = rootIndexDisplayPath(root);
-  return new HiddenRootVersionError(
-    "validation",
-    `${display}: the space after \`---\` hides the declared version (okf_version ${JSON.stringify(declared)})`,
-    `remove the space after \`---\` in ${display} on line ${line}, then run the command again`,
-    { path: display, line },
-  );
-}
-
-/**
- * The frontmatter a root index hides behind a fence line `---` followed by blanks, or `null` when
- * neither fence line carries trailing blanks or the frontmatter cannot be read. Trailing blanks on
- * the opening or closing fence are removed only to read the declaration; the file is unchanged.
- */
-function hiddenRootVersion(
-  raw: string,
-): { readonly frontmatter: Record<string, unknown>; readonly line: number } | null {
-  const lines = raw
-    .replace(/^\uFEFF+/, "")
-    .replace(/\r\n?/g, "\n")
-    .split("\n");
-  const opening = ROOT_FENCE_LINE.exec(lines[0] ?? "");
-  if (opening === null) return null;
-  let spacedLine: number | null = null;
-  if ((opening[1] ?? "") !== "") {
-    spacedLine = 1;
-    lines[0] = "---";
-  }
-  for (let index = 1; index < lines.length; index += 1) {
-    const fence = ROOT_FENCE_LINE.exec(lines[index] as string);
-    if (fence === null) continue;
-    if ((fence[1] ?? "") !== "") {
-      if (spacedLine === null) spacedLine = index + 1;
-      lines[index] = "---";
-    }
-    break;
-  }
-  if (spacedLine === null) return null;
-  try {
-    const normalized = lines.join("\n");
-    const initial = tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, normalized);
-    if (initial === null) return null;
-    const version = resolveBundleState(initial).state.okfVersion;
-    const frontmatter = tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, normalized, version);
-    return frontmatter === null ? null : { frontmatter, line: spacedLine };
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Read and negotiate the bundle-root `index.md` version without walking the whole bundle. Missing
  * root/index/frontmatter is the explicit legacy path; malformed values fail validation, while
- * warnings expose future best-effort consumption to callers that provide a collector. A spaced
- * fence that hides a declaration the writer would otherwise not see is refused before any write.
+ * warnings expose future best-effort consumption to callers that provide a collector.
  */
 export function loadBundleState(root: string, warnings?: WarningCollector): BundleState {
   const rootIndex = posix.join(root, BUNDLE_ROOT_INDEX_PATH);
@@ -549,32 +485,10 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
   }
   // Keep parse failures outside the filesystem catch: malformed YAML is a validation error from
   // the concept boundary, never an I/O not_found/denied error.
-  const hidden = raw === undefined ? null : hiddenRootVersion(raw);
   let frontmatter: Record<string, unknown> | null = null;
-  let parseError: unknown;
   try {
     if (raw !== undefined) frontmatter = tryReadDeclaredFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
   } catch (err) {
-    parseError = err;
-  }
-  if (hidden !== null) {
-    const hiddenResolution = resolveBundleState(hidden.frontmatter);
-    const hiddenIsVersion =
-      typeof hidden.frontmatter.okf_version === "string" &&
-      !hiddenResolution.issues.some((issue) => issue.severity === "error");
-    if (hiddenIsVersion) {
-      const normalResolution = parseError === undefined ? resolveBundleState(frontmatter) : null;
-      const normalVersion =
-        normalResolution !== null && !normalResolution.issues.some((issue) => issue.severity === "error")
-          ? normalResolution.state.okfVersion
-          : LEGACY_OKF_VERSION;
-      const hiddenState = hiddenResolution.state;
-      if (okfCapabilities(hiddenState.okfVersion).exactFences && normalVersion !== hiddenState.okfVersion) {
-        throw hiddenRootVersionError(root, hidden.line, hidden.frontmatter.okf_version);
-      }
-    }
-  }
-  if (parseError !== undefined) {
     // A link out of a 0.3 bundle is refused even when what it points at cannot be parsed.
     if (raw !== undefined) {
       const visible = visibleOkfVersion(raw);
@@ -582,7 +496,7 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
         refuseRootIndexLinkOutOfBundle(root, rootIndex, resolveBundleState({ okf_version: visible }).state);
       }
     }
-    throw parseError;
+    throw err;
   }
   const resolution = resolveBundleState(frontmatter);
   if (raw !== undefined) {
@@ -629,15 +543,12 @@ function isWithin(root: string, target: string): boolean {
  * {@link loadBundleState} for a command that must not refuse a bundle over its root index: one that
  * cannot be read as a version declaration (broken YAML, an unquoted `okf_version`, an unreadable
  * file) is the legacy path. For commands that never read the declaration before, and for `replace`,
- * which may be asked to fix that very text. A spaced fence hiding a version is still refused.
+ * which may be asked to fix that very text.
  */
 export function loadBundleStateOrLegacy(root: string, warnings?: WarningCollector): BundleState {
   try {
     return loadBundleState(root, warnings);
   } catch (error) {
-    if (error instanceof HiddenRootVersionError) {
-      throw error;
-    }
     if (!(error instanceof LoreError)) {
       throw error;
     }

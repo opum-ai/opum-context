@@ -1,111 +1,58 @@
 /**
- * OCTX-954 H3 repair: a root index whose fence is `---` followed by blanks hides its declared
- * version from the OKF 0.3 reader. A writer must refuse before its first write rather than read the
- * bundle as legacy 0.1, while a bundle whose reading does not change behaves as before.
+ * OCTX-954 H3, last slice: a writing command refuses when it would take the bundle's OKF version to
+ * be another than `check` does and one of the two is 0.3 or newer; a reading command never refuses.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { runCheck } from "../src/commands/check";
-import { runLink, runUnlink } from "../src/commands/link";
-import { runNew } from "../src/commands/new";
-import { runRename } from "../src/commands/rename";
-import { runReplace } from "../src/commands/replace";
-import { runScaffold } from "../src/commands/scaffold";
-import { runSupersede } from "../src/commands/supersede";
-import { runSync } from "../src/commands/sync";
-import { loadBundleState } from "../src/core/bundle";
-import { EXIT_CODES, exitCodeFor, LoreError } from "../src/errors";
-import type { OutputContext } from "../src/output";
-import { capture, cleanGitSpawn, fakeAdapter, gitRun, makeTask } from "./helpers";
+import { join } from "node:path";
+import { run } from "../src/cli";
+import { applyKnowledgeAdoption } from "../src/commands/backlog";
+import { LoreError } from "../src/errors";
+import {
+  commitBundle,
+  HARMLESS,
+  HIDDEN,
+  invoke,
+  type Outcome,
+  READERS,
+  type Reader,
+  type RootInput,
+  writeBundle,
+  writeRel,
+} from "./helpers/hidden-root-version";
 
-const JSON_CTX: OutputContext = { mode: "json", color: false };
-const FIXED_CLOCK = (): Date => new Date("2026-12-22T12:00:00.000Z");
+const REFUSAL = "hide the declared version";
 
-const HIDDEN_OPEN = '--- \nokf_version: "0.3"\ntype: Reference\ntitle: Root\nsummary: Root.\n---\n# Root\n';
-const HIDDEN_CLOSE = '---\nokf_version: "0.3"\ntype: Reference\ntitle: Root\nsummary: Root.\n--- \n# Root\n';
-
-const STORY = [
-  "---",
-  "type: Story",
-  "title: Story",
-  "description: A story.",
-  "summary: A story.",
-  "status: draft",
-  "tasks:",
-  "  - LORE-1",
-  "---",
-  "# Story",
-  "",
-  "## Acceptance criteria",
-  "",
-  "- It works.",
-  "",
-  "<!-- lore:tasks:begin -->",
-  "<!-- lore:tasks:end -->",
-  "",
-].join("\n");
-
-const OTHER = [
-  "---",
-  "type: Story",
-  "title: Other",
-  "description: Another story.",
-  "summary: Another story.",
-  "status: draft",
-  "---",
-  "# Other",
-  "",
-  "## Acceptance criteria",
-  "",
-  "- It works.",
-  "",
-].join("\n");
-
-const DATED_LOG = [
-  "# Log",
-  "",
-  "## 2026-06-25",
-  "",
-  "- 2026-06-25T12:00:00Z 0000000 A note",
-  "",
-  "A hand-written line.",
-  "",
-].join("\n");
+const WRITERS: Readonly<Record<string, readonly string[]>> = {
+  sync: ["sync"],
+  new: ["new", "Reference", "A new page"],
+  link: ["link", "stories/story", "LORE-2", "--no-back-ref"],
+  unlink: ["unlink", "stories/story", "LORE-1", "--no-back-ref"],
+  rename: ["rename", "stories/story", "stories/renamed"],
+  supersede: ["supersede", "stories/story", "stories/other"],
+  replace: ["replace", "draft", "stable"],
+  "scaffold mkdocs": ["scaffold", "mkdocs"],
+  "scaffold docusaurus": ["scaffold", "docusaurus"],
+  "scaffold obsidian": ["scaffold", "obsidian"],
+  init: ["init"],
+};
 
 let root: string;
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "octx954-hidden-version-"));
-  gitRun(root, ["init", "-q"]);
-  gitRun(root, ["config", "user.name", "Test"]);
-  gitRun(root, ["config", "user.email", "test@example.invalid"]);
-  gitRun(root, ["config", "commit.gpgsign", "false"]);
-  gitRun(root, ["config", "core.autocrlf", "false"]);
+  root = realpathSync(mkdtempSync(join(tmpdir(), "octx954-hidden-version-")));
 });
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function writeFileRel(rel: string, text: string): void {
-  const abs = join(root, rel);
-  mkdirSync(dirname(abs), { recursive: true });
-  writeFileSync(abs, text);
-}
-
-function writeBundle(fence: string): void {
-  writeFileRel("docs/index.md", fence);
-  writeFileRel("docs/stories/story.md", STORY);
-  writeFileRel("docs/stories/other.md", OTHER);
-  writeFileRel("docs/log.md", DATED_LOG);
-}
-
-function commitAll(): void {
-  gitRun(root, ["add", "-A"]);
-  gitRun(root, ["commit", "-q", "--allow-empty", "-m", "start"]);
+function setUp(input: RootInput, setup?: (root: string) => void): void {
+  writeBundle(root, input.index);
+  setup?.(root);
+  commitBundle(root);
 }
 
 /** Every file outside `.git`, with its bytes base64-encoded, sorted by path. */
@@ -114,13 +61,12 @@ function snapshot(): Record<string, string> {
   const walk = (dir: string, prefix: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (prefix === "" && entry.name === ".git") continue;
-      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-      const abs = join(dir, entry.name);
+      const rel = `${prefix}${entry.name}`;
       if (entry.isDirectory()) {
         out[`${rel}/`] = "dir";
-        walk(abs, rel);
+        walk(join(dir, entry.name), `${rel}/`);
       } else if (entry.isFile()) {
-        out[rel] = readFileSync(abs).toString("base64");
+        out[rel] = readFileSync(join(dir, entry.name)).toString("base64");
       }
     }
   };
@@ -128,230 +74,99 @@ function snapshot(): Record<string, string> {
   return out;
 }
 
-async function expectHiddenRefusal(run: () => number | Promise<number>): Promise<void> {
-  const before = snapshot();
-  let caught: unknown;
-  try {
-    await run();
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught).toBeInstanceOf(LoreError);
-  const error = caught as LoreError;
-  expect(error.type).toBe("validation");
-  expect(exitCodeFor(error)).toBe(EXIT_CODES.validation);
-  const text = `${error.message} ${error.hint ?? ""}`;
-  expect(text).toContain("docs/index.md");
-  expect(text).toContain("space after `---`");
-  expect(text).toContain("hides the declared version");
-  expect(text).toContain("remove the space after `---`");
-  expect(snapshot()).toEqual(before);
+function expectRefused(outcome: Outcome): void {
+  expect(outcome.code).toBe(6);
+  const error = JSON.parse(outcome.stderr.trim().split("\n").at(-1) ?? "") as { message: string; hint: string };
+  expect(error.message).toStartWith("docs/index.md: its first lines hide the declared version");
+  expect(error.hint).toContain("must begin with `---`, without a blank line, a space or an indent before or after it");
 }
 
-describe("a root index whose fence hides its declared version refuses every writer", () => {
-  test("sync refuses the review's bundle before writing", async () => {
-    writeBundle(HIDDEN_OPEN);
-    commitAll();
-    await expectHiddenRefusal(() =>
-      runSync({
-        root,
-        output: JSON_CTX,
-        args: [],
-        stdout: capture(),
-        stderr: capture(),
-        adapter: fakeAdapter([makeTask("LORE-1", { status: "Done" })]),
-        gitSpawn: cleanGitSpawn(),
-        backend: "backlog",
-      }),
-    );
+/**
+ * The exit codes of the readers as recorded at 165507a. A blank after the closing fence is a
+ * malformed fence there for every reader; a blank after the opening fence ends `check` on a link or
+ * on an older version with an uncaught error.
+ */
+function readerCode(input: RootInput, reader: Reader): number {
+  if (reader.name === "check a file") return 2;
+  if (input.name.startsWith("blank after the closing fence")) return 6;
+  if (!reader.name.startsWith("check")) return 0;
+  const openingBlank = /^(blank after the opening fence|BOM and blank)/.test(input.name);
+  if (!openingBlank) return 6;
+  if (reader.name.endsWith("a link inside the bundle")) return 1;
+  return input.name.endsWith(", 0.3") || reader.name === "check a folder" ? 6 : 1;
+}
+
+describe.each([...HIDDEN])("$name", (input) => {
+  test.each(Object.keys(WRITERS))("%s refuses and changes nothing", async (writer) => {
+    setUp(input);
+    const before = snapshot();
+    expectRefused(await invoke(run, root, WRITERS[writer] as readonly string[]));
+    expect(snapshot()).toEqual(before);
   });
 
-  test("sync refuses a closing fence with a space before writing", async () => {
-    writeBundle(HIDDEN_CLOSE);
-    commitAll();
-    await expectHiddenRefusal(() =>
-      runSync({
-        root,
-        output: JSON_CTX,
-        args: [],
-        stdout: capture(),
-        stderr: capture(),
-        adapter: fakeAdapter([makeTask("LORE-1", { status: "Done" })]),
-        gitSpawn: cleanGitSpawn(),
-        backend: "backlog",
-      }),
-    );
-  });
-
-  test("new refuses before creating a file", async () => {
-    writeBundle(HIDDEN_OPEN);
-    await expectHiddenRefusal(() =>
-      runNew({
-        root,
-        output: JSON_CTX,
-        args: ["Reference", "A new page"],
-        stdout: capture(),
-        stderr: capture(),
-        clock: FIXED_CLOCK,
-      }),
-    );
-  });
-
-  test("link refuses before editing tasks", async () => {
-    writeBundle(HIDDEN_OPEN);
-    await expectHiddenRefusal(() =>
-      runLink({
-        root,
-        output: JSON_CTX,
-        args: ["stories/story", "LORE-2", "--no-back-ref"],
-        stdout: capture(),
-        stderr: capture(),
-        adapter: fakeAdapter([makeTask("LORE-2")]),
-        gitSpawn: cleanGitSpawn(),
-        backend: "backlog",
-      }),
-    );
-  });
-
-  test("unlink refuses before editing tasks", async () => {
-    writeBundle(HIDDEN_OPEN);
-    await expectHiddenRefusal(() =>
-      runUnlink({
-        root,
-        output: JSON_CTX,
-        args: ["stories/story", "LORE-1", "--no-back-ref"],
-        stdout: capture(),
-        stderr: capture(),
-        adapter: fakeAdapter([makeTask("LORE-1")]),
-        gitSpawn: cleanGitSpawn(),
-        backend: "backlog",
-      }),
-    );
-  });
-
-  test("rename refuses before moving a page", async () => {
-    writeBundle(HIDDEN_OPEN);
-    await expectHiddenRefusal(() =>
-      runRename({
-        root,
-        output: JSON_CTX,
-        args: ["stories/story", "stories/renamed"],
-        stdout: capture(),
-        stderr: capture(),
-        gitSpawn: cleanGitSpawn(),
-        backend: "none",
-      }),
-    );
-  });
-
-  test("supersede refuses before editing pages", async () => {
-    writeBundle(HIDDEN_OPEN);
-    await expectHiddenRefusal(() =>
-      runSupersede({
-        root,
-        output: JSON_CTX,
-        args: ["stories/story", "stories/other"],
-        stdout: capture(),
-        stderr: capture(),
-      }),
-    );
-  });
-
-  test("replace refuses before rewriting matching text", async () => {
-    writeBundle(HIDDEN_OPEN);
-    await expectHiddenRefusal(() =>
-      runReplace({
-        root,
-        output: JSON_CTX,
-        args: ["draft", "stable"],
-        stdout: capture(),
-        stderr: capture(),
-      }),
-    );
-  });
-
-  for (const target of ["mkdocs", "docusaurus", "obsidian"] as const) {
-    test(`scaffold ${target} refuses before writing`, async () => {
-      writeBundle(HIDDEN_OPEN);
-      await expectHiddenRefusal(() =>
-        runScaffold({
-          root,
-          output: JSON_CTX,
-          args: [target],
-          stdout: capture(),
-          clock: FIXED_CLOCK,
-        }),
-      );
-    });
-  }
-
-  test("check keeps its opening-fence finding", async () => {
-    writeFileRel("docs/index.md", HIDDEN_OPEN);
-    writeFileRel(
-      "docs/reference/page.md",
-      "---\ntype: Reference\ndescription: A page.\nsummary: A page.\n---\n# Page\n",
-    );
-    const stdout = capture();
-    const code = await runCheck({
-      root,
-      output: JSON_CTX,
-      args: [],
-      stdout,
-      stderr: capture(),
-      headCommitDate: () => "2026-12-22",
-    });
-    expect(code).toBe(0);
-    const parsed = JSON.parse(stdout.text()) as {
-      data: { findings: Array<{ severity: string; rule: string; message: string }> };
-    };
-    expect(parsed.data.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ severity: "warning", rule: "opening-fence" }),
-        expect.objectContaining({ message: expect.stringContaining("space after the opening ---") }),
-      ]),
-    );
-  });
-});
-
-describe("a bundle whose reading does not change behaves as before", () => {
-  test("a spaced fence without a declaration stays legacy 0.1", () => {
-    writeFileRel("docs/index.md", "--- \ntype: Reference\ntitle: Root\nsummary: Root.\n---\n# Root\n");
-    expect(loadBundleState(join(root, "docs"))).toEqual({ okfVersion: "0.1", source: "legacy-missing" });
-  });
-
-  test("a spaced fence declaring 0.2 is still declared 0.2", () => {
-    writeFileRel(
-      "docs/index.md",
-      '--- \nokf_version: "0.2"\ntype: Reference\ntitle: Root\nsummary: Root.\n---\n# Root\n',
-    );
-    expect(loadBundleState(join(root, "docs"))).toEqual({ okfVersion: "0.2", source: "declared" });
-  });
-
-  test("a spaced fence declaring 0.2.0 reads by 0.2 rules without a refusal", () => {
-    writeFileRel(
-      "docs/index.md",
-      '--- \nokf_version: "0.2.0"\ntype: Reference\ntitle: Root\nsummary: Root.\n---\n# Root\n',
-    );
-    expect(loadBundleState(join(root, "docs"))).toEqual({
-      okfVersion: "0.2",
-      source: "future-best-effort",
-      declaredVersion: "0.2.0",
-    });
-  });
-
-  test("a closing fence with a space declaring 0.2 keeps its malformed-closing error", () => {
-    writeFileRel(
-      "docs/index.md",
-      '---\nokf_version: "0.2"\ntype: Reference\ntitle: Root\nsummary: Root.\n--- \n# Root\n',
-    );
+  test("backlog adopt apply refuses and changes nothing", () => {
+    setUp(input);
+    const before = snapshot();
     let caught: unknown;
     try {
-      loadBundleState(join(root, "docs"));
+      applyKnowledgeAdoption(root, "manifest.json", "digest");
     } catch (error) {
       caught = error;
     }
     expect(caught).toBeInstanceOf(LoreError);
-    expect((caught as LoreError).message).toContain("malformed closing fence");
-    expect((caught as LoreError).message).not.toContain("hides the declared version");
+    expect((caught as LoreError).type).toBe("validation");
+    expect((caught as LoreError).message).toContain(REFUSAL);
+    expect(snapshot()).toEqual(before);
+  });
+});
+
+describe.each([...HARMLESS])("$name", (input) => {
+  test.each(Object.keys(WRITERS))("%s is not refused", async (writer) => {
+    setUp(input);
+    const outcome = await invoke(run, root, WRITERS[writer] as readonly string[]);
+    expect(outcome.stdout + outcome.stderr).not.toContain(REFUSAL);
+  });
+});
+
+describe.each([...HIDDEN, ...HARMLESS])("$name", (input) => {
+  test.each(READERS.map((reader) => reader.name))("%s reads as before", async (name) => {
+    const reader = READERS.find((candidate) => candidate.name === name) as Reader;
+    setUp(input, reader.setup);
+    const outcome = await invoke(run, root, reader.args);
+    expect(outcome.stdout + outcome.stderr).not.toContain(REFUSAL);
+    expect(outcome.code).toBe(readerCode(input, reader));
+  });
+});
+
+describe("the edges of the rule", () => {
+  const rootIndex = (version: string): string =>
+    `---\nokf_version: ${version}\ntype: Reference\ntitle: Root\ndescription: Root.\nsummary: Root.\n---\n# Root\n`;
+
+  test.each(Object.keys(WRITERS))("%s is not refused on a plain 0.3 fence", async (writer) => {
+    setUp({ name: "plain", index: rootIndex('"0.3"') });
+    const outcome = await invoke(run, root, WRITERS[writer] as readonly string[]);
+    expect(outcome.stdout + outcome.stderr).not.toContain(REFUSAL);
+  });
+
+  test.each([["sync"], ["rename"], ["supersede"], ["replace"]])("%s --dry-run only reads", async (writer) => {
+    setUp(HIDDEN[2] as RootInput);
+    const outcome = await invoke(run, root, [...(WRITERS[writer] as readonly string[]), "--dry-run"]);
+    expect(outcome.stdout + outcome.stderr).not.toContain(REFUSAL);
+  });
+
+  test("the refusal names the line", async () => {
+    setUp(HIDDEN[1] as RootInput);
+    const outcome = await invoke(run, root, ["sync"]);
+    expectRefused(outcome);
+    expect(outcome.stderr).toContain("(see line 7)");
+  });
+
+  test("on unparseable 0.3 frontmatter sync keeps its own error and replace refuses", async () => {
+    setUp({ name: "broken", index: '---\nokf_version: "0.3"\nbroken: [\n---\n# Root\n' });
+    writeRel(root, "docs/note.md", "draft\n");
+    const sync = await invoke(run, root, ["sync"]);
+    expect(sync.code).toBe(6);
+    expect(sync.stderr).not.toContain(REFUSAL);
+    expectRefused(await invoke(run, root, ["replace", "draft", "stable"]));
   });
 });

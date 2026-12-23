@@ -9,6 +9,7 @@ import { inStartedName } from "../core/command-name";
 import { idFromPath, serializeConcept } from "../core/concept";
 import { okfCapabilities } from "../core/okf-version";
 import { defaultProfile, type Profile } from "../core/profile";
+import { DOCS_DIR } from "../core/scaffold";
 import { typeDirectory } from "../core/schema";
 import { slugify } from "../core/template";
 import { assertNoPendingCutover } from "../cutover-state";
@@ -16,6 +17,7 @@ import { EXIT_CODES, EXIT_OK, LoreError, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, singleOptionValue, usage } from "./args";
 import { assertNoSymlinkInAnyPath, createIfAbsent, ensureDir, writeFileAtomic } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 const SOURCE_SCHEMA = "lore-backlog-adoption-source/1";
 const PLAN_SCHEMA = "lore-backlog-adoption-plan/1";
@@ -168,6 +170,7 @@ export function applyKnowledgeAdoption(
   expectedDigest: string,
   requestedMigration?: string,
 ): Ledger {
+  assertWriterSeesCheckVersion(join(root, DOCS_DIR), { legacyOnParseError: true });
   const manifest = readManifest(root, manifestPath);
   const plan = planFor(manifest, requestedMigration, profileForWrittenFile(root, defaultProfile()));
   const file = ledgerPath(root, plan.migration);

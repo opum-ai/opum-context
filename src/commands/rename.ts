@@ -82,6 +82,7 @@ import {
   moveState,
   preflightBackRefs,
 } from "./link";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved index file name, regenerated from the post-rename graph rather than spliced as a link. */
 const INDEX_FILE = "index.md";
@@ -179,6 +180,7 @@ export async function runRename(options: RenameOptions): Promise<number> {
   const backend = resolveSelectedBackend(options.root, options.backend);
 
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun && options.bundleState === undefined) assertWriterSeesCheckVersion(docsRoot);
   const advisories = new WarningCollector();
   // Loaded once and threaded through every downstream serialize/re-parse (rewriteInbound below,
   // buildPostRenameGraph's own re-parse) so a rewritten concept is never written under one profile

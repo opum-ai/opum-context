@@ -163,6 +163,7 @@ import {
 } from "./fswrite";
 import { applyHermesBridge, type HermesBridgeResult } from "./hermes-bridge";
 import { applyScaffold, TARGETS as SCAFFOLD_TARGETS, type ScaffoldResult } from "./scaffold";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /**
  * The selected tracker's capability check outcome, folded into {@link InitResult} when it ran
@@ -497,6 +498,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
   // ahead of every config read and keeps the precise `conflict` (naming the blocking entry) as the
   // first diagnostic on BOTH paths, rather than the interactive path degrading to a config-read
   // failure.
+  assertWriterSeesCheckVersion(join(options.root, DOCS_DIR), { legacyOnParseError: true });
   const plan = buildScaffold({
     timestamp: clock().toISOString(),
     profile: profileForWrittenFile(options.root, loadProfile({ root: options.root })),
