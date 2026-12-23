@@ -27,12 +27,13 @@ import { createQuestAdapter, type QuestBacklogMigration } from "../src/adapters/
 import { createConfiguredTrackerAdapter, createTrackerAdapter } from "../src/adapters/tracker.ts";
 import { run } from "../src/cli.ts";
 import { runAgents } from "../src/commands/agents.ts";
+import { runCheck } from "../src/commands/check.ts";
 import { runExplorer } from "../src/commands/explorer.ts";
 import { type InitPrompter, runInit } from "../src/commands/init.ts";
 import { resolveReconcileConfig } from "../src/commands/reconcile-shared.ts";
 import { loadConfig } from "../src/config.ts";
 import type { AgentPluginPort } from "../src/core/agent-plugins.ts";
-import { setStartedName, tasksName } from "../src/core/command-name.ts";
+import { PRINTED_COMMAND_VERBS, setStartedName, tasksName } from "../src/core/command-name.ts";
 import { parseExplorerSnapshot } from "../src/core/explorer-contract.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
 import { loadProfile } from "../src/core/profile.ts";
@@ -41,7 +42,7 @@ import { LoreError } from "../src/errors.ts";
 import { VERSION } from "../src/meta.ts";
 import type { OutputContext } from "../src/output.ts";
 import { migrateBacklogTasksToQuest, type PendingMigrationStore } from "../src/tracker-migration.ts";
-import { capture } from "./helpers.ts";
+import { capture, fakeAdapter, makeTask } from "./helpers.ts";
 
 type Layout = "new" | "legacy" | "migrated";
 
@@ -569,47 +570,8 @@ describe("OCTX-958 hints follow literally in new, legacy, and migrated repositor
  * Comments are not AST string nodes, so they do not count. An unlisted string fails, and an
  * allow-listed string that no longer appears fails too. Each entry names why its strings remain.
  */
-const SCAN_VERBS = [
-  "backlog",
-  "init",
-  "migrate",
-  "migration",
-  "new",
-  "validate",
-  "check",
-  "replace",
-  "rename",
-  "supersede",
-  "link",
-  "unlink",
-  "sync",
-  "rollup",
-  "orphans",
-  "schema",
-  "types",
-  "scaffold",
-  "graph",
-  "path",
-  "impact",
-  "cache",
-  "snapshot",
-  "changed",
-  "provenance",
-  "explorer",
-  "export",
-  "query",
-  "pack",
-  "read",
-  "agent",
-  "instructions",
-  "agents",
-  "help",
-  "context",
-  "tasks",
-  "task",
-  "search",
-  "manifest",
-] as const;
+/** The command list is shared with the print-time rename ({@link PRINTED_COMMAND_VERBS}). */
+const SCAN_VERBS = PRINTED_COMMAND_VERBS;
 const LEGACY_PRINTED = new RegExp(
   `\\.lore\\/|\\.quest\\/|\\b(?:lore|quest)\\s+(?:(?:${SCAN_VERBS.join("|")})\\b|\\$\\{)`,
 );
@@ -765,8 +727,16 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/core/check.ts",
     reason:
-      "recorded check output (check.json) and the unattributable message's running-program name and fixed profile path",
-    hashes: ["45e98264b9ec1b71", "d8bab81b98e74a20", "f9228acdce83e8fd", "afeeabc4020cca3e", "880c5ffa82e7219d"],
+      "stored check finding messages (kept fixed in JSON, rendered in the started name when printed) and the unattributable message's running-program name and fixed profile path",
+    hashes: [
+      "45e98264b9ec1b71",
+      "d8bab81b98e74a20",
+      "f9228acdce83e8fd",
+      "4fa576ac3e407c52",
+      "25bbb937b20612fc",
+      "afeeabc4020cca3e",
+      "880c5ffa82e7219d",
+    ],
   },
   {
     file: "src/core/codex-bridge.ts",
@@ -1509,5 +1479,154 @@ describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
       expect(legacy.stderr).toContain(row.legacy);
       expect(legacy.stderr).not.toContain(row.modern);
     }
+  });
+});
+
+describe("OCTX-958 a printed finding names the command the program was started with", () => {
+  async function checkAs(
+    root: string,
+    legacy: boolean,
+    mode: "plain" | "json",
+  ): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+    setStartedName(legacy);
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runCheck({
+      root,
+      output: { mode, color: false },
+      args: [],
+      stdout: { write: (chunk: string) => void stdout.push(chunk) },
+      stderr: { write: (chunk: string) => void stderr.push(chunk) },
+      adapter: fakeAdapter([makeTask("LORE-1", { status: "Done" })]),
+      headCommitDate: () => "2026-12-22",
+    });
+    return { code, stdout: stdout.join(""), stderr: stderr.join("") };
+  }
+
+  function fixture(name: string): string {
+    const root = mkdtempSync(join(tmpdir(), `octx958-finding-${name}-`));
+    roots.push(root);
+    return root;
+  }
+
+  test("index-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("index");
+    write(
+      root,
+      "docs/index.md",
+      '---\ntype: Reference\nokf_version: "0.2"\ntitle: Docs\nsummary: Root.\n---\n# Docs\n\n<!-- lore:index:begin -->\n<!-- lore:index:end -->\n',
+    );
+    write(root, "docs/a.md", "---\ntype: Reference\ntitle: A\nsummary: Page.\n---\nBody.\n");
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.code).toBe(6);
+    expect(modern.stdout).toContain("run `opum-context sync` to regenerate it");
+    expect(modern.stdout).not.toContain("run `lore sync`");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore sync` to regenerate it");
+    expect(legacy.stdout).not.toContain("run `opum-context sync`");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore sync` to regenerate it");
+  });
+
+  test("status-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("status");
+    write(
+      root,
+      "docs/index.md",
+      '---\ntype: Reference\nokf_version: "0.2"\ntitle: Docs\nsummary: Root.\n---\n# Docs\n',
+    );
+    write(
+      root,
+      "docs/stories/x.md",
+      "---\ntype: Story\ntitle: X\nsummary: X.\nstatus: deprecated\nlore_task_status: todo\ntasks:\n  - lore-1\n---\n# X\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+    );
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.code).toBe(6);
+    expect(modern.stdout).toContain("run `opum-context sync` to reconcile");
+    expect(modern.stdout).not.toContain("run `lore sync` to reconcile");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore sync` to reconcile");
+    expect(legacy.stdout).not.toContain("run `opum-context sync` to reconcile");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore sync` to reconcile");
+  });
+
+  test("managed-block-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("managed");
+    write(
+      root,
+      "docs/index.md",
+      '---\ntype: Reference\nokf_version: "0.2"\ntitle: Docs\nsummary: Root.\n---\n# Docs\n',
+    );
+    write(
+      root,
+      "docs/stories/x.md",
+      "---\ntype: Story\ntitle: X\nsummary: X.\nstatus: deprecated\nlore_task_status: done\ntasks:\n  - lore-1\n---\n# X\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+    );
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.stdout).toContain("run `opum-context sync` to regenerate it from live task data");
+    expect(modern.stdout).not.toContain("run `lore sync` to regenerate it from live task data");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore sync` to regenerate it from live task data");
+    expect(legacy.stdout).not.toContain("run `opum-context sync` to regenerate it from live task data");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore sync` to regenerate it from live task data");
+  });
+
+  test("schema-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
+    const root = fixture("schema");
+    runInit({
+      root,
+      args: ["--allow-no-git"],
+      output: JSON_OUTPUT,
+      stdout: capture(),
+      clock: () => new Date("2026-06-25T12:00:00Z"),
+    });
+    const storyPath = join(root, ".opum/context/schemas/story.schema.json");
+    const schema = JSON.parse(readFileSync(storyPath, "utf8")) as { properties: Record<string, unknown> };
+    const dropped = Object.keys(schema.properties).find((key) => key.startsWith("claim_") || key === "relations");
+    expect(dropped).toBeDefined();
+    delete schema.properties[dropped as string];
+    writeFileSync(storyPath, `${JSON.stringify(schema, null, 2)}\n`);
+    const modern = await checkAs(root, false, "plain");
+    expect(modern.code).toBe(6);
+    expect(modern.stdout).toContain("run `opum-context schema export` and commit `.lore/schemas/`");
+    expect(modern.stdout).not.toContain("run `lore schema export`");
+    const legacy = await checkAs(root, true, "plain");
+    expect(legacy.stdout).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(legacy.stdout).not.toContain("run `opum-context schema export`");
+    const modernJson = await checkAs(root, false, "json");
+    const legacyJson = await checkAs(root, true, "json");
+    expect(legacyJson.stdout).toBe(modernJson.stdout);
+    expect(modernJson.stdout).toContain("run `lore schema export` and commit `.lore/schemas/`");
+  });
+
+  test("frontmatter refusal hint prints the started name and keeps the JSON hint fixed", async () => {
+    const repo = await makeRepo("new");
+    write(
+      repo.root,
+      "docs/reference/bad.md",
+      "---\ntype: Reference\ntitle: Bad\nsummary: Bad.\ntags: not-a-list\n---\n# Bad\n",
+    );
+    const hint = "fix the field(s) named above to match the type's schema, or run";
+    const modern = await cli(repo.root, ["sync"], false);
+    expect(modern.code).toBe(6);
+    expect(modern.stderr).toContain(`${hint} \`opum-context validate\``);
+    expect(modern.stderr).not.toContain("run `lore validate`");
+    const legacy = await cli(repo.root, ["sync"], true);
+    expect(legacy.code).toBe(6);
+    expect(legacy.stderr).toContain(`${hint} \`lore validate\``);
+    expect(legacy.stderr).not.toContain("run `opum-context validate`");
+    const modernJson = await cli(repo.root, ["sync", "--json"], false);
+    const legacyJson = await cli(repo.root, ["sync", "--json"], true);
+    expect(modernJson.code).toBe(6);
+    expect(legacyJson.stderr).toBe(modernJson.stderr);
+    expect(modernJson.stderr).toContain(`"hint":"${hint} \`lore validate\`"`);
   });
 });

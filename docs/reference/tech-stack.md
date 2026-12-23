@@ -40,7 +40,7 @@ Guiding constraints, in priority order:
 | | |
 |---|---|
 | **Package** | [Bun](https://bun.sh) |
-| **Pinned version** | declared in `package.json` `engines.bun` **and** in a repo-root `.bun-version` / `bunfig.toml`; CI installs that exact toolchain |
+| **Pinned version** | declared in `package.json` `packageManager` (with `engines.node` as the Node floor for the launcher) **and** in a repo-root `.bun-version` / `bunfig.toml`; CI installs that exact toolchain |
 | **Role** | JS/TS runtime, package manager, test runner, and — critically — the single-file compiler (`bun build --compile`) |
 
 **Rationale.** Backlog.md is a Bun project; matching it gives us a shared mental

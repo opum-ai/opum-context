@@ -2173,12 +2173,13 @@ function agentProfileCountsLine(counts: AgentProfileCounts): string {
  * extra finding row once `renderReport` joins lines with `\n`. Both fields are run through the
  * shared {@link stripAnsiAndControls} (LORE-181's single home for this strip) before
  * interpolation, matching every sibling surface (`output.ts`, `commands/query.ts`,
- * `core/validate.ts`, `core/links.ts`).
+ * `core/validate.ts`, `core/links.ts`). The stored message keeps its fixed command
+ * spelling for `--json`; the printed line renders it in the started name (OCTX-958).
  */
 function findingLine(finding: CheckFinding, color: boolean): string {
   const tone = finding.severity === "error" ? ANSI.red : ANSI.yellow;
   const file = stripAnsiAndControls(finding.file);
-  const message = stripAnsiAndControls(finding.message);
+  const message = inStartedName(stripAnsiAndControls(finding.message));
   return `${paint(finding.severity, tone, color)} ${file} [${finding.rule}]: ${message}`;
 }
 

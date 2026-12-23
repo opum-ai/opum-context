@@ -18,6 +18,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { walkMarkdown } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { isAdviceOnlyFinding } from "../core/finding";
 import { isRootIndexOf } from "../core/okf-paths";
 import { loadProfile, type Profile, profileForBundle } from "../core/profile";
@@ -253,10 +254,10 @@ function fileLines(file: FileReport, color: boolean): string[] {
   return file.findings.map((finding) => findingLine(file.path, finding, color));
 }
 
-/** One finding line: `<severity> <path> [<rule>]: <message>`. */
+/** One finding line: `<severity> <path> [<rule>]: <message>`; the stored message renders in the started name (OCTX-958). */
 function findingLine(path: string, finding: Finding, color: boolean): string {
   const tone = finding.severity === "error" ? ANSI.red : ANSI.yellow;
-  return `${paint(finding.severity, tone, color)} ${path} [${finding.rule}]: ${finding.message}`;
+  return `${paint(finding.severity, tone, color)} ${path} [${finding.rule}]: ${inStartedName(finding.message)}`;
 }
 
 /** The trailing summary: file/error/warning/skip counts, the error count painted when nonzero. */
