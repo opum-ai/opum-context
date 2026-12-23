@@ -762,14 +762,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/core/scaffold.ts",
     reason: "generated scaffold templates that say lore as the product name; also fixed paths",
-    hashes: [
-      "525f6e43e7ca6aac",
-      "3fc9a725ff1c774d",
-      "bbc4b4d24475e76c",
-      "f8f0f49c735d24ac",
-      "87e1b96295387c89",
-      "18e6f3cd3894ee6e",
-    ],
+    hashes: ["3fc9a725ff1c774d", "bbc4b4d24475e76c", "f8f0f49c735d24ac", "87e1b96295387c89", "18e6f3cd3894ee6e"],
   },
   {
     file: "src/core/schema.ts",
@@ -1037,7 +1030,7 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     file: "src/core/scaffold.ts",
     reason:
       "generated files (root index, config.toml, profile.toml), read by whoever opens them, whoever generated them",
-    hashes: ["c8a9d759fad4bbd9", "15132ae33ffe9949", "d2382197f0d95eb5", "525f6e43e7ca6aac"],
+    hashes: ["c8a9d759fad4bbd9", "15132ae33ffe9949", "d2382197f0d95eb5", "6b476e19958a91f1"],
   },
   {
     file: "src/core/template.ts",
