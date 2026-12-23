@@ -852,12 +852,9 @@ try {
     const template = join(BASE, "e-indexed", "template");
     makeCheckRepo(template);
     const missing = join(BASE, "e-indexed", "no-such-tmp");
-    for (const args of [
-      ["query", "Body", "--json"],
-      ["graph", "--json"],
-    ]) {
-      const cleanRoot = join(BASE, "e-indexed", `clean-${args[0]}`);
-      const brokenRoot = join(BASE, "e-indexed", `broken-${args[0]}`);
+    for (const args of [["query", "Body", "--json"], ["graph", "--json"], ["query", "Body"], ["graph"]]) {
+      const cleanRoot = join(BASE, "e-indexed", `clean-${args.join("_")}`);
+      const brokenRoot = join(BASE, "e-indexed", `broken-${args.join("_")}`);
       cpSync(template, cleanRoot, { recursive: true });
       cpSync(template, brokenRoot, { recursive: true });
       const clean = await runCli(cleanRoot, args);
