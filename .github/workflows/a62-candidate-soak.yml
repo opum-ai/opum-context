@@ -15,14 +15,14 @@ permissions: { actions: read, contents: read }
 # case only the receipt's integrity is checked.
 env:
   CONTEXT_REPO: opum-ai/opum-context
-  CONTEXT_RUN_ID: "51242639936"
-  CONTEXT_SHA: "180f471fce8102bbca732f78806c04211018bf40"
+  CONTEXT_RUN_ID: "51274036346"
+  CONTEXT_SHA: "4be603b8cf2965e8d912b32b833848a404fd0239"
   CONTEXT_BUN_VERSION: "1.3.14" # .bun-version at CONTEXT_SHA
   CONTEXT_BUN_TARGET: "bun-linux-x64-baseline" # linux-x64 in release.yml's matrix
   CONTEXT_TARBALL: "opum-ai-context-1.0.0.tgz"
   CONTEXT_TARBALL_SHA512: "sha512-ZX7tXWX5uBOQVHJBTNhGSWM+nTxytwI8YPri/Qq2dYq+xpudJYL7WUu1IUdaZyegbupKpX88HvSQFtf950F+zg=="
   CONTEXT_PLATFORM_TARBALL: "opum-ai-context-linux-x64-1.0.0.tgz"
-  CONTEXT_PLATFORM_SHA512: "sha512-RHOGw6a/C81NJwr2dsnRRvvwVGlkXjRJnrB2+WuDLs3hs5aYI16/VIbc13VD6pjSEL2BuSZlUDLzUnFLhd/law=="
+  CONTEXT_PLATFORM_SHA512: "sha512-Jt3lGhVrJKAAr788fNQYczUW0xQTZeMvyEiMX1k4BdTiDnjPnoEzninbkIEmBe9j+zm4GFrTJgjdq8M7vK3oIg=="
   TASKS_REPO: opum-ai/opum-tasks
   TASKS_RUN_ID: "51239468239"
   TASKS_SHA: "4dd562db836f0ca8d63b540c7fa861b0fcc5c251"
