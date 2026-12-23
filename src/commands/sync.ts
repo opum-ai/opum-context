@@ -90,7 +90,7 @@ import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConc
 import { editFrontmatter } from "../core/frontmatter-edit";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, orphanedIndexPaths } from "../core/indexes";
 import { buildLogWithStats, type GitAdapter, generateLogWithStats, type LogMergeStats } from "../core/log";
-import { regenerateTaskBlock } from "../core/managed-block";
+import { regenerateTaskBlock, regenerateTaskBlockKeepingCrlf } from "../core/managed-block";
 import { okfCapabilities, taskRollupFieldFor } from "../core/okf-version";
 import { loadProfile, type Profile, profileForBundle } from "../core/profile";
 import { type ReconciledStatus, validateReconcileInputs } from "../core/reconcile";
@@ -372,7 +372,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
         : original;
 
     const final = editedKeys
-      ? regenerateTaskBlockKeepingCrlf(base, rows, docPath)
+      ? regenerateTaskBlockKeepingCrlf(base, rows, { docPath })
       : regenerateTaskBlock(base, rows, { docPath });
     if (final !== original) {
       writes.set(concept.path, { before: original, after: final });
@@ -655,7 +655,7 @@ function regenerateIndexAndLog(
   firstForeignLine: number | undefined;
 } {
   const caps = okfCapabilities(graph.state.okfVersion);
-  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
   const regeneratedIndexes = generateIndexes(graph, { existing: diskIndexBytes });
   for (const [path, bytes] of regeneratedIndexes) {
     const before = diskIndexBytes.get(path);
@@ -750,20 +750,6 @@ function undatableWarning(stats: LogMergeStats): string {
   const noun = stats.dropped === 1 ? "commit" : "commits";
   const verb = stats.dropped === 1 ? "was" : "were";
   return `${DOCS_DIR}/${LOG_FILE}: skipped ${stats.dropped} undatable ${noun} that could not be dated and ${verb} not added (${droppedSampleList(stats)})`;
-}
-
-/** Regenerate a task block on a CRLF page without turning its line endings into LF. */
-function regenerateTaskBlockKeepingCrlf(
-  base: string,
-  rows: Parameters<typeof regenerateTaskBlock>[1],
-  docPath: string,
-): string {
-  const crlf = base.includes("\r\n") && !/(?:^|[^\r])\n/.test(base) && !/\r(?!\n)/.test(base);
-  if (!crlf) {
-    return regenerateTaskBlock(base, rows, { docPath });
-  }
-  const lf = base.replace(/\r\n/g, "\n");
-  return regenerateTaskBlock(lf, rows, { docPath }).replace(/\n/g, "\r\n");
 }
 
 /**

@@ -2,9 +2,10 @@
  * okf-sync-link.test.ts — OKF 0.3 `sync`, `link` and `unlink` change only the keys they edit.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { runCheck } from "../src/commands/check";
 import { runLink, runUnlink } from "../src/commands/link";
 import { runRename } from "../src/commands/rename";
 import { runSupersede } from "../src/commands/supersede";
@@ -247,6 +248,78 @@ describe("OCTX-954 F2 — sync and link change only their keys", () => {
     expect(out).toContain("Ship it");
     expect(out.replace(/\r\n/g, "")).not.toContain("\n");
     expect(out.replace(/\r\n/g, "")).not.toContain("\r");
+  });
+
+  test("a CRLF 0.3 bundle syncs, checks --strict clean, and a second sync changes nothing", async () => {
+    writeDoc("index.md", '---\r\nokf_version: "0.3"\r\ntitle: Root\r\ndescription: Root.\r\n---\r\n# Root\r\n');
+    const lf = [
+      "---",
+      "type: Story",
+      'title: "Crlf"',
+      "description: CRLF page.",
+      "summary: CRLF.",
+      "status: draft",
+      "lore_task_status: todo",
+      "tasks:",
+      "  - lore-1",
+      "---",
+      "# Crlf",
+      "",
+      "## Acceptance criteria",
+      "",
+      "- Ship it.",
+      "",
+      "<!-- lore:tasks:begin -->",
+      "<!-- lore:tasks:end -->",
+      "",
+    ].join("\n");
+    writeDoc("stories/x.md", lf.replace(/\n/g, "\r\n"));
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done", title: "Ship it" })]);
+    const first = await syncJson(["--no-index"], adapter);
+    expect(first.code).toBe(0);
+    const synced = readDoc("stories/x.md");
+    expect(synced).toContain("lore_task_status: done");
+    expect(synced).toContain("Ship it");
+    expect(synced.replace(/\r\n/g, "")).not.toContain("\n");
+
+    const stdout = capture();
+    const stderr = capture();
+    const checked = await runCheck({
+      root,
+      output: JSON_CTX,
+      args: ["--strict", "--as-of", "2026-12-30T00:00:00Z"],
+      stdout,
+      stderr,
+      adapter,
+      headCommitDate: () => "2026-12-22",
+    });
+    expect(checked).toBe(0);
+    expect(stderr.text()).toBe("");
+    expect(stdout.text()).toContain('"findings":[]');
+
+    const beforeIndex = readDoc("index.md");
+    const second = await syncJson(["--no-index"], adapter);
+    expect(second.code).toBe(0);
+    expect(readDoc("stories/x.md")).toBe(synced);
+    expect(readDoc("index.md")).toBe(beforeIndex);
+  });
+
+  test.skipIf(process.platform === "win32")("sync reads an in-bundle symlinked root index as 0.3", async () => {
+    const rootIndex =
+      '---\nokf_version: "0.3"\ntitle: Root\ndescription: Root.\n---\n# Root\n\n<!-- lore:index:begin -->\n<!-- lore:index:end -->\n';
+    writeDoc("meta/root.md", rootIndex);
+    symlinkSync("meta/root.md", join(root, "docs", "index.md"));
+    writeDoc(
+      "stories/x.md",
+      "---\ntype: Story\ntitle: X\ndescription: X.\nsummary: X.\nstatus: draft\nlore_task_status: todo\ntasks:\n  - lore-1\n---\n# X\n\n## Acceptance criteria\n\n- Ship it.\n\n<!-- lore:tasks:begin -->\n<!-- lore:tasks:end -->\n",
+    );
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done", title: "Ship it" })]);
+    const { code } = await syncJson(["--no-index"], adapter);
+    expect(code).toBe(0);
+    const story = readDoc("stories/x.md");
+    expect(story).toContain("status: draft");
+    expect(story).toContain("lore_task_status: done");
+    expect(readDoc("meta/root.md")).toBe(rootIndex);
   });
 
   test("the report says the log was converted", async () => {

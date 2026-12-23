@@ -82,7 +82,7 @@ prove nothing.
 
 `golden.json` records the exact `docs/` changes produced by `sync`, `rename`, `supersede`,
 `link` and `new` on OKF `0.2`, OKF `0.1` and versionless bundles. It was recorded at commit
-`5592a844632fefa60f689b5b1470110006b738cb` with `src/` unchanged, freezing the bytes old bundles
+`f48c6b24ee222f3f024fa425db6a8c79d9ffae7d` with `src/` unchanged, freezing the bytes old bundles
 must keep when OKF 0.3 changes how bundles are read and written.
 
 **Do not hand-edit.** Regenerate it with the recorder:

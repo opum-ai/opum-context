@@ -15,9 +15,9 @@ import { resolveHeadSha } from "../adapters/git";
 import { listTasksWithSource, type TaskReadState, taskReadFingerprint } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
-import { loadBundle, readRootIndexFrontmatter, toRefList, walkMarkdown } from "./bundle";
+import { loadBundle, loadBundleState, readRootIndexFrontmatter, toRefList, walkMarkdown } from "./bundle";
 import { inStartedName } from "./command-name";
-import { okfCapabilities, snapshotBundleState } from "./okf-version";
+import { type OkfVersion, okfCapabilities, snapshotBundleState } from "./okf-version";
 import { loadProfile, PROFILE_JSON_REL_PATH, PROFILE_REL_PATH } from "./profile";
 import {
   buildProjection,
@@ -367,6 +367,7 @@ export function prepareLadybugProjectionSource(
     ladybugStorageVersion: options.ladybugStorageVersion,
     repositoryScopeKey,
     bundleId: manifest.bundle.id,
+    okfVersion: manifest.bundle.okfVersion,
     gitCommit: manifest.bundle.gitCommit,
     inventory,
     profileInventory,
@@ -378,6 +379,7 @@ export function prepareLadybugProjectionSource(
     inventory,
     profileInventory,
     gitCommit: manifest.bundle.gitCommit,
+    okfVersion: snapshotBundleState(manifest.bundle.okfVersion).okfVersion,
     tasks,
     sourceAdapterVersion: stampedSourceAdapterVersion(tasks.length, tasks[0]?.sourceAdapterVersion ?? null),
     taskRead: taskReadId,
@@ -430,10 +432,12 @@ export async function loadLadybugProjectionFreshness(
     const listing = await listTasksWithSource(options.root, options.adapter);
     const tasks = listing.tasks;
     const gitCommit = resolveGitCommit(options.root);
+    const okfVersion = loadBundleState(join(options.root, DOCS_DIR)).okfVersion;
     const inputFingerprint = projectionInputFingerprint({
       inventory,
       profileInventory,
       gitCommit,
+      okfVersion,
       tasks,
       // The identity as STAMPED, not as available. This fingerprint is recomputed on the other side
       // from the built records (see `stampedSourceAdapterVersion`), where an empty task list carries
@@ -478,6 +482,7 @@ function projectionInputFingerprint(options: {
   readonly inventory: readonly SourceInventoryEntry[];
   readonly profileInventory: readonly ProfileInventoryEntry[];
   readonly gitCommit: string | null;
+  readonly okfVersion: OkfVersion;
   readonly tasks: readonly (BacklogTask | ProjectionTaskRecord)[];
   readonly ladybugVersion: string;
   readonly ladybugStorageVersion: string;
@@ -517,6 +522,7 @@ function projectionInputFingerprint(options: {
     ladybugVersion: options.ladybugVersion,
     ladybugStorageVersion: options.ladybugStorageVersion,
     gitCommit: options.gitCommit,
+    okfVersion: options.okfVersion,
     inventory: [...options.inventory].sort((a, b) => compareCodeUnits(a.path, b.path)),
     profileInventory: [...options.profileInventory].sort((a, b) => compareCodeUnits(a.path, b.path)),
     taskRead: options.taskRead,

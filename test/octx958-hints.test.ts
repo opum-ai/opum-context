@@ -889,7 +889,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
       "10be2b7bbef8c34b",
       "a209ed4127a85b07",
       "dc629a1ba88daa86",
-      "8c92e70c66fc5f17",
+      "c8af7615a120405e",
     ],
   },
   {

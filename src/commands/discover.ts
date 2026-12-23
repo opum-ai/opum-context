@@ -12,7 +12,8 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
-import { walkFiles, walkMarkdown } from "../core/bundle";
+import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
+import type { OkfVersion } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
 import { ioError } from "../errors";
 
@@ -91,13 +92,20 @@ const INDEX_FILE = "index.md";
 /**
  * Read every existing `index.md` under the bundle as `bundle-relative-path → raw bytes` — the
  * determinism seam `core/indexes.ts`'s `generateIndexes` splices into. Shared by `rename.ts` and
- * `sync.ts`, both of which regenerate index hubs against whatever is currently on disk.
+ * `sync.ts`, both of which regenerate index hubs against whatever is currently on disk. When
+ * `version` is given, an in-bundle symlinked root index that version may read is included too.
  */
-export function readIndexBytes(docsRoot: string, includeDotPaths = true): Map<string, string> {
+export function readIndexBytes(docsRoot: string, includeDotPaths = true, version?: OkfVersion): Map<string, string> {
   const bytes = new Map<string, string>();
   for (const rel of walkMarkdown(docsRoot, undefined, includeDotPaths)) {
     if (posix.basename(rel) === INDEX_FILE) {
       bytes.set(rel, readSource(join(docsRoot, rel), `${DOCS_DIR}/${rel}`));
+    }
+  }
+  if (version !== undefined) {
+    const rootIndex = readableRootIndexPath(docsRoot, version);
+    if (rootIndex !== null && !bytes.has(INDEX_FILE)) {
+      bytes.set(INDEX_FILE, readSource(rootIndex, `${DOCS_DIR}/${INDEX_FILE}`));
     }
   }
   return bytes;

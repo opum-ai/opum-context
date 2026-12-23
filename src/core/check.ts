@@ -67,7 +67,7 @@ import { hasStrayFrontmatterFence, idFromPath, normalizeInput, splitRawConcept, 
 import { type Finding, isAdviceOnlyFinding as isAdviceOnly, type Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
 import { decodeTarget, encodePathSegments, isExternalTarget, type LinkFinding, pathPart, validateLink } from "./links";
-import { type ManagedTaskRow, regenerateTaskBlock } from "./managed-block";
+import { type ManagedTaskRow, regenerateTaskBlock, regenerateTaskBlockKeepingCrlf } from "./managed-block";
 import { isReservedPath, isRootIndexOf, okfPathFields, okfPathTarget } from "./okf-paths";
 import {
   type BundleState,
@@ -699,7 +699,7 @@ export function checkBundle(
       findings.push(...staleAfterFindings(file.path, file.raw, options.asOf, state.okfVersion));
     }
     if (!skipPageRules) {
-      findings.push(...relationFindings(file.path, dir, id, frontmatterById));
+      findings.push(...relationFindings(file.path, dir, id, frontmatterById, state.okfVersion));
     }
     if (!isRootIndexOf("", file.path)) findings.push(...reservedFindings);
     findings.push(...portabilityScan(tree, file.path, source));
@@ -1008,12 +1008,13 @@ function relationFindings(
   dir: string,
   id: string,
   frontmatterById: ReadonlyMap<string, Record<string, unknown>>,
+  version: OkfVersion,
 ): CheckFinding[] {
   const frontmatter = frontmatterById.get(id);
   if (frontmatter === undefined) {
     return [];
   }
-  const { relations, unknownKinds } = readRelations(frontmatter);
+  const { relations, unknownKinds } = readRelations(frontmatter, version);
   const findings: CheckFinding[] = [];
   for (const entry of unknownKinds) {
     findings.push({
@@ -1034,10 +1035,10 @@ function relationFindings(
       });
       continue;
     }
-    if (relationVersionState(relation.version, frontmatterById.get(targetId)) !== "stale") {
+    if (relationVersionState(relation.version, frontmatterById.get(targetId), version) !== "stale") {
       continue;
     }
-    const current = claimVersion(frontmatterById.get(targetId) ?? {});
+    const current = claimVersion(frontmatterById.get(targetId) ?? {}, version);
     const statement = relation.statement === undefined ? "" : ` (${relation.statement})`;
     findings.push({
       severity: "warning",
@@ -1305,7 +1306,7 @@ export interface ReconcileDriftInput {
   readonly currentTaskStatus: unknown;
   /** The recomputed task rollup; `null` when the concept has no linked tasks, so only managed-block drift applies. */
   readonly newTaskStatus: ReconciledStatus | null;
-  /** The concept's full raw file bytes, as currently on disk (LF-normalized). */
+  /** The concept's full raw file bytes, as currently on disk. */
   readonly original: string;
   /** The linked tasks' live data, in the concept's `tasks:` order — {@link regenerateTaskBlock}'s `rows`. */
   readonly rows: readonly ManagedTaskRow[];
@@ -1320,6 +1321,8 @@ export interface ReconcileDriftInput {
    * (`./docs`, a trailing slash) must not silently omit the hint.
    */
   readonly fixable: boolean;
+  /** Whether the page's task block is regenerated CRLF-aware, as `sync` does for this bundle. */
+  readonly keepingCrlf?: boolean;
 }
 
 /**
@@ -1371,7 +1374,9 @@ export function reconcileDriftFindings(input: ReconcileDriftInput): CheckFinding
       message: `${input.taskStatusField} is ${currentDisplay} but the linked tasks recompute to ${JSON.stringify(input.newTaskStatus)}${hint}`,
     });
   }
-  const regenerated = regenerateTaskBlock(input.original, input.rows, { docPath: input.docPath });
+  const regenerated = input.keepingCrlf
+    ? regenerateTaskBlockKeepingCrlf(input.original, input.rows, { docPath: input.docPath })
+    : regenerateTaskBlock(input.original, input.rows, { docPath: input.docPath });
   if (regenerated !== input.original) {
     // WARNING, not error (DEC-282 item 3, LCLI-793): a tracker write of any kind can stale this
     // region, the tracker cannot rewrite it, and only `lore sync` can. Confined-to-lore:tasks drift

@@ -16,7 +16,11 @@ import { buildGraph, loadBundleState } from "../src/core/bundle";
 import { bodyText } from "../src/core/check";
 import { parseConcept } from "../src/core/concept";
 import { EXPECTED_LADYBUG_STORAGE_VERSION, EXPECTED_LADYBUG_VERSION } from "../src/core/ladybug-native";
-import { prepareLadybugProjectionSource } from "../src/core/ladybug-source";
+import {
+  loadLadybugProjectionFreshness,
+  loadLadybugProjectionSource,
+  prepareLadybugProjectionSource,
+} from "../src/core/ladybug-source";
 import { DEFAULT_OKF_VERSION, snapshotBundleState } from "../src/core/okf-version";
 import { defaultProfile, profileForBundle } from "../src/core/profile";
 import { buildProjection } from "../src/core/projection";
@@ -367,4 +371,59 @@ describe("non-text scalars never throw in 0.3", () => {
       });
     }
   }
+});
+
+describe("a Ladybug snapshot recorded for a 0.3 bundle as 0.2 is rebuilt", () => {
+  function sourceFor(version: "0.2" | "0.3"): ReturnType<typeof prepareLadybugProjectionSource> {
+    const state = version === "0.3" ? V3 : V2;
+    const graph = buildGraph(
+      [concept("a.md", { type: "Reference", title: "A", description: "A page." })],
+      state,
+      version === "0.3" ? V3_PROFILE : V2_PROFILE,
+    );
+    const projection = buildProjection({
+      graph,
+      tasks: [],
+      sourceAdapterVersion: null,
+      docsRoot: "docs",
+      okfVersion: version,
+      exporterVersion: VERSION,
+      gitCommit: null,
+      generatedAt: null,
+    });
+    return prepareLadybugProjectionSource({
+      projection,
+      inventory: [],
+      profileInventory: [],
+      ladybugVersion: EXPECTED_LADYBUG_VERSION,
+      ladybugStorageVersion: EXPECTED_LADYBUG_STORAGE_VERSION,
+      loreVersion: VERSION,
+    });
+  }
+
+  test("a stored 0.2 source for a 0.3 bundle has different fingerprints and generation key", () => {
+    const old = sourceFor("0.2");
+    const current = sourceFor("0.3");
+    expect(old.manifest.bundle.okfVersion).toBe("0.2");
+    expect(current.manifest.bundle.okfVersion).toBe("0.3");
+    expect(old.inputFingerprint).not.toBe(current.inputFingerprint);
+    expect(old.sourceFingerprint).not.toBe(current.sourceFingerprint);
+    expect(old.generationKey).not.toBe(current.generationKey);
+  });
+
+  test("the freshness probe agrees with the 0.3 source fingerprint", async () => {
+    write("docs/index.md", root03());
+    write("docs/a.md", "---\ntype: Reference\ntitle: A\ndescription: A page.\n---\nBody.\n");
+    const options = {
+      root,
+      ladybugVersion: EXPECTED_LADYBUG_VERSION,
+      ladybugStorageVersion: EXPECTED_LADYBUG_STORAGE_VERSION,
+      adapter: fakeAdapter([], { listTasks: "ok" }),
+      resolveGitCommit: () => null,
+    };
+    const source = await loadLadybugProjectionSource(options);
+    const freshness = await loadLadybugProjectionFreshness(options);
+    expect(source.manifest.bundle.okfVersion).toBe("0.3");
+    expect(freshness.inputFingerprint).toBe(source.inputFingerprint);
+  });
 });

@@ -4,7 +4,7 @@
  * A producer profile declares one version lore knows how to emit. A consumed bundle declares its
  * target independently on the bundle-root `index.md`; that declaration, not the local profile,
  * selects read/check/template semantics. Missing declarations are classified explicitly as legacy
- * 0.1, while a future version is consumed best-effort with current 0.2 semantics as OKF §12 asks.
+ * 0.1, while a future version is consumed best-effort with current 0.3 semantics as OKF §12 asks.
  */
 
 import { LoreError } from "../errors";
@@ -224,8 +224,9 @@ export function requireSupportedOkfVersion(value: unknown, key: string, source: 
  *
  * - Missing root/frontmatter/key is explicitly typed as legacy 0.1.
  * - A supported string is authoritative and clean.
- * - A future string uses current 0.2 semantics with an explicit best-effort warning (OKF §12).
- * - A present non-string/empty value is malformed and produces an error issue.
+ * - A future string uses current 0.3 semantics with an explicit best-effort warning (OKF §12).
+ * - A present non-string/empty value is malformed and produces an error issue; it keeps the
+ *   default rules rather than the future-version fallback.
  */
 export function resolveBundleState(rootFrontmatter: Record<string, unknown> | null): BundleStateResolution {
   if (rootFrontmatter === null || !Object.hasOwn(rootFrontmatter, "okf_version")) {
@@ -251,7 +252,7 @@ export function resolveBundleState(rootFrontmatter: Record<string, unknown> | nu
     };
   }
   return {
-    state: { okfVersion: FALLBACK_OKF_VERSION, source: "future-best-effort" },
+    state: { okfVersion: DEFAULT_OKF_VERSION, source: "future-best-effort" },
     issues: [
       {
         severity: "error",
@@ -278,4 +279,14 @@ export function snapshotBundleState(version: string): BundleState {
   return version === "workspace/1"
     ? { okfVersion: DEFAULT_OKF_VERSION, source: "future-best-effort", declaredVersion: version }
     : resolveBundleState({ okf_version: version }).state;
+}
+
+/**
+ * Whether an authored `okf_version` value, read as a declaration, selects OKF path fields: true
+ * for a declared OKF 0.3 bundle and for an unknown newer version consumed with 0.3 rules; false
+ * for 0.1, 0.2, a missing value and a malformed one.
+ */
+export function declaresOkfPaths(value: unknown): boolean {
+  if (value === undefined) return false;
+  return okfCapabilities(resolveBundleState({ okf_version: value }).state.okfVersion).pathFields === "okf-paths";
 }

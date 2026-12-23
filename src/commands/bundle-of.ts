@@ -18,23 +18,12 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import * as nativePath from "node:path";
 import { loadBundleState } from "../core/bundle";
 import { tryReadFrontmatter, visibleOkfVersion } from "../core/concept";
-import { type BundleState, okfCapabilities, resolveBundleState } from "../core/okf-version";
+import { type BundleState, declaresOkfPaths, okfCapabilities, resolveBundleState } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
 import { WarningCollector } from "../errors";
 import { canonicalIdentity } from "./discover";
 
 const { dirname, isAbsolute, join, relative, sep } = nativePath;
-
-/** The state of a bundle that declares OKF 0.3. */
-const OKF_03_STATE: BundleState = { okfVersion: "0.3", source: "declared" };
-
-/**
- * Treat a declared OKF 0.3 bundle as 0.3 while the version negotiation table still lists 0.2 as its
- * newest supported version; once 0.3 is generally enabled this is a no-op.
- */
-export function consumeDeclared03(state: BundleState): BundleState {
-  return state.source === "future-best-effort" && state.declaredVersion === "0.3" ? OKF_03_STATE : state;
-}
 
 /** Whether a bundle is read by the OKF 0.3 rules. */
 export function isOkf03State(state: BundleState): boolean {
@@ -148,9 +137,9 @@ export function bundleOfTarget(dir: string, root: string): TargetBundle {
   if (found === null) {
     return { dir, folder: "", okf03: false, declares: false, state: resolveBundleState(null).state };
   }
-  const okf03 = found.declared === "0.3";
+  const state = resolveBundleState({ okf_version: found.declared }).state;
+  const okf03 = isOkf03State(state);
   const folder = okf03 ? relative(found.dir, dir).split(sep).join("/") : "";
-  const state = consumeDeclared03(resolveBundleState({ okf_version: found.declared }).state);
   return { dir: found.dir, folder, okf03, declares: true, state };
 }
 
@@ -166,9 +155,8 @@ export interface DocsState {
 export function docsStateOf(root: string): DocsState {
   const warnings = new WarningCollector();
   try {
-    const loaded = loadBundleState(join(root, DOCS_DIR), warnings);
-    const state = consumeDeclared03(loaded);
-    return { state, warnings: state === loaded ? warnings : new WarningCollector() };
+    const state = loadBundleState(join(root, DOCS_DIR), warnings);
+    return { state, warnings };
   } catch (error) {
     return { error, warnings: new WarningCollector() };
   }
@@ -214,7 +202,7 @@ export function judgementOf(target: TargetBundle, docs: DocsState, root: string)
     }
     return () => ({ state: target.state, judgesReserved: true });
   }
-  if (docs.state === undefined && declaredVersionOf(join(root, DOCS_DIR)) !== "0.3") {
+  if (docs.state === undefined && !declaresOkfPaths(declaredVersionOf(join(root, DOCS_DIR)))) {
     throw docs.error; // an older docs bundle that cannot be read ends the run, as it always did
   }
   if (docs.state !== undefined && !isOkf03State(docs.state)) {
@@ -230,6 +218,8 @@ export function judgementOf(target: TargetBundle, docs: DocsState, root: string)
   if (!isBundle) {
     return () => asCheck;
   }
-  return (fileDir) =>
-    findDeclaringRoot(fileDir, root)?.declared === "0.3" ? asCheck : { state: own, judgesReserved: true };
+  return (fileDir) => {
+    const found = findDeclaringRoot(fileDir, root);
+    return found !== null && declaresOkfPaths(found.declared) ? asCheck : { state: own, judgesReserved: true };
+  };
 }
