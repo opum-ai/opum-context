@@ -233,7 +233,7 @@ export function findUnknownCommandForms(text) {
     if (candidate.context === "prose") continue;
     const shape = candidateShape(candidate.text);
     if (shape === null || shape.isFlag || KNOWN_VERBS.has(shape.verb)) continue;
-    if (Object.prototype.hasOwnProperty.call(UNKNOWN_VERB_EXCEPTIONS, shape.text)) {
+    if (Object.hasOwn(UNKNOWN_VERB_EXCEPTIONS, shape.text)) {
       const reason = UNKNOWN_VERB_EXCEPTIONS[shape.text];
       if (typeof reason === "string" && reason.trim() !== "") continue;
     }
@@ -262,8 +262,8 @@ export function parseArgsTemplate(args) {
  * the help carries no indented usage line for that command. Tokens stop at the first flag.
  */
 export function parseUsageTemplate(helpText, expectedName, verb) {
-  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const usage = new RegExp(`^\\s+${escape(expectedName)}\\s+${escape(verb)}(?:\\s|$)`, "u");
+  const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const usage = new RegExp(`^\\s+${escapeRegExp(expectedName)}\\s+${escapeRegExp(verb)}(?:\\s|$)`, "u");
   const line = helpText
     .replace(/\r\n?/gu, "\n")
     .split("\n")
@@ -287,7 +287,11 @@ function positionalTokens(command, expectedName) {
   return tokens;
 }
 
-/** One constraint a usage template token places on its positional: a literal, an alternation, or none. */
+/**
+ * One constraint a usage template token places on its positional: a literal, an alternation, or none.
+ * @param {string} token
+ * @returns {{ kind: "literal", token: string } | { kind: "oneOf", tokens: string[] } | null}
+ */
 function templateConstraint(token) {
   if (/^[a-z][a-z0-9-]*$/u.test(token)) return { kind: "literal", token };
   const alternation = /^<([a-z][a-z0-9-]*(?:\|[a-z][a-z0-9-]*)+)>$/u.exec(token);
@@ -746,9 +750,7 @@ function checkVerbs(binaryPath, expectedName, commands, cwd, env, label, failure
       continue;
     }
     for (const command of commandsByVerb.get(verb) ?? []) {
-      failures.push(
-        ...subcommandFailures({ source: label, command, expectedName, templateTokens }),
-      );
+      failures.push(...subcommandFailures({ source: label, command, expectedName, templateTokens }));
     }
   }
   return verbs;

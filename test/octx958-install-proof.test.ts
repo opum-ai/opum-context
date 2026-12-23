@@ -98,9 +98,7 @@ describe("extractCommands", () => {
 
   test("an unknown verb in a code span, code block or indented example is a failure that names it", () => {
     const codeSpan = judgeText({ source: "guide", text: "Run `opum-context grahp x` now.", minimum: 0 });
-    expect(codeSpan.failures).toEqual([
-      'guide: unknown command verb "grahp" in "opum-context grahp x"',
-    ]);
+    expect(codeSpan.failures).toEqual(['guide: unknown command verb "grahp" in "opum-context grahp x"']);
     const fence = judgeText({ source: "guide", text: "```\nopum-context grahp x\n```", minimum: 0 });
     expect(fence.failures).toEqual(['guide: unknown command verb "grahp" in "opum-context grahp x"']);
     const indented = judgeText({ source: "guide", text: "Example:\n\n  opum-context grahp x\n", minimum: 0 });
