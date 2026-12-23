@@ -1,0 +1,994 @@
+/**
+ * OCTX-965 build 2: every synchronous child writes its answer into a file.
+ *
+ * Covers the child-answer seam itself (streams, input, exit/signal/pid, maxBuffer, temp files),
+ * the temp-folder error reaching `check` and `migrate`, TMPDIR inside the repository, the sweep
+ * where a git wrapper drops one call's stdout at every position, and a source guard so no
+ * synchronous pipe can come back unnoticed.
+ */
+import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  cpSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative } from "node:path";
+import { childAnswer, writeAfterChild } from "../src/adapters/child-answer";
+import { exitCodeFor, LoreError } from "../src/errors";
+import { VERSION } from "../src/meta";
+
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+const REAL_GIT = Bun.which("git") as string;
+const BASE = mkdtempSync(join(tmpdir(), "octx965-child-answer-"));
+const HOME = join(BASE, "home");
+mkdirSync(HOME, { recursive: true });
+
+afterAll(() => {
+  rmSync(BASE, { recursive: true, force: true });
+});
+
+function sha256(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function write(base: string, rel: string, content: string): void {
+  const path = join(base, rel);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+function withTmpDir<T>(dir: string, fn: () => T): T {
+  const keys = ["TMPDIR", "TMP", "TEMP"] as const;
+  const saved = keys.map((key) => [key, process.env[key]] as const);
+  for (const key of keys) process.env[key] = dir;
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function leftoverFiles(dir: string): string[] {
+  return readdirSync(dir).filter((name) => name.startsWith("opum-context-"));
+}
+
+const setupEnv: Record<string, string | undefined> = {
+  ...process.env,
+  HOME,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+  OPUM_CONTEXT_QUEST_ACTOR: "octx965",
+  OPUM_CONTEXT_QUEST_ACTOR_KIND: "human",
+  OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN: "octx965",
+};
+
+function envFor(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  return { ...setupEnv, ...extra };
+}
+
+function tempEnv(dir: string): Record<string, string> {
+  return { TMPDIR: dir, TMP: dir, TEMP: dir };
+}
+
+function gitRun(root: string, args: string[], env = envFor()): string {
+  const proc = spawnSync(REAL_GIT, args, { cwd: root, env, encoding: "utf8" });
+  if (proc.status !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr}`);
+  return proc.stdout;
+}
+
+function initRepo(root: string): void {
+  gitRun(root, ["init", "-q"]);
+}
+
+function commitAll(root: string, message = "c"): void {
+  gitRun(root, ["add", "-A"]);
+  gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", message]);
+}
+
+function snapshot(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      const rel = relative(root, path);
+      if (rel === ".git") continue;
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) out[rel] = sha256(readFileSync(path));
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function indexSignature(root: string, env = envFor()): string {
+  return gitRun(root, ["ls-files", "-s"], env);
+}
+
+async function runCli(
+  root: string,
+  args: readonly string[],
+  extraEnv: Record<string, string | undefined> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+    cwd: root,
+    env: envFor(extraEnv),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, stdout, stderr };
+}
+
+function errorEnvelope(stderr: string): { error_type?: string; message?: string; hint?: string } {
+  const line = stderr
+    .trim()
+    .split("\n")
+    .filter((candidate) => candidate.startsWith("{"))
+    .at(-1);
+  if (line === undefined) throw new Error(`no JSON error envelope in stderr: ${stderr}`);
+  return JSON.parse(line) as { error_type?: string; message?: string; hint?: string };
+}
+
+const REF = (title: string, body: string) =>
+  `---\ntype: Reference\ntitle: ${title}\nsummary: A ref.\n---\n\n# ${title}\n\n${body}\n`;
+
+const CONSTANTS = `---
+type: Constants
+title: Project constants
+summary: Named concrete values.
+version: 2.1.0
+last_reviewed: "2026-09-01"
+owner: platform team
+---
+
+# Project constants
+
+## Service
+
+### service.http-port
+
+- value: \`8080\`
+- meaning: The port the HTTP server listens on.
+- source_of_truth: config/app.json#server.port
+- status: active
+`;
+
+const ARC = `---
+type: Arc
+title: Work
+summary: Work tracked by tasks.
+tasks:
+  - T-1
+---
+# Work
+
+## Acceptance criteria
+
+- It works.
+
+<!-- lore:tasks:begin -->
+<!-- lore:tasks:end -->
+`;
+const ARC_NO_TASKS = ARC.replace("tasks:\n  - T-1\n", "");
+const ADR =
+  "---\ntype: ADR\ntitle: A\n---\n\n# A\n\n## Status\n\nAccepted.\n\n## Context\n\nContext.\n\n## Decision\n\nDecision.\n";
+
+function makeCheckRepo(root: string): void {
+  write(root, ".opum/context/config.toml", 'root = "docs"\n');
+  write(root, "docs/index.md", "# Docs\n");
+  write(root, "docs/reference/page.md", REF("Page", "Body."));
+  initRepo(root);
+  commitAll(root);
+}
+
+function makeMigrateRepo(root: string): void {
+  write(root, ".gitignore", "node_modules/\n");
+  write(root, ".lore/config.toml", 'root = "docs"\n');
+  write(root, ".lore/schemas/reference.schema.json", "{}\n");
+  write(
+    root,
+    "docs/a.md",
+    "---\n# yaml-language-server: $schema=../.lore/schemas/reference.schema.json\ntype: Reference\ntitle: A\nsummary: A reference.\n---\n\n# A\n\nBody.\n",
+  );
+  write(root, "docs/index.md", "# Docs\n");
+  initRepo(root);
+  commitAll(root);
+}
+
+function taskBase(root: string): void {
+  write(root, ".opum/tasks/workspace.toml", "schemaVersion = 1\n");
+  write(root, ".opum/context/config.toml", 'root = "docs"\n');
+}
+
+const MANIFEST = JSON.stringify({
+  schemaVersion: 1,
+  kind: "manifest.registry",
+  data: {
+    commands: [
+      ["manifest", "manifest.registry", false],
+      ["version", null, false],
+      ["init", "workspace.initialized", true],
+      ["migration backlog preview", "migration.backlog-preview", false],
+      ["migration backlog apply", "migration.backlog-applied", true],
+      ["migration backlog status", "migration.backlog-status", false],
+      ["migration backlog rollback", "migration.backlog-rolled-back", true],
+      ["task status-flow", "task.status-flow", false],
+      ["task list", "task.list", false],
+      ["task view", "task.view", false],
+      ["search", "task.search", false],
+      ["task create", "task.created", true],
+      ["task edit", "task.updated", true],
+    ].map(([name, kind, mutates]) => ({ name, schemaVersion: 1, kind, mutates })),
+  },
+});
+const STATUS_FLOW = JSON.stringify({
+  schemaVersion: 1,
+  kind: "task.status-flow",
+  data: { statuses: ["To Do", "In Progress", "Done"], terminalStatuses: ["Done"] },
+});
+const TASK_LIST = JSON.stringify({
+  schemaVersion: 1,
+  kind: "task.list",
+  data: [
+    {
+      id: "T-1",
+      aliases: [],
+      title: "First task",
+      status: "In Progress",
+      priority: null,
+      ordinal: null,
+      assignees: [],
+      labels: [],
+      milestone: null,
+      parentId: null,
+      dependencies: [],
+      documentation: [],
+    },
+  ],
+});
+const TASK_VIEW = JSON.stringify({
+  schemaVersion: 1,
+  kind: "task.view",
+  data: {
+    id: "T-1",
+    aliases: [],
+    title: "First task",
+    status: "In Progress",
+    priority: null,
+    ordinal: null,
+    assignees: [],
+    labels: [],
+    milestone: null,
+    parentId: null,
+    dependencies: [],
+    documentation: [],
+    file: null,
+    subtasks: [],
+  },
+});
+const UPDATED = JSON.stringify({ schemaVersion: 1, kind: "task.updated", data: {} });
+
+function shQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+describe("childAnswer", () => {
+  test("stdout and stderr arrive with the right digest at 0, 41, 96 KB and 3 MB", () => {
+    for (const size of [0, 41, 96 * 1024, 3 * 1024 * 1024]) {
+      const expected = sha256(Buffer.from("x".repeat(size)));
+      const out = childAnswer(process.execPath, ["-e", `process.stdout.write("x".repeat(${size}))`]);
+      expect(out.exitCode).toBe(0);
+      expect(out.stdout.length).toBe(size);
+      expect(sha256(out.stdout)).toBe(expected);
+
+      const err = childAnswer(process.execPath, ["-e", `process.stderr.write("x".repeat(${size}))`]);
+      expect(err.exitCode).toBe(0);
+      expect(err.stderr.length).toBe(size);
+      expect(sha256(err.stderr)).toBe(expected);
+    }
+  });
+
+  test("3 MB of input arrives, as a string and as a Buffer", () => {
+    const input = "y".repeat(3 * 1024 * 1024);
+    const expected = sha256(Buffer.from(input));
+    const script =
+      'const c=require("node:crypto"),fs=require("node:fs");const b=fs.readFileSync(0);process.stdout.write(c.createHash("sha256").update(b).digest("hex"));';
+    for (const value of [input, Buffer.from(input)]) {
+      const out = childAnswer(process.execPath, ["-e", script], { input: value });
+      expect(out.exitCode).toBe(0);
+      expect(out.stdout.toString()).toBe(expected);
+    }
+  });
+
+  test("reports the exit code, the signal and the child's pid", () => {
+    const out = childAnswer(process.execPath, ["-e", "process.stdout.write(String(process.pid)); process.exit(7)"]);
+    expect(out.exitCode).toBe(7);
+    expect(out.signal).toBeNull();
+    expect(out.pid).toBeGreaterThan(0);
+    expect(out.stdout.toString()).toBe(String(out.pid));
+  });
+
+  test.skipIf(process.platform === "win32")("a signalled child reports the signal and no exit code", () => {
+    const out = childAnswer(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]);
+    expect(out.exitCode).toBeNull();
+    expect(out.signal).toBe("SIGTERM");
+    expect(out.pid).toBeGreaterThan(0);
+  });
+
+  test("an answer over maxBuffer is the ENOBUFS error", () => {
+    for (const stream of ["stdout", "stderr"]) {
+      let thrown: unknown;
+      try {
+        childAnswer(process.execPath, ["-e", `process.${stream}.write("x".repeat(2000))`], { maxBuffer: 100 });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as NodeJS.ErrnoException).code).toBe("ENOBUFS");
+      expect((thrown as Error).message).toContain("maxBuffer");
+    }
+  });
+
+  test("a missing program throws ENOENT and leaves no temp file", () => {
+    const dir = mkdtempSync(join(BASE, "a-missing-"));
+    try {
+      let thrown: unknown;
+      withTmpDir(dir, () => {
+        try {
+          childAnswer("no-such-program-octx965", []);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect((thrown as NodeJS.ErrnoException).code).toBe("ENOENT");
+      expect(leftoverFiles(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("no opum-context- file is left after success, a non-zero exit or an error", () => {
+    const dir = mkdtempSync(join(BASE, "a-leftovers-"));
+    try {
+      withTmpDir(dir, () => {
+        expect(childAnswer(process.execPath, ["-e", 'process.stdout.write("ok")']).stdout.toString()).toBe("ok");
+        expect(leftoverFiles(dir)).toEqual([]);
+
+        expect(childAnswer(process.execPath, ["-e", "process.exit(3)"]).exitCode).toBe(3);
+        expect(leftoverFiles(dir)).toEqual([]);
+
+        expect(() => childAnswer("no-such-program-octx965", [])).toThrow();
+        expect(leftoverFiles(dir)).toEqual([]);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("while the child runs no opum-context- file is visible", () => {
+    const dir = mkdtempSync(join(BASE, "a-visible-"));
+    try {
+      const script =
+        'const fs=require("node:fs"),os=require("node:os");process.stdout.write(JSON.stringify(fs.readdirSync(os.tmpdir()).filter((n)=>n.startsWith("opum-context-"))));';
+      const out = withTmpDir(dir, () => childAnswer(process.execPath, ["-e", script]));
+      expect(JSON.parse(out.stdout.toString())).toEqual([]);
+      expect(leftoverFiles(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("a temp file is created with mode 0600", () => {
+    const modes: number[] = [];
+    const out = childAnswer(process.execPath, ["-e", "process.stdout.write('ok')"], {
+      afterWrite: (fd, size) => {
+        modes.push(fstatSync(fd).mode & 0o777);
+        writeAfterChild(fd, size);
+      },
+    });
+    expect(out.stdout.toString()).toBe("ok");
+    expect(modes).toEqual([0o600]);
+  });
+});
+
+describe("temp folder trouble", () => {
+  test("a failure of the after-write full-disk check is the same denied error", () => {
+    const dir = mkdtempSync(join(BASE, "b-full-"));
+    try {
+      let thrown: unknown;
+      withTmpDir(dir, () => {
+        try {
+          childAnswer(process.execPath, ["-e", "process.stdout.write('ok')"], {
+            afterWrite: () => {
+              throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+            },
+          });
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(LoreError);
+      const error = thrown as LoreError;
+      expect(error.type).toBe("denied");
+      expect(exitCodeFor(error)).toBe(4);
+      expect(error.message).toContain(dir);
+      expect(error.message).toContain("no space left on device");
+      expect(leftoverFiles(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing temp folder is a denied error naming it, for check and migrate, and migrate changes nothing", async () => {
+    const caseRoot = join(BASE, "b-missing-tmp");
+    const missing = join(caseRoot, "no-such-tmp");
+    const checkRoot = join(caseRoot, "check");
+    makeCheckRepo(checkRoot);
+    const check = await runCli(checkRoot, ["check", "--json"], tempEnv(missing));
+    expect(check.code).toBe(4);
+    const checkError = errorEnvelope(check.stderr);
+    expect(checkError.error_type).toBe("denied");
+    expect(checkError.message).toContain(missing);
+    expect(checkError.message).toMatch(/ENOENT/);
+
+    const migrateRoot = join(caseRoot, "migrate");
+    makeMigrateRepo(migrateRoot);
+    const beforeFiles = snapshot(migrateRoot);
+    const beforeIndex = indexSignature(migrateRoot);
+    const migrate = await runCli(migrateRoot, ["migrate", "--json"], tempEnv(missing));
+    expect(migrate.code).toBe(4);
+    const migrateError = errorEnvelope(migrate.stderr);
+    expect(migrateError.error_type).toBe("denied");
+    expect(migrateError.message).toContain(missing);
+    expect(migrateError.message).toMatch(/ENOENT/);
+    expect(snapshot(migrateRoot)).toEqual(beforeFiles);
+    expect(indexSignature(migrateRoot)).toBe(beforeIndex);
+  });
+
+  const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+  test.skipIf(process.platform === "win32" || IS_ROOT)(
+    "a read-only temp folder is a denied error naming it, for check and migrate, and migrate changes nothing",
+    async () => {
+      const caseRoot = join(BASE, "b-readonly-tmp");
+      const readonly = join(caseRoot, "readonly");
+      mkdirSync(readonly, { recursive: true });
+      chmodSync(readonly, 0o500);
+      try {
+        const checkRoot = join(caseRoot, "check");
+        makeCheckRepo(checkRoot);
+        const check = await runCli(checkRoot, ["check", "--json"], tempEnv(readonly));
+        expect(check.code).toBe(4);
+        const checkError = errorEnvelope(check.stderr);
+        expect(checkError.error_type).toBe("denied");
+        expect(checkError.message).toContain(readonly);
+        expect(checkError.message).toMatch(/EACCES|EPERM|EROFS/);
+
+        const migrateRoot = join(caseRoot, "migrate");
+        makeMigrateRepo(migrateRoot);
+        const beforeFiles = snapshot(migrateRoot);
+        const beforeIndex = indexSignature(migrateRoot);
+        const migrate = await runCli(migrateRoot, ["migrate", "--json"], tempEnv(readonly));
+        expect(migrate.code).toBe(4);
+        const migrateError = errorEnvelope(migrate.stderr);
+        expect(migrateError.error_type).toBe("denied");
+        expect(migrateError.message).toContain(readonly);
+        expect(migrateError.message).toMatch(/EACCES|EPERM|EROFS/);
+        expect(snapshot(migrateRoot)).toEqual(beforeFiles);
+        expect(indexSignature(migrateRoot)).toBe(beforeIndex);
+      } finally {
+        chmodSync(readonly, 0o700);
+      }
+    },
+  );
+});
+
+describe("TMPDIR inside the repository", () => {
+  test("check and migrate give the same output, files and index as with a normal temp folder", async () => {
+    const cases = [
+      { name: "check", make: makeCheckRepo, args: ["check", "--json"] as const },
+      { name: "migrate", make: makeMigrateRepo, args: ["migrate", "--json"] as const },
+    ];
+    for (const entry of cases) {
+      const root = join(BASE, `c-${entry.name}`);
+      const template = join(root, "template");
+      entry.make(template);
+      const baseline = join(root, "baseline");
+      const inside = join(root, "inside");
+      cpSync(template, baseline, { recursive: true });
+      cpSync(template, inside, { recursive: true });
+
+      const clean = await runCli(baseline, entry.args);
+      const inner = await runCli(inside, entry.args, tempEnv(inside));
+      expect(inner.code).toBe(clean.code);
+      expect(inner.stdout).toBe(clean.stdout);
+      expect(inner.stderr).toBe(clean.stderr);
+      expect(snapshot(inside)).toEqual(snapshot(baseline));
+      expect(indexSignature(inside, envFor(tempEnv(inside)))).toBe(indexSignature(baseline));
+      const leftovers = Object.keys(snapshot(inside)).filter((path) => basename(path).startsWith("opum-context-"));
+      expect(leftovers).toEqual([]);
+    }
+  });
+});
+
+describe("sweep: one git call's stdout dropped at every position", () => {
+  const bin = join(BASE, "sweep", "bin");
+  mkdirSync(bin, { recursive: true });
+
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh
+printf 'x\\n' >> "$OCTX965_GIT_COUNT"
+n=0
+while IFS= read -r _line; do n=$((n + 1)); done < "$OCTX965_GIT_COUNT"
+if [ -n "$OCTX965_DROP_CALL" ] && [ "$n" = "$OCTX965_DROP_CALL" ]; then
+  exec ${shQuote(REAL_GIT)} "$@" >/dev/null
+fi
+exec ${shQuote(REAL_GIT)} "$@"
+`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+
+  writeFileSync(
+    join(bin, "opum-tasks"),
+    `#!/bin/sh
+case "$*" in
+  "--version") printf '%s\\n' ${shQuote(VERSION)}; exit 0;;
+  "manifest --json") printf '%s\\n' ${shQuote(MANIFEST)}; exit 0;;
+  "task status-flow --json") printf '%s\\n' ${shQuote(STATUS_FLOW)}; exit 0;;
+  "task list"*) printf '%s\\n' ${shQuote(TASK_LIST)}; exit 0;;
+  "task view"*) if [ -n "$OCTX965_TASK_DETAIL" ]; then printf '%s\\n' "$OCTX965_TASK_DETAIL"; else printf '%s\\n' ${shQuote(TASK_VIEW)}; fi; exit 0;;
+  "task edit"*) printf '%s\\n' ${shQuote(UPDATED)}; exit 0;;
+esac
+exit 2
+`,
+  );
+  chmodSync(join(bin, "opum-tasks"), 0o755);
+
+  function withoutTaskCache(files: Record<string, string>): Record<string, string> {
+    return Object.fromEntries(Object.entries(files).filter(([path]) => !path.startsWith(".opum/context/cache/")));
+  }
+
+  interface SweepScenario {
+    readonly slug: string;
+    readonly args: readonly string[];
+    readonly expectedCleanCode: number;
+    readonly extraEnv?: Record<string, string>;
+    readonly build: (root: string) => void;
+    /** Positions that do not simply match the clean run, with the outcome asserted today. */
+    readonly known?: Readonly<
+      Record<number, (result: SweepResult, clean: SweepResult, template: SweepTemplate) => void>
+    >;
+  }
+
+  interface SweepResult {
+    readonly code: number;
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly files: Record<string, string>;
+    readonly index: string;
+    readonly calls: number;
+  }
+
+  interface SweepTemplate {
+    readonly files: Record<string, string>;
+    readonly index: string;
+  }
+
+  const scenarios: readonly SweepScenario[] = [
+    {
+      slug: "check-clean-migrated",
+      args: ["check", "--json"],
+      expectedCleanCode: 0,
+      build: makeCheckRepo,
+    },
+    {
+      slug: "check-const-differs",
+      args: ["check", "--json"],
+      expectedCleanCode: 6,
+      build(root) {
+        write(root, "docs/index.md", "# Docs\n");
+        write(root, "docs/constants/project.md", CONSTANTS);
+        write(root, "config/app.json", '{ "server": { "port": 8081 } }\n');
+        initRepo(root);
+        commitAll(root);
+      },
+    },
+    {
+      slug: "check-const-untracked",
+      args: ["check", "--json"],
+      expectedCleanCode: 6,
+      build(root) {
+        write(root, "docs/index.md", "# Docs\n");
+        write(root, "docs/constants/project.md", CONSTANTS);
+        initRepo(root);
+        gitRun(root, ["add", "docs"]);
+        gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "c"]);
+        write(root, "config/app.json", '{ "server": { "port": 8080 } }\n');
+      },
+    },
+    {
+      slug: "check-stale-strict",
+      args: ["check", "--strict", "--json"],
+      expectedCleanCode: 6,
+      build(root) {
+        write(
+          root,
+          "docs/index.md",
+          '---\ntype: Reference\nokf_version: "0.2"\nsummary: The docs index.\n---\n# Docs\n',
+        );
+        write(
+          root,
+          "docs/reference/lifecycle.md",
+          "---\ntype: Reference\nstatus: stable\nsummary: A lifecycle reference.\nstale_after: 2020-01-01\n---\n\n# Lifecycle\n",
+        );
+        initRepo(root);
+        commitAll(root);
+      },
+      known: {
+        13: (result, clean) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git show -s --format=%cI <HEAD>` exited 128");
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).toBe(clean.index);
+        },
+        14: (result, clean) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("git returned a malformed HEAD committer date");
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).toBe(clean.index);
+        },
+      },
+    },
+    {
+      slug: "check-ignored-link",
+      args: ["check", "--json"],
+      expectedCleanCode: 6,
+      build(root) {
+        write(root, "docs/index.md", "# Docs\n");
+        write(root, "docs/.gitignore", "secret.md\n");
+        write(root, "docs/reference/page.md", REF("Page", "See [secret](secret.md)."));
+        write(root, "docs/reference/secret.md", REF("Secret", "Ignored."));
+        initRepo(root);
+        gitRun(root, ["add", "-A"]);
+        gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "c"]);
+      },
+      known: {
+        // KNOWN ANSWER, not a failure: when git's ignored-files answer is dropped, git itself
+        // said nothing (exit 0, empty stdout), Context believes git, walks secret.md as a bundle
+        // page, and `check` over the ignored link ends with 0. This is the fault OCTX-965 is
+        // repairing being asserted as today's answer at this position, not as a pass condition.
+        12: (result, clean) => {
+          expect(result.code).toBe(0);
+          const report = JSON.parse(result.stdout).data as {
+            findings: unknown[];
+            errorCount: number;
+            warningCount: number;
+            fileCount: number;
+          };
+          expect(report).toMatchObject({
+            findings: [],
+            errorCount: 0,
+            warningCount: 0,
+            fileCount: 3,
+          });
+          expect(result.stderr).toBe(clean.stderr);
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).toBe(clean.index);
+        },
+      },
+    },
+    {
+      slug: "migrate",
+      args: ["migrate", "--json"],
+      expectedCleanCode: 0,
+      build: makeMigrateRepo,
+      known: {
+        1: (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(errorEnvelope(result.stderr).message).toContain('git answered ""');
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        5: (result, clean) => {
+          expect(result.code).toBe(0);
+          expect(JSON.parse(result.stdout).data.staged).toBe(false);
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).not.toBe(clean.index);
+        },
+        8: (result, _clean, template) => {
+          expect(result.code).toBe(5);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("The tree has uncommitted changes under the paths migrate would touch");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        17: (result, clean) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("staging them failed");
+          expect(result.stderr).toContain("does not hold the move");
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).toBe(clean.index);
+        },
+        18: (result, clean) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("staging them failed");
+          expect(result.stderr).toContain("does not hold what migrate wrote to docs/a.md");
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).toBe(clean.index);
+        },
+      },
+    },
+    {
+      slug: "sync-task",
+      args: ["sync", "--json"],
+      expectedCleanCode: 0,
+      build(root) {
+        taskBase(root);
+        write(root, "docs/stories/work.md", ARC);
+        initRepo(root);
+        commitAll(root);
+      },
+      known: {
+        12: (result, clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git log` exited 128");
+          expect(result.stderr).toContain("bad revision ''");
+          expect(withoutTaskCache(result.files)).toEqual(template.files);
+          expect(result.files[".opum/context/cache/quest/task-list.json"]).toBe(
+            clean.files[".opum/context/cache/quest/task-list.json"],
+          );
+          expect(result.index).toBe(template.index);
+        },
+        13: (result, clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git log` parsing produced 0 commit(s)");
+          expect(withoutTaskCache(result.files)).toEqual(template.files);
+          expect(result.files[".opum/context/cache/quest/task-list.json"]).toBe(
+            clean.files[".opum/context/cache/quest/task-list.json"],
+          );
+          expect(result.index).toBe(template.index);
+        },
+        14: (result, clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git rev-list --count` reports NaN");
+          expect(withoutTaskCache(result.files)).toEqual(template.files);
+          expect(result.files[".opum/context/cache/quest/task-list.json"]).toBe(
+            clean.files[".opum/context/cache/quest/task-list.json"],
+          );
+          expect(result.index).toBe(template.index);
+        },
+      },
+    },
+    {
+      slug: "link-task",
+      args: ["link", "stories/work", "T-1", "--json"],
+      expectedCleanCode: 0,
+      build(root) {
+        taskBase(root);
+        write(root, "docs/stories/work.md", ARC_NO_TASKS);
+        initRepo(root);
+        commitAll(root);
+      },
+    },
+    {
+      slug: "unlink-task",
+      args: ["unlink", "stories/work", "T-1", "--json"],
+      expectedCleanCode: 0,
+      extraEnv: {
+        OCTX965_TASK_DETAIL: JSON.stringify({
+          schemaVersion: 1,
+          kind: "task.view",
+          data: {
+            id: "T-1",
+            aliases: [],
+            title: "First task",
+            status: "In Progress",
+            priority: null,
+            ordinal: null,
+            assignees: [],
+            labels: ["doc:stories/work"],
+            milestone: null,
+            parentId: null,
+            dependencies: [],
+            documentation: ["docs/stories/work.md"],
+            file: null,
+            subtasks: [],
+          },
+        }),
+      },
+      build(root) {
+        taskBase(root);
+        write(root, "docs/stories/work.md", ARC);
+        initRepo(root);
+        commitAll(root);
+      },
+    },
+    {
+      slug: "link-decision",
+      args: ["link", "adr/0001-a", "--decision", "DEC-1", "--json"],
+      expectedCleanCode: 0,
+      build(root) {
+        write(root, "docs/index.md", "# Docs\n");
+        write(root, "docs/adr/0001-a.md", ADR);
+        initRepo(root);
+        commitAll(root);
+        const config = join(root, ".git/config");
+        writeFileSync(
+          config,
+          `${readFileSync(config, "utf8")}\n[remote "origin"]\n\turl = git@github.com:opum-ai/lore-cli.git\n`,
+        );
+      },
+      known: {
+        1: (result, _clean, template) => {
+          expect(result.code).toBe(2);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("cannot qualify a decision id");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+      },
+    },
+  ];
+
+  async function runSweepOne(
+    templateDir: string,
+    runDir: string,
+    countFile: string,
+    scenario: SweepScenario,
+    drop: number | undefined,
+  ): Promise<SweepResult> {
+    rmSync(runDir, { recursive: true, force: true });
+    rmSync(countFile, { force: true });
+    cpSync(templateDir, runDir, { recursive: true });
+    writeFileSync(countFile, "");
+    const env: Record<string, string | undefined> = {
+      ...setupEnv,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      OCTX965_GIT_COUNT: countFile,
+      OCTX965_DROP_CALL: drop === undefined ? "" : String(drop),
+      ...scenario.extraEnv,
+    };
+    const proc = Bun.spawn([process.execPath, CLI, ...scenario.args], {
+      cwd: runDir,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    const calls = readFileSync(countFile, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0).length;
+    const result: SweepResult = { code, stdout, stderr, files: snapshot(runDir), index: indexSignature(runDir), calls };
+    rmSync(runDir, { recursive: true, force: true });
+    rmSync(countFile, { force: true });
+    return result;
+  }
+
+  test.skipIf(process.platform === "win32")(
+    "drops git call N's stdout at every position",
+    async () => {
+      const sweepRoot = join(BASE, "sweep");
+      const templatesRoot = join(sweepRoot, "templates");
+      const runsRoot = join(sweepRoot, "runs");
+      const countsRoot = join(sweepRoot, "counts");
+      mkdirSync(templatesRoot, { recursive: true });
+      mkdirSync(runsRoot, { recursive: true });
+      mkdirSync(countsRoot, { recursive: true });
+
+      for (const scenario of scenarios) {
+        const template = join(templatesRoot, scenario.slug);
+        rmSync(template, { recursive: true, force: true });
+        scenario.build(template);
+        const templateFiles = snapshot(template);
+        const templateIndex = indexSignature(template);
+        const templateSnapshot: SweepTemplate = { files: templateFiles, index: templateIndex };
+
+        const clean = await runSweepOne(
+          template,
+          join(runsRoot, `${scenario.slug}-clean`),
+          join(countsRoot, `${scenario.slug}-clean`),
+          scenario,
+          undefined,
+        );
+        expect(clean.code).toBe(scenario.expectedCleanCode);
+        if (scenario.slug === "link-task") {
+          // With the Quest stub, link's back-reference write is not git-backed, so it starts no
+          // git child at all: there is no position to drop.
+          expect(clean.calls).toBe(0);
+          expect(JSON.parse(clean.stdout).data.tasks[0].status).toBe("added");
+          continue;
+        }
+        if (scenario.slug === "unlink-task") {
+          expect(clean.calls).toBe(0);
+          expect(JSON.parse(clean.stdout).data.tasks[0].status).toBe("removed");
+          continue;
+        }
+
+        const positions = Array.from({ length: clean.calls }, (_, index) => index + 1);
+        let next = 0;
+        const worker = async (): Promise<void> => {
+          for (;;) {
+            const position = positions[next];
+            next += 1;
+            if (position === undefined) return;
+            const result = await runSweepOne(
+              template,
+              join(runsRoot, `${scenario.slug}-n${position}`),
+              join(countsRoot, `${scenario.slug}-n${position}`),
+              scenario,
+              position,
+            );
+            const known = scenario.known?.[position];
+            if (known !== undefined) {
+              known(result, clean, templateSnapshot);
+            } else {
+              expect(result.code).toBe(clean.code);
+              expect(result.stdout).toBe(clean.stdout);
+              expect(result.stderr).toBe(clean.stderr);
+              expect(result.files).toEqual(clean.files);
+              expect(result.index).toBe(clean.index);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, positions.length) }, () => worker()));
+        rmSync(template, { recursive: true, force: true });
+      }
+    },
+    50_000,
+  );
+});
+
+describe("source guard", () => {
+  test("no spawnSync, execSync or execFileSync in src/ outside child-answer.ts and lifeline.ts", () => {
+    const srcRoot = join(import.meta.dir, "..", "src");
+    const offenders: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(path);
+        } else if (entry.isFile() && path.endsWith(".ts")) {
+          const rel = relative(srcRoot, path).split("\\").join("/");
+          if (rel === "adapters/child-answer.ts" || rel === "core/lifeline.ts") continue;
+          const text = readFileSync(path, "utf8");
+          for (const token of ["spawnSync", "execSync", "execFileSync"]) {
+            if (text.includes(token)) offenders.push(`${rel}: ${token}`);
+          }
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(offenders).toEqual([]);
+  });
+});

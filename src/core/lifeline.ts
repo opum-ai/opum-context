@@ -41,6 +41,9 @@ import { writeSync } from "node:fs";
 const LAUNCH_PARENT = process.ppid;
 const WATCHER_SOURCE = String.raw`
 import { createReadStream, readdirSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 const own = __OWN__;
 function processTable() {
@@ -61,13 +64,49 @@ function processTable() {
     return { rows, self: 0 };
   }
   // An absolute path on darwin, so a poisoned PATH cannot name the kill set.
-  const listing = spawnSync(process.platform === "darwin" ? "/bin/ps" : "ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
-  const rows = [];
-  for (const line of String(listing.stdout).split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-    if (match) rows.push([Number(match[1]), Number(match[2])]);
+  const command = process.platform === "darwin" ? "/bin/ps" : "ps";
+  const args = ["-A", "-o", "pid=,ppid="];
+  const path = tmpdir() + "/opum-context-" + randomUUID();
+  let stdout = "";
+  let self = 0;
+  let fromFile = false;
+  let fd = -1;
+  try {
+    fd = openSync(path, "wx+", 0o600);
+    try { unlinkSync(path); } catch {}
+    const result = spawnSync(command, args, { stdio: ["ignore", fd, "ignore"] });
+    self = result.pid;
+    const size = fstatSync(fd).size;
+    const buf = new Uint8Array(size);
+    let off = 0;
+    while (off < size) {
+      const n = readSync(fd, buf, off, size - off, off);
+      if (n === 0) break;
+      off += n;
+    }
+    stdout = new TextDecoder().decode(buf.subarray(0, off));
+    fromFile = true;
+  } catch {
+    // fall through to the one pipe attempt below
+  } finally {
+    if (fd >= 0) { try { closeSync(fd); } catch {} }
+    try { unlinkSync(path); } catch {}
   }
-  return { rows, self: listing.pid };
+  const parse = (text) => {
+    const out = [];
+    for (const line of String(text).split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (match) out.push([Number(match[1]), Number(match[2])]);
+    }
+    return out;
+  };
+  let rows = parse(stdout);
+  if (!fromFile || stdout.split("\n").every((line) => line.trim() === "")) {
+    const listing = spawnSync(command, args, { encoding: "utf8" });
+    rows = parse(listing.stdout);
+    self = listing.pid;
+  }
+  return { rows, self };
 }
 function descendants(root) {
   const { rows, self } = processTable();

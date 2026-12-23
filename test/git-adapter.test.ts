@@ -10,6 +10,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as childAnswerModule from "../src/adapters/child-answer";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { type GitCommit, generateLog } from "../src/core/log";
 import { LoreError } from "../src/errors";
@@ -280,22 +281,14 @@ describe("realGitAdapter — history()", () => {
       commit(root, "docs/a.md", "a\n", "add a");
       const sha = resolveHeadSha(root) as string;
 
-      const realSpawnSync = Bun.spawnSync.bind(Bun);
+      const realChildAnswer = childAnswerModule.childAnswer;
       const seenArgs: string[][] = [];
-      const spy = spyOn(Bun, "spawnSync").mockImplementation(
-        // biome-ignore lint/suspicious/noExplicitAny: Bun.spawnSync's overload set can't be named as a single call signature
-        (...args: any[]) => {
-          const cmd = args[0];
-          // `cmd[1]` is no longer always "log": history() now prefixes the invocation with
-          // `-c core.quotePath=false` (LORE-169), and also shells a separate `git rev-list --count`
-          // cross-check — `includes("log")` picks out only the actual `git log` call among those.
-          if (Array.isArray(cmd) && cmd[0] === "git" && cmd.includes("log")) {
-            seenArgs.push(cmd as string[]);
-          }
-          // biome-ignore lint/suspicious/noExplicitAny: forwarding to the real spawnSync overload set
-          return (realSpawnSync as any)(...args);
-        },
-      );
+      const spy = spyOn(childAnswerModule, "childAnswer").mockImplementation((command, args, options) => {
+        if (command === "git" && args.includes("log")) {
+          seenArgs.push([command, ...args]);
+        }
+        return realChildAnswer(command, args, options);
+      });
       try {
         realGitAdapter(root).history({ to: sha }, "docs");
       } finally {
@@ -324,19 +317,14 @@ describe("realGitAdapter — history()", () => {
       run(root, ["commit", "-q", "-m", "add unrelated source file"]);
       const sha = resolveHeadSha(root) as string;
 
-      const realSpawnSync = Bun.spawnSync.bind(Bun);
+      const realChildAnswer = childAnswerModule.childAnswer;
       const seenArgs: string[][] = [];
-      const spy = spyOn(Bun, "spawnSync").mockImplementation(
-        // biome-ignore lint/suspicious/noExplicitAny: Bun.spawnSync's overload set can't be named as a single call signature
-        (...args: any[]) => {
-          const cmd = args[0];
-          if (Array.isArray(cmd) && cmd[0] === "git" && cmd.includes("log")) {
-            seenArgs.push(cmd as string[]);
-          }
-          // biome-ignore lint/suspicious/noExplicitAny: forwarding to the real spawnSync overload set
-          return (realSpawnSync as any)(...args);
-        },
-      );
+      const spy = spyOn(childAnswerModule, "childAnswer").mockImplementation((command, args, options) => {
+        if (command === "git" && args.includes("log")) {
+          seenArgs.push([command, ...args]);
+        }
+        return realChildAnswer(command, args, options);
+      });
       let commits: readonly GitCommit[];
       try {
         commits = realGitAdapter(root).history({ to: sha }, "docs");

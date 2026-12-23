@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { childAnswer } from "../adapters/child-answer";
+import { LoreError } from "../errors";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
 import {
@@ -393,17 +394,25 @@ interface GitResult {
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 function git(root: string, args: readonly string[], input?: string): GitResult {
-  const result = spawnSync("git", ["-C", root, ...args], {
-    encoding: "utf8",
-    maxBuffer: GIT_MAX_BUFFER,
-    ...(input === undefined ? {} : { input }),
-  });
-  return {
-    code: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-    ...(result.error === undefined ? {} : { spawnError: result.error.message }),
-  };
+  try {
+    const result = childAnswer("git", ["-C", root, ...args], {
+      maxBuffer: GIT_MAX_BUFFER,
+      ...(input === undefined ? {} : { input }),
+    });
+    return {
+      code: result.exitCode ?? 1,
+      stdout: result.stdout.toString("utf8"),
+      stderr: result.stderr.toString("utf8"),
+    };
+  } catch (error) {
+    if (error instanceof LoreError) throw error;
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "",
+      spawnError: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 function gitSucceeded(result: GitResult): boolean {
@@ -553,11 +562,17 @@ function readPortion(
   blobs: Map<string, Buffer>,
 ): void {
   // The headers need room too: well under 128 bytes each.
-  const result = spawnSync("git", ["-C", root, "cat-file", "--batch"], {
-    input,
-    maxBuffer: total + asked.length * 128 + 1024,
-  });
-  if (result.status !== 0) return;
+  let result: ReturnType<typeof childAnswer>;
+  try {
+    result = childAnswer("git", ["-C", root, "cat-file", "--batch"], {
+      input,
+      maxBuffer: total + asked.length * 128 + 1024,
+    });
+  } catch (error) {
+    if (error instanceof LoreError) throw error;
+    return;
+  }
+  if (result.exitCode !== 0) return;
   const bytes = result.stdout;
   let at = 0;
   for (const path of asked) {
@@ -1377,6 +1392,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
           }
         }
       } catch (error) {
+        if (error instanceof LoreError) throw error;
         failure = error instanceof Error ? error.message : String(error);
       }
     }

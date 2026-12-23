@@ -25,7 +25,8 @@
  * by exit code rather than quoted — raw stderr can carry a home-directory config path.
  */
 
-import { singleLine } from "../errors";
+import { LoreError, singleLine } from "../errors";
+import { type ChildAnswer, childAnswer } from "./child-answer";
 
 /** One open pull request into the base branch, as the forge reports it. */
 export interface ForgePullRequest {
@@ -182,14 +183,15 @@ async function spawnGh(
  * user-facing leaves this seam carrying them.
  */
 function originUrl(cwd: string): string | null {
-  let proc: { exitCode: number; stdout: Uint8Array };
+  let proc: ChildAnswer;
   try {
-    proc = Bun.spawnSync(["git", "remote", "get-url", "origin"], { cwd, stdout: "pipe", stderr: "pipe" });
-  } catch {
-    // Bun throws when `git` itself cannot be started. Every caller here treats `null` as "no
-    // readable origin URL", which is the same incomplete-coverage outcome this seam promises; the
-    // case is normally intercepted earlier by the guarded `hasRemote`, so this is belt and braces
-    // rather than a path a run reaches first.
+    proc = childAnswer("git", ["remote", "get-url", "origin"], { cwd });
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    // The child seam throws when `git` itself cannot be started. Every caller here treats `null` as
+    // "no readable origin URL", which is the same incomplete-coverage outcome this seam promises;
+    // the case is normally intercepted earlier by the guarded `hasRemote`, so this is belt and
+    // braces rather than a path a run reaches first.
     return null;
   }
   if (proc.exitCode !== 0) return null;

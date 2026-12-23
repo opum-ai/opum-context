@@ -17,7 +17,8 @@
  * `test/new.test.ts`, `test/graph.test.ts`, `test/validate.test.ts`, and
  * `test/schema-export.test.ts`, plus `lore-setup.sh` and CI — invokes it synchronously. The git
  * *detection* runs on every single invocation, so borrowing `state.ts`'s async spawn would have
- * turned that whole path into a Promise. `Bun.spawnSync` keeps it a number.
+ * turned that whole path into a Promise. The synchronous child seam (`adapters/child-answer.ts`)
+ * keeps it a number.
  *
  * {@link realGitPreflight} is the production implementation; `commands/init.ts` accepts any
  * {@link GitPreflight} so tests drive accept/decline/failure without a real repository.
@@ -25,6 +26,7 @@
 
 import { inStartedName } from "../core/command-name";
 import { LoreError, stderrHint } from "../errors";
+import { childAnswer } from "./child-answer";
 
 /**
  * git's own stable wording when the path simply has no repository — the ONE non-zero exit that is a
@@ -77,12 +79,12 @@ export interface GitPreflightSpawnResult {
 /** The synchronous `git` transport; `args` are the arguments after `git`. */
 export type GitPreflightSpawn = (args: readonly string[]) => GitPreflightSpawnResult;
 
-/** The real transport: `Bun.spawnSync` scoped to `cwd`, mirroring `adapters/git.ts`'s own sync shell. */
+/** The real transport: the synchronous child seam scoped to `cwd`, mirroring `adapters/git.ts`'s own sync shell. */
 export function bunGitPreflightSpawn(cwd: string): GitPreflightSpawn {
   return (args) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const result = childAnswer("git", args, { cwd });
     return {
-      exitCode: result.exitCode,
+      exitCode: result.exitCode as number,
       stdout: result.stdout.toString("utf8"),
       stderr: result.stderr.toString("utf8"),
     };
@@ -94,7 +96,7 @@ export function bunGitPreflightSpawn(cwd: string): GitPreflightSpawn {
  *
  * `spawn` is injectable for one specific reason: the classification below turns on git's *stderr*,
  * and the failure that matters most — a valid worktree git refuses over ownership — cannot be
- * provoked from inside a test process. `Bun.spawnSync` snapshots the environment at startup
+ * provoked from inside a test process. The child seam snapshots the environment at startup
  * (verified: a `process.env` mutation is invisible to the child), so git's own
  * `GIT_TEST_ASSUME_DIFFERENT_OWNER` hook is unreachable without spawning a whole second runtime.
  * The real git behavior it stands in for was confirmed live on 2026-08-28: with that hook set,
@@ -118,6 +120,7 @@ export function realGitPreflight(
       try {
         ({ exitCode, stdout, stderr } = spawn(["rev-parse", "--is-inside-work-tree"]));
       } catch (cause) {
+        if (cause instanceof LoreError) throw cause;
         throw missingGit(cause, acceptsAllowNoGit);
       }
       if (exitCode === 0) {
@@ -146,6 +149,7 @@ export function realGitPreflight(
       try {
         ({ exitCode, stderr } = spawn(["init"]));
       } catch (cause) {
+        if (cause instanceof LoreError) throw cause;
         throw missingGit(cause, acceptsAllowNoGit);
       }
       if (exitCode !== 0) {

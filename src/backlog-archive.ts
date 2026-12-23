@@ -508,6 +508,7 @@ export function backlogRemovalReadiness(
     // answer this function needs is the answer it demands rather than the one it happens to get.
     status = spawn(["status", "--porcelain", "--untracked-files=all", "--", dir]);
   } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
     return { ready: false, reason: `git could not be run (${describeCause(cause)}), so recovery cannot be proven` };
   }
   if (tracked.exitCode !== 0 || status.exitCode !== 0)

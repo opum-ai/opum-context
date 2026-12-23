@@ -35,6 +35,7 @@ import { CONFIG_REL_PATH } from "../config";
 import { readModuleEnv } from "../core/env";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
+import { childAnswer } from "./child-answer";
 import { dataPath } from "./data-directory";
 import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
@@ -979,9 +980,10 @@ export function createBacklogAdapter(
           { root },
         );
       }
-      const status = Bun.spawnSync(
-        ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ":(literal)backlog/"],
-        { cwd: root, stdout: "pipe", stderr: "pipe" },
+      const status = childAnswer(
+        "git",
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ":(literal)backlog/"],
+        { cwd: root },
       );
       if (status.exitCode !== 0) {
         const stderr = status.stderr.toString("utf8");

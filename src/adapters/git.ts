@@ -3,7 +3,7 @@
  *
  * `core/log.ts`'s `GitAdapter.history()` is **synchronous** (LORE-47's already-shipped contract:
  * `buildLog`/`generateLog` are pure, sync functions), so this real implementation shells `git`
- * via `Bun.spawnSync` — not the async `Bun.spawn` seam `state.ts`/`adapters/backlog.ts` use for
+ * via the synchronous child seam (`adapters/child-answer.ts`) — not the async `Bun.spawn` seam `state.ts`/`adapters/backlog.ts` use for
  * their own, independently-async, concerns. This is a *different* git concern from `state.ts`
  * (which commits `backlog/`): this module only ever *reads* history to build `docs/`'s `log.md`,
  * and never writes.
@@ -22,6 +22,7 @@
 import type { GitAdapter, GitCommit, GitLogRange } from "../core/log";
 import { DOCS_DIR } from "../core/scaffold";
 import { LoreError, stderrHint } from "../errors";
+import { type ChildAnswer, childAnswer } from "./child-answer";
 
 /**
  * A control-character line prefixing every commit's formatted header — practically never a
@@ -51,9 +52,8 @@ function literalPathspec(path: string): string {
  * child exited on its own. A killed child's empty stdout is NOT an answer: it must never be read as
  * "no commits", "untracked", or an empty list (OCTX-964).
  */
-function signalThatEnded(proc: ReturnType<typeof Bun.spawnSync>): string | null {
-  const signalCode = (proc as { readonly signalCode?: NodeJS.Signals | null }).signalCode ?? null;
-  if (signalCode !== null) return signalCode;
+function signalThatEnded(proc: ChildAnswer): string | null {
+  if (proc.signal !== null) return proc.signal;
   return proc.exitCode === null ? "a signal" : null;
 }
 
@@ -106,7 +106,7 @@ export function realGitAdapter(cwd: string): GitAdapter {
         "--",
         literalPathspec(root),
       ];
-      const proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      const proc = childAnswer("git", args, { cwd });
       const signal = signalThatEnded(proc);
       if (signal !== null) {
         throw signalKilledError(
@@ -176,7 +176,7 @@ export function realGitAdapter(cwd: string): GitAdapter {
  *   repository being real but commit-less, or when either git child is ended by a signal (OCTX-964).
  */
 export function resolveHeadSha(cwd: string): string | null {
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd, stdout: "pipe", stderr: "pipe" });
+  const head = childAnswer("git", ["rev-parse", "HEAD"], { cwd });
   const headSignal = signalThatEnded(head);
   if (headSignal !== null) {
     throw signalKilledError(
@@ -190,11 +190,7 @@ export function resolveHeadSha(cwd: string): string | null {
   if (head.exitCode === 0) {
     return head.stdout.toString("utf8").trim();
   }
-  const symbolicRef = Bun.spawnSync(["git", "symbolic-ref", "-q", "HEAD"], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const symbolicRef = childAnswer("git", ["symbolic-ref", "-q", "HEAD"], { cwd });
   const symbolicSignal = signalThatEnded(symbolicRef);
   if (symbolicSignal !== null) {
     throw signalKilledError(
@@ -230,11 +226,7 @@ export function resolveHeadCommitDate(cwd: string): string | null {
   if (headSha === null) {
     return null;
   }
-  const proc = Bun.spawnSync(["git", "show", "-s", "--format=%cI", headSha], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const proc = childAnswer("git", ["show", "-s", "--format=%cI", headSha], { cwd });
   const signal = signalThatEnded(proc);
   if (signal !== null) {
     throw signalKilledError(
@@ -280,10 +272,8 @@ function rangeArgs(range: GitLogRange): string[] {
  * is the identical class of failure (git itself rejecting the range/repository).
  */
 function countCommits(cwd: string, range: GitLogRange, root: string): number {
-  const proc = Bun.spawnSync(["git", "rev-list", "--count", ...rangeArgs(range), "--", literalPathspec(root)], {
+  const proc = childAnswer("git", ["rev-list", "--count", ...rangeArgs(range), "--", literalPathspec(root)], {
     cwd,
-    stdout: "pipe",
-    stderr: "pipe",
   });
   const signal = signalThatEnded(proc);
   if (signal !== null) {
@@ -352,14 +342,11 @@ export type GitTrackedState = "tracked" | "untracked" | "no-repository";
  * not an answer, and its empty output must never read as `untracked`.
  */
 export function gitTrackedState(cwd: string, path: string): GitTrackedState {
-  let proc: ReturnType<typeof Bun.spawnSync>;
+  let proc: ChildAnswer;
   try {
-    proc = Bun.spawnSync(["git", "ls-files", "--error-unmatch", "--", literalPathspec(path)], {
-      cwd,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  } catch {
+    proc = childAnswer("git", ["ls-files", "--error-unmatch", "--", literalPathspec(path)], { cwd });
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
     return "no-repository";
   }
   const signal = signalThatEnded(proc);

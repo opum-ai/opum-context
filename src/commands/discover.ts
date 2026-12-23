@@ -12,10 +12,11 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
+import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
 import type { OkfVersion } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
-import { ioError } from "../errors";
+import { ioError, LoreError } from "../errors";
 
 /** Read one file as UTF-8, mapping an I/O failure to a classified {@link LoreError} via the shared {@link ioError} policy. */
 export function readSource(abs: string, display: string): string {
@@ -64,14 +65,13 @@ export function walkUnignoredMarkdown(absRoot: string): string[] {
  * agents` discovery, LCLI-597) both use it, so the two can never disagree about which files exist.
  */
 export function gitIgnoredEntries(root: string): ReadonlySet<string> | null {
-  let proc: ReturnType<typeof Bun.spawnSync>;
+  let proc: ChildAnswer;
   try {
-    proc = Bun.spawnSync(["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], {
+    proc = childAnswer("git", ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], {
       cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
     });
-  } catch {
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
     return null;
   }
   if (proc.exitCode !== 0) {
