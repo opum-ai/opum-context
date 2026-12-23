@@ -1,0 +1,46 @@
+# MEASUREMENT ONLY (OCTX-965): never merges. Tries on Windows what the release
+# text says about the temp folder, with the packed 1.0.0 Context candidate.
+name: Temp folder advice on Windows (OCTX-965)
+on:
+  push:
+    branches: ["measure/OCTX-965-temp-folder"]
+permissions: { actions: read, contents: read }
+jobs:
+  temp:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: "22" }
+      - name: Fetch and install the stored candidate
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51274036346 -R opum-ai/opum-context -n candidate-tarballs -D c
+          mkdir i | Out-Null; cd i; '{"private":true}' | Set-Content package.json
+          npm install --no-audit --no-fund --ignore-scripts ../c/opum-ai-context-1.0.0.tgz ../c/opum-ai-context-win32-x64-1.0.0.tgz
+      - name: Try the folders
+        run: |
+          $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
+          $oc = Join-Path $PWD 'i/node_modules/.bin/opum-context.cmd'
+          mkdir w | Out-Null; cd w; git init -q .; git config user.name t; git config user.email t@example.invalid
+          & $oc init; Write-Output "init exit $LASTEXITCODE"
+          git add -A; git commit -q -m start
+          $good = Join-Path $env:RUNNER_TEMP 'other temp'; mkdir $good | Out-Null
+          $bad = Join-Path $env:RUNNER_TEMP 'no-such-folder'; $t = $env:TEMP; $m = $env:TMP
+          Write-Output "TEMP $t TMP $m TMPDIR $env:TMPDIR"
+          function Arm($name, $temp, $tmp) {
+            $env:TEMP = $temp; $env:TMP = $tmp
+            foreach ($c in @(@('check'), @('query', 'start'), @('graph'))) {
+              $out = (& $oc @c 2>&1 | Out-String).Trim(); $code = $LASTEXITCODE
+              Write-Output "ARM $name | $($c -join ' ') | exit $code | names folder: $($out.Contains($bad))"
+              if ($name -ne 'normal') { Write-Output ($out.Substring(0, [Math]::Min(500, $out.Length))) }
+            }
+            $env:TEMP = $t; $env:TMP = $m
+          }
+          Arm 'normal' $t $m
+          Arm 'both missing' $bad $bad
+          Arm 'TEMP missing, TMP good' $bad $m
+          Arm 'advice: TEMP good, TMP still missing' $good $bad
+          Write-Output "left in the other folder: $((Get-ChildItem $good -Force | Measure-Object).Count)"
+          exit 0
