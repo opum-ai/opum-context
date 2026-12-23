@@ -23,10 +23,12 @@ type ScalarNode = {
   decorated: boolean;
   /** The tag as written (`!!null`), or "" when the scalar has none. */
   tag: string;
+  /** The anchor name as written, or "" when the scalar has none. */
+  anchor: string;
 };
 type SequenceNode = { kind: "sequence"; start: number; items: YNode[] };
 type MappingNode = { kind: "mapping"; start: number; flow: boolean; pairs: Array<{ key: YNode; value: YNode }> };
-type AliasNode = { kind: "alias"; start: number };
+type AliasNode = { kind: "alias"; start: number; anchor: string };
 type YNode = ScalarNode | SequenceNode | MappingNode | AliasNode;
 type MappingPair = { key: YNode; value: YNode };
 type Splice = { start: number; end: number; text: string; order: number };
@@ -169,7 +171,7 @@ function trimTrailingBlankLines(text: string, start: number, end: number): numbe
   }
   return stop;
 }
-function parseTree(file: string, text: string): YNode | null {
+function parseTree(file: string, text: string, anchors?: Map<string, ScalarNode>): YNode | null {
   const events = yaml.parseEvents(text, {});
   // Nothing after a `...` line belongs to the document, so a key's range could swallow it.
   // With only comments there is no document event, so look for the line itself.
@@ -198,7 +200,8 @@ function parseTree(file: string, text: string): YNode | null {
       ) {
         valueEnd = trimTrailingBlankLines(text, event.valueStart, event.valueEnd);
       }
-      return {
+      const anchor = event.anchorStart === -1 ? "" : text.slice(event.anchorStart, event.anchorEnd);
+      const node: ScalarNode = {
         kind: "scalar",
         start,
         end,
@@ -208,9 +211,18 @@ function parseTree(file: string, text: string): YNode | null {
         inFlow,
         decorated: event.anchorStart !== -1 || event.tagStart !== -1,
         tag: event.tagStart === -1 ? "" : text.slice(event.tagStart, event.tagEnd),
+        anchor,
+      };
+      if (anchor !== "" && anchors !== undefined) anchors.set(anchor, node);
+      return node;
+    }
+    if (event.type === yaml.EVENT_ALIAS) {
+      return {
+        kind: "alias",
+        start: event.anchorStart - 1,
+        anchor: text.slice(event.anchorStart, event.anchorEnd),
       };
     }
-    if (event.type === yaml.EVENT_ALIAS) return { kind: "alias", start: event.anchorStart - 1 };
     if (event.type === yaml.EVENT_SEQUENCE || event.type === yaml.EVENT_MAPPING) {
       const flow = event.style === yaml.COLLECTION_STYLE_FLOW;
       const childInFlow = inFlow || flow;
@@ -252,21 +264,31 @@ function isNullScalar(node: ScalarNode): boolean {
 export function rawFrontmatterScalars(head: string, key: string): readonly string[] | undefined {
   try {
     const { text } = splitHead("<frontmatter>", head);
-    const root = parseTree("<frontmatter>", text);
+    const anchors = new Map<string, ScalarNode>();
+    const root = parseTree("<frontmatter>", text, anchors);
     if (root === null || root.kind !== "mapping") return undefined;
     const pairs = root.pairs.filter(
       (pair) => isPlainOrQuoted(pair.key) && pair.key.value.toLowerCase() === key.toLowerCase(),
     );
     if (pairs.length === 0) return undefined;
+    const scalarText = (node: YNode): string | undefined => {
+      const target = node.kind === "alias" ? anchors.get(node.anchor) : node;
+      if (target === undefined || target.kind !== "scalar" || target.start < 0 || isNullScalar(target)) {
+        return undefined;
+      }
+      return target.value;
+    };
     const texts: string[] = [];
     for (const pair of pairs) {
       const value = pair.value;
-      if (isPlainOrQuoted(value)) {
-        if (value.start >= 0 && !isNullScalar(value)) texts.push(value.value);
-      } else if (value.kind === "sequence") {
+      if (value.kind === "sequence") {
         for (const item of value.items) {
-          if (isPlainOrQuoted(item) && item.start >= 0 && !isNullScalar(item)) texts.push(item.value);
+          const itemText = scalarText(item);
+          if (itemText !== undefined) texts.push(itemText);
         }
+      } else {
+        const valueText = scalarText(value);
+        if (valueText !== undefined) texts.push(valueText);
       }
     }
     return texts;

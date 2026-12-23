@@ -82,6 +82,7 @@ import {
   moveState,
   preflightBackRefs,
 } from "./link";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved index file name, regenerated from the post-rename graph rather than spliced as a link. */
 const INDEX_FILE = "index.md";
@@ -179,6 +180,7 @@ export async function runRename(options: RenameOptions): Promise<number> {
   const backend = resolveSelectedBackend(options.root, options.backend);
 
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun && options.bundleState === undefined) assertWriterSeesCheckVersion(docsRoot);
   const advisories = new WarningCollector();
   // Loaded once and threaded through every downstream serialize/re-parse (rewriteInbound below,
   // buildPostRenameGraph's own re-parse) so a rewritten concept is never written under one profile
@@ -459,7 +461,7 @@ function mergeIndexWrites(
   // Current on-disk bytes of every index file, the determinism seam generateIndexes splices into —
   // overridden by the plan's rewritten bytes where a (concept) index was already repointed.
   const caps = okfCapabilities(graph.state.okfVersion);
-  const diskIndexBytes = readIndexBytes(docsRoot, caps.reservedFilesAreConcepts);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
   const existing = new Map(diskIndexBytes);
   const writes = new Map(planByPath);
   const textMismatches: LinkTextMismatch[] = [];

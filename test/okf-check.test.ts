@@ -437,7 +437,7 @@ describe("OCTX-954 E1 — rulings and corrections", () => {
       "meta/index.md": '---\nokf_version: "0.3"\n---\n',
     });
     symlinkSync("meta/index.md", join(root, "index.md"), "file");
-    expect(loadBundleState(root).declaredVersion).toBe("0.3");
+    expect(loadBundleState(root)).toEqual({ okfVersion: "0.3", source: "declared" });
     const graph = loadBundle(root, { state: V3, profile: PROFILE3 });
     expect(graph.state).toEqual(V3);
   });
@@ -449,7 +449,7 @@ describe("OCTX-954 E1 — rulings and corrections", () => {
     writeFileSync(join(realRoot, "index.md"), '---\nokf_version: "0.3"\n---\n');
     const alias = join(parent, "alias");
     symlinkSync(realRoot, alias, "dir");
-    expect(loadBundleState(alias).declaredVersion).toBe("0.3");
+    expect(loadBundleState(alias)).toEqual({ okfVersion: "0.3", source: "declared" });
     expect(loadBundle(alias, { state: V3, profile: PROFILE3 }).state).toEqual(V3);
   });
 

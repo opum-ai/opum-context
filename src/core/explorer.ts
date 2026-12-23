@@ -15,7 +15,7 @@ import {
   serializeExplorerSnapshot,
 } from "./explorer-contract";
 import type { LadybugProjectionSource, ProjectionConceptRecord, ProjectionEdgeRecord } from "./ladybug-source";
-import { type OkfVersion, okfCapabilities, resolveBundleState } from "./okf-version";
+import { type OkfVersion, okfCapabilities, snapshotBundleState } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { CHANGED_MAX_LIMIT, compareRetainedSnapshots, type RetainedSnapshot } from "./snapshot";
 
@@ -100,7 +100,7 @@ export function buildExplorerSnapshot(source: LadybugProjectionSource): Explorer
     gitCommit: source.manifest.bundle.gitCommit,
     exportDigest: source.exportDigest,
   };
-  const version = resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state.okfVersion;
+  const version = snapshotBundleState(source.manifest.bundle.okfVersion).okfVersion;
   const caps = okfCapabilities(version);
   // On 0.3 one text value is one tag (OKF §11.2 rule 2).
   const tagsOf = (value: unknown): unknown => (caps.optionalFieldProblem === "warning" ? okfTags(value) : value);

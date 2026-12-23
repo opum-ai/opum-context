@@ -69,6 +69,7 @@ import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertNotReservedStem, parseCommandArgs, usage } from "./args";
 import { writeFileOverwriting } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 // DEC-192 (LCLI-669) retired the legacy OKF 0.1 `status` value "superseded" this command used to
 // write: it was never a legal lifecycle value, `lore supersede` writes the effective enum's
@@ -150,6 +151,7 @@ export function runSupersede(options: SupersedeOptions): number {
   assertWorkspaceWritable(options.root, "supersede", options.args);
 
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun && options.bundleState === undefined) assertWriterSeesCheckVersion(docsRoot);
   const advisories = new WarningCollector();
   const producerProfile = loadProfile({ root: options.root });
   const lintByPath = new Map<string, readonly string[]>();

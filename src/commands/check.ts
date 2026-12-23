@@ -76,19 +76,21 @@ import {
   tallySeverity,
   taskStatusEnumInheritedFindings,
 } from "../core/check";
+import { inStartedName } from "../core/command-name";
 import {
   type Concept,
   hasNonMappingFrontmatter,
   hasStrayFrontmatterFence,
   parseConcept,
+  tryReadDeclaredFrontmatter,
   tryReadFrontmatter,
-  visibleOkfVersion,
 } from "../core/concept";
 import { generateIndexes } from "../core/indexes";
 import { isReservedPath } from "../core/okf-paths";
 import {
   type BundleState,
   type BundleVersionIssue,
+  declaresOkfPaths,
   type OkfVersion,
   okfCapabilities,
   resolveBundleState,
@@ -143,15 +145,7 @@ import { VERSION } from "../meta";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { constitutionPathFor } from "./agent-governance";
 import { parseCommandArgs, singleOptionValue } from "./args";
-import {
-  bundleOfTarget,
-  consumeDeclared03,
-  declaredVersionOf,
-  docsStateOf,
-  isOkf03State,
-  isSymlink,
-  pageStateOf,
-} from "./bundle-of";
+import { bundleOfTarget, declaredVersionOf, docsStateOf, isOkf03State, pageStateOf } from "./bundle-of";
 import { canonicalIdentity, gitIgnoredEntries, readIndexBytes, readSource, toRepoRelative } from "./discover";
 import { dedupeTaskIds, defaultAdapter } from "./link";
 import {
@@ -165,6 +159,7 @@ import {
   resolveRollupDetails,
   taskBlockConcepts,
 } from "./reconcile-shared";
+import { readVersionAsCheck } from "./writer-version";
 
 /**
  * A minimal fetch — the global `fetch` satisfies it, and tests inject a deterministic fake.
@@ -577,10 +572,7 @@ function agentProfileBundle(
   const rootError = rootIndexParseError(docsRoot);
   let graph: BundleGraph;
   try {
-    const state =
-      rootError === null
-        ? consumeDeclared03(loadBundleState(docsRoot))
-        : ({ okfVersion: "0.3", source: "declared" } as const);
+    const state = rootError === null ? loadBundleState(docsRoot) : ({ okfVersion: "0.3", source: "declared" } as const);
     graph = loadBundle(docsRoot, { profile, state, malformedByPath });
   } catch (err) {
     if (malformedByPath.size > 0 || rootError !== null) {
@@ -988,7 +980,7 @@ function validateJudgeFor(root: string, profile: Profile): ValidateJudge {
 
 /** Whether a folder's own index.md declares OKF 0.3. */
 function declaresOkf03(dir: string): boolean {
-  return declaredVersionOf(dir) === "0.3";
+  return declaresOkfPaths(declaredVersionOf(dir));
 }
 
 /** Why a folder's own index.md cannot be parsed, or `null` when it can be, or is not there. */
@@ -996,7 +988,7 @@ function rootIndexParseError(dir: string): unknown | null {
   try {
     const raw = readFileSync(join(dir, "index.md"), "utf8");
     try {
-      tryReadFrontmatter("index.md", raw);
+      tryReadDeclaredFrontmatter("index.md", raw);
       return null;
     } catch (err) {
       return err;
@@ -1004,15 +996,6 @@ function rootIndexParseError(dir: string): unknown | null {
   } catch {
     return null;
   }
-}
-
-/** Apply {@link consumeDeclared03}, dropping the fallback warning for a declared 0.3 bundle. */
-function consumeDeclaredState(version: {
-  readonly state: BundleState;
-  readonly issues: readonly BundleVersionIssue[];
-}): { state: BundleState; issues: readonly BundleVersionIssue[] } {
-  const state = consumeDeclared03(version.state);
-  return state === version.state ? version : { state, issues: [] };
 }
 
 /**
@@ -1054,7 +1037,7 @@ function validateRuleCheckFindings(
   state: BundleState,
 ): CheckFinding[] {
   const findings: CheckFinding[] = [];
-  const strayFence = hasStrayFrontmatterFence(bodyTextForState(file.raw, state))
+  const strayFence = hasStrayFrontmatterFence(bodyTextForState(file.raw, state), state.okfVersion)
     ? strayFenceMessage(repoPath)
     : undefined;
   for (const finding of validateConceptText(repoPath, file.raw, profile, state).findings) {
@@ -1137,7 +1120,7 @@ function tryIndexDriftForBundle(root: string, bundle: Bundle, profile: Profile, 
     const graph = caps.reservedFilesAreConcepts
       ? loadBundle(docsRoot, { profile })
       : loadBundle(docsRoot, { profile, state: bundle.state, malformedByPath: new Map<string, unknown>() });
-    const existing = readIndexBytes(docsRoot, caps.dotPathsAreBundle);
+    const existing = readIndexBytes(docsRoot, caps.dotPathsAreBundle, bundle.state.okfVersion);
     const regenerated = generateIndexes(graph, { existing });
     return indexDriftFindings({ existing, regenerated, fixable: true })
       .filter((finding) => reportsOn(bundle, finding.file))
@@ -1501,6 +1484,7 @@ export async function driftFindingsForBundle(
         rows,
         docPath,
         fixable,
+        keepingCrlf: okfCapabilities(bundle.state.okfVersion).frontmatterWrites === "edited-keys",
       });
       for (const finding of drift) {
         findings.push(prefixFinding(finding, bundle.label, multi));
@@ -1671,7 +1655,7 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
       continue;
     }
     if (ignoredByGit(enclosing, folder)) {
-      warnings.add(`${bundleRoot} is git-ignored, so lore checked 0 files in it`);
+      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context checked")} 0 files in it`);
     }
     const index = loaded.get(enclosing);
     if (index !== undefined) {
@@ -1762,26 +1746,12 @@ function bundleVersionOf(
   unreadable: ReadonlyMap<string, unknown>,
 ): { state: BundleState; issues: readonly BundleVersionIssue[] } {
   const rootIndex = files.find((file) => file.path === "index.md");
-  if (rootIndex !== undefined) {
-    let frontmatter: Record<string, unknown> | null;
-    try {
-      frontmatter = tryReadFrontmatter(rootIndex.path, rootIndex.raw);
-    } catch (err) {
-      const version = visibleOkfVersion(rootIndex.raw);
-      if (version !== "0.3") {
-        throwFirst(unreadable);
-        throw err;
-      }
-      frontmatter = { okf_version: version }; // the page scan reports the fault itself
-    }
-    return consumeDeclaredState(resolveBundleState(frontmatter));
+  try {
+    return readVersionAsCheck(absRoot, rootIndex?.raw);
+  } catch (err) {
+    if (rootIndex !== undefined) throwFirst(unreadable);
+    throw err;
   }
-  if (isSymlink(join(absRoot, "index.md")) && declaresOkf03(absRoot)) {
-    // The walk skips symlinks; a symlinked root index.md that declares 0.3 is still read by
-    // loadBundleState, which refuses a link out of the bundle. Older versions stay unread here.
-    return { state: consumeDeclared03(loadBundleState(absRoot)), issues: [] };
-  }
-  return resolveBundleState(null);
 }
 
 /**

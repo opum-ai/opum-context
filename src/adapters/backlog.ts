@@ -1149,8 +1149,8 @@ export const DEFAULT_STATUS_FLOW: readonly string[] = ["To Do", "In Progress", "
 /**
  * The frozen js-yaml load config (matches concept.ts's ADR-0011 §2 choice): `JSON_SCHEMA` avoids
  * implicit type coercion on plain scalar status names. It is plain `JSON_SCHEMA`, without the
- * concept parser's omitted-value tags (OCTX-955), which makes no difference here: `statuses:` is
- * read as a list of strings, and an omitted value is refused either way.
+ * concept parser's omitted-value tags (OCTX-955), which makes no difference here: an omitted
+ * `statuses:` value is refused either way, and an omitted list item is accepted as `""` either way.
  */
 const CONFIG_YAML_LOAD_OPTIONS = Object.freeze({ schema: yaml.JSON_SCHEMA });
 

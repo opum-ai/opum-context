@@ -50,6 +50,7 @@ import { EXIT_OK, errnoCode, LoreError, WarningCollector, type Writer } from "..
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertNotReservedStem, optionValues, parseCommandArgs } from "./args";
 import { createIfAbsent, ensureDir, findSymlinkSegment } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** Where user templates live, relative to the repo root. */
 const TEMPLATES_DIR = ".lore/templates";
@@ -117,6 +118,7 @@ export function runNew(options: NewOptions): number {
   // OCTX-833: the first workspace access, after this command's own argument validation, so a
   // malformed `lore new` exits 2 (usage) even on a repository the guard would refuse.
   assertWorkspaceWritable(options.root, "new", options.args);
+  assertWriterSeesCheckVersion(join(options.root, DOCS_DIR));
   const configuredProfile = loadProfile({ root: options.root });
   const versionWarnings = new WarningCollector();
   const bundleState = loadBundleState(join(options.root, DOCS_DIR), versionWarnings);

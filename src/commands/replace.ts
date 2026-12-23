@@ -37,6 +37,7 @@ import { emit, type OutputContext, type Renderable } from "../output";
 import { optionValues, parseCommandArgs } from "./args";
 import { canonicalIdentity, readSource, toRepoRelative, withinRepo } from "./discover";
 import { writeFileAtomic } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved, fully git-derived file `lore` regenerates wholesale; editing it via `replace` is futile. */
 const GENERATED_FILE = "log.md";
@@ -128,6 +129,9 @@ export function runReplace(options: ReplaceOptions): number {
 
   const advisories = new WarningCollector();
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun && options.bundleState === undefined) {
+    assertWriterSeesCheckVersion(docsRoot, { legacyOnParseError: true });
+  }
   // A malformed root index is the very text `replace` may be asked to fix: it is never a refusal,
   // and on the legacy path dot-paths remain part of the bundle.
   const state = options.bundleState ?? loadBundleStateOrLegacy(docsRoot, advisories);

@@ -182,6 +182,9 @@ Operational procedures for working on and with lore.
 - [Agent onboarding](runbooks/agent-onboarding.md) — how a coding agent (e.g.
   Claude Code) discovers and uses lore: the generated `SKILL.md`, the CLAUDE.md
   nudge, and `lore instructions`.
+- [Move a bundle to OKF 0.3](runbooks/move-a-bundle-to-okf-0.3.md) — the
+  explicit migration steps, how to go back with git, and the checks before and
+  after.
 - [Lore CLI handover](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/runbooks/lore-cli-handover.md) — the only current,
   context-free route from a fresh session to live owner evidence.
 - [Historical Lore CLI development kickoff](https://github.com/opum-ai/lore-cli/blob/daab2eb45febe9dec511c9161ff3cccdd8e89b21/docs/reference/historical-lore-cli-development-kickoff.md)

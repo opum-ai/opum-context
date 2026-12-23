@@ -79,6 +79,7 @@ import { assertNotReservedStem, optionValues, parseCommandArgs, singleOptionValu
 import { mapWithConcurrency, TASK_DETAILS_CONCURRENCY } from "./concurrency";
 import { writeFileOverwriting } from "./fswrite";
 import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** Options shared by {@link runLink} and {@link runUnlink}; `root`, the streams, and `adapter` are injectable for tests. */
 export interface LinkOptions {
@@ -1012,6 +1013,7 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
   // malformed `lore link`/`lore unlink` exits 2 (usage) even on a repository the guard would refuse.
   assertWorkspaceWritable(options.root, command, options.args);
   const docsRoot = join(options.root, DOCS_DIR);
+  assertWriterSeesCheckVersion(docsRoot);
   const advisories = new WarningCollector();
   const producerProfile = loadProfile({ root: options.root });
   const lintByPath = new Map<string, readonly string[]>();
