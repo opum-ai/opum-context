@@ -32,7 +32,15 @@ import { inStartedName } from "../core/command-name";
 import { type BundleState, okfCapabilities } from "../core/okf-version";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
-import { EXIT_OK, LoreError, singleLine, stripAnsiAndControls, WarningCollector, type Writer } from "../errors";
+import {
+  EXIT_OK,
+  LoreError,
+  readBytesIfPresent,
+  singleLine,
+  stripAnsiAndControls,
+  WarningCollector,
+  type Writer,
+} from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { optionValues, parseCommandArgs } from "./args";
 import { canonicalIdentity, readSource, toRepoRelative, withinRepo } from "./discover";
@@ -83,7 +91,6 @@ interface Target {
 interface PlannedChange {
   readonly display: string;
   readonly abs: string;
-  readonly original: string;
   readonly text: string;
   readonly count: number;
 }
@@ -144,7 +151,7 @@ export function runReplace(options: ReplaceOptions): number {
     if (count === 0 || text === original) {
       continue; // gate on a REAL byte change, so a no-op (e.g. find === replace) never churns a file
     }
-    planned.push({ display: target.display, abs: target.abs, original, text, count });
+    planned.push({ display: target.display, abs: target.abs, text, count });
   }
 
   // Phase 2 — commit the writes (unless dry-run). Every file is swapped through writeFileAtomic by
@@ -155,7 +162,7 @@ export function runReplace(options: ReplaceOptions): number {
     const rollbackWrites: AtomicRollbackWrite[] = planned.map((change) => ({
       abs: change.abs,
       relPath: change.display,
-      before: change.original,
+      before: readBytesIfPresent(change.abs, change.display),
       after: change.text,
     }));
     writeManyAtomicOrRollback(rollbackWrites);

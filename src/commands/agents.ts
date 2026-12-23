@@ -48,7 +48,7 @@ import {
   planCodexBridge,
 } from "../core/codex-bridge";
 import { inStartedName } from "../core/command-name";
-import { ANSI, EXIT_CODES, EXIT_OK, paint, readFileIfPresent, type Writer } from "../errors";
+import { ANSI, EXIT_CODES, EXIT_OK, paint, readBytesIfPresent, readFileIfPresent, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { readAgentGovernance } from "./agent-governance";
 import { parseCommandArgs, usage } from "./args";
@@ -269,7 +269,7 @@ export function applyAgentsBridge(options: ApplyAgentsOptions): AgentsResult {
       rollbackWrites.push({
         abs: absPath,
         relPath: file.path,
-        before: readFileIfPresent(absPath, file.path),
+        before: readBytesIfPresent(absPath, file.path),
         after: contents,
       });
     }
@@ -278,7 +278,7 @@ export function applyAgentsBridge(options: ApplyAgentsOptions): AgentsResult {
       finish = (onRollback) => {
         for (const { abs, relPath } of removals) {
           const mode = statSync(abs).mode & 0o7777;
-          const before = readFileSync(abs, "utf8");
+          const before = readFileSync(abs);
           onRollback(() => {
             if (!existsSync(abs)) {
               writeFileAtomic(abs, before, relPath);

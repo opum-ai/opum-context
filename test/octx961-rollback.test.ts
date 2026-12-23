@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -283,7 +284,7 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
       const a = join(dir, "a.md");
       writeFileSync(a, "a-before");
       let call = 0;
-      const writeAtomic = (abs: string, contents: string, rel: string): void => {
+      const writeAtomic = (abs: string, contents: string | Buffer, rel: string): void => {
         call += 1;
         if (call === 1) {
           writeFileAtomic(abs, contents, rel);
@@ -295,7 +296,7 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
       const thrown = caughtSync(() =>
         writeManyAtomicOrRollback(
           [
-            { abs: a, relPath: "a.md", before: "a-before", after: "a-after" },
+            { abs: a, relPath: "a.md", before: Buffer.from("a-before"), after: "a-after" },
             { abs: join(dir, "b.md"), relPath: "b.md", before: undefined, after: "b-after" },
           ],
           writeAtomic,
@@ -318,7 +319,7 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
       writeFileSync(a, "before");
       chmodSync(a, 0o640);
       let call = 0;
-      const writeAtomic = (abs: string, contents: string, rel: string): void => {
+      const writeAtomic = (abs: string, contents: string | Buffer, rel: string): void => {
         call += 1;
         if (call === 2) throw new Error("second write failed");
         writeFileAtomic(abs, contents, rel);
@@ -327,7 +328,7 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
       expect(() =>
         writeManyAtomicOrRollback(
           [
-            { abs: a, relPath: "a.md", before: "before", after: "after" },
+            { abs: a, relPath: "a.md", before: Buffer.from("before"), after: "after" },
             { abs: join(dir, "b.md"), relPath: "b.md", before: undefined, after: "b" },
           ],
           writeAtomic,
@@ -348,7 +349,7 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
       writeFileSync(src, "old");
       const thrown = caughtSync(() =>
         writeManyAtomicOrRollback(
-          [{ abs: src, relPath: "docs/src.md", before: "old", after: "new" }],
+          [{ abs: src, relPath: "docs/src.md", before: Buffer.from("old"), after: "new" }],
           writeFileAtomic,
           (onRollback) => {
             renameSync(src, dst);
@@ -363,6 +364,176 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
       expect(readFileSync(src, "utf8")).toBe("old");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OCTX-961-2 repair: exact bytes and refusals restored", () => {
+  test.skipIf(skipPerms)("replace: a failed later write restores a Windows-1252 page byte for byte", () => {
+    const root = mkRoot();
+    const bDir = join(root, "docs/b");
+    try {
+      mkdirSync(join(root, "docs"), { recursive: true });
+      const a = join(root, "docs/a.md");
+      const before = Buffer.from([0x61, 0x20, 0xe9, 0x0a]); // "a \xE9\n" in Windows-1252
+      writeFileSync(a, before);
+      writeAt(root, "docs/b/two.md", "a\n");
+      chmodSync(bDir, 0o555);
+
+      const thrown = caughtSync(() =>
+        runReplace({ root, output: JSON_CTX, args: ["a", "b"], stdout: capture(), stderr: capture() }),
+      );
+      expect(thrown).toBeInstanceOf(LoreError);
+      expect((thrown as LoreError).type).toBe("denied");
+      expect((thrown as LoreError).message).toContain("nothing was changed");
+      expect(readFileSync(a).equals(before)).toBe(true);
+      expect(readFileSync(join(root, "docs/b/two.md"), "utf8")).toBe("a\n");
+    } finally {
+      chmodSync(bDir, 0o755);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("supersede: works when docs/ itself is a symlink to a folder", () => {
+    const root = mkRoot();
+    try {
+      writeAt(root, "documentation/adr/0007-old.md", "---\ntype: ADR\n---\nOld.\n");
+      writeAt(root, "documentation/adr/0012-new.md", "---\ntype: ADR\n---\nNew.\n");
+      symlinkSync(join(root, "documentation"), join(root, "docs"));
+      const code = runSupersede({
+        root,
+        output: JSON_CTX,
+        args: ["adr/0007-old", "adr/0012-new"],
+        stdout: capture(),
+        stderr: capture(),
+      });
+      const oldPath = join(root, "documentation/adr/0007-old.md");
+      const newPath = join(root, "documentation/adr/0012-new.md");
+      expect(code).toBe(EXIT_OK);
+      expect(readFileSync(oldPath, "utf8")).toContain("superseded_by: adr/0012-new");
+      expect(readFileSync(newPath, "utf8")).toContain("supersedes: adr/0007-old");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("supersede: writes nothing through a symlinked page below docs/", () => {
+    const root = mkRoot();
+    try {
+      const oldAbs = writeAt(root, "documentation/adr/0007-old.md", "---\ntype: ADR\n---\nOld.\n");
+      const realNew = writeAt(root, "documentation/adr/0012-new-real.md", "---\ntype: ADR\n---\nNew.\n");
+      symlinkSync(realNew, join(root, "documentation/adr/0012-new.md"));
+      symlinkSync(join(root, "documentation"), join(root, "docs"));
+      const oldBefore = readFileSync(oldAbs, "utf8");
+      const newBefore = readFileSync(realNew, "utf8");
+      const thrown = caughtSync(() =>
+        runSupersede({
+          root,
+          output: JSON_CTX,
+          args: ["adr/0007-old", "adr/0012-new"],
+          stdout: capture(),
+          stderr: capture(),
+        }),
+      );
+      expect(thrown).toBeInstanceOf(LoreError);
+      expect(readFileSync(oldAbs, "utf8")).toBe(oldBefore);
+      expect(readFileSync(realNew, "utf8")).toBe(newBefore);
+      expect(lstatSync(join(root, "documentation/adr/0012-new.md")).isSymbolicLink()).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(skipPerms)("rename: a 0444 page is refused denied, naming it, before any write", async () => {
+    const root = mkRoot();
+    const source = join(root, "docs/a.md");
+    try {
+      writeAt(root, "docs/a.md", "---\ntype: Reference\n---\nA.\n");
+      const inbound = writeAt(root, "docs/uses.md", "---\ntype: Story\n---\nSee [a](a.md).\n");
+      chmodSync(source, 0o444);
+      const sourceBefore = readFileSync(source, "utf8");
+      const inboundBefore = readFileSync(inbound, "utf8");
+      const thrown = await caught(
+        runRename({
+          root,
+          output: JSON_CTX,
+          args: ["a", "b"],
+          stdout: capture(),
+          stderr: capture(),
+          backend: "none",
+        }),
+      );
+      expect(thrown).toBeInstanceOf(LoreError);
+      expect((thrown as LoreError).type).toBe("denied");
+      expect(exitCodeFor(thrown)).toBe(EXIT_CODES.denied);
+      expect((thrown as LoreError).message).toContain("docs/a.md");
+      expect(readFileSync(source, "utf8")).toBe(sourceBefore);
+      expect(readFileSync(inbound, "utf8")).toBe(inboundBefore);
+      expect(existsSync(join(root, "docs/b.md"))).toBe(false);
+    } finally {
+      if (existsSync(source)) chmodSync(source, 0o644);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(skipPerms)("supersede: a 0444 page is refused denied, naming it, before any write", () => {
+    const root = mkRoot();
+    const oldAbs = join(root, "docs/adr/0007-old.md");
+    const newAbs = join(root, "docs/adr/0012-new.md");
+    try {
+      writeAt(root, "docs/adr/0007-old.md", "---\ntype: ADR\n---\nOld.\n");
+      writeAt(root, "docs/adr/0012-new.md", "---\ntype: ADR\n---\nNew.\n");
+      chmodSync(newAbs, 0o444);
+      const oldBefore = readFileSync(oldAbs, "utf8");
+      const newBefore = readFileSync(newAbs, "utf8");
+      const thrown = caughtSync(() =>
+        runSupersede({
+          root,
+          output: JSON_CTX,
+          args: ["adr/0007-old", "adr/0012-new"],
+          stdout: capture(),
+          stderr: capture(),
+        }),
+      );
+      expect(thrown).toBeInstanceOf(LoreError);
+      expect((thrown as LoreError).type).toBe("denied");
+      expect(exitCodeFor(thrown)).toBe(EXIT_CODES.denied);
+      expect((thrown as LoreError).message).toContain("docs/adr/0012-new.md");
+      expect(readFileSync(oldAbs, "utf8")).toBe(oldBefore);
+      expect(readFileSync(newAbs, "utf8")).toBe(newBefore);
+    } finally {
+      chmodSync(oldAbs, 0o644);
+      chmodSync(newAbs, 0o644);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("rename: docs/foo as a regular file is a conflict (exit 5), nothing written", async () => {
+    const root = mkRoot();
+    try {
+      const source = writeAt(root, "docs/a.md", "---\ntype: Reference\n---\nA.\n");
+      const blocker = writeAt(root, "docs/foo", "not a directory\n");
+      const sourceBefore = readFileSync(source, "utf8");
+      const thrown = await caught(
+        runRename({
+          root,
+          output: JSON_CTX,
+          args: ["a", "foo/b"],
+          stdout: capture(),
+          stderr: capture(),
+          backend: "none",
+        }),
+      );
+      expect(thrown).toBeInstanceOf(LoreError);
+      expect((thrown as LoreError).type).toBe("conflict");
+      expect(exitCodeFor(thrown)).toBe(EXIT_CODES.conflict);
+      expect((thrown as LoreError).message).toContain("docs/foo");
+      expect(readFileSync(source, "utf8")).toBe(sourceBefore);
+      expect(readFileSync(blocker, "utf8")).toBe("not a directory\n");
+      expect(existsSync(join(root, "docs/foo/b.md"))).toBe(false);
+      expect(existsSync(join(root, "docs/foo/index.md"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
