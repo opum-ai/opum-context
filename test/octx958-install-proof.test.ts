@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   extractCommands,
   FALLBACK_LINE,
@@ -292,6 +292,7 @@ describe("the plugin skill comes from the packed package when it contains one", 
   test("an explicit --plugin-skill path is used as given", () => {
     const selected = selectPluginSkill({ explicit: "/tmp/explicit-skill.md", repoRoot: "/repo" });
     expect(selected.source).toBe("explicit");
-    expect(selected.path).toBe("/tmp/explicit-skill.md");
+    // resolve(): on Windows the absolute path gains the drive letter.
+    expect(selected.path).toBe(resolve("/tmp/explicit-skill.md"));
   });
 });
