@@ -16,13 +16,13 @@ export const KNOWN_OKF_VERSIONS = ["0.1", "0.2", "0.3"] as const;
 export type OkfVersion = (typeof KNOWN_OKF_VERSIONS)[number];
 
 /** The OKF versions this lore build can emit and model exactly. */
-export const SUPPORTED_OKF_VERSIONS: readonly OkfVersion[] = ["0.1", "0.2"];
+export const SUPPORTED_OKF_VERSIONS: readonly OkfVersion[] = KNOWN_OKF_VERSIONS;
 
 /** The version emitted by the built-in profile and assumed when a caller omits a version. */
 export const DEFAULT_OKF_VERSION: OkfVersion = "0.2";
 
 /** The version whose rules apply when a bundle declares a version this build does not support. */
-export const FALLBACK_OKF_VERSION: OkfVersion = "0.2";
+export const FALLBACK_OKF_VERSION: OkfVersion = "0.3";
 
 /** The compatibility version assigned to an unstamped pre-negotiation bundle. */
 export const LEGACY_OKF_VERSION: OkfVersion = "0.1";
