@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`opum-context init` shows its questions in a Windows terminal** (OCTX-771). The start script gave the program pipes instead of the terminal, so `init` always reported that there was no terminal and wrote no agent files. Output that is redirected to a file or a pipe is passed on as before. A script that runs a plain `opum-context init` in a Windows terminal now meets the questions, as on macOS and Linux; any `init` flag except `--allow-no-git`, `--json` or redirected input prevents that.
+- **`opum-context init` shows its questions in a Windows terminal** (OCTX-771). The start script gave the program pipes instead of the terminal, so a plain `init` always reported that there was no terminal and wrote no agent files. Output that is redirected to a file or a pipe is passed on as before. A script that runs a plain `opum-context init` in a Windows terminal now meets the questions, as on macOS and Linux; `--json`, redirected input or error output, or any `init` flag other than `--allow-no-git` prevents that.
 
 - **On macOS, commands that need the index say when OpenSSL 3 is missing and name the install command** (OCTX-956). When the embedded LadybugDB addon cannot load `libssl.3.dylib` or `libcrypto.3.dylib`, the warning now says indexed retrieval needs OpenSSL 3 and names `brew install openssl@3`, then falls back to the slower in-memory backend and says so. Other load failures keep their present warning, and other systems are unchanged.
 
