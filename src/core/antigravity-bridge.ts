@@ -1,4 +1,5 @@
 import { type BridgeAction, type BridgeFilePlan, type BridgePlan, OLD_NAME_FALLBACK } from "./agent-bridge";
+import { isUneditedOldAgentFile } from "./old-agent-files";
 
 /**
  * Google's own official documentation (antigravity.google/docs/cli/best-practices/) names
@@ -44,6 +45,7 @@ export function planAntigravityBridge(input: PlanAntigravityBridgeInput): Bridge
 function planContext(input: PlanAntigravityBridgeInput, desired: string): BridgeFilePlan {
   if (input.contextOnDisk === null) return { path: GEMINI_MD_REL_PATH, action: "created", contents: desired };
   if (input.contextOnDisk === desired) return { path: GEMINI_MD_REL_PATH, action: "unchanged", contents: null };
-  const action: BridgeAction = input.force && !input.check ? "updated" : "protected";
+  const action: BridgeAction =
+    isUneditedOldAgentFile("gemini", input.contextOnDisk) || (input.force && !input.check) ? "updated" : "protected";
   return { path: GEMINI_MD_REL_PATH, action, contents: action === "updated" ? desired : null };
 }

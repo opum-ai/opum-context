@@ -25,6 +25,7 @@
 import type { SkillSource } from "../config";
 import { DETAIL_TOPICS } from "./instructions";
 import { upsertManagedBlock } from "./managed-block";
+import { isUneditedOldAgentFile } from "./old-agent-files";
 
 /** The repo-relative path of the generated skill bridge (pinned by ADR-0004 §3 and cli-surface §agents). */
 export const SKILL_REL_PATH = ".claude/skills/lore/SKILL.md";
@@ -483,6 +484,11 @@ function planSkill(input: PlanBridgeInput): BridgeFilePlan {
   }
   if (input.skillOnDisk === desired) {
     return { path: SKILL_REL_PATH, action: "unchanged", contents: null };
+  }
+  // A file an earlier release wrote and nobody edited is ours, only outdated: the normal command
+  // updates it without --force (OCTX-958). One changed byte no longer matches and stays protected.
+  if (isUneditedOldAgentFile("claude-skill", input.skillOnDisk)) {
+    return { path: SKILL_REL_PATH, action: "updated", contents: desired };
   }
   if (input.force && !input.check) {
     return { path: SKILL_REL_PATH, action: "updated", contents: desired };

@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Guides and agent files name `opum-context`** (OCTX-958). The `instructions` guides and every generated skill, managed block and context file name `opum-context` in every command, with one line saying `lore` is the older package's command; a printed guide names the command the program was started with. An old generated skill stays protected, so run `opum-context agents --force` once per repository after checking for hand edits; a plain `opum-context agents` rewrites an old managed block.
+- **Guides and agent files name `opum-context`** (OCTX-958). The `instructions` guides and every generated skill, managed block and context file name `opum-context` in every command, with one line saying `lore` is the older package's command; a printed guide names the command the program was started with. An old generated agent file from 0.15.1 that nobody edited is updated by the normal command; `--force` is only needed for a hand-edited one.
 
 - The npm package no longer asks for Bun; it needs Node 18 or newer.
 

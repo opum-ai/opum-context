@@ -7,6 +7,7 @@ import {
   withGovernance,
 } from "./agent-bridge";
 import { upsertManagedBlock } from "./managed-block";
+import { isUneditedOldAgentFile } from "./old-agent-files";
 
 /**
  * Where Codex reads repository skills (LCLI-771, ODOC-556): `$REPO_ROOT/.agents/skills`, per
@@ -140,7 +141,8 @@ function planSkill(input: PlanCodexBridgeInput): BridgeFilePlan {
   const desired = buildCodexSkillDoc();
   if (input.skillOnDisk === null) return { path: CODEX_SKILL_REL_PATH, action: "created", contents: desired };
   if (input.skillOnDisk === desired) return { path: CODEX_SKILL_REL_PATH, action: "unchanged", contents: null };
-  const action: BridgeAction = input.force && !input.check ? "updated" : "protected";
+  const action: BridgeAction =
+    isUneditedOldAgentFile("codex-skill", input.skillOnDisk) || (input.force && !input.check) ? "updated" : "protected";
   return {
     path: CODEX_SKILL_REL_PATH,
     action,

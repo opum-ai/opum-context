@@ -1,4 +1,5 @@
 import { type BridgeAction, type BridgeFilePlan, type BridgePlan, OLD_NAME_FALLBACK } from "./agent-bridge";
+import { isUneditedOldAgentFile } from "./old-agent-files";
 
 /**
  * Hermes' official context-file documentation gives project-local `.hermes.md`
@@ -38,6 +39,7 @@ export function planHermesBridge(input: PlanHermesBridgeInput): BridgePlan {
 function planContext(input: PlanHermesBridgeInput, desired: string): BridgeFilePlan {
   if (input.contextOnDisk === null) return { path: HERMES_CONTEXT_REL_PATH, action: "created", contents: desired };
   if (input.contextOnDisk === desired) return { path: HERMES_CONTEXT_REL_PATH, action: "unchanged", contents: null };
-  const action: BridgeAction = input.force && !input.check ? "updated" : "protected";
+  const action: BridgeAction =
+    isUneditedOldAgentFile("hermes", input.contextOnDisk) || (input.force && !input.check) ? "updated" : "protected";
   return { path: HERMES_CONTEXT_REL_PATH, action, contents: action === "updated" ? desired : null };
 }
