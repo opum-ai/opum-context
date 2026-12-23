@@ -74,6 +74,7 @@ import {
   idFromPath,
   serializeConcept,
   tryParseConcept,
+  tryReadDeclaredFrontmatter,
   tryReadFrontmatter,
   visibleOkfVersion,
 } from "./concept";
@@ -84,7 +85,7 @@ import {
   type BundleState,
   type BundleStateResolution,
   DEFAULT_OKF_VERSION,
-  KNOWN_OKF_VERSIONS,
+  declaresOkfPaths,
   LEGACY_OKF_VERSION,
   type OkfVersion,
   okfCapabilities,
@@ -486,15 +487,20 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
   // the concept boundary, never an I/O not_found/denied error.
   let frontmatter: Record<string, unknown> | null = null;
   try {
-    if (raw !== undefined) frontmatter = tryReadFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
+    if (raw !== undefined) frontmatter = tryReadDeclaredFrontmatter(BUNDLE_ROOT_INDEX_PATH, raw);
   } catch (err) {
     // A link out of a 0.3 bundle is refused even when what it points at cannot be parsed.
-    if (raw !== undefined && visibleOkfVersion(raw) === "0.3") refuseRootIndexLinkOutOfBundle(root, rootIndex, "0.3");
+    if (raw !== undefined) {
+      const visible = visibleOkfVersion(raw);
+      if (declaresOkfPaths(visible)) {
+        refuseRootIndexLinkOutOfBundle(root, rootIndex, resolveBundleState({ okf_version: visible }).state);
+      }
+    }
     throw err;
   }
   const resolution = resolveBundleState(frontmatter);
   if (raw !== undefined) {
-    refuseRootIndexLinkOutOfBundle(root, rootIndex, declaredVersion(frontmatter, resolution.state));
+    refuseRootIndexLinkOutOfBundle(root, rootIndex, resolution.state);
   }
   return requireUsableBundleState(resolution, warnings);
 }
@@ -504,7 +510,7 @@ export function loadBundleState(root: string, warnings?: WarningCollector): Bund
  * link is read only to learn the version; the error names the link and its target and prints
  * nothing from the file's content. Broken links and older versions keep their existing behavior.
  */
-function refuseRootIndexLinkOutOfBundle(root: string, rootIndex: string, version: OkfVersion): void {
+function refuseRootIndexLinkOutOfBundle(root: string, rootIndex: string, state: BundleState): void {
   let target: string;
   try {
     if (!lstatSync(rootIndex).isSymbolicLink()) return;
@@ -519,22 +525,13 @@ function refuseRootIndexLinkOutOfBundle(root: string, rootIndex: string, version
     return;
   }
   if (isWithin(realRoot, target)) return;
-  if (okfCapabilities(version).pathFields !== "okf-paths") return;
+  if (okfCapabilities(state.okfVersion).pathFields !== "okf-paths") return;
   throw new LoreError(
     "validation",
     `bundle-root index.md is a symbolic link to ${target}, which is outside the bundle; OKF 0.3 doesn't follow links out of the bundle — put a real index.md there`,
     "put a real index.md there",
     { path: BUNDLE_ROOT_INDEX_PATH, target },
   );
-}
-
-/** The version the root index declares when known, else the resolved fallback state. */
-function declaredVersion(frontmatter: Record<string, unknown> | null, state: BundleState): OkfVersion {
-  const authored = frontmatter?.okf_version;
-  if (typeof authored === "string" && (KNOWN_OKF_VERSIONS as readonly string[]).includes(authored)) {
-    return authored as OkfVersion;
-  }
-  return state.okfVersion;
 }
 
 function isWithin(root: string, target: string): boolean {
@@ -582,24 +579,38 @@ function requireUsableBundleState(
 }
 
 /**
- * The bundle-root index frontmatter when the walk did not load it as a concept (OKF 0.3). Never
- * reads a symlink: a symlinked root index could leave the bundle, and {@link walkMarkdown} skips
- * symlinks for the same reason. A missing or unreadable index is simply absent.
+ * The root `index.md` file that may be read for a bundle: a regular file, or — in OKF 0.3 — a
+ * symlink whose target resolves inside the bundle. A symlink out of the bundle, a broken link, a
+ * directory, and every symlink for an older version are absent.
  */
-export function readRootIndexFrontmatter(root: string, version: OkfVersion): Record<string, unknown> | null {
-  const bundleRoot = join(root, DOCS_DIR);
+export function readableRootIndexPath(bundleRoot: string, version: OkfVersion): string | null {
   const path = join(bundleRoot, "index.md");
-  let contained: boolean;
   try {
-    if (lstatSync(path).isSymbolicLink()) return null;
-    const realRoot = realpathSync(bundleRoot);
-    const realPath = realpathSync(path);
-    const rel = relative(realRoot, realPath);
-    contained = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+    const stat = lstatSync(path);
+    if (stat.isFile()) return path;
+    if (!stat.isSymbolicLink()) return null;
   } catch {
     return null;
   }
-  if (!contained) return null;
+  if (okfCapabilities(version).pathFields !== "okf-paths") return null;
+  try {
+    const realRoot = realpathSync(bundleRoot);
+    const realPath = realpathSync(path);
+    const rel = relative(realRoot, realPath);
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The bundle-root index frontmatter when the walk did not load it as a concept (OKF 0.3). Reads an
+ * in-bundle symlink for OKF 0.3, like `loadBundleState`; never reads a link that leaves the bundle
+ * or any symlink for an older version. A missing or unreadable index is simply absent.
+ */
+export function readRootIndexFrontmatter(root: string, version: OkfVersion): Record<string, unknown> | null {
+  const path = readableRootIndexPath(join(root, DOCS_DIR), version);
+  if (path === null) return null;
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -615,12 +626,15 @@ export function readRootIndexFrontmatter(root: string, version: OkfVersion): Rec
  * versionless bundles keep the caller's `fallback` profile so their written bytes do not move.
  */
 export function profileForWrittenFile(root: string, fallback: Profile): Profile {
+  const bundleRoot = join(root, DOCS_DIR);
   try {
-    if (!lstatSync(join(root, DOCS_DIR, "index.md")).isFile()) return fallback;
+    const stat = lstatSync(join(bundleRoot, "index.md"));
+    if (!stat.isFile() && !stat.isSymbolicLink()) return fallback;
   } catch {
     return fallback;
   }
-  const state = loadBundleStateOrLegacy(join(root, DOCS_DIR));
+  const state = loadBundleStateOrLegacy(bundleRoot);
+  if (readableRootIndexPath(bundleRoot, state.okfVersion) === null) return fallback;
   return okfCapabilities(state.okfVersion).summaryKey === "description"
     ? profileForBundle(loadProfile({ root }), state)
     : fallback;

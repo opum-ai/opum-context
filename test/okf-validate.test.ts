@@ -446,7 +446,7 @@ describe("OCTX-954 E2 — corrections", () => {
     const run = await runCheckCode(root, ["docs/ignored"]);
     expect(run.code).toBe(EXIT_OK);
     expect(run.stdout).toContain("0 files");
-    expect(run.stderr).toContain("docs/ignored is git-ignored, so lore checked 0 files in it");
+    expect(run.stderr).toContain("docs/ignored is git-ignored, so opum-context checked 0 files in it");
   });
 
   test("date-sensitive rules stay off on 0.1", () => {
@@ -458,7 +458,7 @@ describe("OCTX-954 E2 — corrections", () => {
     expect(hasDateSensitiveCheckRules([file], V1)).toBe(false);
   });
 
-  test("a command on a bundle that declares 9.9 falls back to 0.2 with a warning", () => {
+  test("a command on a bundle that declares 9.9 falls back to 0.3 with a warning", () => {
     const root = fixture({
       "docs/index.md": '---\nokf_version: "9.9"\ntype: Reference\ntitle: Docs\nsummary: Root.\n---\n# Docs\n',
       "docs/a.md": PAGE02,

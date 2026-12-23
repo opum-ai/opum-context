@@ -26,7 +26,7 @@ export function taskReadUnavailableReason(
 /** Whether any concept in the graph declares a non-empty `tasks:` list. */
 export function hasTaskLinks(graph: BundleGraph): boolean {
   for (const concept of graph.concepts.values()) {
-    if (toRefList(concept.frontmatter.tasks).length > 0) return true;
+    if (toRefList(concept.frontmatter.tasks, graph.state.okfVersion).length > 0) return true;
   }
   return false;
 }

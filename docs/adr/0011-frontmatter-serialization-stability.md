@@ -55,6 +55,20 @@ list items and omitted keys keep `""`: a `null` list item would fail typed strin
 `tags`; YAML's core schema reads an omitted key as null, js-yaml gives `""` under `JSON_SCHEMA`,
 and Lore keeps that (so a repeat is still a duplicate).
 
+Amended — 2026-12-22 (OCTX-954): for OKF 0.3, a write changes only the frontmatter keys it owns
+and leaves every other byte of the file alone. The key editor (`src/core/frontmatter-edit.ts`)
+reads the real parser's node positions from js-yaml's event stream, splices only the ranges of the
+named keys, and then proves the result by reading the edited text again: it re-parses the
+frontmatter with the version's codec and checks that the mapping equals the expected edit and that
+every unedited line is unchanged. When it cannot prove both — the shape has no safe splice, a
+comment would be lost, or the re-read differs — it refuses with exit 6 and writes nothing
+(commands check everything that can refuse before their first write). This answers the rejected
+"hand-roll a line-preserving YAML patcher" alternative: it does not re-implement YAML, it uses the
+parser's own positions, proves the result by reading it again, and refuses when it cannot. Point 1
+below is amended in the same sense: a 0.3 key edit goes through this parser-backed editor, not a
+hand-written YAML text edit; the whole-block serializer remains the writer for 0.1, 0.2, and new
+files. No value is ever converted and written back (§4).
+
 ## Context
 
 Every non-index concept file in the bundle begins with a YAML frontmatter
@@ -123,7 +137,10 @@ Concretely:
    (`src/core/concept.ts`) owns the `parse`/`stringify` round-trip. gray-matter
    splits the YAML frontmatter from the markdown body; lore mutates the parsed
    object and re-emits with gray-matter's `stringify`. No command reaches around
-   this boundary to hand-edit YAML text.
+   this boundary to hand-edit YAML text. *(Amended (OCTX-954): in OKF 0.3 a key
+   edit goes through `src/core/frontmatter-edit.ts`, a second parser-backed
+   boundary that splices the parser's own positions and proves the result by
+   reading it again; no command hand-edits YAML text.)*
 
 2. **A frozen serializer configuration.** The YAML engine options (the
    `js-yaml`/`yaml` dump options gray-matter delegates to) are pinned in one
@@ -254,7 +271,9 @@ Concretely:
   diff-minimal, but it re-implements a YAML parser badly: it breaks on multi-line
   scalars, anchors, flow collections, and quoting edge cases, and risks emitting
   invalid YAML. Rejected as fragile; gray-matter with a frozen config gets the
-  same diff-minimality safely.
+  same diff-minimality safely. *(Answered (OCTX-954): for OKF 0.3 the key editor
+  uses the real parser's positions, proves the edited result by reading it
+  again, and refuses when it cannot; see the 2026-12-22 amendment above.)*
 
 - **Use a `Date`-coercing or schema-driven serializer that rewrites the whole
   block from the typed object.** Cleanest conceptually, but it discards unknown

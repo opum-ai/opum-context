@@ -40,7 +40,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
-import { profileForWrittenFile } from "../core/bundle";
+import { loadBundleStateOrLegacy, profileForWrittenFile } from "../core/bundle";
 import { tryReadFrontmatter } from "../core/concept";
 import {
   buildDocusaurusScaffold,
@@ -52,11 +52,13 @@ import {
   TAGS_INDEX_REL_PATH,
 } from "../core/consumer-scaffold";
 import { loadProfile } from "../core/profile";
+import { DOCS_DIR } from "../core/scaffold";
 import { SCHEMAS_DIR } from "../core/schema";
 import { EXIT_OK, LoreError, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, usage } from "./args";
 import { classifyExistingFile, writeAllOrRollback } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** Options for {@link runScaffold}; `root`, `clock`, and the stream are injectable for tests. */
 export interface ScaffoldOptions {
@@ -151,6 +153,8 @@ export interface ApplyScaffoldOptions {
 export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
   const { root, target, force } = options;
   const clock = options.clock ?? (() => new Date());
+  // Before any target writes, including one that never otherwise reads the bundle state.
+  assertWriterSeesCheckVersion(join(root, DOCS_DIR), { legacyOnParseError: true });
   // Only mkdocs's builder reads `profile` (to decide docs/tags.md's $schema modeline and form) —
   // loading it unconditionally for every target would make `lore scaffold docusaurus` fail on a
   // malformed .lore/profile.toml/json it never reads, contradicting
@@ -267,7 +271,8 @@ function preservedTagsTimestamp(root: string, clock: () => Date): string {
   }
   let frontmatter: Record<string, unknown> | null;
   try {
-    frontmatter = tryReadFrontmatter(TAGS_INDEX_REL_PATH, raw);
+    const version = loadBundleStateOrLegacy(join(root, DOCS_DIR)).okfVersion;
+    frontmatter = tryReadFrontmatter(TAGS_INDEX_REL_PATH, raw, version);
   } catch {
     return fresh(); // unparseable YAML -- let the normal "differs" collision path handle the file itself
   }

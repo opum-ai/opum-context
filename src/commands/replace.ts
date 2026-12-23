@@ -32,11 +32,20 @@ import { inStartedName } from "../core/command-name";
 import { type BundleState, okfCapabilities } from "../core/okf-version";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
-import { EXIT_OK, LoreError, singleLine, stripAnsiAndControls, WarningCollector, type Writer } from "../errors";
+import {
+  EXIT_OK,
+  LoreError,
+  readBytesIfPresent,
+  singleLine,
+  stripAnsiAndControls,
+  WarningCollector,
+  type Writer,
+} from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { optionValues, parseCommandArgs } from "./args";
 import { canonicalIdentity, readSource, toRepoRelative, withinRepo } from "./discover";
-import { writeFileAtomic } from "./fswrite";
+import { type AtomicRollbackWrite, writeManyAtomicOrRollback } from "./fswrite";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved, fully git-derived file `lore` regenerates wholesale; editing it via `replace` is futile. */
 const GENERATED_FILE = "log.md";
@@ -128,6 +137,9 @@ export function runReplace(options: ReplaceOptions): number {
 
   const advisories = new WarningCollector();
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun && options.bundleState === undefined) {
+    assertWriterSeesCheckVersion(docsRoot, { legacyOnParseError: true });
+  }
   // A malformed root index is the very text `replace` may be asked to fix: it is never a refusal,
   // and on the legacy path dot-paths remain part of the bundle.
   const state = options.bundleState ?? loadBundleStateOrLegacy(docsRoot, advisories);
@@ -146,19 +158,18 @@ export function runReplace(options: ReplaceOptions): number {
     planned.push({ display: target.display, abs: target.abs, text, count });
   }
 
-  // Phase 2 — commit the writes (unless dry-run). Each file goes through writeFileAtomic (LORE-116)
-  // rather than the plain writeFileOverwriting: a crash, kill, or I/O error (e.g. disk full) partway
-  // through a single file's write must never leave that target truncated or half-written — the same
-  // temp-file+rename discipline `lore sync` already relies on for the identical reason. This is
-  // per-file atomicity only, not a whole-run transaction: a failure partway through this loop still
-  // leaves earlier files in this run already committed (by design — there is no cross-file rollback
-  // here, matching `writeAllOrRollback`'s docstring, which notes that broader transactional rollback
-  // for `lore replace` is a separate, deferred concern) and the loop's own error propagates uncaught
-  // so the failure is never silently swallowed.
+  // Phase 2 — commit the writes (unless dry-run). Every file is swapped through writeFileAtomic by
+  // writeManyAtomicOrRollback (LORE-116, OCTX-961): a crash or kill mid-write never truncates one
+  // target, and a failure partway through the run restores every file already swapped (bytes and
+  // mode) before rethrowing, so a repeat applies the replacement once.
   if (!parsed.dryRun) {
-    for (const change of planned) {
-      writeFileAtomic(change.abs, change.text, change.display);
-    }
+    const rollbackWrites: AtomicRollbackWrite[] = planned.map((change) => ({
+      abs: change.abs,
+      relPath: change.display,
+      before: readBytesIfPresent(change.abs, change.display),
+      after: change.text,
+    }));
+    writeManyAtomicOrRollback(rollbackWrites);
   }
 
   const report: ReplaceReport = {

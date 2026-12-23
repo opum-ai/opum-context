@@ -7,7 +7,7 @@ import { runNew } from "../src/commands/new";
 import { runScaffold } from "../src/commands/scaffold";
 import { compileAgentContext } from "../src/core/agent-context";
 import { loadAgentProfiles } from "../src/core/agent-profile";
-import { buildGraph, loadBundle, readRootIndexFrontmatter } from "../src/core/bundle";
+import { buildGraph, loadBundle, profileForWrittenFile, readRootIndexFrontmatter } from "../src/core/bundle";
 import { checkBundle } from "../src/core/check";
 import { conceptSummary } from "../src/core/concept-summary";
 import { buildContext } from "../src/core/context";
@@ -462,12 +462,77 @@ entry point and the only one that carries \`okf_version\`.
     expect(findsNull("[!!str null, other]")).toBe(true);
   });
 
+  test("query --field finds list items that are aliases or block text in 0.3", () => {
+    write("docs/index.md", freshRoot03());
+    write(
+      "docs/reference/mixed.md",
+      [
+        "---",
+        "type: Widget",
+        "title: Mixed",
+        "x-number: &num 1.10",
+        "x-mixed:",
+        "  - plain",
+        "  - *num",
+        "x-block-source: &blocked |-",
+        "  block text",
+        "x-block-list:",
+        "  - plain",
+        "  - |-",
+        "    block item",
+        "x-block-alias:",
+        "  - plain",
+        "  - *blocked",
+        "x-top-alias: *num",
+        "---",
+        "Body.",
+        "",
+      ].join("\n"),
+    );
+    const graph = loadBundle(join(root, "docs"), { frontmatterLint: false });
+    const hits = (key: string, value: string) => query(graph, { fields: [{ key, value }] }).hits.map((hit) => hit.id);
+    expect(hits("x-mixed", "plain")).toEqual(["reference/mixed"]);
+    expect(hits("x-mixed", "1.10")).toEqual(["reference/mixed"]);
+    expect(hits("x-mixed", "1.1")).toEqual([]);
+    expect(hits("x-block-list", "block item")).toEqual(["reference/mixed"]);
+    expect(hits("x-block-alias", "block text")).toEqual(["reference/mixed"]);
+    expect(hits("x-top-alias", "1.10")).toEqual(["reference/mixed"]);
+  });
+
   test("the root index frontmatter is not read through a symlink that leaves the bundle", () => {
     write("outside.md", rootIndex03("Outside title"));
     mkdirSync(join(root, "docs"), { recursive: true });
     symlinkSync(join(root, "outside.md"), join(root, "docs/index.md"));
     expect(readRootIndexFrontmatter(root, "0.3")).toBeNull();
   });
+
+  test.skipIf(process.platform === "win32")(
+    "an in-bundle root index symlink is read for 0.3 and ignored for 0.2",
+    () => {
+      write("docs/meta/root.md", rootIndex03("In-bundle title"));
+      symlinkSync("meta/root.md", join(root, "docs/index.md"));
+      expect(readRootIndexFrontmatter(root, "0.3")).toMatchObject({
+        title: "In-bundle title",
+        description: "Root index.",
+      });
+      expect(readRootIndexFrontmatter(root, "0.2")).toBeNull();
+      expect(profileForWrittenFile(root, defaultProfile()).okfVersion).toBe("0.3");
+      const stdout = capture();
+      const stderr = capture();
+      const code = runNew({
+        root,
+        output: JSON_CTX,
+        args: ["reference", "Storage", "--summary", "How storage works."],
+        clock: () => new Date(TS),
+        stdout,
+        stderr,
+      });
+      expect(code).toBe(0);
+      expect(readFileSync(join(root, "docs/reference/storage.md"), "utf8")).toContain(
+        "description: How storage works.\n",
+      );
+    },
+  );
 
   test("ladybug-source reads the 0.3 root index and the explorer shows its title and description", async () => {
     write("docs/index.md", rootIndex03("Root Title", "https://example.test/repo"));

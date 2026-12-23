@@ -90,12 +90,12 @@ import { type Concept, frontmatterCodec, idFromPath, parseConcept, serializeConc
 import { editFrontmatter } from "../core/frontmatter-edit";
 import { generateIndexes, INDEX_BLOCK_BEGIN, INDEX_BLOCK_END, orphanedIndexPaths } from "../core/indexes";
 import { buildLogWithStats, type GitAdapter, generateLogWithStats, type LogMergeStats } from "../core/log";
-import { regenerateTaskBlock } from "../core/managed-block";
+import { regenerateTaskBlock, regenerateTaskBlockKeepingCrlf } from "../core/managed-block";
 import { okfCapabilities, taskRollupFieldFor } from "../core/okf-version";
 import { loadProfile, type Profile, profileForBundle } from "../core/profile";
 import { type ReconciledStatus, validateReconcileInputs } from "../core/reconcile";
 import { DOCS_DIR } from "../core/scaffold";
-import { EXIT_OK, LoreError, readFileIfPresent, WarningCollector, type Writer } from "../errors";
+import { EXIT_OK, LoreError, readBytesIfPresent, readFileIfPresent, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { type BacklogCommitResult, bunGitSpawn, type GitSpawn, renderBacklogCommitLine } from "../state";
 import {
@@ -109,6 +109,7 @@ import { readIndexBytes, readSource } from "./discover";
 import { type AtomicRollbackWrite, assertNoSymlinkInAnyPath, ensureDir, writeManyAtomicOrRollback } from "./fswrite";
 import { gatherReconciliation, linkedConcepts, readReconcileConfig } from "./reconcile-shared";
 import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
+import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved log file name, excluded from concept scanning (mirrors `rename.ts`'s index handling). */
 const LOG_FILE = "log.md";
@@ -292,6 +293,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
   // reads (see isWriteCommand), so it is not refused here.
   assertWorkspaceWritable(options.root, "sync", options.args);
   const docsRoot = join(options.root, DOCS_DIR);
+  if (!parsed.dryRun) assertWriterSeesCheckVersion(docsRoot);
   const advisories = new WarningCollector();
   // Loaded unconditionally, before the bundle: loadBundle validates every concept's frontmatter
   // against this profile (LORE-84), and it runs regardless of reconciliation eligibility, so the
@@ -342,11 +344,9 @@ export async function runSync(options: SyncOptions): Promise<number> {
     graph.state.okfVersion,
   );
 
-  // bundle-relative path -> { before: pre-run bytes (undefined if the file didn't exist), after: new
-  // bytes }. `before` is captured here, at diff time, alongside `after` — never re-derived later —
-  // so a mid-run rollback (LORE-120) always restores exactly what was actually on disk before this
-  // run touched it, not a re-read that could itself race against a concurrent edit.
-  const writes = new Map<string, { before: string | undefined; after: string }>();
+  // bundle-relative path -> new bytes. Rollback restores the raw bytes read directly before the
+  // first swap (OCTX-961), never decoded text re-encoded.
+  const writes = new Map<string, string>();
   const taskStatusField = taskRollupFieldFor(graph.state.okfVersion);
   const bundleProfile = profileForBundle(profile, graph.state);
   const editedKeys = caps.frontmatterWrites === "edited-keys";
@@ -372,10 +372,10 @@ export async function runSync(options: SyncOptions): Promise<number> {
         : original;
 
     const final = editedKeys
-      ? regenerateTaskBlockKeepingCrlf(base, rows, docPath)
+      ? regenerateTaskBlockKeepingCrlf(base, rows, { docPath })
       : regenerateTaskBlock(base, rows, { docPath });
     if (final !== original) {
-      writes.set(concept.path, { before: original, after: final });
+      writes.set(concept.path, final);
     }
   }
 
@@ -462,15 +462,17 @@ export async function runSync(options: SyncOptions): Promise<number> {
     // if a later one throws, rather than leaving an arbitrary prefix of `writes` committed and the
     // rest not.
     const rollbackWrites: AtomicRollbackWrite[] = [];
-    for (const [path, { before, after }] of writes) {
-      ensureDir(options.root, dirname(`${DOCS_DIR}/${path}`));
-      rollbackWrites.push({ abs: join(docsRoot, path), relPath: `${DOCS_DIR}/${path}`, before, after });
+    for (const [path, after] of writes) {
+      const rel = `${DOCS_DIR}/${path}`;
+      ensureDir(options.root, dirname(rel));
+      const abs = join(docsRoot, path);
+      rollbackWrites.push({ abs, relPath: rel, before: readBytesIfPresent(abs, rel), after });
     }
     // Record the computed write set BEFORE touching disk, so a concurrent waiter can replay the
     // computation in its own checkout (LCLI-792, DEC-282 (a7) item 2). A failure below throws out of
     // the run, so nothing is ever cached for a plan that did not apply here.
     options.planSink?.({
-      writes: [...writes].map(([path, { after }]) => ({
+      writes: [...writes].map(([path, after]) => ({
         path,
         after,
         // The bytes ON DISK now, immediately before the write, hashed raw (nit N1).
@@ -561,7 +563,6 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
     write: SyncWritePlan["writes"][number];
     abs: string;
     relPath: string;
-    before: string | undefined;
   }[] = [];
   for (const write of plan.writes) {
     const relPath = `${DOCS_DIR}/${write.path}`;
@@ -569,7 +570,7 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
     const raw = rawBytesIfPresent(abs);
     if (raw !== undefined && raw.equals(Buffer.from(write.after, "utf8"))) continue;
     if (digestOf(raw) !== write.beforeDigest) return false;
-    pending.push({ write, abs, relPath, before: raw === undefined ? undefined : readFileIfPresent(abs, relPath) });
+    pending.push({ write, abs, relPath });
   }
   const backend = resolveSelectedBackend(root);
   // Same pre-write check as `runSync` (OCTX-961): the sweep after these writes would otherwise
@@ -580,9 +581,9 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
   // it writes the first planned file.
   await nextTurn();
   const rollbackWrites: AtomicRollbackWrite[] = [];
-  for (const { write, abs, relPath, before } of pending) {
+  for (const { write, abs, relPath } of pending) {
     ensureDir(root, dirname(relPath));
-    rollbackWrites.push({ abs, relPath, before, after: write.after });
+    rollbackWrites.push({ abs, relPath, before: readBytesIfPresent(abs, relPath), after: write.after });
   }
   writeManyAtomicOrRollback(rollbackWrites);
 
@@ -647,7 +648,7 @@ function regenerateIndexAndLog(
   options: SyncOptions,
   docsRoot: string,
   graph: BundleGraph,
-  writes: Map<string, { before: string | undefined; after: string }>,
+  writes: Map<string, string>,
 ): {
   orphanedIndexes: readonly string[];
   log: LogMergeStats;
@@ -655,12 +656,12 @@ function regenerateIndexAndLog(
   firstForeignLine: number | undefined;
 } {
   const caps = okfCapabilities(graph.state.okfVersion);
-  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle);
+  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
   const regeneratedIndexes = generateIndexes(graph, { existing: diskIndexBytes });
   for (const [path, bytes] of regeneratedIndexes) {
     const before = diskIndexBytes.get(path);
     if (bytes !== before) {
-      writes.set(path, { before, after: bytes });
+      writes.set(path, bytes);
     }
   }
   const orphaned = orphanedIndexPaths(graph, diskIndexBytes).filter((path) => {
@@ -683,7 +684,7 @@ function regenerateIndexAndLog(
       ? generateLogWithStats([], logOptions)
       : buildLogWithStats(options.gitAdapter ?? realGitAdapter(options.root), { to: headSha }, logOptions);
   if (regenerated.bytes !== existingLog) {
-    writes.set(LOG_FILE, { before: existingLog, after: regenerated.bytes });
+    writes.set(LOG_FILE, regenerated.bytes);
   }
   const firstConversion = regenerated.stats.converted === true && !logHasDateHeading(existingLog);
   return {
@@ -750,20 +751,6 @@ function undatableWarning(stats: LogMergeStats): string {
   const noun = stats.dropped === 1 ? "commit" : "commits";
   const verb = stats.dropped === 1 ? "was" : "were";
   return `${DOCS_DIR}/${LOG_FILE}: skipped ${stats.dropped} undatable ${noun} that could not be dated and ${verb} not added (${droppedSampleList(stats)})`;
-}
-
-/** Regenerate a task block on a CRLF page without turning its line endings into LF. */
-function regenerateTaskBlockKeepingCrlf(
-  base: string,
-  rows: Parameters<typeof regenerateTaskBlock>[1],
-  docPath: string,
-): string {
-  const crlf = base.includes("\r\n") && !/(?:^|[^\r])\n/.test(base) && !/\r(?!\n)/.test(base);
-  if (!crlf) {
-    return regenerateTaskBlock(base, rows, { docPath });
-  }
-  const lf = base.replace(/\r\n/g, "\n");
-  return regenerateTaskBlock(lf, rows, { docPath }).replace(/\n/g, "\r\n");
 }
 
 /**

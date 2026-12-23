@@ -3893,6 +3893,9 @@ describe("lore init — removing backlog/ after a plain --migrate-backlog (LCLI-
     expect(err?.type).toBe("denied");
     expect(exitCodeFor(err as LoreError)).toBe(EXIT_CODES.denied);
     expect(err?.message).toContain("uncommitted changes");
+    expect(err?.message).toContain("migration was applied");
+    expect(err?.message).toContain("backlog/ was not removed");
+    expect(err?.hint).toContain("init --tracker quest --migrate-backlog --remove-backlog");
     // LCLI-525 (opum-doc DEC-172 (4af), arm A), UPDATED by LCLI-699 (DEC-172 (4aj)) and (4ar): the
     // refusal is of the DELETION alone, so it KEEPS the pending record and a rerun IS a recovery —
     // but ONLY while backlog/'s BYTES are unchanged, because the resume fingerprints the source and

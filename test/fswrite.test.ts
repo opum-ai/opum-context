@@ -190,13 +190,13 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
     // b.md is a brand-new file (`before: undefined`) -- exercises the "remove on rollback" branch,
     // not just the "restore prior bytes" one, in the same run as the failure below.
     const writes: AtomicRollbackWrite[] = [
-      { abs: pathA, relPath: "a.md", before: "a-before", after: "a-after" },
+      { abs: pathA, relPath: "a.md", before: Buffer.from("a-before"), after: "a-after" },
       { abs: pathB, relPath: "b.md", before: undefined, after: "b-after" },
-      { abs: pathC, relPath: "c.md", before: "c-before", after: "c-after" },
+      { abs: pathC, relPath: "c.md", before: Buffer.from("c-before"), after: "c-after" },
     ];
     const attempted: string[] = [];
     const boom = new Error("simulated disk failure on the 2nd write");
-    const writeAtomic = (absPath: string, contents: string, relPath: string): void => {
+    const writeAtomic = (absPath: string, contents: string | Buffer, relPath: string): void => {
       attempted.push(relPath);
       if (relPath === "b.md") {
         throw boom;
@@ -204,7 +204,9 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
       writeFileAtomic(absPath, contents, relPath);
     };
 
-    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(boom);
+    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(
+      /simulated disk failure on the 2nd write; nothing was changed/,
+    );
 
     // The 1st write DID land (attempted before the failure) but is rolled back to its pre-run
     // bytes -- not left holding the new bytes it was briefly written with.
@@ -228,14 +230,16 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
       { abs: pathB, relPath: "new-b.md", before: undefined, after: "fresh-b" },
     ];
     const boom = new Error("simulated failure on the 2nd write");
-    const writeAtomic = (absPath: string, contents: string, relPath: string): void => {
+    const writeAtomic = (absPath: string, contents: string | Buffer, relPath: string): void => {
       if (relPath === "new-b.md") {
         throw boom;
       }
       writeFileAtomic(absPath, contents, relPath);
     };
 
-    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(boom);
+    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(
+      /simulated failure on the 2nd write; nothing was changed/,
+    );
     // new-a.md was created by the 1st write, then removed by rollback -- no file left behind at all.
     expect(existsSync(pathA)).toBe(false);
     expect(existsSync(pathB)).toBe(false);
@@ -246,7 +250,7 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
     writeFileSync(pathA, "before");
     const pathB = join(dir, "b.md");
     const writes: AtomicRollbackWrite[] = [
-      { abs: pathA, relPath: "a.md", before: "before", after: "after" },
+      { abs: pathA, relPath: "a.md", before: Buffer.from("before"), after: "after" },
       { abs: pathB, relPath: "b.md", before: undefined, after: "new" },
     ];
     expect(() => writeManyAtomicOrRollback(writes)).not.toThrow();
@@ -254,16 +258,16 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
     expect(readFileSync(pathB, "utf8")).toBe("new");
   });
 
-  test("a rollback failure (the restore itself throws) is swallowed -- the original error is what's thrown", () => {
+  test("a rollback failure names the file that was not restored and never says nothing was changed", () => {
     const pathA = join(dir, "a.md");
     writeFileSync(pathA, "a-before");
     const writes: AtomicRollbackWrite[] = [
-      { abs: pathA, relPath: "a.md", before: "a-before", after: "a-after" },
+      { abs: pathA, relPath: "a.md", before: Buffer.from("a-before"), after: "a-after" },
       { abs: join(dir, "b.md"), relPath: "b.md", before: undefined, after: "b-after" },
     ];
     const originalFailure = new Error("original write failure");
     let call = 0;
-    const writeAtomic = (absPath: string, contents: string, relPath: string): void => {
+    const writeAtomic = (absPath: string, contents: string | Buffer, relPath: string): void => {
       call += 1;
       if (call === 1) {
         writeFileAtomic(absPath, contents, relPath); // the real 1st write, applied normally
@@ -275,7 +279,18 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
       throw new Error("rollback of the 1st write also fails"); // call #3: the undo attempt itself
     };
 
-    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(originalFailure);
+    let thrown: unknown;
+    try {
+      writeManyAtomicOrRollback(writes, writeAtomic);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const message = (thrown as Error).message;
+    expect(message).toContain("original write failure");
+    expect(message).toContain("a.md");
+    expect(message).toContain("not restored");
+    expect(message).not.toContain("nothing was changed");
   });
 });
 

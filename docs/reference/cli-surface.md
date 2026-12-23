@@ -488,7 +488,7 @@ The one thing it may write is its own clone-local coordination state under
   exit `7`: lore cannot tell a removed type from a binary older than the tree,
   so it never advises a prune and points at `git log` instead. See
   [Committed-schema generator stamp](../specs/committed-schema-generator-stamp.md).
-- **Date-sensitive lifecycle checks** — currently only OKF 0.2 `stale_after`.
+- **Date-sensitive lifecycle checks** — currently only OKF 0.2 and 0.3 `stale_after`.
   Every such rule receives one pinned evaluation date: `--as-of YYYY-MM-DD`
   when supplied, otherwise HEAD's recorded committer calendar date. `check`
   never reads the machine clock. If the bundle contains a date-sensitive rule
@@ -521,7 +521,7 @@ differs from the rules above in these points:
 | | |
 |---|---|
 | **Args** | optional `[paths…]` (default: whole bundle) |
-| **Key flags** | `--strict` (treat deterministic warnings as failures for the exit code) · `--as-of YYYY-MM-DD` (pin date-sensitive rules; default HEAD commit date) · `--external` (also probe external-URL liveness — advisory, never gates) |
+| **Key flags** | `--strict` (treat deterministic warnings as failures for the exit code) · `--as-of YYYY-MM-DD` or a date-time with an offset (pin date-sensitive rules; default HEAD commit date) · `--external` (also probe external-URL liveness — advisory, never gates) |
 | **Output** | `kind: check.report` — `findings`, `errorCount`, `warningCount`, `fileCount`, `skippedOutOfBundleLinkCount`, `complete`; plus optional `externalFindings` when `--external` ran, and optional `readCounts` when the bundle holds a Constants document (per type: `entries`, `comparableSources`, `notComparableSources`, `references`; LCLI-596). The skipped and read counts are informational and never affect severity counts or exit status. |
 | **Exit** | `0` no broken bundle-scoped links/anchors, no status drift and no non-`lore:tasks` drift, and no error-tier `required-section`, `frontmatter` or `quote-safety` finding — a bare `<!-- lore:tasks -->` block drift alone is a **warning** and exits `0` · `2` invalid/non-calendar `--as-of` · `3` a linked task id no longer exists, or a date-sensitive rule needs the absent HEAD commit date · `6` any broken bundle-scoped link/anchor (in an OKF 0.3 bundle only under `--strict`), any status drift, any `lore:tasks` block drift under `--strict`, any `<!-- lore:index -->` block drift (`index-drift`), any `required-section` or error-tier `frontmatter` or `quote-safety` finding (or any deterministic warning under `--strict`, or an unknown type under `strict_types`), or any `missing`/`stale`/`orphaned` committed schema · `7` an `unattributable` committed schema (indeterminate — never auto-repair); a run with both `6`- and `7`-class findings exits `7` and still reports every finding. Skipped out-of-bundle links and external-liveness results never affect the exit. |
 
@@ -1224,6 +1224,8 @@ auditable the same way a single-repo one is.
 ---
 
 ## Refactoring
+
+A failed write restores every file already written; a kill between two swaps can leave a mix of old and new files, and `lore check` reports it.
 
 ### `replace`
 

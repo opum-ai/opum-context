@@ -6,8 +6,9 @@
  * the same small fixture as `okf-old-bundles.ts` in a fresh temporary directory, runs one command
  * against it, and returns the exit code, normalized streams and every added, changed or deleted
  * file under the repository root. The only values normalized away are the program's own
- * `lore/<version>` stamp, the exporter's version and the temporary root path. Nothing may depend on
- * the machine: the clock, the git commit and the installed trackers are fixed here.
+ * `lore/<version>` stamp, the exporter's version, the export trailer's stream hash (which covers
+ * the exporter version bytes) and the temporary root path. Nothing may depend on the machine: the
+ * clock, the git commit and the installed trackers are fixed here.
  *
  * A second set of cases runs `init`, `scaffold mkdocs` and `backlog adopt` over a root index that
  * cannot be read as a version declaration.
@@ -209,6 +210,7 @@ export function normalize(text: string, root: string): string {
     .join("lore/<VERSION>")
     .split(`"exporter":{"name":"lore","version":"${VERSION}"`)
     .join('"exporter":{"name":"lore","version":"<VERSION>"')
+    .replace(/"streamHash":"sha256:[0-9a-f]{64}"/g, '"streamHash":"<STREAMHASH>"')
     .split(root)
     .join("<ROOT>");
 }

@@ -188,6 +188,21 @@ export function regenerateTaskBlock(
 }
 
 /**
+ * Regenerate the managed task region on a pure-CRLF page without turning its line endings into LF.
+ * A page with mixed line endings or a lone CR goes through {@link regenerateTaskBlock} unchanged.
+ */
+export function regenerateTaskBlockKeepingCrlf(
+  content: string,
+  rows: readonly ManagedTaskRow[],
+  options: RegenerateTaskBlockOptions,
+): string {
+  const crlf = content.includes("\r\n") && !/(?:^|[^\r])\n/.test(content) && !/\r(?!\n)/.test(content);
+  if (!crlf) return regenerateTaskBlock(content, rows, options);
+  const lf = content.replace(/\r\n/g, "\n");
+  return regenerateTaskBlock(lf, rows, options).replace(/\n/g, "\r\n");
+}
+
+/**
  * Scan `content` for top-level `html` marker nodes, returning the source spans of those matching
  * `beginMarker` / `endMarker`, plus any top-level `html` nodes that carry marker-like text without
  * being a clean, standalone sentinel (`malformed`). The document is parsed with `fromMarkdown` and

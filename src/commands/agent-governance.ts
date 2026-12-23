@@ -35,9 +35,9 @@
 import { statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { effectiveProfileFor } from "../core/bundle";
-import { bodyText } from "../core/check";
-import { tryReadFrontmatter } from "../core/concept";
-import { type BundleState, resolveBundleState } from "../core/okf-version";
+import { bodyTextForState, isDotPath } from "../core/check";
+import { tryReadDeclaredFrontmatter, tryReadFrontmatter } from "../core/concept";
+import { type BundleState, okfCapabilities, resolveBundleState } from "../core/okf-version";
 import { CONSTITUTION_TYPE, loadProfile, profileForBundle } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
 import { canonicalType, isGenericSpelling } from "../core/schema";
@@ -86,18 +86,20 @@ export function discoverAgentGovernanceDocs(root: string): ReadonlyMap<string, A
   }
   const state = readBundleState(docsRoot);
   const bundleProfile = profileForBundle(loadProfile({ root }), state);
+  const dotPathsAreBundle = okfCapabilities(state.okfVersion).dotPathsAreBundle;
   const docs = new Map<string, AgentBlockDoc>();
   for (const rel of walkUnignoredMarkdown(docsRoot)) {
+    if (!dotPathsAreBundle && isDotPath(rel)) continue;
     const display = posix.join(DOCS_DIR, rel);
     let frontmatter: Record<string, unknown> | null;
     let body: string;
     try {
       const raw = readSource(join(docsRoot, rel), display);
-      frontmatter = tryReadFrontmatter(display, raw);
+      frontmatter = tryReadFrontmatter(display, raw, state.okfVersion);
       if (frontmatter === null || typeof frontmatter.type !== "string" || frontmatter.type.trim() === "") {
         continue;
       }
-      body = bodyText(raw);
+      body = bodyTextForState(raw, state);
     } catch {
       continue; // unreadable, or unparseable frontmatter: `lore check` reports it; `lore agents` renders around it
     }
@@ -123,7 +125,9 @@ export function discoverAgentGovernanceDocs(root: string): ReadonlyMap<string, A
  */
 function readBundleState(docsRoot: string): BundleState {
   const raw = readFileIfPresent(join(docsRoot, BUNDLE_ROOT_INDEX), BUNDLE_ROOT_INDEX_DISPLAY);
-  const resolution = resolveBundleState(raw === undefined ? null : tryReadFrontmatter(BUNDLE_ROOT_INDEX_DISPLAY, raw));
+  const resolution = resolveBundleState(
+    raw === undefined ? null : tryReadDeclaredFrontmatter(BUNDLE_ROOT_INDEX_DISPLAY, raw),
+  );
   const error = resolution.issues.find((issue) => issue.severity === "error");
   if (error !== undefined) {
     throw new LoreError(

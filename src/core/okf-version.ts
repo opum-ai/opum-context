@@ -4,7 +4,7 @@
  * A producer profile declares one version lore knows how to emit. A consumed bundle declares its
  * target independently on the bundle-root `index.md`; that declaration, not the local profile,
  * selects read/check/template semantics. Missing declarations are classified explicitly as legacy
- * 0.1, while a future version is consumed best-effort with current 0.2 semantics as OKF §12 asks.
+ * 0.1, while a future version is consumed best-effort with current 0.3 semantics as OKF §12 asks.
  */
 
 import { LoreError } from "../errors";
@@ -16,13 +16,13 @@ export const KNOWN_OKF_VERSIONS = ["0.1", "0.2", "0.3"] as const;
 export type OkfVersion = (typeof KNOWN_OKF_VERSIONS)[number];
 
 /** The OKF versions this lore build can emit and model exactly. */
-export const SUPPORTED_OKF_VERSIONS: readonly OkfVersion[] = ["0.1", "0.2"];
+export const SUPPORTED_OKF_VERSIONS: readonly OkfVersion[] = KNOWN_OKF_VERSIONS;
 
 /** The version emitted by the built-in profile and assumed when a caller omits a version. */
 export const DEFAULT_OKF_VERSION: OkfVersion = "0.2";
 
 /** The version whose rules apply when a bundle declares a version this build does not support. */
-export const FALLBACK_OKF_VERSION: OkfVersion = "0.2";
+export const FALLBACK_OKF_VERSION: OkfVersion = "0.3";
 
 /** The compatibility version assigned to an unstamped pre-negotiation bundle. */
 export const LEGACY_OKF_VERSION: OkfVersion = "0.1";
@@ -220,12 +220,28 @@ export function requireSupportedOkfVersion(value: unknown, key: string, source: 
 }
 
 /**
+ * Whether an unsupported `okf_version` string names a version at or newer than 0.3: an optional
+ * `v` then major.minor, so "0.3.0", "0.4" and "1.0" are future-or-0.3 while "0.2.0", "v0.2",
+ * "0.1.5" and "draft" are not.
+ */
+function isOkf03OrNewer(value: string): boolean {
+  const match = /^v?(\d+)\.(\d+)/.exec(value);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 0 || minor >= 3;
+}
+
+/**
  * Resolve bundle semantics from the root index frontmatter mapping.
  *
  * - Missing root/frontmatter/key is explicitly typed as legacy 0.1.
  * - A supported string is authoritative and clean.
- * - A future string uses current 0.2 semantics with an explicit best-effort warning (OKF §12).
- * - A present non-string/empty value is malformed and produces an error issue.
+ * - An unknown string whose number is 0.3 or newer uses current 0.3 semantics with an explicit
+ *   best-effort warning (OKF §12); any other unknown string keeps the 0.2 rules, as before 0.3,
+ *   and the warning names the rules actually applied.
+ * - A present non-string/empty value is malformed and produces an error issue; it keeps the
+ *   default rules rather than the future-version fallback.
  */
 export function resolveBundleState(rootFrontmatter: Record<string, unknown> | null): BundleStateResolution {
   if (rootFrontmatter === null || !Object.hasOwn(rootFrontmatter, "okf_version")) {
@@ -240,18 +256,19 @@ export function resolveBundleState(rootFrontmatter: Record<string, unknown> | nu
     return { state: { okfVersion: value, source: "declared" }, issues: [] };
   }
   if (typeof value === "string" && value.trim() !== "") {
+    const applied = isOkf03OrNewer(value) ? FALLBACK_OKF_VERSION : DEFAULT_OKF_VERSION;
     return {
-      state: { okfVersion: FALLBACK_OKF_VERSION, source: "future-best-effort", declaredVersion: value },
+      state: { okfVersion: applied, source: "future-best-effort", declaredVersion: value },
       issues: [
         {
           severity: "warning",
-          message: `bundle declares unsupported okf_version ${JSON.stringify(value)}; applying best-effort ${FALLBACK_OKF_VERSION} semantics`,
+          message: `bundle declares unsupported okf_version ${JSON.stringify(value)}; applying best-effort ${applied} semantics`,
         },
       ],
     };
   }
   return {
-    state: { okfVersion: FALLBACK_OKF_VERSION, source: "future-best-effort" },
+    state: { okfVersion: DEFAULT_OKF_VERSION, source: "future-best-effort" },
     issues: [
       {
         severity: "error",
@@ -267,4 +284,25 @@ function describeValue(value: unknown): string {
   if (Array.isArray(value)) return "a list";
   if (typeof value === "object") return "a mapping";
   return `${typeof value} ${JSON.stringify(value)}`;
+}
+
+/**
+ * The semantics for a projection stored in a snapshot. A workspace manifest carries
+ * `"workspace/1"`, which is not an OKF version, so a workspace snapshot keeps the default rules;
+ * any other stored version resolves as a bundle declaration would.
+ */
+export function snapshotBundleState(version: string): BundleState {
+  return version === "workspace/1"
+    ? { okfVersion: DEFAULT_OKF_VERSION, source: "future-best-effort", declaredVersion: version }
+    : resolveBundleState({ okf_version: version }).state;
+}
+
+/**
+ * Whether an authored `okf_version` value, read as a declaration, selects OKF path fields: true
+ * for a declared OKF 0.3 bundle and for an unknown newer version consumed with 0.3 rules; false
+ * for 0.1, 0.2, an unknown older version consumed with 0.2 rules, a missing value and a malformed one.
+ */
+export function declaresOkfPaths(value: unknown): boolean {
+  if (value === undefined) return false;
+  return okfCapabilities(resolveBundleState({ okf_version: value }).state.okfVersion).pathFields === "okf-paths";
 }
