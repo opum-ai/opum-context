@@ -729,9 +729,12 @@ manual promotion procedure here.
 
 ## Failure and recovery
 
-- **A staging run failed partway.** Prefer **Re-run failed jobs**, not
+- **A staging run failed partway.** Approve nothing: an approved package uses
+  up its version. First reject every package that this run already staged
+  (`npm stage reject`), or the next start stops at the first of them. Then
+  prefer **Re-run failed jobs**, not
   **Re-run all jobs**, on the same run: the failed-jobs re-run reuses that run's
-  `npm-packages` artifact, so the packages already staged are this run's bytes.
+  `npm-packages` artifact, so it stages the same bytes.
   "Re-run all jobs" re-runs `package` and overwrites the artifact with a
   rebuild. A fresh dispatch is also possible at the same version; the stage
   checks refuse anything already staged or published, so nothing is stitched
@@ -740,8 +743,10 @@ manual promotion procedure here.
   `npm-packages` with `retention-days: 30`. Past that the artifact is gone, and
   no re-run recovers it: reject the staged versions and re-dispatch the release
   with the next `launcher_rc`.
-- **A version is already staged.** Staging it again is not a resume. Approve or
-  reject it on npmjs.com; if it was rejected, use the next `launcher_rc`.
+- **A version is already staged.** Staging it again is not a resume. Approve it
+  on npmjs.com only when every package of the release is staged and checked;
+  otherwise reject every staged package of this version and start again. The
+  launcher then takes the next `launcher_rc`; a platform package keeps X.
 - **A version is already on the registry with the same bytes.** That is a
   resume only as those bytes; the staging checks compare `dist.integrity` and
   skip only an exact match.
