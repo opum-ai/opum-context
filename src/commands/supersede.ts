@@ -65,10 +65,10 @@ import {
 import { renderLinkTextMismatchWarning, rewriteInbound, rootPath } from "../core/rewrite";
 import { DOCS_DIR, RESERVED_STEMS } from "../core/scaffold";
 import { canonicalType } from "../core/schema";
-import { EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
+import { EXIT_OK, LoreError, readFileIfPresent, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { assertNotReservedStem, parseCommandArgs, usage } from "./args";
-import { writeFileOverwriting } from "./fswrite";
+import { type AtomicRollbackWrite, assertNoSymlinkInAnyPath, writeManyAtomicOrRollback } from "./fswrite";
 
 // DEC-192 (LCLI-669) retired the legacy OKF 0.1 `status` value "superseded" this command used to
 // write: it was never a legal lifecycle value, `lore supersede` writes the effective enum's
@@ -250,9 +250,17 @@ export function runSupersede(options: SupersedeOptions): number {
   const sorted = new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
 
   if (!parsed.dryRun) {
-    for (const [path, bytes] of sorted) {
-      writeFileOverwriting(join(docsRoot, path), bytes, `${DOCS_DIR}/${path}`);
-    }
+    const paths = [...sorted.keys()];
+    assertNoSymlinkInAnyPath(
+      options.root,
+      paths.map((path) => `${DOCS_DIR}/${path}`),
+    );
+    const rollbackWrites: AtomicRollbackWrite[] = paths.map((path) => {
+      const rel = `${DOCS_DIR}/${path}`;
+      const abs = join(docsRoot, path);
+      return { abs, relPath: rel, before: readFileIfPresent(abs, rel), after: sorted.get(path) ?? "" };
+    });
+    writeManyAtomicOrRollback(rollbackWrites);
     // DEC-171/LCLI-691: print the frontmatter lint for the principals just WRITTEN, and no other
     // document — the write-time signal an author wants, never the whole bundle's.
     const writtenLint = new WarningCollector();

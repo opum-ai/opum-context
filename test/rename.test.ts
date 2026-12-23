@@ -1221,21 +1221,19 @@ describe("lore rename — data-loss-safe relocation (review fixes)", () => {
     const raceContents = "RACE: concurrently created between precheck and move\n";
 
     // rewriteInbound's `assertTargetFree`-satisfying precheck already ran clean (the destination did
-    // not exist at plan time) by the time commitWrites reaches the moved file's own write — the LAST
-    // writeFileSync `moveFile`'s renameSync follows is the one writing the file's new bytes into its
-    // OLD path (rename.ts's commitWrites: `writeFileOverwriting(absFrom, ...)` immediately before
-    // `moveFile(absFrom, absTo, ...)`). Hooking exactly that call — identified by its unique
+    // not exist at plan time) by the time commitWrites reaches the moved file's own write — the
+    // atomic write into its OLD path commits by renaming a temp file onto `srcAbs`, immediately
+    // before `moveFile(absFrom, absTo, ...)`. Hooking that rename — identified by its unique
     // destination path, not by ordinal, so this survives an unrelated reordering of the other writes
     // in the same commit — and creating the destination file there simulates a concurrent writer (or
     // a second `lore` invocation) landing in the race window between the precheck and the real move,
     // deterministically, without any actual concurrency.
-    const realWriteFileSync = fs.writeFileSync.bind(fs);
-    const spy = spyOn(fs, "writeFileSync").mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
-      if (String(args[0]) === srcAbs) {
-        realWriteFileSync(destAbs, raceContents);
+    const realRenameSync = fs.renameSync.bind(fs);
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === srcAbs) {
+        writeFileSync(destAbs, raceContents);
       }
-      // biome-ignore lint/suspicious/noExplicitAny: forwarding to the real writeFileSync overload set
-      return (realWriteFileSync as any)(...args);
+      return realRenameSync(from as string, to as string);
     });
 
     let thrown: unknown;
@@ -1256,9 +1254,13 @@ describe("lore rename — data-loss-safe relocation (review fixes)", () => {
 
     expect(thrown).toBeInstanceOf(LoreError);
     expect((thrown as LoreError).type).toBe("conflict"); // the SAME conflict type assertTargetFree raises
+    expect((thrown as LoreError).message).toContain("nothing was changed");
     // The concurrently created file at the destination survives byte-for-byte — never silently
     // replaced by the renamed content.
     expect(readFileSync(destAbs, "utf8")).toBe(raceContents);
+    // The rolled-back source is back at its old name with its old bytes, not left rewritten.
+    expect(existsSync(srcAbs)).toBe(true);
+    expect(readFileSync(srcAbs, "utf8")).toBe("---\ntype: Reference\n---\nOrders.\n");
   });
 
   test("renames into a not-yet-existing directory (creates it) (#5)", async () => {

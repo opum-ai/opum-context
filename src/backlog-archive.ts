@@ -199,6 +199,15 @@ export function archiveAndDeleteBacklog(
 ): ArchiveEvidence {
   // ── Phase 1: pre-commit. Nothing below may touch `backlog/`. ──────────────────
   const entries = planBacklogSnapshot(root);
+  const stagingRel = `${dataPath(root, STAGING_PARENT)}/staging-backlog-${sanitizeId(id)}`;
+  const stagingAbs = join(root, stagingRel);
+  if (existsSync(stagingAbs))
+    throw new LoreError(
+      "conflict",
+      `staging path ${stagingRel} already exists`,
+      "a prior transaction did not settle; resolve the staging directory, then rerun",
+      { stagingRel },
+    );
   let evidence: ArchiveEvidence | undefined;
   try {
     evidence = buildArchive(root, entries, zip, id);
@@ -222,15 +231,6 @@ export function archiveAndDeleteBacklog(
 
     // ── Phase 2: the atomic commit boundary. ──────────────────────────────────────
     ensureDir(root, dataPath(root, STAGING_PARENT));
-    const stagingRel = `${dataPath(root, STAGING_PARENT)}/staging-backlog-${sanitizeId(id)}`;
-    const stagingAbs = join(root, stagingRel);
-    if (existsSync(stagingAbs))
-      throw new LoreError(
-        "conflict",
-        `staging path ${stagingRel} already exists`,
-        "a prior transaction did not settle; resolve the staging directory, then rerun",
-        { stagingRel },
-      );
     // ── From here on the original files live ONLY under stagingAbs (recoverable). ─
     const handlePostCommit = (postCommit: unknown): never => {
       // Post-commit failure: the staged tree (or what survives of it) is still recoverable.
@@ -300,14 +300,18 @@ export function archiveAndDeleteBacklog(
       return handlePostCommit(postCommit);
     }
   } catch (error) {
-    // Never leave a partially-written zip behind on any pre/post-commit refusal that did NOT
+    // Never leave archive or inventory evidence behind on any pre/post-commit refusal that did NOT
     // consume the archive as recovery evidence.
     try {
       if (evidence === undefined || !isRecoveryFailure(error)) {
-        const candidate = `${dataPath(root, ARCHIVE_DIR)}/backlog-${sanitizeId(id)}.zip`;
-        if (existsSync(join(root, candidate))) unlinkSync(join(root, candidate));
-        else if (evidence !== undefined && existsSync(join(root, evidence.zipRel)))
-          unlinkSync(join(root, evidence.zipRel));
+        const archiveDir = dataPath(root, ARCHIVE_DIR);
+        const artifacts = [
+          evidence?.zipRel ?? `${archiveDir}/backlog-${sanitizeId(id)}.zip`,
+          evidence?.inventoryRel ?? `${archiveDir}/backlog-${id}.inventory.json`,
+        ];
+        for (const rel of artifacts) {
+          if (existsSync(join(root, rel))) unlinkSync(join(root, rel));
+        }
       }
     } catch {
       /* best-effort cleanup; the thrown error still names the state */

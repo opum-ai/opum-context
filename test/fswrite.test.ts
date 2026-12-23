@@ -204,7 +204,9 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
       writeFileAtomic(absPath, contents, relPath);
     };
 
-    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(boom);
+    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(
+      /simulated disk failure on the 2nd write; nothing was changed/,
+    );
 
     // The 1st write DID land (attempted before the failure) but is rolled back to its pre-run
     // bytes -- not left holding the new bytes it was briefly written with.
@@ -235,7 +237,9 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
       writeFileAtomic(absPath, contents, relPath);
     };
 
-    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(boom);
+    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(
+      /simulated failure on the 2nd write; nothing was changed/,
+    );
     // new-a.md was created by the 1st write, then removed by rollback -- no file left behind at all.
     expect(existsSync(pathA)).toBe(false);
     expect(existsSync(pathB)).toBe(false);
@@ -254,7 +258,7 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
     expect(readFileSync(pathB, "utf8")).toBe("new");
   });
 
-  test("a rollback failure (the restore itself throws) is swallowed -- the original error is what's thrown", () => {
+  test("a rollback failure names the file that was not restored and never says nothing was changed", () => {
     const pathA = join(dir, "a.md");
     writeFileSync(pathA, "a-before");
     const writes: AtomicRollbackWrite[] = [
@@ -275,7 +279,18 @@ describe("writeManyAtomicOrRollback — all-or-nothing across a multi-file write
       throw new Error("rollback of the 1st write also fails"); // call #3: the undo attempt itself
     };
 
-    expect(() => writeManyAtomicOrRollback(writes, writeAtomic)).toThrow(originalFailure);
+    let thrown: unknown;
+    try {
+      writeManyAtomicOrRollback(writes, writeAtomic);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const message = (thrown as Error).message;
+    expect(message).toContain("original write failure");
+    expect(message).toContain("a.md");
+    expect(message).toContain("not restored");
+    expect(message).not.toContain("nothing was changed");
   });
 });
 

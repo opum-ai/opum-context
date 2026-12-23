@@ -54,7 +54,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { errnoCode, LoreError } from "../errors";
+import { deriveMessage, errnoCode, LoreError } from "../errors";
 
 /**
  * Refuse if any path segment from `root` down to (and including) `relPath` already exists as a
@@ -523,51 +523,71 @@ export interface AtomicRollbackWrite {
   readonly after: string;
 }
 
+/** A final step run after every file swap, inside the helper's rollback scope (OCTX-961). */
+export type FinishStep = (onRollback: (undo: () => void, relPath: string) => void) => void;
+
 /**
- * Write every entry in `writes` via {@link writeFileAtomic} (each individual write keeping its own
- * per-file atomicity — a crash mid-write never truncates a single target), and if any write in the
- * list throws, undo every write this call already applied — in reverse order — before rethrowing:
- * a file that had prior content is restored to its `before` bytes; a file that did not exist before
- * this call (`before: undefined`) is removed. This closes the gap {@link writeFileAtomic}'s own
- * docstring flags ("a failure partway through a multi-file commit loop still leaves files already
- * written in that same run committed, with no cross-file rollback") for callers that opt in by
- * routing their whole write set through here instead of a bare loop (`lore sync`, LORE-120).
- *
- * `writeAtomic` is injectable (defaulting to the real {@link writeFileAtomic}) so a test can force a
- * failure on a specific write deterministically, mirroring {@link writeAllBytes}'s own injected
- * `write` — the same reason applies: a real disk failure at an exact, chosen point in a multi-file
- * loop is not reliably reproducible against a real filesystem.
- *
- * Rollback is best-effort, matching {@link writeAllOrRollback}'s own discipline: a failure while
- * undoing one entry is swallowed (rather than thrown) so the original write failure — not a
- * secondary cleanup failure — is what the caller ultimately sees, and every other already-applied
- * entry still gets its own undo attempt rather than the whole rollback aborting on the first one
- * that fails.
+ * Write every entry in `writes` via {@link writeFileAtomic}, then run `finish` inside the same `try`;
+ * on any failure undo every swap in reverse (moved file to its old name, old bytes and mode back,
+ * new file removed), name what failed and say nothing was changed — or name each file the restore
+ * failed to put back instead of claiming nothing changed. `writeAtomic` is injectable for tests.
  */
 export function writeManyAtomicOrRollback(
   writes: readonly AtomicRollbackWrite[],
   writeAtomic: (absPath: string, contents: string, relPath: string) => void = writeFileAtomic,
+  finish?: FinishStep,
 ): void {
-  const applied: AtomicRollbackWrite[] = [];
+  const applied: Array<{ write: AtomicRollbackWrite; mode: number | undefined }> = [];
+  const finishUndos: Array<{ undo: () => void; relPath: string }> = [];
   try {
     for (const write of writes) {
+      let mode: number | undefined;
+      if (write.before !== undefined) {
+        try {
+          mode = statSync(write.abs).mode & 0o7777;
+        } catch {
+          mode = undefined;
+        }
+      }
       writeAtomic(write.abs, write.after, write.relPath);
-      applied.push(write);
+      applied.push({ write, mode });
     }
+    finish?.((undo, relPath) => finishUndos.push({ undo, relPath }));
   } catch (err) {
-    for (const write of applied.reverse()) {
+    const unrestored: string[] = [];
+    for (const { undo, relPath } of finishUndos.reverse()) {
+      try {
+        undo();
+      } catch {
+        unrestored.push(relPath);
+      }
+    }
+    for (const { write, mode } of applied.reverse()) {
       try {
         if (write.before === undefined) {
           rmSync(write.abs, { force: true });
         } else {
           writeAtomic(write.abs, write.before, write.relPath);
+          if (mode !== undefined) {
+            chmodSync(write.abs, mode);
+          }
         }
       } catch {
-        // Best-effort rollback; see the shared discipline note above.
+        unrestored.push(write.relPath);
       }
     }
-    throw err;
+    throw rollbackError(err, unrestored);
   }
+}
+
+/** Compose the failure message for a rolled-back write, naming any file the restore failed to put back. */
+function rollbackError(cause: unknown, unrestored: readonly string[]): unknown {
+  const base = deriveMessage(cause);
+  const detail =
+    unrestored.length === 0
+      ? `${base}; nothing was changed`
+      : `${base}; restore failed and these files were not restored: ${[...new Set(unrestored)].join(", ")}`;
+  return cause instanceof LoreError ? new LoreError(cause.type, detail, cause.hint, cause.input) : new Error(detail);
 }
 
 /**
