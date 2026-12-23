@@ -1651,6 +1651,7 @@ describe("OCTX-958 a printed finding names the command the program was started w
 interface NamedCommandForm {
   readonly file: string;
   readonly text: string;
+  readonly binary: "opum-context" | "lore";
   readonly command: string;
   readonly flags: readonly string[];
 }
@@ -1714,6 +1715,7 @@ function commandFormsIn(file: string, text: string, strictStart = false): NamedC
           forms.push({
             file,
             text: scope,
+            binary: token,
             command: "",
             flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
           });
@@ -1726,12 +1728,13 @@ function commandFormsIn(file: string, text: string, strictStart = false): NamedC
           /(?:^|[\s(])(?:run|rerun|e\.g\.|use|then|via|like|stop)\s+$/iu.test(part.slice(0, at));
         const known = findManifestCommand(verb, token === "lore") !== undefined;
         if (!known) {
-          if (introduced) forms.push({ file, text: scope, command: verb, flags: [] });
+          if (introduced) forms.push({ file, text: scope, binary: token, command: verb, flags: [] });
           continue;
         }
         forms.push({
           file,
           text: scope,
+          binary: token,
           command: verb,
           flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
         });
@@ -1777,13 +1780,26 @@ function commandFormsInSource(): NamedCommandForm[] {
 }
 
 test("every command named in a hint or message exists with the flags it names, checked against the manifest", () => {
-  const manifest = buildManifest();
-  const commands = new Map(buildManifest(true).commands.map((command) => [command.name, command]));
-  const globalFlags = new Set(manifest.globalFlags.map((flag) => flag.name));
+  // A form spelled `opum-context` is checked against the new package's manifest, where the
+  // alias-only `context` and `tasks` do not exist; a form spelled `lore` is checked against the
+  // alias manifest, which carries them (OCTX-958).
+  const manifests = {
+    "opum-context": buildManifest(false),
+    lore: buildManifest(true),
+  } as const;
+  const commandsByBinary = {
+    "opum-context": new Map(manifests["opum-context"].commands.map((command) => [command.name, command])),
+    lore: new Map(manifests.lore.commands.map((command) => [command.name, command])),
+  } as const;
+  const globalFlagsByBinary = {
+    "opum-context": new Set(manifests["opum-context"].globalFlags.map((flag) => flag.name)),
+    lore: new Set(manifests.lore.globalFlags.map((flag) => flag.name)),
+  } as const;
   const forms = commandFormsInSource();
   expect(forms.length).toBeGreaterThanOrEqual(80);
   const failures: string[] = [];
   for (const form of forms) {
+    const globalFlags = globalFlagsByBinary[form.binary];
     if (form.command === "") {
       const bad = form.flags.filter((flag) => !globalFlags.has(flag));
       if (bad.length > 0) {
@@ -1791,7 +1807,7 @@ test("every command named in a hint or message exists with the flags it names, c
       }
       continue;
     }
-    const command = commands.get(form.command);
+    const command = commandsByBinary[form.binary].get(form.command);
     if (command === undefined) {
       failures.push(`${form.file}: unknown command "${form.command}" in ${JSON.stringify(form.text)}`);
       continue;
