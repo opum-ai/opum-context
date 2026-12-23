@@ -87,6 +87,9 @@
  *   expires its waiters too, and so does a queue of holders each under it (the deadline resets
  *   whenever the holder changes, F4, which bounds each holder rather than the queue). Expiry is the
  *   documented cost of an advisory lock: one stderr line and one duplicated computation.
+ * - {@link ADVISORY_WAIT_NOTICE_MS} = 2 s — a waiter still waiting after this long writes ONE line
+ *   on stderr naming the holder and the longest wait that applies to it. Before this it is silent,
+ *   so a routine short wait still looks exactly like an uncontended run.
  *
  * Dead-pid detection is the common case and needs none of that: a same-host lock whose recorded
  * `pid` is not alive (and which is past the floor) is broken on the next poll.
@@ -137,6 +140,18 @@
  * deadline is read from a monotonic seam instead ({@link AdvisoryResultOptions.elapsed}), so no
  * wall-clock adjustment can turn a bounded wait into an unbounded one.
  *
+ * ## Interrupted holders and long waits (OCTX-964)
+ *
+ * While this process holds the lock it installs handlers for SIGINT, SIGTERM and SIGHUP. Each stops
+ * the heartbeat, releases the lock through the module's own owner-checked release synchronously,
+ * removes the handlers, and re-raises the same signal on this process so it ends by that signal as
+ * it would have without the lock. The handlers exist only while the lock is held and are not
+ * installed on Windows, where these POSIX signals do not exist. A waiter that has waited
+ * {@link ADVISORY_WAIT_NOTICE_MS} writes exactly one line to stderr (in JSON mode too, never on
+ * stdout) saying it waits for another run that holds the lock path; the line names the holder's pid
+ * and acquisition time when the record is readable, and the longest wait that applies to that case:
+ * the rest of the 30 s dead-pid floor for a dead same-host owner, otherwise the hard wait limit.
+ *
  * ## Failing open (DEC-282 (a8))
  *
  * The lock is advisory in the strict sense: a run that cannot coordinate still runs. Two paths do
@@ -147,8 +162,9 @@
  * - a broken mechanism — an uncreatable/unwritable lock directory, or any errno other than `EEXIST`
  *   from the lock or break file (`EACCES`, `EISDIR`, `ENOSPC`, …).
  *
- * A routine wait prints nothing: a contended run that is released or broken in time looks exactly
- * like an uncontended one (DEC-282 (a14) Q3).
+ * A routine wait that ends within {@link ADVISORY_WAIT_NOTICE_MS} prints nothing: a contended run
+ * that is released or broken in time looks exactly like an uncontended one (DEC-282 (a14) Q3). A
+ * longer wait prints one such line describing the holder and its longest wait (OCTX-964).
  *
  * ## Portability (the repo's CI has a windows-latest leg)
  *
@@ -192,6 +208,8 @@ export const ADVISORY_STALE_MS = 600_000;
 export const ADVISORY_WAIT_MARGIN_MS = 60_000;
 /** Hard wait bound; past it the run proceeds unlocked. Sized past the stale backstop on purpose. */
 export const ADVISORY_MAX_WAIT_MS = ADVISORY_STALE_MS + ADVISORY_WAIT_MARGIN_MS;
+/** A waiter still waiting after this long writes one stderr line describing the holder and its bound. */
+export const ADVISORY_WAIT_NOTICE_MS = 2_000;
 
 /** The recovery bounds, each overridable per call (tests move the clock instead of sleeping). */
 export interface AdvisoryBounds {
@@ -237,10 +255,11 @@ export const ADVISORY_ENV_INPUTS: readonly string[] = Object.freeze([
 /** An advisory line the mechanism wants the caller to write to stderr. */
 export interface AdvisoryNotice {
   /**
-   * `"unlocked"`, emitted at most once, when coordination is abandoned (DEC-282 (a8)). There is no
-   * "waiting" kind: a routine wait prints nothing ((a14) Q3).
+   * `"waiting"` fires at most once when a wait passes {@link ADVISORY_WAIT_NOTICE_MS}; `"unlocked"`
+   * fires at most once when coordination is abandoned (DEC-282 (a8)). A shorter routine wait prints
+   * nothing ((a14) Q3).
    */
-  readonly kind: "unlocked";
+  readonly kind: "waiting" | "unlocked";
   /** A complete, single-line sentence (no trailing newline). */
   readonly message: string;
 }
@@ -519,9 +538,9 @@ export interface AdvisoryResultOptions<T> {
   /** The work to do while holding the lock. */
   readonly compute: () => Promise<T> | T;
   /**
-   * Advisory lines the mechanism wants written to stderr. `"unlocked"` fires at most once, when the
-   * caller abandons coordination (DEC-282 (a8)). A routine wait writes nothing. Never written to
-   * stdout.
+   * Advisory lines the mechanism wants written to stderr. `"waiting"` fires at most once after
+   * {@link ADVISORY_WAIT_NOTICE_MS}; `"unlocked"` fires at most once when the caller abandons
+   * coordination (DEC-282 (a8)). A shorter routine wait writes nothing. Never written to stdout.
    */
   readonly onNotice?: (notice: AdvisoryNotice) => void;
   /** Overrides for the bounds. */
@@ -625,6 +644,8 @@ export async function withAdvisoryResult<T>(options: AdvisoryResultOptions<T>): 
   // bound applies per wedged holder rather than to a queue position.
   const startedWaitingAt = ctx.elapsed();
   let holderSince = startedWaitingAt;
+  let waitStartedAt: number | null = null;
+  let waitingNotified = false;
 
   const dir = advisoryDir(options.commonDir);
   const resultPath = advisoryResultPath(options.commonDir, options.resultName);
@@ -680,6 +701,7 @@ export async function withAdvisoryResult<T>(options: AdvisoryResultOptions<T>): 
       // written and released in between (the cost, a few git spawns per locked run, is accepted for
       // correctness; the round-3 ruling amends the earlier "only after a wait").
       const heartbeat = startHeartbeat(ctx, owner);
+      const signals = installLockSignalHandlers(ctx, owner, heartbeat);
       try {
         // Inside the try so a throwing rehasher releases the lock instead of leaving it behind.
         const keyHash = reusable ? (options.rehash === undefined ? options.inputHash : options.rehash()) : null;
@@ -706,7 +728,19 @@ export async function withAdvisoryResult<T>(options: AdvisoryResultOptions<T>): 
         return { value, reused: false, waited, forced: false };
       } finally {
         clearInterval(heartbeat);
-        releaseLock(ctx, owner);
+        // A signal that arrived while `compute` blocked the main thread is queued until the event
+        // loop turns. The lock is still held here, and the handlers are still installed: one turn
+        // lets that handler release the lock and end the process by the signal instead of the
+        // signal being dropped when the listeners are removed on the way out.
+        try {
+          await nextTurn();
+        } finally {
+          try {
+            releaseLock(ctx, owner);
+          } finally {
+            signals.stop();
+          }
+        }
       }
     }
 
@@ -725,10 +759,12 @@ export async function withAdvisoryResult<T>(options: AdvisoryResultOptions<T>): 
 
     // F4: reset the deadline when the holder's owner changes, so the bound applies per wedged
     // holder rather than to a queue position.
+    const elapsedNow = ctx.elapsed();
+    if (waitStartedAt === null) waitStartedAt = elapsedNow;
     const holderOwner = snapshot.record?.owner ?? null;
     if (holderOwner !== lastOwner) {
       lastOwner = holderOwner;
-      holderSince = ctx.elapsed();
+      holderSince = elapsedNow;
     }
 
     if (isLockSnapshotStale(snapshot, ctx)) {
@@ -745,12 +781,18 @@ export async function withAdvisoryResult<T>(options: AdvisoryResultOptions<T>): 
       }
     }
 
-    if (ctx.elapsed() - holderSince >= bounds.maxWaitMs) {
+    const afterWait = ctx.elapsed();
+    if (afterWait - holderSince >= bounds.maxWaitMs) {
       // A holder nothing could recover must not block forever (DEC-282 (a8) rule 1).
       return unlock(ctx, undefined, expiryCause(ctx, snapshot), () => options.compute(), waited);
     }
 
-    // A routine wait is silent ((a14) Q3): only expiry and a broken mechanism write a line.
+    // A short routine wait is silent ((a14) Q3); after ADVISORY_WAIT_NOTICE_MS it says once what it
+    // waits for and how long that can last (OCTX-964).
+    if (!waitingNotified && afterWait - waitStartedAt >= ADVISORY_WAIT_NOTICE_MS) {
+      waitingNotified = true;
+      ctx.notice({ kind: "waiting", message: waitingMessage(ctx, snapshot) });
+    }
     await ctx.sleep(bounds.pollMs);
   }
 }
@@ -806,6 +848,51 @@ function describeCause(cause: unknown): string {
 /** The cause named by the expiry line, including the break file's state and the remedy. */
 function expiryCause(ctx: CallContext, snapshot: LockSnapshot): string {
   return `waited ${seconds(ctx.bounds.maxWaitMs)} and ${describeHolder(snapshot, ctx)} still holds the lock; ${describeBreakState(ctx)}`;
+}
+
+/**
+ * The one long-wait line (OCTX-964): the lock path, the holder's pid and acquisition time when its
+ * record is readable, and the longest wait that applies to this case by this module's own rules.
+ */
+function waitingMessage(ctx: CallContext, snapshot: LockSnapshot): string {
+  const holder = describeWaitingHolder(snapshot);
+  return `waiting for another run that holds ${ctx.lockPath}${holder}; waiting at most ${seconds(waitLimitMs(ctx, snapshot))}`;
+}
+
+/** ` (pid 123, since 2026-…Z)` when the record is readable, otherwise nothing. */
+function describeWaitingHolder(snapshot: LockSnapshot): string {
+  const record = snapshot.record;
+  if (record === null) return "";
+  const parts: string[] = [];
+  if (Number.isFinite(record.pid)) parts.push(`pid ${record.pid}`);
+  if (Number.isFinite(record.acquiredAt)) parts.push(`since ${isoTime(record.acquiredAt)}`);
+  return parts.length === 0 ? "" : ` (${parts.join(", ")})`;
+}
+
+/** ISO-8601 for a wall-clock ms value, falling back to the raw value when out of Date's range. */
+function isoTime(milliseconds: number): string {
+  if (!Number.isFinite(milliseconds) || Math.abs(milliseconds) > 8.64e15) return `${milliseconds}ms`;
+  return new Date(milliseconds).toISOString();
+}
+
+/**
+ * The longest wait that applies to this holder (OCTX-964). A dead same-host owner is recovered once
+ * the lock passes the dead-pid floor, so what remains of that floor (clamped to `[0, floor]`) is the
+ * bound; every other holder is bounded by the module's hard wait limit.
+ */
+function waitLimitMs(ctx: CallContext, snapshot: LockSnapshot): number {
+  const record = snapshot.record;
+  const deadOwner =
+    record !== null &&
+    record.hostname === ctx.host &&
+    record.owner !== "" &&
+    Number.isSafeInteger(record.pid) &&
+    record.pid > 0 &&
+    !ctx.isAlive(record.pid);
+  if (!deadOwner) return ctx.bounds.maxWaitMs;
+  const age = snapshotAge(snapshot, ctx.now());
+  const rest = ctx.bounds.pidGoneFloorMs - age;
+  return Math.max(0, Math.min(ctx.bounds.pidGoneFloorMs, rest));
 }
 
 /** A one-clause description of a lock snapshot's holder. */
@@ -1142,6 +1229,50 @@ function startHeartbeat(ctx: CallContext, owner: string): ReturnType<typeof setI
   }, ctx.bounds.heartbeatMs);
 }
 
+/** POSIX signals that release the held lock and end the process by that signal (OCTX-964). */
+const LOCK_SIGNALS: readonly NodeJS.Signals[] = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** The installed signal listeners; `stop` removes them and is idempotent. */
+interface LockSignalHandlers {
+  stop(): void;
+}
+
+/**
+ * Install the three lock-release signal handlers for this holding (OCTX-964). A handler stops the
+ * heartbeat, releases the lock with the module's own owner-checked release synchronously, removes
+ * the handlers, and re-raises the same signal on this process so it ends by that signal exactly as
+ * an uninterruptible run would have. Windows has none of these POSIX signals, so none is installed.
+ */
+function installLockSignalHandlers(
+  ctx: CallContext,
+  owner: string,
+  heartbeat: ReturnType<typeof setInterval>,
+): LockSignalHandlers {
+  const installed: { readonly signal: NodeJS.Signals; readonly handler: () => void }[] = [];
+  let stopped = false;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    for (const { signal, handler } of installed) process.removeListener(signal, handler);
+  };
+  for (const signal of LOCK_SIGNALS) {
+    const handler = (): void => {
+      try {
+        // The module's own release re-reads the lock under the break file and unlinks it only when
+        // its record still names this owner, so a lock taken over by another process is untouched.
+        releaseLock(ctx, owner);
+      } finally {
+        clearInterval(heartbeat);
+        stop();
+        process.kill(process.pid, signal);
+      }
+    };
+    process.on(signal, handler);
+    installed.push({ signal, handler });
+  }
+  return { stop };
+}
+
 /** Remove the lock, but only if this process still owns it — re-verified under the break file. */
 function releaseLock(ctx: CallContext, owner: string): void {
   let mine: BreakHandle | null;
@@ -1279,4 +1410,9 @@ function defaultIsProcessAlive(pid: number): boolean {
 
 function realSleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
+}
+
+/** One turn of the event loop, so queued signal callbacks can run before listeners are removed. */
+function nextTurn(): Promise<void> {
+  return new Promise((done) => setTimeout(done, 0));
 }
