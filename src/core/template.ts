@@ -569,7 +569,7 @@ Every principle in this constitution MUST name how compliance with it is verifie
 
 Rationale: a rule that nothing verifies is context rather than enforcement, and it drifts unnoticed.
 
-Check: \`lore check\` rejects a principle that has no Check line.
+Check: \`opum-context check\` rejects a principle that has no Check line.
 
 ## Governance
 
@@ -618,7 +618,7 @@ fields:
   __proto__ would read as "proto" and List<String> as "List"
 - meaning: what it is for
 - source_of_truth: "<repository-relative path>#<dotted.key>" in a JSON, TOML or YAML file, whose
-  value lore check compares with this one; or "this-doc" when this document is the source
+  value \`opum-context check\` compares with this one; or "this-doc" when this document is the source
 - status: active, deprecated or retired
 - optional: kind, avoid, owner, used_by, hot (true or false), and replaced_by (an active entry's
   id, required when status is deprecated)

@@ -51,6 +51,7 @@ import {
   type ConsumerScaffoldOptions,
   type ConsumerScaffoldPlan,
   TAGS_INDEX_REL_PATH,
+  withOldHeader,
 } from "../core/consumer-scaffold";
 import { loadProfile } from "../core/profile";
 import { DOCS_DIR } from "../core/scaffold";
@@ -198,7 +199,7 @@ export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
     // file as a collision regardless of its content.
     const statuses = plan.files.map((file) => ({
       file,
-      status: classifyExistingFile(join(root, file.path), file.contents),
+      status: classifyPlanned(join(root, file.path), file.contents),
     }));
     const differingFiles = statuses.filter((s) => s.status === "differs").map((s) => s.file.path);
     const collisions = [...blockedDirs, ...differingFiles];
@@ -216,6 +217,17 @@ export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
   const files = writeAllOrRollback(root, plan.dirs, filesToWrite, { force });
 
   return { target, force, files, notes: plan.notes ?? [] };
+}
+
+/**
+ * {@link classifyExistingFile}, but a file equal byte for byte to the plan with the old `lore`
+ * header is also `unchanged` (it is left as it is).
+ */
+function classifyPlanned(path: string, contents: string): ReturnType<typeof classifyExistingFile> {
+  const status = classifyExistingFile(path, contents);
+  if (status !== "differs") return status;
+  const old = withOldHeader(contents);
+  return old !== contents && classifyExistingFile(path, old) === "unchanged" ? "unchanged" : status;
 }
 
 /**

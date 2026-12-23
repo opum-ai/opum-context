@@ -185,7 +185,7 @@ describe("OKF 0.3 new documents", () => {
 # yaml-language-server: $schema=../.lore/schemas/reference.schema.json
 type: Reference
 title: Documentation
-summary: Root index of this OKF documentation bundle, created by \`lore init\`.
+summary: Root index of this OKF documentation bundle, created by \`opum-context init\`.
 generated:
   by: lore/${VERSION}
   at: ${TS}
@@ -194,7 +194,7 @@ okf_version: "0.2"
 
 # Documentation
 
-This is the root index of an OKF documentation bundle, created by \`lore init\`.
+This is the root index of an OKF documentation bundle, created by \`opum-context init\`.
 Add concepts under \`docs/\` and link them from here. This file is the bundle's
 entry point and the only one that carries \`okf_version\`.
 `;
@@ -571,11 +571,12 @@ entry point and the only one that carries \`okf_version\`.
     expect(pack.sections.find((item) => item.conceptId === "guides/a")?.score).toBeGreaterThan(0);
   });
 
-  test("the new 0.3 root index uses opum-context, not lore init", () => {
+  test("the new 0.3 and 0.2 root indexes use opum-context, not lore init", () => {
     const rootIndex = freshRoot03();
     expect(rootIndex).toContain("opum-context");
     expect(rootIndex).not.toContain("lore init");
-    const old = buildScaffold({ timestamp: TS }).files.find((file) => file.path === "docs/index.md")?.contents ?? "";
-    expect(old).toContain("`lore init`");
+    const older = buildScaffold({ timestamp: TS }).files.find((file) => file.path === "docs/index.md")?.contents ?? "";
+    expect(older).toContain("`opum-context init`");
+    expect(older).not.toContain("lore init");
   });
 });

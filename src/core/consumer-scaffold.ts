@@ -254,6 +254,18 @@ const TAGS_INDEX_BODY = `
 <!-- material/tags -->
 `;
 
+/** The command every scaffolded header names, whatever name the program was started with. */
+const HEADER_COMMAND = "opum-context";
+
+/**
+ * The bytes `plan` had before the header named {@link HEADER_COMMAND} (0.15.1 wrote `lore`), so an
+ * untouched file of that age still counts as unchanged. Only the header line differs; a file with no
+ * such header comes back as it is.
+ */
+export function withOldHeader(contents: string): string {
+  return contents.replace(`Generated once by \`${HEADER_COMMAND} scaffold `, "Generated once by `lore scaffold ");
+}
+
 /**
  * The shared "generated once, user-owned" disclaimer every scaffolded config's header comment
  * carries, so the wording and `--force` phrasing live in one place instead of being copy-pasted
@@ -261,7 +273,7 @@ const TAGS_INDEX_BODY = `
  * `lore scaffold <target>` invocation and the consumer-compatibility.md section to cite.
  */
 function generatedHeader(commentPrefix: string, target: string, docSection: string): string {
-  return `${commentPrefix} Generated once by \`lore scaffold ${target}\` — user-owned; re-run with --force to regenerate.
+  return `${commentPrefix} Generated once by \`${HEADER_COMMAND} scaffold ${target}\` — user-owned; re-run with --force to regenerate.
 ${commentPrefix} See docs/reference/consumer-compatibility.md ${docSection} and ADR-0010 for the rationale.`;
 }
 

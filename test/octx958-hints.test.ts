@@ -744,11 +744,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["a3eeb221f91936eb", "ab61b737e619d260", "3fb0b438489fc221"],
   },
   {
-    file: "src/core/consumer-scaffold.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated scaffold file header)",
-    hashes: ["881944de3c26ef1c"],
-  },
-  {
     file: "src/core/cross-ref.ts",
     reason: "fixed legacy-relative paths (profile files)",
     hashes: ["822e3be4905779d8", "cf983bd0bc7e7e39"],
@@ -786,6 +781,11 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     ],
   },
   {
+    file: "src/core/consumer-scaffold.ts",
+    reason: "old scaffold header, matched so a file 0.15.1 wrote counts as unchanged",
+    hashes: ["673bfb9b6e6bc3f7"],
+  },
+  {
     file: "src/core/ladybug-lifecycle.ts",
     reason: "legacy detection and fixed legacy-relative cache path",
     hashes: ["f8f0f49c735d24ac", "f8f0f49c735d24ac", "ca8be2d97040de88", "0968403fd87a25b2"],
@@ -812,17 +812,14 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/scaffold.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated scaffold templates; also fixed paths)",
+    reason: "generated scaffold templates that say lore as the product name; also fixed paths",
     hashes: [
+      "525f6e43e7ca6aac",
       "3fc9a725ff1c774d",
       "bbc4b4d24475e76c",
       "f8f0f49c735d24ac",
       "87e1b96295387c89",
       "18e6f3cd3894ee6e",
-      "10be2b7bbef8c34b",
-      "a209ed4127a85b07",
-      "dc629a1ba88daa86",
-      "c8af7615a120405e",
     ],
   },
   {
@@ -835,11 +832,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     file: "src/core/snapshot-store.ts",
     reason: "fixed legacy-relative cache path",
     hashes: ["0302a6bf19655c02"],
-  },
-  {
-    file: "src/core/template.ts",
-    reason: "generated file text (Constitution and Constants body templates)",
-    hashes: ["9110a02cad8e791c", "86ca6c45bd62c0c3"],
   },
   {
     file: "src/core/workspace-retrieval.ts",
@@ -1037,8 +1029,14 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/scaffold.ts",
-    reason: "generated file (the OKF 0.3 root index), read by whoever opens it, whoever generated it",
-    hashes: ["c8a9d759fad4bbd9"],
+    reason:
+      "generated files (root index, config.toml, profile.toml), read by whoever opens them, whoever generated them",
+    hashes: ["c8a9d759fad4bbd9", "15132ae33ffe9949", "d2382197f0d95eb5", "525f6e43e7ca6aac"],
+  },
+  {
+    file: "src/core/template.ts",
+    reason: "generated file text (Constitution and Constants bodies)",
+    hashes: ["9d11e7ed22c66918", "4baf1885d5f97a20"],
   },
 ];
 

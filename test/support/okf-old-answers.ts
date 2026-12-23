@@ -198,12 +198,26 @@ function snapshot(root: string): Map<string, string> {
 }
 
 /**
+ * The generated texts that name `opum-context` since OCTX-958, put back into the spelling the
+ * golden was recorded with: only the command name in them changed. Each entry is one exact command,
+ * so any other difference still shows.
+ */
+const RENAMED_IN_GENERATED_TEXT = ["init", "sync", "check", "types", "supersede", "scaffold"] as const;
+
+function withRecordedNames(text: string): string {
+  return RENAMED_IN_GENERATED_TEXT.reduce(
+    (out, command) => out.replace(new RegExp(`\`opum-context ${command}(?=[\` ])`, "g"), `\`lore ${command}`),
+    text,
+  ).replace(/`lore supersede` writes when/g, "lore supersede writes when");
+}
+
+/**
  * Replace the program's version and the temporary root. JSON output holds the root JSON-escaped,
  * which differs from the plain form on Windows (each back slash is doubled), so that form goes
  * first. Every other path the recorded commands print is repository-relative with forward slashes.
  */
 export function normalize(text: string, root: string): string {
-  return text
+  return withRecordedNames(text)
     .split(JSON.stringify(root).slice(1, -1))
     .join("<ROOT>")
     .split(`lore/${VERSION}`)
