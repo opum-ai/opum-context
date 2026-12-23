@@ -16,9 +16,13 @@ okf_version: "0.1"
 
 # lore documentation
 
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.
+
 **lore** is a thin, OKF-native documentation CLI — Bun + TypeScript, published
-on npm as [`@opum-ai/lore`](https://www.npmjs.com/package/@opum-ai/lore)
-(bin `lore`); the current version and its release evidence live in
+on npm as [`@opum-ai/context`](https://www.npmjs.com/package/@opum-ai/context)
+(command `opum-context`); the current version and its release evidence live in
 [Lore CLI release truth](reference/lore-cli-release-truth.md). It makes
 repo-resident markdown a first-class, agent-readable
 [Open Knowledge Format](reference/okf-conformance.md)
@@ -26,14 +30,14 @@ bundle, couples that bundle to a **task tracker** — Quest or
 [Backlog.md](runbooks/backlog-json-patch.md), selected per bundle — and serves it
 to both humans and coding agents through a deterministic, non-interactive CLI.
 The repository is the single source of truth. Its canonical GitHub location is
-[`opum-ai/lore-cli`](https://github.com/opum-ai/lore-cli).
+[`opum-ai/opum-context`](https://github.com/opum-ai/opum-context).
 
 lore is deliberately **thin** and **zero-config**: it does not reimplement its
 tracker backends, Confluence, or the documentation consumers (MkDocs, Docusaurus,
 Obsidian). Its core is deterministic with **no LLM dependency** — every command
 is reproducible, idempotent, CI- and agent-safe (non-interactive by default,
 stable exit codes, machine-readable `--json`). The agent bridge is a generated
-`.claude/skills/lore/SKILL.md` plus `lore instructions`; an MCP server is a
+`.claude/skills/lore/SKILL.md` plus `opum-context instructions`; an MCP server is a
 secondary, deferred transport over the same core.
 
 This file is the OKF bundle's reserved **root `index.md`** — the only file in the
@@ -83,11 +87,11 @@ How lore is built and how its pieces fit together.
   — what to build to lead the field: the delivered `--as-of` determinism fix,
   the cheap credibility layer, and what to reject outright.
 - [Local graph platform roadmap](specs/local-graph-platform-roadmap.md) — the
-  completed M6–M8 sequence for indexed `graph`/`query`/`context`, packaging
+  completed M6–M8 sequence for indexed `graph`/`query`/`pack`, packaging
   gates, the local graph explorer, workspace impact, and provenance.
 - [Architecture](reference/architecture.md) — the deterministic-core /
   thin-transport shape: `core/` library, the CLI as primary transport, the
-  Backlog and Confluence adapters, and `.lore/` state.
+  Backlog and Confluence adapters, and `.opum/context/` state.
 - [Tech stack](reference/tech-stack.md) — Bun (pinned), TypeScript, the
   exact-pinned Commander parser and Lore-owned lifecycle/output seams, the
   `js-yaml` frontmatter boundary, mdast parsing, Zod, and approved generic
@@ -103,9 +107,9 @@ How lore is built and how its pieces fit together.
 Stable, factual concepts: contracts, schemas, and conformance facts that other
 docs and tools rely on.
 
-- [CLI surface](reference/cli-surface.md) — every `lore` command, its flags,
+- [CLI surface](reference/cli-surface.md) — every `opum-context` command, its flags,
   and what it does (`init`, `new`, `link`, `sync`, `check`, `validate`,
-  `query`, `context`, `graph`, `replace`, `rename`, `supersede`, `scaffold`,
+  `query`, `pack`, `graph`, `replace`, `rename`, `supersede`, `scaffold`,
   `instructions`).
 - [CLI contract](reference/cli-contract.md) — the additive-only output and
   behavior contract: `--json` / `--plain` / pretty precedence, the
@@ -181,7 +185,7 @@ Operational procedures for working on and with lore.
   #790's pinned merge commit to published Backlog.md `v1.49.0`.
 - [Agent onboarding](runbooks/agent-onboarding.md) — how a coding agent (e.g.
   Claude Code) discovers and uses lore: the generated `SKILL.md`, the CLAUDE.md
-  nudge, and `lore instructions`.
+  nudge, and `opum-context instructions`.
 - [Move a bundle to OKF 0.3](runbooks/move-a-bundle-to-okf-0.3.md) — the
   explicit migration steps, how to go back with git, and the checks before and
   after.
