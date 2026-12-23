@@ -64,13 +64,21 @@ import {
   rewriteInbound,
 } from "../core/rewrite";
 import { DOCS_DIR } from "../core/scaffold";
-import { EXIT_CODES, EXIT_OK, LoreError, WarningCollector, type Writer } from "../errors";
+import { EXIT_CODES, EXIT_OK, LoreError, readBytesIfPresent, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { type BacklogCommitResult, type GitSpawn, renderBacklogCommitLine } from "../state";
 import { persistTrackerWrites, resolveSelectedBackend, type TrackerWriteRef } from "../tracker-persistence";
 import { assertNotReservedStem, parseCommandArgs, usage } from "./args";
 import { canonicalIdentity, readIndexBytes } from "./discover";
-import { assertNoSymlinkInAnyPath, ensureDir, moveFile, writeFileOverwriting } from "./fswrite";
+import {
+  type AtomicRollbackWrite,
+  assertFileWritable,
+  assertNoSymlinkInAnyPath,
+  ensureDir,
+  type FinishStep,
+  moveFile,
+  writeManyAtomicOrRollback,
+} from "./fswrite";
 import {
   assertNoCommaInId,
   assertNoLabelCaseCollision,
@@ -393,21 +401,21 @@ function assertTargetFree(plan: RewritePlan, docsRoot: string): void {
 
 /**
  * Commit the planned writes to disk. Every target is swept for a symlinked ancestor (or, for the
- * in-place rewrites, a symlinked final component too — {@link writeFileOverwriting} is a plain
- * `writeFileSync`, which follows a symlink at the final path segment, unlike {@link moveFile}'s
- * `renameSync`, which atomically replaces whatever is at the destination without ever dereferencing
- * it) BEFORE any single write begins (LORE-93 AC#5) — `ensureDir`'s own per-call guard alone would
+ * in-place rewrites, a symlinked final component too — the atomic writer's `renameSync` replaces
+ * whatever is at the destination without ever dereferencing it, unlike a plain `writeFileSync`)
+ * BEFORE any single write begins (LORE-93 AC#5) — `ensureDir`'s own per-call guard alone would
  * only refuse once the loop below REACHES a bad target, by which point earlier targets in the same
  * plan may already be on disk. Parent directories are then created (so a target in a brand-new
- * category directory does not fail with ENOENT), the in-place rewrites are written, and the renamed
- * file is relocated **last** by {@link moveFile} — its new bytes are written into the source path
- * and then the inode is renamed, which is atomic and safe even for a case-only rename on a
- * case-insensitive filesystem. {@link moveFile} itself re-verifies the destination immediately
- * before that rename (LORE-132), so a destination that appeared after {@link assertTargetFree}'s
- * earlier plan-time check runs is refused with the same `conflict` rather than silently replaced.
- * (A mid-commit IO failure UNRELATED to a symlink can still leave the bundle partially rewritten —
- * cross-file transactional rollback for that case is a shared concern with `lore replace`, deferred;
- * the preflight sweep above only closes the symlink-specific gap.)
+ * category directory does not fail with ENOENT), every page is checked for write permission before
+ * anything is written (OCTX-961: a mode-0444 page renames no longer silently swaps over), the
+ * in-place rewrites and the source file are swapped atomically through
+ * {@link writeManyAtomicOrRollback}, and the renamed file is relocated **last** by {@link moveFile}
+ * in the helper's `finish` step — its new bytes are written into the source path and then the inode
+ * is renamed, which is atomic and safe even for a case-only rename on a case-insensitive filesystem.
+ * Any failure restores every file already swapped (bytes and mode) and returns a moved file to its
+ * old name. {@link moveFile} itself re-verifies the destination immediately before that rename
+ * (LORE-132), so a destination that appeared after {@link assertTargetFree}'s earlier plan-time
+ * check runs is refused with the same `conflict` rather than silently replaced.
  */
 function commitWrites(writes: Map<string, string>, plan: RewritePlan, docsRoot: string, root: string): void {
   const movedTo = plan.rename?.to;
@@ -419,23 +427,59 @@ function commitWrites(writes: Map<string, string>, plan: RewritePlan, docsRoot: 
   }
   assertNoSymlinkInAnyPath(root, targets);
 
+  const ensureParent = (relPath: string): void => {
+    const dir = dirname(relPath);
+    if (dir !== ".") {
+      ensureDir(root, dir);
+    }
+  };
+  const pending: Array<{ abs: string; relPath: string; after: string }> = [];
   for (const [path, bytes] of writes) {
     if (path === movedTo) {
       continue; // the moved file is relocated below, not written at its new path here
     }
-    const abs = join(docsRoot, path);
-    ensureDir(root, dirname(`${DOCS_DIR}/${path}`));
-    writeFileOverwriting(abs, bytes, `${DOCS_DIR}/${path}`);
+    pending.push({ abs: join(docsRoot, path), relPath: `${DOCS_DIR}/${path}`, after: bytes });
   }
   if (plan.rename !== null) {
+    pending.push({
+      abs: join(docsRoot, plan.rename.from),
+      relPath: `${DOCS_DIR}/${plan.rename.from}`,
+      after: writes.get(plan.rename.to) ?? "",
+    });
+  }
+  // `ensureDir` runs before the first read (OCTX-961): a regular file where a new directory must
+  // go raises the clear conflict here instead of a raw ENOTDIR from reading a child path.
+  for (const { relPath } of pending) {
+    ensureParent(relPath);
+  }
+  if (plan.rename !== null) {
+    ensureParent(`${DOCS_DIR}/${plan.rename.to}`);
+  }
+  for (const { abs, relPath } of pending) {
+    assertFileWritable(abs, relPath);
+  }
+  const rollbackWrites: AtomicRollbackWrite[] = pending.map(({ abs, relPath, after }) => ({
+    abs,
+    relPath,
+    before: readBytesIfPresent(abs, relPath),
+    after,
+  }));
+  let finish: FinishStep | undefined;
+  if (plan.rename !== null) {
+    const relFrom = `${DOCS_DIR}/${plan.rename.from}`;
+    const relTo = `${DOCS_DIR}/${plan.rename.to}`;
     const absFrom = join(docsRoot, plan.rename.from);
     const absTo = join(docsRoot, plan.rename.to);
-    ensureDir(root, dirname(`${DOCS_DIR}/${plan.rename.to}`));
-    // Write the new bytes into the source file, then rename the source to its destination — never
-    // write-new-then-delete-old, which would destroy a case-only rename's single inode.
-    writeFileOverwriting(absFrom, writes.get(plan.rename.to) ?? "", `${DOCS_DIR}/${plan.rename.from}`);
-    moveFile(absFrom, absTo, `${DOCS_DIR}/${plan.rename.to}`);
+    finish = (onRollback) => {
+      onRollback(() => {
+        if (existsSync(absTo) && !existsSync(absFrom)) {
+          moveFile(absTo, absFrom, relFrom);
+        }
+      }, relFrom);
+      moveFile(absFrom, absTo, relTo);
+    };
   }
+  writeManyAtomicOrRollback(rollbackWrites, undefined, finish);
 }
 
 // ── Index regeneration ───────────────────────────────────────────────────────────

@@ -557,7 +557,7 @@ describe("lore replace — command-level suites (root fixture)", () => {
   });
 
   describe("lore replace — commit-phase write atomicity (LORE-116)", () => {
-    test("a write failure partway through the commit loop leaves the earlier file intact, the failing file untruncated, later files untouched, and the error surfaces", () => {
+    test("a write failure partway through the commit loop restores the earlier file, leaves the failing file untruncated, later files untouched, and the error surfaces", () => {
       writeDoc("docs/a.md", "x");
       writeDoc("docs/b.md", "x");
       writeDoc("docs/c.md", "x"); // sorted after b.md — must never be reached once b.md's write throws
@@ -599,7 +599,7 @@ describe("lore replace — command-level suites (root fixture)", () => {
         writeSpy.mockRestore();
       }
 
-      expect(readFileSync(join(root, "docs/a.md"), "utf8")).toBe("y"); // committed before the failure
+      expect(readFileSync(join(root, "docs/a.md"), "utf8")).toBe("x"); // rolled back to its pre-run bytes
       expect(readFileSync(join(root, "docs/b.md"), "utf8")).toBe("x"); // temp write failed — original bytes intact, not truncated
       expect(readFileSync(join(root, "docs/c.md"), "utf8")).toBe("x"); // loop aborted before this file was ever attempted
       expect(readdirSync(join(root, "docs")).filter((f) => f.startsWith(".lore-sync-tmp"))).toEqual([]); // no stray temp file left behind (LORE-231: the mid-write failure still cleans up)
@@ -607,9 +607,8 @@ describe("lore replace — command-level suites (root fixture)", () => {
       // Discriminating assertions (LORE-116 review): the commit phase must go through writeFileAtomic's
       // temp-file+rename discipline, not a plain writeFileSync straight at the destination. Without these,
       // the four assertions above pass identically against the pre-fix writeFileOverwriting code path too.
-      expect(openedPaths).toHaveLength(2); // a.md's temp create, then b.md's temp create — c.md never attempted
-      const failingCallPath = openedPaths[1] as string;
-      expect(basename(failingCallPath).startsWith(".lore-sync-tmp-")).toBe(true); // b.md's write went through a temp file, proving the atomic (not plain) discipline
+      expect(openedPaths).toHaveLength(3); // a.md forward, b.md failing, a.md rollback — c.md never attempted
+      expect(openedPaths.every((p) => basename(p).startsWith(".lore-sync-tmp-"))).toBe(true);
       expect(openedPaths).not.toContain(join(root, "docs/b.md")); // the destination path itself is never a direct create target
     });
   });

@@ -1286,7 +1286,7 @@ function resolveScriptedBacklogRemoval(
   if (!readiness.ready) {
     throw new LoreError(
       "denied",
-      `refusing --remove-backlog: ${readiness.reason}`,
+      `the migration was applied, but backlog/ was not removed: ${readiness.reason}`,
       // LCLI-525 (opum-doc DEC-172 (4af), arm A), UPDATED by LCLI-699 (DEC-172 (4aj)) and (4ar), and
       // keyed on Quest's durable status by LCLI-700 (DEC-172 (4ap)): the refusal is of the DELETION
       // alone. When LCLI-525 shipped, a rerun was NOT a recovery — the pending record was cleared
@@ -1299,8 +1299,8 @@ function resolveScriptedBacklogRemoval(
       // (tracker-migration.ts's resume branch) BEFORE the removal is reached. So the one recovery
       // that keeps the rerun working is COMMIT, which preserves the bytes and so the digest;
       // discarding the changes does NOT, and (4ar) dropped that arm — the hint says only what the
-      // code honours.
-      `commit backlog/ — committing preserves its bytes, so the rerun's digest still matches — then rerun: the rerun recognises this migration and completes the removal; or delete backlog/ by hand, which skips the verified archive \`${dataPath(options.root, ".lore/archive")}/backlog-<digest>.zip\``,
+      // code honours (OCTX-961: name the command that finishes it).
+      `commit backlog/ — committing preserves its bytes, so the rerun's digest still matches — then rerun \`${startedName()} init --tracker quest --migrate-backlog --remove-backlog\`: the rerun recognises this migration and completes the removal; or delete backlog/ by hand, which skips the verified archive \`${dataPath(options.root, ".lore/archive")}/backlog-<digest>.zip\``,
       // LCLI-525: the DELETION is what is refused — the migration already applied — so a `--json`
       // caller must still be able to read that migration's receipt. stdout is empty on exit 4 (§4),
       // so `input` is the only channel a machine caller has; these two are ADDITIVE under §7.1, and

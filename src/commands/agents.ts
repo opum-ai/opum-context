@@ -15,7 +15,7 @@
  * `validation` error {@link upsertManagedBlock} throws (exit 6), never a silent guess.
  */
 
-import { unlinkSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createAgentPluginPort } from "../adapters/agent-plugins";
 import { loadConfig, type SkillSource } from "../config";
@@ -48,11 +48,18 @@ import {
   planCodexBridge,
 } from "../core/codex-bridge";
 import { inStartedName } from "../core/command-name";
-import { ANSI, EXIT_CODES, EXIT_OK, paint, readFileIfPresent, type Writer } from "../errors";
+import { ANSI, EXIT_CODES, EXIT_OK, paint, readBytesIfPresent, readFileIfPresent, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { readAgentGovernance } from "./agent-governance";
 import { parseCommandArgs, usage } from "./args";
-import { assertNoSymlinkInAnyPath, ensureDir, writeFileAtomic } from "./fswrite";
+import {
+  type AtomicRollbackWrite,
+  assertNoSymlinkInAnyPath,
+  ensureDir,
+  type FinishStep,
+  writeFileAtomic,
+  writeManyAtomicOrRollback,
+} from "./fswrite";
 
 /** Options for {@link runAgents}; `root` and the stdout stream are injectable for tests. */
 export interface AgentsOptions {
@@ -232,16 +239,21 @@ export function applyAgentsBridge(options: ApplyAgentsOptions): AgentsResult {
     // files per run, and a bad target reached second in the loop must not leave the first already
     // written; ensureDir's own per-call guard alone is reactive to loop order.
     assertNoSymlinkInAnyPath(root, targets);
+    const rollbackWrites: AtomicRollbackWrite[] = [];
+    const removals: Array<{ abs: string; relPath: string }> = [];
     for (const file of files) {
       if (file.action === "removed") {
-        unlinkSync(join(root, file.path));
+        removals.push({ abs: join(root, file.path), relPath: file.path });
         continue;
       }
       if (file.contents === null) {
         continue; // unchanged, protected, or orphaned-without-force — leave the file untouched
       }
       const absPath = join(root, file.path);
-      ensureDir(root, dirname(file.path));
+      const relDir = dirname(file.path);
+      if (relDir !== "." && !existsSync(join(root, relDir))) {
+        ensureDir(root, relDir);
+      }
       // CLAUDE.md is a managed-block refresh over a user's hand-authored file: re-apply its
       // original BOM/EOL convention before writing (LORE-128). SKILL.md is wholesale-regenerated
       // (planSkill), so no such preservation applies there.
@@ -254,10 +266,30 @@ export function applyAgentsBridge(options: ApplyAgentsOptions): AgentsResult {
           : file.path === AGENTS_MD_REL_PATH
             ? reapplyDiskStyle(file.contents, agentsStyle)
             : file.contents;
-      // Atomic (temp-write + rename): `lore agents` writes two files per run, one of them the user's
-      // hand-authored root CLAUDE.md — a crash mid-write must never leave it truncated (fswrite.ts).
-      writeFileAtomic(absPath, contents, file.path);
+      rollbackWrites.push({
+        abs: absPath,
+        relPath: file.path,
+        before: readBytesIfPresent(absPath, file.path),
+        after: contents,
+      });
     }
+    let finish: FinishStep | undefined;
+    if (removals.length > 0) {
+      finish = (onRollback) => {
+        for (const { abs, relPath } of removals) {
+          const mode = statSync(abs).mode & 0o7777;
+          const before = readFileSync(abs);
+          onRollback(() => {
+            if (!existsSync(abs)) {
+              writeFileAtomic(abs, before, relPath);
+              chmodSync(abs, mode);
+            }
+          }, relPath);
+          unlinkSync(abs);
+        }
+      };
+    }
+    writeManyAtomicOrRollback(rollbackWrites, writeFileAtomic, finish);
   }
 
   return {

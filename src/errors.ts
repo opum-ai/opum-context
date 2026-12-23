@@ -379,6 +379,30 @@ export function readFileIfPresent(absPath: string, display: string): string | un
   }
 }
 
+/**
+ * The raw-byte sibling of {@link readFileIfPresent}: reads a file's exact bytes (`Buffer`), or
+ * `undefined` if it does not exist, with the same `EACCES`/`EPERM` → `denied` classification.
+ * Rollback restores these bytes verbatim rather than re-encoding decoded UTF-8 text, so a page
+ * that is not valid UTF-8 (e.g. Windows-1252) comes back byte for byte.
+ */
+export function readBytesIfPresent(absPath: string, display: string): Buffer | undefined {
+  try {
+    return readFileSync(absPath);
+  } catch (cause) {
+    const code = errnoCode(cause);
+    if (code === "ENOENT") {
+      return undefined;
+    }
+    if (code === "EACCES" || code === "EPERM") {
+      throw new LoreError("denied", `cannot read ${display}`, `check filesystem permissions on ${display}`, {
+        path: display,
+        code,
+      });
+    }
+    throw cause;
+  }
+}
+
 /** The per-category message + hint an {@link ioError} attaches to its {@link LoreError}. */
 interface IoErrorText {
   /** The single-line failure message. */

@@ -7,12 +7,14 @@
  *   ({@link createIfAbsent}), so a re-run (or a pre-existing user edit) is never overwritten.
  *   A directory or symlink sitting where a file must go is a `conflict` {@link LoreError}
  *   (exit 5) for both, instead of each command re-deriving the `wx`/`EEXIST`/`lstat` dance.
- * - **overwrite** — the refactoring commands (`lore replace`/`rename`/`supersede`) rewrite
- *   the bytes of files that already exist. This is deliberately *not* never-clobber: the whole
- *   point is to edit an existing doc in place. Most of these write a single file (or a handful) per
- *   run and use the plain {@link writeFileOverwriting}; `lore replace` can rewrite many files in one
- *   invocation, like `lore sync` below, so it uses the atomic {@link writeFileAtomic} instead
- *   (LORE-116) — a crash or I/O error partway through must never leave one of those files truncated.
+ * - **overwrite** — the refactoring commands (`lore replace`/`rename`/`supersede`), `lore agents`
+ *   and `lore sync` rewrite the bytes of files that already exist. This is deliberately *not*
+ *   never-clobber: the whole point is to edit an existing doc in place. Multi-file writers route
+ *   their whole write set through {@link writeManyAtomicOrRollback}, whose per-file
+ *   {@link writeFileAtomic} swaps are atomic (a crash or I/O error partway through never leaves one
+ *   file truncated) and whose cross-file undo restores every file already swapped if a later write
+ *   fails (LORE-116, LORE-120, OCTX-961). Single-file writers such as `lore link` and `lore init`'s
+ *   `.gitattributes` update keep the plain {@link writeFileOverwriting}.
  *
  * Both disciplines share one symlink guard ({@link assertNoSymlinkInPath}, LORE-76/LORE-77), so a
  * symlinked ancestor directory or final target refuses loudly instead of silently redirecting a
@@ -40,8 +42,10 @@
  */
 
 import {
+  accessSync,
   chmodSync,
   chownSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -54,7 +58,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { errnoCode, LoreError } from "../errors";
+import { deriveMessage, errnoCode, LoreError } from "../errors";
 
 /**
  * Refuse if any path segment from `root` down to (and including) `relPath` already exists as a
@@ -292,6 +296,33 @@ export function writeFileOverwriting(absPath: string, contents: string, relPath:
 }
 
 /**
+ * Refuse a write-protected existing regular file before an atomic swap replaces it (OCTX-961):
+ * `rename` and `supersede` write in place and used to fail with `denied` when `writeFileSync`
+ * opened a mode-0444 page; a temp-file-then-rename swap would instead silently replace it because
+ * only the directory's write permission matters. A missing or non-regular entry is left to the
+ * write path's own checks; a permission failure maps to `denied` naming `relPath`.
+ */
+export function assertFileWritable(absPath: string, relPath: string): void {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(absPath);
+  } catch (cause) {
+    if (errnoCode(cause) === "ENOENT") {
+      return;
+    }
+    throw ioError(cause, relPath, "write file");
+  }
+  if (!stat.isFile()) {
+    return;
+  }
+  try {
+    accessSync(absPath, constants.W_OK);
+  } catch (cause) {
+    throw ioError(cause, relPath, "write file");
+  }
+}
+
+/**
  * The `errno` codes {@link renameOverDestination} treats as a transient, worth-retrying failure on
  * the commit rename: on Windows, an antivirus scanner or the Search indexer can briefly hold the
  * destination open, making an otherwise-correct `renameSync` intermittently fail with one of these
@@ -379,14 +410,14 @@ function renameOverDestination(tmpPath: string, absPath: string): void {
  * destination before writing, which a crash between those two steps would leave corrupted; a
  * same-directory rename is atomic (same filesystem, POSIX and NTFS both guarantee it) so the
  * destination is always either its old complete bytes or its new complete bytes, never a partial
- * write. This is per-file atomicity only — a bare loop calling this directly still leaves files
- * already written in that same run committed if a later write throws, with no cross-file rollback;
- * `lore replace`'s own caller documents that as a separate, deferred concern (`lore rename`'s
- * `writeFileOverwriting` loop carries the identical note). `lore sync` (LORE-120) instead routes its
- * whole write set through {@link writeManyAtomicOrRollback}, which adds that cross-file undo on top
- * of this function's own per-file atomicity — see its own doc. Every other command keeps
- * {@link writeFileOverwriting} — see that function's own doc for why a plain overwrite is the right
- * discipline there.
+ * write. This is per-file atomicity only — a caller that loops over this function directly still
+ * leaves files already written in that same run committed if a later write throws, with no
+ * cross-file rollback. Multi-file writers (`lore sync`, `lore replace`, `lore rename`,
+ * `lore supersede`, `lore agents`) instead route their whole write set through
+ * {@link writeManyAtomicOrRollback}, which adds that cross-file undo on top of this function's own
+ * per-file atomicity — see its own doc. Single-file and bridge/schema callers keep this function
+ * (or {@link writeFileNoFollow}) one file at a time; `lore link` and `lore init`'s `.gitattributes`
+ * update keep the plain {@link writeFileOverwriting}.
  *
  * The temp file is otherwise created with the process's default umask, which would silently
  * replace any non-default mode (or ownership) the destination already had — a doc made
@@ -426,7 +457,7 @@ function renameOverDestination(tmpPath: string, absPath: string): void {
  * on top of the plain rename. Everything above this point (temp-file create/write, mode/ownership
  * preservation) runs exactly once regardless of that retry; only the final commit step can repeat.
  */
-export function writeFileAtomic(absPath: string, contents: string, relPath: string): void {
+export function writeFileAtomic(absPath: string, contents: string | Buffer, relPath: string): void {
   const tmpPath = join(dirname(absPath), `.lore-sync-tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
   let tmpFileExists = false;
   try {
@@ -455,7 +486,7 @@ export function writeFileAtomic(absPath: string, contents: string, relPath: stri
     }
     tmpFileExists = true; // true the instant the temp file provably, exclusively exists -- the wx create made it
     try {
-      writeFileSync(tmpPath, Buffer.from(contents, "utf8"), { flag: "w" });
+      writeFileSync(tmpPath, typeof contents === "string" ? Buffer.from(contents, "utf8") : contents, { flag: "w" });
     } catch (cause) {
       throw ioError(cause, relPath, "write file");
     }
@@ -514,60 +545,79 @@ export interface AtomicRollbackWrite {
   readonly abs: string;
   /** Repo-relative path, for error messages (mirrors every other write helper's `relPath`). */
   readonly relPath: string;
-  /** The file's bytes immediately before this write, or `undefined` if it did not exist yet — the
-   *  state rollback restores it to. Callers must capture this from disk *before* the write phase
-   *  starts (`lore sync`'s own re-read-then-diff loop already does, per-file, for exactly this
-   *  reason — see LORE-119). */
-  readonly before: string | undefined;
+  /** The file's raw bytes (`Buffer`) immediately before this write, or `undefined` if it did not
+   *  exist yet — the state rollback restores it to, byte for byte, without decoding/re-encoding.
+   *  Callers read these from disk directly before the first swap (OCTX-961). */
+  readonly before: Buffer | undefined;
   /** The new bytes to write. */
   readonly after: string;
 }
 
+/** A final step run after every file swap, inside the helper's rollback scope (OCTX-961). */
+export type FinishStep = (onRollback: (undo: () => void, relPath: string) => void) => void;
+
 /**
- * Write every entry in `writes` via {@link writeFileAtomic} (each individual write keeping its own
- * per-file atomicity — a crash mid-write never truncates a single target), and if any write in the
- * list throws, undo every write this call already applied — in reverse order — before rethrowing:
- * a file that had prior content is restored to its `before` bytes; a file that did not exist before
- * this call (`before: undefined`) is removed. This closes the gap {@link writeFileAtomic}'s own
- * docstring flags ("a failure partway through a multi-file commit loop still leaves files already
- * written in that same run committed, with no cross-file rollback") for callers that opt in by
- * routing their whole write set through here instead of a bare loop (`lore sync`, LORE-120).
- *
- * `writeAtomic` is injectable (defaulting to the real {@link writeFileAtomic}) so a test can force a
- * failure on a specific write deterministically, mirroring {@link writeAllBytes}'s own injected
- * `write` — the same reason applies: a real disk failure at an exact, chosen point in a multi-file
- * loop is not reliably reproducible against a real filesystem.
- *
- * Rollback is best-effort, matching {@link writeAllOrRollback}'s own discipline: a failure while
- * undoing one entry is swallowed (rather than thrown) so the original write failure — not a
- * secondary cleanup failure — is what the caller ultimately sees, and every other already-applied
- * entry still gets its own undo attempt rather than the whole rollback aborting on the first one
- * that fails.
+ * Write every entry in `writes` via {@link writeFileAtomic}, then run `finish` inside the same `try`;
+ * on any failure undo every swap in reverse (moved file to its old name, old bytes and mode back,
+ * new file removed), name what failed and say nothing was changed — or name each file the restore
+ * failed to put back instead of claiming nothing changed. `writeAtomic` is injectable for tests.
  */
 export function writeManyAtomicOrRollback(
   writes: readonly AtomicRollbackWrite[],
-  writeAtomic: (absPath: string, contents: string, relPath: string) => void = writeFileAtomic,
+  writeAtomic: (absPath: string, contents: string | Buffer, relPath: string) => void = writeFileAtomic,
+  finish?: FinishStep,
 ): void {
-  const applied: AtomicRollbackWrite[] = [];
+  const applied: Array<{ write: AtomicRollbackWrite; mode: number | undefined }> = [];
+  const finishUndos: Array<{ undo: () => void; relPath: string }> = [];
   try {
     for (const write of writes) {
+      let mode: number | undefined;
+      if (write.before !== undefined) {
+        try {
+          mode = statSync(write.abs).mode & 0o7777;
+        } catch {
+          mode = undefined;
+        }
+      }
       writeAtomic(write.abs, write.after, write.relPath);
-      applied.push(write);
+      applied.push({ write, mode });
     }
+    finish?.((undo, relPath) => finishUndos.push({ undo, relPath }));
   } catch (err) {
-    for (const write of applied.reverse()) {
+    const unrestored: string[] = [];
+    for (const { undo, relPath } of finishUndos.reverse()) {
+      try {
+        undo();
+      } catch {
+        unrestored.push(relPath);
+      }
+    }
+    for (const { write, mode } of applied.reverse()) {
       try {
         if (write.before === undefined) {
           rmSync(write.abs, { force: true });
         } else {
           writeAtomic(write.abs, write.before, write.relPath);
+          if (mode !== undefined) {
+            chmodSync(write.abs, mode);
+          }
         }
       } catch {
-        // Best-effort rollback; see the shared discipline note above.
+        unrestored.push(write.relPath);
       }
     }
-    throw err;
+    throw rollbackError(err, unrestored);
   }
+}
+
+/** Compose the failure message for a rolled-back write, naming any file the restore failed to put back. */
+function rollbackError(cause: unknown, unrestored: readonly string[]): unknown {
+  const base = deriveMessage(cause);
+  const detail =
+    unrestored.length === 0
+      ? `${base}; nothing was changed`
+      : `${base}; restore failed and these files were not restored: ${[...new Set(unrestored)].join(", ")}`;
+  return cause instanceof LoreError ? new LoreError(cause.type, detail, cause.hint, cause.input) : new Error(detail);
 }
 
 /**
@@ -718,10 +768,9 @@ export interface WriteAllOrRollbackResult {
  * rolled back — directories removed (only if still empty; they can hold only files this same call
  * wrote, and those are undone first by the LIFO order below) and files restored to their pre-call
  * bytes, or removed if they did not exist before — before the original error is rethrown. This is
- * the shared all-or-nothing write primitive `commands/scaffold.ts` needs (LORE-39); `commands/rename.ts`
- * flags the identical need ("cross-file transactional rollback is a shared concern with `lore replace`,
- * deferred") and can adopt this later. Factored here — rather than kept private to one command — so
- * the filesystem-conflict semantics stay identical across every command (this module's own docstring).
+ * the shared all-or-nothing write primitive `commands/scaffold.ts` needs (LORE-39). Factored here —
+ * rather than kept private to one command — so the filesystem-conflict semantics stay identical
+ * across every command (this module's own docstring).
  *
  * Every directory and file path is checked via {@link assertNoSymlinkInPath} BEFORE any mkdir/write
  * touches it (LORE-76) — a symlinked ancestor directory or a symlinked final target refuses loudly
@@ -898,10 +947,10 @@ export function writeAllBytes(write: (buf: Buffer, offset: number, length: numbe
  * module is either check-then-atomic-create ({@link createIfAbsent}'s `wx` open, independently
  * TOCTOU-safe on every platform: `O_CREAT|O_EXCL` refuses on ANY pre-existing entry at the path,
  * symlink or not, with no symlink-detection required) or doesn't need this
- * ({@link writeFileOverwriting}'s other callers, e.g. `lore rename`/`supersede` (and `lore replace`,
- * via {@link writeFileAtomic}), write back over a concept file the bundle loader just read, and
- * that loader already skips symlinked files during its walk, so their target was never a symlink to
- * begin with). The temp file is exclusively created with `writeFileSync({ flag: "wx" })` and then
+ * ({@link writeFileOverwriting}'s other callers, e.g. `lore link` and `lore init`'s `.gitattributes`
+ * update, write back over a file the bundle loader just read, and that loader already skips
+ * symlinked files during its walk, so their target was never a symlink to begin with). The temp
+ * file is exclusively created with `writeFileSync({ flag: "wx" })` and then
  * written in a separate call, matching {@link writeFileAtomic}'s LORE-231 two-phase leak guard and
  * its LORE-252 Windows-safe primitive (a numeric-flag `openSync(O_CREAT|O_EXCL)` spuriously ENOENTs
  * on Bun/Windows) — see that function's docstring. The exclusive create is on the sibling `tmpPath`,

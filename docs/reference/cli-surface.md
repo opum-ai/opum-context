@@ -1225,6 +1225,8 @@ auditable the same way a single-repo one is.
 
 ## Refactoring
 
+A failed write restores every file already written; a kill between two swaps can leave a mix of old and new files, and `lore check` reports it.
+
 ### `replace`
 
 Literal or regex find-replace across a single doc or the whole bundle. **Skips
