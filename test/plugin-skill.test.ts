@@ -23,7 +23,7 @@ function topicSectionOf(doc: string): string {
     const end = doc.indexOf("\n## ", start + 1);
     return doc.slice(start, end < 0 ? undefined : end);
   }
-  for (const lead of ["`lore instructions <topic>` (", "Pull only the needed topic instructions: "]) {
+  for (const lead of ["`opum-context instructions <topic>` (", "Pull only the needed topic instructions: "]) {
     const at = doc.indexOf(lead);
     if (at >= 0) return doc.slice(at + lead.length, doc.indexOf("\n", at + lead.length + 1) + 1 || undefined);
   }
@@ -53,8 +53,8 @@ describe("agent bridges stay in lockstep with the CLI (LCLI-573)", () => {
     });
 
     test(`${name} teaches query-then-read and carries no retired Backlog/.codex preflight`, () => {
-      expect(doc).toContain('lore query "');
-      expect(doc).toContain("lore read <id>");
+      expect(doc).toContain('opum-context query "');
+      expect(doc).toContain("opum-context read <id>");
       expect(doc).not.toContain("backlog-handover");
       expect(doc).not.toContain("preflight");
       expect(doc).not.toContain("commits under `backlog/`");
@@ -76,7 +76,7 @@ describe("agent bridges stay in lockstep with the CLI (LCLI-573)", () => {
     for (const nudge of [buildNudgeBody("repo"), buildNudgeBody("plugin"), buildCodexNudgeBody()]) {
       const topicSection = topicSectionOf(nudge);
       for (const topic of DETAIL_TOPICS) expect(topicSection).toContain(`\`${topic.key}\``);
-      expect(nudge).toContain("lore query");
+      expect(nudge).toContain("opum-context query");
     }
   });
 
@@ -109,9 +109,9 @@ describe("agent bridges stay in lockstep with the CLI (LCLI-573)", () => {
     expect(plugin).toContain("2.1.287");
     expect(plugin).toContain("claude -p");
     expect(plugin).toContain("mods turned off");
-    expect(plugin).toContain("lore read <id>");
+    expect(plugin).toContain("opum-context read <id>");
     // Everything else still goes through the CLI.
-    expect(plugin).toContain("goes through the `lore` CLI");
+    expect(plugin).toContain("goes through the `opum-context` CLI");
     expect(buildSkillDoc("repo")).not.toContain("mcp__opum-context__dashboard");
     expect(buildSkillDoc("repo")).not.toContain("mcp__opum-lore__dashboard");
   });

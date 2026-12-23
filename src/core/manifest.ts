@@ -480,7 +480,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
   },
   {
     name: "validate",
-    summary: "Check concept files against OKF + the lore profile (per-file); strict_types escalates an unknown type",
+    summary:
+      "Check concept files against OKF + the Opum Context profile (per-file); strict_types escalates an unknown type",
     args: "[paths…]",
     flags: [
       { name: "type", takesValue: true, summary: "Limit the report to one concept type" },
@@ -832,7 +833,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
   },
   {
     name: "cache",
-    summary: "Clear this checkout's read-only lore cache, which an outside recursive delete cannot remove",
+    summary: "Clear this checkout's read-only Opum Context cache, which an outside recursive delete cannot remove",
     args: "clear <path>",
     flags: [],
     json: true,

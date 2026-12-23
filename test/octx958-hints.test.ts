@@ -694,30 +694,9 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["bdba881a647dbbed"],
   },
   {
-    file: "src/core/agent-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Claude agent bridge)",
-    hashes: [
-      "ead9ca5fa3d57b1c",
-      "bb4844c6c4ef38ee",
-      "77132aa48a174ad2",
-      "9eb160a70c8f743a",
-      "9a3c8cb32a49adc6",
-      "92f7ad28c404c7fe",
-      "b154f7865d5f44a5",
-      "bda9ea9797a4b494",
-      "f03626be58473b43",
-      "d7259b3361da25dc",
-    ],
-  },
-  {
     file: "src/core/agent-profile.ts",
     reason: "fixed legacy-relative path (agent profiles)",
     hashes: ["3f6e4101226d373f"],
-  },
-  {
-    file: "src/core/antigravity-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Antigravity bridge)",
-    hashes: ["187fc87645783868"],
   },
   {
     file: "src/core/check.ts",
@@ -734,11 +713,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     ],
   },
   {
-    file: "src/core/codex-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Codex bridge)",
-    hashes: ["a3eeb221f91936eb", "ab61b737e619d260", "3fb0b438489fc221"],
-  },
-  {
     file: "src/core/cross-ref.ts",
     reason: "fixed legacy-relative paths (profile files)",
     hashes: ["822e3be4905779d8", "cf983bd0bc7e7e39"],
@@ -749,20 +723,9 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["031d8da2681694a6", "fcb9175262dd055e", "99a29e867bad976e"],
   },
   {
-    file: "src/core/hermes-bridge.ts",
-    reason: "still says lore, OCTX-958 part 4 (generated Hermes bridge)",
-    hashes: ["aa3785fa1817b7b0"],
-  },
-  {
     file: "src/core/instructions.ts",
     reason: "fixed legacy-relative paths in printed guide text (guidance slice)",
-    hashes: [
-      "c2f0083d67b183d1",
-      "e225b68c6cc53dab",
-      "90ce5df1016cf420",
-      "49ea1305739d909a",
-      "f061ace323b42b6b",
-    ],
+    hashes: ["c2f0083d67b183d1", "e225b68c6cc53dab", "90ce5df1016cf420", "49ea1305739d909a", "f061ace323b42b6b"],
   },
   {
     file: "src/core/consumer-scaffold.ts",
@@ -782,12 +745,12 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/core/manifest.ts",
     reason: "manifest/help command examples (help slice)",
-    hashes: ["a8d112d37dc00584", "2dba24e046b9f42b", "2576a89ee5d24afb", "bb4844c6c4ef38ee"],
+    hashes: ["a8d112d37dc00584", "2dba24e046b9f42b", "2576a89ee5d24afb"],
   },
   {
     file: "src/core/migrate.ts",
-    reason: "legacy detection (old generated marker rewritten by migrate)",
-    hashes: ["62da91a98ad7bf59"],
+    reason: "legacy detection (old generated markers kept beside the new ones)",
+    hashes: ["62da91a98ad7bf59", "a733de63089e24fb"],
   },
   {
     file: "src/core/profile.ts",
@@ -897,6 +860,21 @@ test("every legacy directory or command string in the source is allow-listed wit
 // Each entry says who reads the fixed name. Anything a person reads is passed through `inStartedName`.
 const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
   {
+    file: "src/core/agent-bridge.ts",
+    reason: "generated files (Claude skill and CLAUDE.md nudge), read by whoever opens them, whoever generated them",
+    hashes: [
+      "cd25153b3dafd79b",
+      "b95b5f8503aff998",
+      "45e94c291b290357",
+      "cee8f11cf5b81d3a",
+      "649fd9f94ca3fb7f",
+      "25613b96a0d46a4c",
+      "ad8bcd054916792d",
+      "2023ae842e8ec454",
+      "3a6953ffce33a3ea",
+    ],
+  },
+  {
     file: "src/core/agent-context.ts",
     reason:
       "context pack text, read by the agent given the pack, so its digest never depends on the started name; " +
@@ -909,11 +887,21 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     hashes: ["08d92c82ba045de1", "45734d7762c1b5d7", "60e9386371ee8a5b"],
   },
   {
+    file: "src/core/antigravity-bridge.ts",
+    reason: "generated file (GEMINI.md context), read by whoever opens it, whoever generated it",
+    hashes: ["ff5d41dc8fc04094"],
+  },
+  {
     file: "src/core/command-name.ts",
     reason:
       "stored task-read advice (explorer HTML and digest, search index, JSON), fixed whoever wrote it; " +
       "inTasksName names the command in use on the printed copy",
     hashes: ["d9487e881b7ce51d"],
+  },
+  {
+    file: "src/core/codex-bridge.ts",
+    reason: "generated files (Codex skill and AGENTS.md nudge), read by whoever opens them, whoever generated them",
+    hashes: ["3045509844fcec9e", "6240e6102690d820", "3781ff128c75594a"],
   },
   {
     file: "src/core/explorer.ts",
@@ -946,6 +934,11 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     file: "src/commands/help.ts",
     reason: "help text a person reads; the enclosing inStartedName call of the finished text renames it",
     hashes: ["53e4903ca03517af", "b505be2b31e894c6", "384209b4392b7b4b"],
+  },
+  {
+    file: "src/core/hermes-bridge.ts",
+    reason: "generated file (.hermes.md context), read by whoever opens it, whoever generated it",
+    hashes: ["3805b15376dfae83"],
   },
   {
     file: "src/core/manifest.ts",
@@ -1032,6 +1025,11 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
       "79b27cb3c7a562ab",
       "da726d037c254983",
     ],
+  },
+  {
+    file: "src/core/migrate.ts",
+    reason: "generated marker prefix recognised when migrating a leftover skill (fixed text)",
+    hashes: ["0c1ebe38f26184ac"],
   },
   {
     file: "src/core/scaffold.ts",

@@ -13,8 +13,8 @@
  * `usage` error (exit 2), matching every other command's strict parsing.
  */
 
-import { findInstructionTopic, INSTRUCTION_TOPICS, type InstructionTopic } from "../core/instructions";
 import { inStartedName, startedName } from "../core/command-name";
+import { findInstructionTopic, INSTRUCTION_TOPICS, type InstructionTopic } from "../core/instructions";
 import { ANSI, EXIT_OK, LoreError, paint, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { parseCommandArgs, usage } from "./args";

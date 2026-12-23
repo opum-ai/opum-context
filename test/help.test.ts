@@ -398,11 +398,8 @@ describe("manifest ⇔ router — bidirectional lockstep guard", () => {
   test("each command's summary is sourced from LORE_COMMANDS (no re-transcription drift)", () => {
     // The manifest derives name+summary from LORE_COMMANDS rather than re-declaring
     // them, so the SKILL.md and `lore help` catalogs can't drift; guard that here.
-    // OCTX-958: the manifest's static text carries the new command name while the
-    // generated LORE_COMMANDS text moves in the generators row.
     for (const command of LORE_COMMANDS) {
-      const summary = command.summary.replace("`lore check`", "`opum-context check`");
-      expect(findManifestCommand(command.name)?.summary).toBe(inStartedName(summary));
+      expect(findManifestCommand(command.name)?.summary).toBe(inStartedName(command.summary));
     }
   });
 });

@@ -86,23 +86,27 @@ function read(rel: string): string {
 // ── The pre-R8 nudge bodies, written out literally ─────────────────────────────—
 // Only the topic list is derived: it is the instructions module's own index, not R8's to change.
 
-const PRE_R8_CLAUDE_NUDGE = `This repo uses **lore** — an OKF-native documentation CLI — for the docs bundle under \`docs/\`.
-Drive docs work through \`lore\` (not a plain editor or \`grep\`) so Story <-> Task coupling, managed
+const PRE_R8_CLAUDE_NUDGE = `This repo uses **Opum Context** (\`opum-context\`), an OKF-native documentation CLI, for the docs bundle under \`docs/\`.
+Drive docs work through \`opum-context\` (not a plain editor or \`grep\`) so Story <-> Task coupling, managed
 blocks, and cross-links stay coherent.
 
-- **Find and read docs:** \`lore query "<words>" --limit 5\`, then \`lore read <id>\` for the best hit.
-- **Skill:** \`.claude/skills/lore/SKILL.md\` — how to drive lore.
-- **Just-in-time detail:** run \`lore instructions\` for the canonical agent loop, then
-  \`lore instructions <topic>\` (${instructionTopicKeys()}).`;
+If \`opum-context\` is not found, use \`lore\`, the name of the older package, with the same arguments.
 
-const PRE_R8_CODEX_NUDGE = `This repo uses **lore** — an OKF-native documentation CLI — for the docs bundle under \`docs/\`.
-When working on documentation, drive it through \`lore\` (not a plain editor) so Story <-> Task
+- **Find and read docs:** \`opum-context query "<words>" --limit 5\`, then \`opum-context read <id>\` for the best hit.
+- **Skill:** \`.claude/skills/lore/SKILL.md\` — how to drive Opum Context.
+- **Just-in-time detail:** run \`opum-context instructions\` for the canonical agent loop, then
+  \`opum-context instructions <topic>\` (${instructionTopicKeys()}).`;
+
+const PRE_R8_CODEX_NUDGE = `This repo uses **Opum Context** (\`opum-context\`), an OKF-native documentation CLI, for the docs bundle under \`docs/\`.
+When working on documentation, drive it through \`opum-context\` (not a plain editor) so Story <-> Task
 coupling, managed blocks, and cross-links stay coherent.
 
-- **Find and read docs:** \`lore query "<words>" --limit 5\`, then \`lore read <id>\` for the best hit.
-- **Skill:** \`.agents/skills/lore/SKILL.md\` — how to drive lore.
-- **Just-in-time detail:** run \`lore instructions\` for the canonical agent loop, then
-  \`lore instructions <topic>\` (${instructionTopicKeys()}).`;
+If \`opum-context\` is not found, use \`lore\`, the name of the older package, with the same arguments.
+
+- **Find and read docs:** \`opum-context query "<words>" --limit 5\`, then \`opum-context read <id>\` for the best hit.
+- **Skill:** \`.agents/skills/lore/SKILL.md\` — how to drive Opum Context.
+- **Just-in-time detail:** run \`opum-context instructions\` for the canonical agent loop, then
+  \`opum-context instructions <topic>\` (${instructionTopicKeys()}).`;
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────—
 
