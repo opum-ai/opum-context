@@ -929,8 +929,7 @@ describe("OCTX-958 printed help names the data folder in use", () => {
         if (layout === "new") mkdirSync(join(root, ".opum/context"), { recursive: true });
         if (layout === "legacy") mkdirSync(join(root, ".lore"), { recursive: true });
         for (const row of rows) {
-          const expected =
-            layout === "legacy" ? row.stored : `.opum/context/${row.stored.slice(".lore/".length)}`;
+          const expected = layout === "legacy" ? row.stored : `.opum/context/${row.stored.slice(".lore/".length)}`;
           const stdout = capture();
           const code = runHelp({ root, output: PLAIN_CTX, args: [row.command], stdout });
           expect(code).toBe(0);

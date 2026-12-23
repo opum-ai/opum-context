@@ -88,9 +88,7 @@ function withDataPaths(manifest: Manifest, root: string): Manifest {
       examples: examplesChanged ? examples : command.examples,
     };
   });
-  return commands.some((command, index) => command !== manifest.commands[index])
-    ? { ...manifest, commands }
-    : manifest;
+  return commands.some((command, index) => command !== manifest.commands[index]) ? { ...manifest, commands } : manifest;
 }
 
 /** Parse `help`'s tokens via the shared parser (no known flags): at most one positional (the command name); a flag or second positional is a `usage` error. */
