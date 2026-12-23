@@ -1512,17 +1512,20 @@ jobs:
           for platform in $PLATFORM_NAMES_SPACE; do
             name="@opum-ai/context-${platform}"
             probe_rc=0
-            probe="$(npm view "${name}@${VERSION}" version --registry=https://registry.npmjs.org/ 2>&1)" || probe_rc=$?
+            probe_err="$RUNNER_TEMP/stage-candidate-published-probe.err"
+            probe="$(npm view "${name}@${VERSION}" version --registry=https://registry.npmjs.org/ 2> "$probe_err")" || probe_rc=$?
             if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
+              /bin/cat "$probe_err"
               echo "::error::${name}@${VERSION} is already on the registry. DEC-317 (a17) (iv): publishing X under release-candidate consumes X per package; a failed re-qualification takes a new version under a new receipt, never a re-stage of X. Nothing was staged."
               exit 1
             fi
             if [ "$probe_rc" -eq 0 ] && [ -z "${probe//[[:space:]]/}" ]; then
               echo "not published (npm view: exit 0 with empty output): ${name}@${VERSION}"
-            elif /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
+            elif /usr/bin/grep -qE 'E404|No match found' "$probe_err" || /usr/bin/grep -qE 'E404|No match found' <<< "$probe"; then
               echo "not published (npm view: npm's E404): ${name}@${VERSION}"
             else
               printf '%s\n' "$probe"
+              /bin/cat "$probe_err"
               echo "::error::could not tell whether ${name}@${VERSION} is already on the registry: npm view exited ${probe_rc} without a recognised absent form; its output is above. Refusing; nothing was staged."
               exit 1
             fi
@@ -3129,42 +3132,47 @@ jobs:
           done
           publish_or_skip() {
             local tgz="$1" mode="${2:-publish}" name="$3" version="$4" want="$5"
-            local pkg_probe pkg_rc=0
-            pkg_probe="$(npm view "$name" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || pkg_rc=$?
+            local pkg_probe pkg_err="$RUNNER_TEMP/publish-pkg-probe.err" pkg_rc=0
+            pkg_probe="$(npm view "$name" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2> "$pkg_err")" || pkg_rc=$?
             if [ "$pkg_rc" -ne 0 ]; then
-              if /usr/bin/grep -qE 'E404|No match found' <<< "$pkg_probe"; then
+              printf '%s\n' "$pkg_probe"
+              /bin/cat "$pkg_err"
+              if /usr/bin/grep -qE 'E404|No match found' "$pkg_err" || /usr/bin/grep -qE 'E404|No match found' <<< "$pkg_probe"; then
                 echo "::error::the registry has no package named ${name} (npm view exited ${pkg_rc} with npm's not-found; its output is above). DEC-325 ruling A has the operator publish a 0.0.0 stub for all seven @opum-ai/context names before G1, so a missing name means its stub is missing. Publish the 0.0.0 stub first; do NOT infer that this release should create the name. Nothing was staged."
                 exit 1
               fi
-              printf '%s\n' "$pkg_probe"
               echo "::error::could not read the packument of ${name}: npm view exited ${pkg_rc} without npm's not-found (E404); its output is above. A missing stub and a failed read are different answers, so this step stops rather than guessing. Re-run once npm view answers."
               exit 1
             fi
-            local staged_json staged_rc=0
-            staged_json="$(npm stage list "$name" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || staged_rc=$?
+            local staged_json staged_err="$RUNNER_TEMP/publish-staged-list.err" staged_rc=0
+            staged_json="$(npm stage list "$name" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2> "$staged_err")" || staged_rc=$?
             if [ "$staged_rc" -ne 0 ]; then
               printf '%s\n' "$staged_json"
+              /bin/cat "$staged_err"
               echo "::error::could not read whether ${name}@${version} is already staged: 'npm stage list ${name} --json' exited ${staged_rc}; its output is above. A re-stage of an unapproved version is not a resume, so this step stops rather than guessing. Re-run once 'npm stage list' answers."
               exit 1
             fi
             if ! printf '%s' "$staged_json" | /usr/bin/jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null 2>&1; then
               printf '%s\n' "$staged_json"
+              /bin/cat "$staged_err"
               echo "::error::'npm stage list ${name} --json' exited 0 but its output is not a JSON list of objects each carrying a string version (shown above). Whether this version is already staged rests on that answer, so the step stops rather than staging blind: approve or reject it on npmjs.com, or re-run once the command answers with JSON."
               exit 1
             fi
             local staged_match
-            staged_match="$(printf '%s' "$staged_json" | /usr/bin/jq -r --arg want "$version" 'map(select(.version == $want)) | .[0] | if . == null then "none" else "match:\(.id // .stageId // "an unpublished id")" end')" || { printf '%s\n' "$staged_json"; echo "::error::'npm stage list ${name} --json' exited 0 but the staged list could not be read; refusing rather than staging blind. Nothing was staged."; exit 1; }
+            staged_match="$(printf '%s' "$staged_json" | /usr/bin/jq -r --arg want "$version" 'map(select(.version == $want)) | .[0] | if . == null then "none" else "match:\(.id // .stageId // "an unpublished id")" end')" || { printf '%s\n' "$staged_json"; /bin/cat "$staged_err"; echo "::error::'npm stage list ${name} --json' exited 0 but the staged list could not be read; refusing rather than staging blind. Nothing was staged."; exit 1; }
             case "$staged_match" in
               match:*)
-                echo "::error::${name}@${version} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve or reject it there, do not re-stage it. If it was rejected, the launcher takes the next X-rc.N; a platform package needs a new X; do NOT run npm unpublish."
+                /bin/cat "$staged_err"
+                echo "::error::${name}@${version} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve it, or reject it and start this workflow again; not yet measured by us ('npm stage reject', per npm help stage, 'Tag Behavior'). Do NOT run npm unpublish."
                 exit 1 ;;
             esac
-            local probe probe_rc=0 present=false
-            probe="$(npm view "${name}@${version}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || probe_rc=$?
+            local probe probe_err="$RUNNER_TEMP/publish-version-probe.err" probe_rc=0 present=false
+            probe="$(npm view "${name}@${version}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2> "$probe_err")" || probe_rc=$?
             if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
               present=true
-            elif [ "$probe_rc" -eq 0 ] || ! /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
+            elif [ "$probe_rc" -eq 0 ] || { ! /usr/bin/grep -qE 'E404|No match found' "$probe_err" && ! /usr/bin/grep -qE 'E404|No match found' <<< "$probe"; }; then
               printf '%s\n' "$probe"
+              /bin/cat "$probe_err"
               echo "::error::could not tell whether ${name}@${version} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404); its output is above. Whether it is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."
               exit 1
             fi
@@ -3176,11 +3184,12 @@ jobs:
               exit 1
             fi
             if [ "$present" = true ]; then
-              local got_raw got_rc=0 got
-              got_raw="$(npm view "${name}@${version}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || got_rc=$?
+              local got_raw got_err="$RUNNER_TEMP/publish-integrity-probe.err" got_rc=0 got
+              got_raw="$(npm view "${name}@${version}" dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2> "$got_err")" || got_rc=$?
               got="$(printf '%s' "$got_raw" | /usr/bin/tr -d '[:space:]')"
               if [ "$got_rc" -ne 0 ] || [ -z "$got" ]; then
                 printf '%s\n' "$got_raw"
+                /bin/cat "$got_err"
                 echo "::error::could not read the registry dist.integrity of ${name}@${version}: npm view exited ${got_rc}; its output is above. Whether this package is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."
                 exit 1
               fi

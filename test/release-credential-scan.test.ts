@@ -56,6 +56,7 @@ import {
 } from "./preload-symlink-guard";
 import {
   credentialJobProblems,
+  NPM_ALWAYS_AUTH_WARNING,
   PRELUDE,
   STAGE_PLAN_MANIFEST_RUN,
   STAGE_RUN,
@@ -923,7 +924,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     latest?: string;
     /** A name whose `dist-tags.latest` is absent, so the N3 re-read must refuse. */
     latestMissing?: string;
-    stageList?: { stagedVersion: string } | { garbage: string } | { json: string };
+    stageList?: { stagedVersion: string } | { garbage: string } | { json: string } | { error: string };
     missingPackage?: string;
     version?: string;
     launcherRcVersion?: string;
@@ -1184,6 +1185,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
       if (!options.stageList) return '  echo "[]"';
       if ("json" in options.stageList) return `  printf '%s' '${options.stageList.json}'`;
       if ("garbage" in options.stageList) return `  printf '%s' '${options.stageList.garbage}'`;
+      if ("error" in options.stageList) return `  printf '%s\\n' '${options.stageList.error}' >&2\n  exit 1`;
       return `  printf '%s' '[{"id":"stg_7","version":"${options.stageList.stagedVersion}"}]'`;
     })();
     const preexisting = Object.entries(options.preexisting ?? {});
@@ -1209,6 +1211,7 @@ describeOnPosix("the credential stage step stages seven of ten tarballs", () => 
     writeFileSync(
       join(realBin, "npm"),
       `#!/usr/bin/env bash
+printf '%s\\n' '${NPM_ALWAYS_AUTH_WARNING}' >&2
 echo "$*" >> "${log}"
 if [ "$1" = prefix ]; then printf '%s' '${npmPrefix}'; exit 0; fi
 if [ "$1 $2" = "stage list" ]; then
@@ -1344,7 +1347,10 @@ exit 0
     const ws = stageWorkspace({ stageList: { stagedVersion: `${X}-rc.1` } });
     expect(ws.code).not.toBe(0);
     expect(ws.out).toContain(`@opum-ai/context@${X}-rc.1 is ALREADY STAGED (stage stg_7)`);
-    expect(ws.out).toContain("approve or reject it there, do not re-stage it");
+    expect(ws.out).toContain("approve it, or reject it and start this workflow again; not yet measured by us");
+    expect(ws.out).toContain("npm stage reject");
+    expect(ws.out).not.toContain("needs a new X");
+    expect(ws.out).not.toContain("do not re-stage it");
     expect(ws.publishes).toEqual([]);
   });
 
@@ -1426,6 +1432,14 @@ exit 0
     const ws = stageWorkspace({ stageList: { garbage: "npm notice nothing useful here" } });
     expect(ws.code).not.toBe(0);
     expect(ws.out).toContain("is not a JSON list");
+    expect(ws.publishes).toEqual([]);
+  });
+
+  test("`npm stage list` exiting non-zero refuses, printing its stderr file", () => {
+    const ws = stageWorkspace({ stageList: { error: "npm error code E500" } });
+    expect(ws.code).not.toBe(0);
+    expect(ws.out).toContain("could not read whether @opum-ai/context-darwin-arm64@");
+    expect(ws.out).toContain("npm error code E500");
     expect(ws.publishes).toEqual([]);
   });
 

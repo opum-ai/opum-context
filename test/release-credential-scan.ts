@@ -3,6 +3,10 @@ import { join } from "node:path";
 
 import { PUBLISH_IF, STAGE_PLAN_IF } from "./candidate-workflow-scan";
 
+/** npm 12.2.3's warning for setup-node's `always-auth=false` line, written to stderr on every call (OCTX-966). */
+export const NPM_ALWAYS_AUTH_WARNING =
+  'npm warn Unknown user config "always-auth". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.';
+
 // The structural scanner over .github/workflows/release.yml's DEC-331 (a7) credential job
 // (OCTX-870). It scans the PARSED document, never a substring of the raw file; the raw text is
 // read only by yamlKeyProblems, for duplicate and merge keys that YAML silently collapses.

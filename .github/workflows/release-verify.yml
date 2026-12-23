@@ -805,9 +805,11 @@ jobs:
           LAUNCHER_VERSION: ${{ needs.verify.outputs.launcher_version }}
         run: |
           staged_rc=0
-          staged_json="$(npm stage list "@opum-ai/lore" --json 2>&1)" || staged_rc=$?
+          staged_err="$RUNNER_TEMP/stage-alias-staged-list.err"
+          staged_json="$(npm stage list "@opum-ai/lore" --json 2> "$staged_err")" || staged_rc=$?
           if [ "$staged_rc" -ne 0 ]; then
             printf '%s\n' "$staged_json"
+            /bin/cat "$staged_err"
             echo "::error::could not read whether @opum-ai/lore@${LAUNCHER_VERSION} is already staged: 'npm stage list @opum-ai/lore --json' exited ${staged_rc}; its output is above. A re-stage of an unapproved version is not a resume, so this step stops rather than guessing. Nothing was staged."
             exit 2
           fi
@@ -831,12 +833,14 @@ jobs:
           ' "$LAUNCHER_VERSION")"
           if [ "$staged_match" = unreadable ]; then
             printf '%s\n' "$staged_json"
+            /bin/cat "$staged_err"
             echo "::error::'npm stage list @opum-ai/lore --json' exited 0 but its output is not a JSON list (shown above). Whether this version is already staged rests on that answer, so the step stops rather than staging blind. Nothing was staged."
             exit 2
           fi
           case "$staged_match" in
             match:*)
-              echo "::error::@opum-ai/lore@${LAUNCHER_VERSION} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve or reject it there, do not re-stage it. If it was rejected, the launcher takes the next X-rc.N; a platform package needs a new X; do NOT run npm unpublish. Nothing was staged."
+              /bin/cat "$staged_err"
+              echo "::error::@opum-ai/lore@${LAUNCHER_VERSION} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve it, or reject it and start this workflow again; not yet measured by us ('npm stage reject', per npm help stage, 'Tag Behavior'). Do NOT run npm unpublish. Nothing was staged."
               exit 2 ;;
           esac
       # A version npm already holds is the pre-alias lore, not these bytes, and npm versions are
@@ -850,17 +854,20 @@ jobs:
           LAUNCHER_VERSION: ${{ needs.verify.outputs.launcher_version }}
         run: |
           probe_rc=0
-          probe="$(npm view "@opum-ai/lore@${LAUNCHER_VERSION}" version 2>&1)" || probe_rc=$?
+          probe_err="$RUNNER_TEMP/stage-alias-held-probe.err"
+          probe="$(npm view "@opum-ai/lore@${LAUNCHER_VERSION}" version 2> "$probe_err")" || probe_rc=$?
           if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
+            /bin/cat "$probe_err"
             echo "::error::refusing to stage: @opum-ai/lore@${LAUNCHER_VERSION} is already on the registry. A held version there is the pre-alias lore, not these bytes, and npm versions are immutable: re-dispatch with launcher_rc set to the next N. Nothing was staged."
             exit 2
           fi
           if [ "$probe_rc" -eq 0 ]; then
             echo "not published (npm view: exit 0 with empty output, a measured absent form): @opum-ai/lore@${LAUNCHER_VERSION}"
-          elif grep -qE 'E404|No match found for version' <<< "$probe"; then
+          elif /usr/bin/grep -qE 'E404|No match found' "$probe_err" || /usr/bin/grep -qE 'E404|No match found' <<< "$probe"; then
             echo "not published (npm view: npm's E404, the other measured absent form): @opum-ai/lore@${LAUNCHER_VERSION}"
           else
             printf '%s\n' "$probe"
+            /bin/cat "$probe_err"
             echo "::error::could not tell whether @opum-ai/lore@${LAUNCHER_VERSION} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404) and without an empty successful answer; its output is above. Whether to stage rests on that answer, so the step stops. Re-run once npm view answers. Nothing was staged."
             exit 2
           fi

@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import * as yaml from "js-yaml";
 import { validateAliasManifest } from "../scripts/lore-alias-package.mjs";
+import { NPM_ALWAYS_AUTH_WARNING } from "./release-credential-scan";
 
 const ROOT = join(import.meta.dir, "..");
 const RELEASE_PATH = join(ROOT, ".github", "workflows", "release.yml");
@@ -860,13 +861,15 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
   });
 
   // ── the re-stage refusal, executed ───────────────────────────────────────────────────────────
-  function restageWorkspace(stageJson: string, stageExit = 0) {
+  function restageWorkspace(stageJson: string, stageExit = 0, stageErr = "") {
     const root = mkdtempSync(join(tmpdir(), "stage-alias-restage-"));
     const bin = join(root, "bin");
+    const temp = join(root, "runner-temp");
     mkdirSync(bin, { recursive: true });
+    mkdirSync(temp, { recursive: true });
     writeFileSync(
       join(bin, "npm"),
-      `#!/usr/bin/env bash\nif [ "$1" = stage ] && [ "$2" = list ]; then printf '%s' "$STAGE_JSON"; exit "$STAGE_EXIT"; fi\nexit 0\n`,
+      `#!/usr/bin/env bash\nprintf '%s\\n' '${NPM_ALWAYS_AUTH_WARNING}' >&2\nif [ "$1" = stage ] && [ "$2" = list ]; then [ -n "$STAGE_ERR" ] && printf '%s\\n' "$STAGE_ERR" >&2; printf '%s' "$STAGE_JSON"; exit "$STAGE_EXIT"; fi\nexit 0\n`,
     );
     chmodSync(join(bin, "npm"), 0o755);
     const run = (script = stageStep("Refuse a version that is already staged").run ?? "") => {
@@ -876,9 +879,11 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
         env: {
           ...process.env,
           PATH: `${bin}${delimiter}${process.env.PATH}`,
+          RUNNER_TEMP: temp,
           LAUNCHER_VERSION: LV,
           STAGE_JSON: stageJson,
           STAGE_EXIT: String(stageExit),
+          STAGE_ERR: stageErr,
         },
       });
       return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
@@ -892,6 +897,9 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
       const r = staged.run();
       expect(r.code).toBe(2);
       expect(r.out).toContain(`@opum-ai/lore@${LV} is ALREADY STAGED (stage stg_7)`);
+      expect(r.out).toContain("approve it, or reject it and start this workflow again; not yet measured by us");
+      expect(r.out).toContain("npm stage reject");
+      expect(r.out).not.toContain("needs a new X");
     } finally {
       staged.cleanup();
     }
@@ -911,6 +919,15 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
         bad.cleanup();
       }
     }
+    const failed = restageWorkspace("", 1, "npm error code E500");
+    try {
+      const r = failed.run();
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("could not read whether @opum-ai/lore@");
+      expect(r.out).toContain("npm error code E500");
+    } finally {
+      failed.cleanup();
+    }
   });
 
   test("MUTATION: neutralising the match branch stages a version that is already staged", () => {
@@ -929,10 +946,12 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
   function heldWorkspace(out: string, rc: number, err = "") {
     const root = mkdtempSync(join(tmpdir(), "stage-alias-held-"));
     const bin = join(root, "bin");
+    const temp = join(root, "runner-temp");
     mkdirSync(bin, { recursive: true });
+    mkdirSync(temp, { recursive: true });
     writeFileSync(
       join(bin, "npm"),
-      `#!/usr/bin/env bash\nif [ "$1" = view ]; then [ -n "$VIEW_ERR" ] && printf '%s\\n' "$VIEW_ERR" >&2; printf '%s' "$VIEW_OUT"; exit "$VIEW_RC"; fi\nexit 0\n`,
+      `#!/usr/bin/env bash\nprintf '%s\\n' '${NPM_ALWAYS_AUTH_WARNING}' >&2\nif [ "$1" = view ]; then [ -n "$VIEW_ERR" ] && printf '%s\\n' "$VIEW_ERR" >&2; printf '%s' "$VIEW_OUT"; exit "$VIEW_RC"; fi\nexit 0\n`,
     );
     chmodSync(join(bin, "npm"), 0o755);
     const run = () => {
@@ -942,6 +961,7 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
         env: {
           ...process.env,
           PATH: `${bin}${delimiter}${process.env.PATH}`,
+          RUNNER_TEMP: temp,
           LAUNCHER_VERSION: LV,
           VIEW_OUT: out,
           VIEW_RC: String(rc),
@@ -957,6 +977,7 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
     const cases: [string, string, number, string, number][] = [
       ["exit 0 with empty stdout", "", 0, "", 0],
       ["npm's E404", "", 1, "npm error code E404\nnpm error 404 No match found for version", 0],
+      ["npm's E404 on stdout", "npm error code E404\nnpm error 404 No match found for version", 1, "", 0],
       ["a held version", LV, 0, "", 2],
       ["a non-404 error", "", 1, "npm error code ETIMEDOUT", 2],
     ];
@@ -967,6 +988,18 @@ describe("stage-alias: the token, the ordering, and the alias-pin equality", () 
       } finally {
         ws.cleanup();
       }
+    }
+  });
+
+  test("a non-404 npm view error prints the stderr file and refuses", () => {
+    const ws = heldWorkspace("", 1, "npm error code ETIMEDOUT");
+    try {
+      const r = ws.run();
+      expect(r.code).toBe(2);
+      expect(r.out).toContain("could not tell whether @opum-ai/lore@");
+      expect(r.out).toContain("npm error code ETIMEDOUT");
+    } finally {
+      ws.cleanup();
     }
   });
 });
