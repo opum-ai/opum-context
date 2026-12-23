@@ -41,7 +41,7 @@ import { writeSync } from "node:fs";
 const LAUNCH_PARENT = process.ppid;
 const WATCHER_SOURCE = String.raw`
 import { createReadStream, readdirSync, readFileSync } from "node:fs";
-import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { closeSync, fstatSync, ftruncateSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -77,6 +77,16 @@ function processTable() {
     const result = spawnSync(command, args, { stdio: ["ignore", fd, "ignore"] });
     self = result.pid;
     const size = fstatSync(fd).size;
+    // A full disk can cut ps's write short without ps reporting it: write 8192 bytes at the end of
+    // the file by position and cut it back (as writeAfterChild does), then read every measured byte.
+    const probe = new Uint8Array(8192);
+    let written = 0;
+    while (written < probe.length) {
+      const n = writeSync(fd, probe, written, probe.length - written, size + written);
+      if (n <= 0) throw new Error("could not write to the temporary stdout file");
+      written += n;
+    }
+    ftruncateSync(fd, size);
     const buf = new Uint8Array(size);
     let off = 0;
     while (off < size) {
@@ -84,7 +94,8 @@ function processTable() {
       if (n === 0) break;
       off += n;
     }
-    stdout = new TextDecoder().decode(buf.subarray(0, off));
+    if (off < size) throw new Error("the temporary file ended at " + off + " of " + size + " bytes");
+    stdout = new TextDecoder().decode(buf);
     fromFile = true;
   } catch {
     // fall through to the one pipe attempt below
@@ -100,11 +111,24 @@ function processTable() {
     }
     return out;
   };
-  let rows = parse(stdout);
-  if (!fromFile || stdout.split("\n").every((line) => line.trim() === "")) {
+  // ps always lists at least itself: an empty list, or one whose last line has no newline, is NOT
+  // KNOWN. Rows of an incomplete list are never used.
+  const known = (text) => {
+    if (typeof text !== "string" || text.trim() === "" || !text.endsWith("\n")) return null;
+    const listed = parse(text);
+    return listed.length > 0 ? listed : null;
+  };
+  let rows = fromFile ? known(stdout) : null;
+  if (rows === null) {
     const listing = spawnSync(command, args, { encoding: "utf8" });
-    rows = parse(listing.stdout);
     self = listing.pid;
+    rows = known(listing.stdout);
+  }
+  if (rows === null) {
+    rows = [];
+    try {
+      writeSync(2, "warning: the list of processes could not be read, so some may still run\n");
+    } catch {}
   }
   return { rows, self };
 }

@@ -1371,12 +1371,18 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     // passes over one that differs in case or in the form of an accent. The paths go by stdin, so
     // no command-line limit matters, and they are names, never patterns.
     const paths = [...old.keys(), ...[...old.keys()].map(movedPath), ...outside];
-    const update =
-      paths.length === 0
-        ? null
-        : git(root, ["update-index", "-z", "--add", "--remove", "--stdin"], `${paths.join("\0")}\0`);
+    let failure: string | null = null;
+    if (paths.length > 0) {
+      try {
+        const update = git(root, ["update-index", "-z", "--add", "--remove", "--stdin"], `${paths.join("\0")}\0`);
+        if (!gitSucceeded(update)) failure = gitFailureReason(update);
+      } catch (error) {
+        // The folder is ALREADY moved: a temp-folder error must still say the workspace was moved.
+        if (!(error instanceof LoreError)) throw error;
+        failure = error.message;
+      }
+    }
     // The exit code alone proves nothing: look at the index.
-    let failure: string | null = update !== null && !gitSucceeded(update) ? gitFailureReason(update) : null;
     if (failure === null) {
       try {
         const contents = new Map(edits.map((edit) => [edit.source, Buffer.from(edit.content, "utf8")]));
@@ -1392,12 +1398,17 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
           }
         }
       } catch (error) {
-        if (error instanceof LoreError) throw error;
         failure = error instanceof Error ? error.message : String(error);
       }
     }
     if (failure !== null) {
-      const lock = await lockRemedy(root);
+      let lock = "";
+      try {
+        lock = await lockRemedy(root);
+      } catch (error) {
+        // Preparing the report must not replace the staging failure that says the move is done.
+        if (!(error instanceof LoreError)) throw error;
+      }
       let remedy: string;
       try {
         const { command, notes } = await completion(root, prefix, names, old);
@@ -1412,7 +1423,14 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     }
   }
   const moved = wasIgnored.map(movedPath);
-  const stillIgnored = ignoredAmong(root, moved);
+  let stillIgnored: Set<string>;
+  try {
+    stillIgnored = ignoredAmong(root, moved);
+  } catch (error) {
+    // The move and its staging are done; a report helper's temp-folder error must not replace it.
+    if (!(error instanceof LoreError)) throw error;
+    stillIgnored = new Set(moved);
+  }
   const inGit = old.size > 0;
   let outcome = ".";
   if (inGit) outcome = "; staged with git, not committed.";

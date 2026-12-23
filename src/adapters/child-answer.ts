@@ -35,19 +35,29 @@ export interface ChildAnswer {
 /** What the full-disk check writes and truncates; injectable for tests. */
 export type ChildAnswerAfterWrite = (fd: number, size: number) => void;
 
+/** Reads bytes by position from a stream file; injectable for tests. */
+export type ChildAnswerRead = (fd: number, buffer: Buffer, offset: number, length: number, position: number) => number;
+
 export interface ChildAnswerOptions {
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   /** Text or bytes delivered to the child's stdin through a file, never a pipe. */
   readonly input?: string | Buffer;
-  /** The most this function will accept on either stream; a larger answer is an ENOBUFS error. */
+  /** The most this function will accept on either stream; a larger answer is an ENOBUFS error. No limit when omitted. */
   readonly maxBuffer?: number;
   /** Test seam: the write at the end of stdout that proves the temp file can still take bytes. */
   readonly afterWrite?: ChildAnswerAfterWrite;
+  /** Test seam: the positioned read that loads each stream's bytes. */
+  readonly read?: ChildAnswerRead;
 }
 
-/** The 1 GiB limit synchronous Bun children had unless a caller lowers or raises it. */
-const DEFAULT_MAX_BUFFER = 1024 * 1024 * 1024;
+/**
+ * Whether a stream of `size` bytes exceeds a caller's limit. A call with no `maxBuffer` has no
+ * limit, as synchronous `Bun.spawnSync` had none.
+ */
+export function exceedsMaxBuffer(size: number, maxBuffer: number | undefined): boolean {
+  return maxBuffer !== undefined && size > maxBuffer;
+}
 
 /** Bytes written past the end of stdout to notice a full disk a child (ps) did not report. */
 const AFTER_WRITE_BYTES = 8192;
@@ -106,15 +116,17 @@ function writeAll(fd: number, bytes: Buffer): void {
 }
 
 /** Read `size` bytes from position 0 of `fd`, never from the shared current offset. */
-function readByPosition(fd: number, size: number): Buffer {
+function readByPosition(fd: number, size: number, folder: string, read: ChildAnswerRead): Buffer {
   const buffer = Buffer.allocUnsafe(size);
   let offset = 0;
   while (offset < size) {
-    const count = readSync(fd, buffer, offset, size - offset, offset);
-    if (count === 0) break;
+    const count = read(fd, buffer, offset, size - offset, offset);
+    if (count <= 0) {
+      throw tempFolderError(folder, new Error(`the file ended at ${offset} of ${size} bytes`));
+    }
     offset += count;
   }
-  return offset === size ? buffer : buffer.subarray(0, offset);
+  return buffer;
 }
 
 interface TempHandle {
@@ -192,13 +204,15 @@ export function childAnswer(command: string, args: readonly string[], options: C
 
     const stdoutSize = sizeAfterChild;
     const stderrSize = fstatSync(stderrHandle.fd).size;
-    const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
-    if (stdoutSize > maxBuffer || stderrSize > maxBuffer) {
+    const maxBuffer = options.maxBuffer;
+    if (exceedsMaxBuffer(stdoutSize, maxBuffer) || exceedsMaxBuffer(stderrSize, maxBuffer)) {
       throw maxBufferError(command);
     }
 
-    const stdout = readByPosition(stdoutHandle.fd, stdoutSize);
-    const stderr = readByPosition(stderrHandle.fd, stderrSize);
+    const read: ChildAnswerRead =
+      options.read ?? ((fd, buffer, offset, length, position) => readSync(fd, buffer, offset, length, position));
+    const stdout = readByPosition(stdoutHandle.fd, stdoutSize, folder, read);
+    const stderr = readByPosition(stderrHandle.fd, stderrSize, folder, read);
     return {
       exitCode: result.status,
       signal: result.signal,

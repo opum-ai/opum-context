@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -347,6 +348,17 @@ describe("childAnswer", () => {
     }
   });
 
+  test("a call without maxBuffer has no limit, and a caller's maxBuffer still applies", async () => {
+    const module = (await import("../src/adapters/child-answer")) as unknown as Record<string, unknown>;
+    const exceeds = module.exceedsMaxBuffer as ((size: number, maxBuffer: number | undefined) => boolean) | undefined;
+    expect(typeof exceeds).toBe("function");
+    const oneGiB = 1024 * 1024 * 1024;
+    expect(exceeds?.(oneGiB + 1, undefined)).toBe(false);
+    expect(exceeds?.(oneGiB + 1, oneGiB)).toBe(true);
+    expect(exceeds?.(oneGiB, oneGiB)).toBe(false);
+    expect(childAnswer(process.execPath, ["-e", 'process.stdout.write("ok")']).stdout.toString()).toBe("ok");
+  });
+
   test("a missing program throws ENOENT and leaves no temp file", () => {
     const dir = mkdtempSync(join(BASE, "a-missing-"));
     try {
@@ -437,6 +449,34 @@ describe("temp folder trouble", () => {
     }
   });
 
+  test("a read ending before the measured size is the same denied error, naming how far it got", () => {
+    const dir = mkdtempSync(join(BASE, "b-short-read-"));
+    try {
+      let thrown: unknown;
+      withTmpDir(dir, () => {
+        try {
+          childAnswer(process.execPath, ["-e", "process.stdout.write('abcdef')"], {
+            read: (fd, buffer, offset, length, position) => {
+              if (offset > 0) return 0;
+              return readSync(fd, buffer, offset, Math.min(1, length), position);
+            },
+          });
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(LoreError);
+      const error = thrown as LoreError;
+      expect(error.type).toBe("denied");
+      expect(exitCodeFor(error)).toBe(4);
+      expect(error.message).toContain(dir);
+      expect(error.message).toContain("the file ended at 1 of 6 bytes");
+      expect(leftoverFiles(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a missing temp folder is a denied error naming it, for check and migrate, and migrate changes nothing", async () => {
     const caseRoot = join(BASE, "b-missing-tmp");
     const missing = join(caseRoot, "no-such-tmp");
@@ -498,6 +538,138 @@ describe("temp folder trouble", () => {
       }
     },
   );
+});
+
+describe("temp folder trouble after the move", () => {
+  function makeMigrateRepoWithIgnored(root: string): void {
+    makeMigrateRepo(root);
+    write(root, ".gitignore", "node_modules/\n.lore/ignored.txt\n");
+    write(root, ".lore/ignored.txt", "ignored\n");
+    commitAll(root, "ignore");
+  }
+
+  async function runWithWrapper(
+    slug: string,
+    wrapperBody: string,
+    build: (root: string) => void = makeMigrateRepo,
+  ): Promise<{ root: string; baseline: string; tmp: string; code: number; stdout: string; stderr: string }> {
+    const caseRoot = join(BASE, slug);
+    const template = join(caseRoot, "template");
+    build(template);
+    const baseline = join(caseRoot, "baseline");
+    const root = join(caseRoot, "run");
+    cpSync(template, baseline, { recursive: true });
+    cpSync(template, root, { recursive: true });
+    const bin = join(caseRoot, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n${wrapperBody}\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    const tmp = join(caseRoot, "tmp");
+    mkdirSync(tmp, { recursive: true });
+    const clean = await runCli(baseline, ["migrate", "--json"]);
+    expect(clean.code).toBe(0);
+    try {
+      const proc = Bun.spawn([process.execPath, CLI, "migrate", "--json"], {
+        cwd: root,
+        env: envFor({
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          OCTX965_TMP_BREAK: tmp,
+          OCTX965_WRAPPER_STATE: join(caseRoot, "wrapper-state"),
+          ...tempEnv(tmp),
+        }),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      return { root, baseline, tmp, code, stdout, stderr };
+    } finally {
+      chmodSync(tmp, 0o700);
+    }
+  }
+
+  const realGit = shQuote(REAL_GIT);
+
+  test("temp folder unusable just before the move still says the workspace was moved", async () => {
+    const wrapper = `case "$*" in
+  *"check-ignore --stdin"*)
+    ${realGit} "$@"
+    status=$?
+    /bin/chmod 500 "$OCTX965_TMP_BREAK"
+    exit $status
+    ;;
+esac
+exec ${realGit} "$@"`;
+    const result = await runWithWrapper("d-before-index-touch", wrapper);
+    expect(result.code).toBe(6);
+    const error = errorEnvelope(result.stderr);
+    expect(error.error_type).toBe("drift");
+    expect(error.message).toContain("Moved .lore/ to .opum/context/");
+    expect(error.message).toContain(result.tmp);
+    expect(error.message).toContain("cannot write a temporary file");
+    expect(error.message).toMatch(/EACCES|EPERM|EROFS/);
+    const files = snapshot(result.root);
+    expect(files).toEqual(snapshot(result.baseline));
+    expect(Object.keys(files).some((path) => path.startsWith(".lore/"))).toBe(false);
+    expect(files[".opum/context/config.toml"]).toBeDefined();
+    expect(files[".opum/context/schemas/reference.schema.json"]).toBeDefined();
+  });
+
+  test("temp folder unusable when update-index runs still says the workspace was moved", async () => {
+    const wrapper = `case "$*" in
+  *"update-index -z"*)
+    /bin/chmod 500 "$OCTX965_TMP_BREAK"
+    exec ${realGit} "$@"
+    ;;
+esac
+exec ${realGit} "$@"`;
+    const result = await runWithWrapper("d-staging-step", wrapper);
+    expect(result.code).toBe(6);
+    const error = errorEnvelope(result.stderr);
+    expect(error.error_type).toBe("drift");
+    expect(error.message).toContain("Moved .lore/ to .opum/context/");
+    expect(error.message).toContain(result.tmp);
+    expect(error.message).toContain("cannot write a temporary file");
+    expect(error.message).toMatch(/EACCES|EPERM|EROFS/);
+    const files = snapshot(result.root);
+    expect(files).toEqual(snapshot(result.baseline));
+    expect(Object.keys(files).some((path) => path.startsWith(".lore/"))).toBe(false);
+    expect(files[".opum/context/config.toml"]).toBeDefined();
+    expect(files[".opum/context/schemas/reference.schema.json"]).toBeDefined();
+  });
+
+  test("temp folder unusable while ignoredAmong prepares the report still reports the move", async () => {
+    const wrapper = `case "$*" in
+  *"update-index -z"*)
+    ${realGit} "$@"
+    status=$?
+    : > "$OCTX965_WRAPPER_STATE"
+    exit $status
+    ;;
+esac
+if [ -e "$OCTX965_WRAPPER_STATE" ]; then
+  case "$*" in
+    *"ls-files -s"*docs*)
+      ${realGit} "$@"
+      status=$?
+      /bin/chmod 500 "$OCTX965_TMP_BREAK"
+      exit $status
+      ;;
+  esac
+fi
+exec ${realGit} "$@"`;
+    const result = await runWithWrapper("d-ignored-among", wrapper, makeMigrateRepoWithIgnored);
+    expect(result.code).toBe(0);
+    const report = JSON.parse(result.stdout).data as { outcome: string; message: string };
+    expect(report.outcome).toBe("migrated");
+    expect(report.message).toContain("Moved .lore/ to .opum/context/");
+    expect(result.stderr).toBe("");
+    expect(snapshot(result.root)).toEqual(snapshot(result.baseline));
+  });
 });
 
 describe("TMPDIR inside the repository", () => {
@@ -970,6 +1142,47 @@ exit 2
 });
 
 describe("source guard", () => {
+  function spawnSyncCalls(text: string): string[] {
+    const calls: string[] = [];
+    let at = 0;
+    for (;;) {
+      const start = text.indexOf("spawnSync(", at);
+      if (start < 0) break;
+      let depth = 0;
+      let quote: string | null = null;
+      let i = start + "spawnSync".length;
+      for (; i < text.length; i++) {
+        const ch = text[i] as string;
+        if (quote !== null) {
+          if (ch === "\\") i += 1;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "(") depth += 1;
+        else if (ch === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            calls.push(text.slice(start, i + 1));
+            break;
+          }
+        }
+      }
+      at = i + 1;
+    }
+    return calls;
+  }
+
+  function sourceFiles(dir: string): string[] {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...sourceFiles(path));
+      else if (entry.isFile() && path.endsWith(".ts")) out.push(path);
+    }
+    return out;
+  }
+
   test("no spawnSync, execSync or execFileSync in src/ outside child-answer.ts and lifeline.ts", () => {
     const srcRoot = join(import.meta.dir, "..", "src");
     const offenders: string[] = [];
@@ -990,5 +1203,20 @@ describe("source guard", () => {
     };
     walk(srcRoot);
     expect(offenders).toEqual([]);
+  });
+
+  test("exactly one spawnSync with a pipe in lifeline.ts, none anywhere else", () => {
+    const srcRoot = join(import.meta.dir, "..", "src");
+    const piped: string[] = [];
+    for (const path of sourceFiles(srcRoot)) {
+      const rel = relative(srcRoot, path).split("\\").join("/");
+      for (const call of spawnSyncCalls(readFileSync(path, "utf8"))) {
+        const usesPipe = !/\bstdio\s*:/.test(call) || call.includes("pipe");
+        if (usesPipe) piped.push(`${rel}: ${call.replace(/\s+/g, " ")}`);
+      }
+    }
+    expect(piped).toHaveLength(1);
+    expect(piped[0]).toContain("core/lifeline.ts:");
+    expect(piped[0]).toContain('encoding: "utf8"');
   });
 });
