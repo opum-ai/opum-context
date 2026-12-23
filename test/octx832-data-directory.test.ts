@@ -133,6 +133,25 @@ describe("the probe", () => {
   );
 });
 
+describe("help and guides with an unreadable data folder (OCTX-958)", () => {
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "help and instructions exit 0 naming the new folder; a read of the repository still fails",
+    async () => {
+      const root = repo({ next: true });
+      chmodSync(join(root, ".opum"), 0o000);
+      for (const args of [["query", "--help"], ["help"], ["help", "--json"], ["instructions", "types"]]) {
+        const result = await invoke(root, args);
+        expect({ args, code: result.code, stderr: result.stderr }).toEqual({ args, code: 0, stderr: "" });
+        expect(result.stdout).not.toContain(".lore/");
+      }
+      expect((await invoke(root, ["instructions", "types"])).stdout).toContain(".opum/context/");
+      const check = await invoke(root, ["check"]);
+      expect(check.code).not.toBe(0);
+      expect(check.stderr).toContain("EACCES");
+    },
+  );
+});
+
 describe("the classification table", () => {
   test("names exactly the manifest's commands (a new command cannot escape classification)", () => {
     const manifest = new Set(manifestCommandNames());

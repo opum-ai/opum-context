@@ -10,8 +10,8 @@
  * Every topic here is a condensed restatement of guidance that already lives
  * elsewhere (the runbook, the ADRs, the CLI contract) — this module invents no
  * new policy, it only makes existing policy pullable on demand. Content is
- * static and root-independent: no bundle load, no config read, so the command
- * layer needs no `root`.
+ * static here: no bundle load, no config read. The command layer takes a `root`
+ * only to name the data folder in the printed paths, and never fails over it.
  */
 
 /** One guidance topic `opum-context instructions` can print. */

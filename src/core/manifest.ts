@@ -1066,7 +1066,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     flags: [],
     json: true,
     kind: "instructions.text",
-    // Static registry, no filesystem seam; `extra` 3 is the unknown-topic not_found.
+    // Static registry; the one filesystem read names the data folder in printed paths and cannot
+    // fail. `extra` 3 is the unknown-topic not_found.
     exitCodes: exitCodesFor([], [3]),
     examples: ["opum-context instructions", "opum-context instructions linking"],
   },
@@ -1097,7 +1098,8 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
     flags: [],
     json: true,
     kind: "help.manifest",
-    // Static registry, no filesystem seam; `extra` 3 is the unknown-command not_found.
+    // Static registry; the one filesystem read names the data folder in printed paths and cannot
+    // fail. `extra` 3 is the unknown-command not_found.
     exitCodes: exitCodesFor([], [3]),
     examples: ["opum-context help", "opum-context help new", "opum-context help --json"],
   },

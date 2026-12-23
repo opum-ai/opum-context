@@ -63,9 +63,25 @@ export function dataPath(root: string, legacyRel: string): string {
  * a repository that still uses `.lore/` keeps it, a new one (and a directory outside any repository,
  * whose classification is `none`) names `.opum/context/...`. Pass only guide/help text whose path
  * tokens are all data paths; sentences about the legacy folder itself live in their own printers.
+ *
+ * Printing never fails over a data folder: the probe runs at most once per call, and when it fails
+ * (an unreadable `.opum`) the text names `.opum/context/...`. Every other caller keeps the error.
  */
 export function rebaseDataPathsInText(root: string, text: string): string {
-  return text.replace(/\.lore(?:\/[^\s`'"()]*)?(?![\w-])/gu, (path) => dataPath(root, path));
+  let kind: DataDirectoryKind | undefined;
+  return text.replace(/\.lore(?:\/[^\s`'"()]*)?(?![\w-])/gu, (path) => {
+    kind ??= dataDirectoryForPrinting(root);
+    return rebaseDataPath(kind, path);
+  });
+}
+
+/** {@link resolveDataDirectorySync} for printed text only: a failed probe reads as `none`. */
+function dataDirectoryForPrinting(root: string): DataDirectoryKind {
+  try {
+    return resolveDataDirectorySync(root);
+  } catch {
+    return "none";
+  }
 }
 
 /**

@@ -56,7 +56,7 @@ import type { AgentPluginPort } from "./core/agent-plugins";
 import { inStartedName, setStartedName } from "./core/command-name";
 import { readModuleEnv } from "./core/env";
 import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
-import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE } from "./core/legacy-write-guard";
+import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE, readsNoRepository } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
@@ -302,13 +302,16 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // data directory (`init`) cannot change the answer for its own run. It uses the synchronous
     // probe, so a synchronous command still returns a number: wrapping every dispatch in an async
     // block made `run()` a Promise for every command, which is not this router's contract.
-    const notice = LEGACY_WRITE_GUARD_ACTIVE
-      ? bothPresentReadNotice(
-          parsed.command,
-          parsed.commandArgs,
-          resolveDataDirectorySync(context.cwd || process.cwd()),
-        )
-      : null;
+    // `help` and `instructions` are not classified at all: the probe throws on an unreadable data
+    // folder, and they must never fail because of one (OCTX-958).
+    const notice =
+      LEGACY_WRITE_GUARD_ACTIVE && !readsNoRepository(parsed.command)
+        ? bothPresentReadNotice(
+            parsed.command,
+            parsed.commandArgs,
+            resolveDataDirectorySync(context.cwd || process.cwd()),
+          )
+        : null;
     const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, output, legacy);
     const withNotice = (code: number): number => {
       if (notice !== null) stderr.write(`${notice}\n`);

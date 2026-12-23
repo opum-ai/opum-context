@@ -76,6 +76,11 @@ export const COMMAND_CLASSES: Readonly<Record<string, CommandClassification>> = 
 /** Commands that need no repository, so they never read a data directory. */
 const NO_REPOSITORY = new Set(["help", "instructions"]);
 
+/** True when `command` reads no repository, so nothing about its data folder may make it fail. */
+export function readsNoRepository(command: string): boolean {
+  return NO_REPOSITORY.has(command);
+}
+
 /**
  * OCTX-833 switches the guard ON, in the PR that converted the writers (OCTX-832 shipped it
  * dormant). A write in a legacy-only or both-present repository now refuses with exit 6 `drift`
