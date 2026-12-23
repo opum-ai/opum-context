@@ -333,6 +333,56 @@ function legacyBundle(): void {
   writeFileSync(join(root, "backlog", "config.yml"), "statuses:\n  - To Do\n  - In Progress\n  - Done\n");
 }
 
+/**
+ * OCTX-958: every `.lore/` text `init` may write into a new repository, exactly as it is written.
+ * Anyone who follows such a path creates `.lore/`, and later writes then refuse.
+ */
+const LEGACY_PATH_LINES_INIT_MAY_WRITE: ReadonlyArray<{ file: string; line: string; reason: string }> = [];
+
+describe("opum-context init — no file it writes points at the legacy folder (OCTX-958)", () => {
+  const written = (dir: string): string[] => treeDigest(dir).map((line) => line.slice(0, line.lastIndexOf(" ")));
+
+  test.each(["0.2", "0.3"])("OKF %s, every bridge and scaffold", async (okf) => {
+    const seeded = ".opum/context/profile.toml";
+    if (okf === "0.3") {
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      writeFileSync(
+        join(root, seeded),
+        '[profile]\nname = "demo"\nokf_version = "0.3"\n[base.fields]\ntype = { required = true }\n[[types]]\nname = "Reference"\n',
+      );
+    }
+    const bridges = ["--claude", "--codex", "--hermes", "--antigravity"];
+    const { code } = await init({
+      args: [...bridges, "--no-tracker", "--obsidian", "--scaffold", "mkdocs", "--scaffold", "docusaurus"],
+    });
+    expect(code).toBe(0);
+    const files = written(root).filter((file) => !(okf === "0.3" && file === seeded));
+    // Positive controls: the files this check exists for were written and are read.
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "CLAUDE.md",
+        "AGENTS.md",
+        ".hermes.md",
+        "GEMINI.md",
+        "mkdocs.yml",
+        "docs/index.md",
+        ".opum/context/config.toml",
+      ]),
+    );
+    expect(files.length).toBeGreaterThanOrEqual(15);
+    expect(readFileSync(join(root, "docs/index.md"), "utf8")).toContain(okf);
+
+    const offending = files.flatMap((file) =>
+      readFileSync(join(root, file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(".lore/"))
+        .filter((line) => !LEGACY_PATH_LINES_INIT_MAY_WRITE.some((known) => known.file === file && known.line === line))
+        .map((line) => `${file}: ${line}`),
+    );
+    expect(offending).toEqual([]);
+  });
+});
+
 describe("lore init — fresh bundle (AC#1)", () => {
   test("creates the full scaffold and exits 0", async () => {
     const { code, result } = await init();
