@@ -8,7 +8,7 @@ permissions:
 jobs:
   look:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -18,4 +18,18 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: ${{ matrix.bun }}
-      - run: bun watcher-diagnosis.mjs
+      - name: Node drives
+        run: BUN="$(command -v bun)" timeout 300 node watcher-diagnosis.mjs
+      - name: Bun drives
+        if: always()
+        run: |
+          timeout 60 bun watcher-diagnosis.mjs > bun.txt 2>&1 &
+          sleep 40; cat bun.txt; ps -eo pid,ppid,stat,wchan:20,etimes,args --forest | grep -E "bun|native" | grep -v grep || true; wait || true
+      - name: The test itself
+        if: always()
+        run: |
+          bun install --frozen-lockfile > /dev/null 2>&1
+          timeout 60 bun test test/octx953-lifeline.test.ts -t "a watcher that throws" > test.txt 2>&1 &
+          sleep 8; ps -eo pid,ppid,stat,wchan:20,etimes,args --forest | grep -E "bun|native" | grep -v grep || true
+          for p in $(pgrep -x bun); do echo "== $p"; ls -l /proc/$p/fd | awk '{print $9,$10,$11}' | tr '\n' ';'; echo; for t in /proc/$p/task/*; do echo "$(cat $t/comm) $(cat $t/syscall 2>/dev/null | cut -d' ' -f1-3) $(cat $t/wchan)"; done | sort | uniq -c; done
+          wait || true; cat test.txt

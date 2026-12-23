@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn, execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-const bun = process.execPath;
+const bun = process.env.BUN ?? process.execPath;
 const source = readFileSync("src/core/lifeline.ts", "utf8");
 const throwing = (s) => s.replace("const own = __OWN__;", 'const own = __OWN__;\nthrow new Error("no watcher today");');
 const late = (s) => s.replace("const own = __OWN__;", 'const own = __OWN__;\nsetTimeout(() => { throw new Error("late"); }, 100);');
@@ -30,19 +30,19 @@ function run(cmd, args, fd3) {
     const child = spawn(cmd, args, { env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:shared` }, stdio: ["ignore", "pipe", "pipe", ...(fd3 ? ["pipe"] : [])] });
     let out = "", err = "", info = "", hung = false;
     child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (err += d));
-    const timer = setTimeout(() => { hung = true; info = threads(child.pid); child.kill("SIGKILL"); }, 6000);
+    const timer = setTimeout(() => { hung = true; info = threads(child.pid); child.kill("SIGKILL"); }, 3500);
     child.on("close", (code) => { clearTimeout(timer); resolve({ hung, code, ms: Date.now() - t0, out: out.trim(), err: err.trim().split("\n")[0]?.slice(0, 110), info }); });
   });
 }
-console.log("bun", Bun.version, process.platform, process.arch);
+console.log("driver", process.argv0, process.version, "child", execFileSync(bun, ["--version"], { encoding: "utf8" }).trim(), process.platform);
 for (const [name, [lib, main]] of Object.entries(variants)) {
   const dir = mkdtempSync(join(tmpdir(), "wd-"));
   writeFileSync(join(dir, "lifeline.ts"), lib);
   writeFileSync(join(dir, "native.ts"), `import { armLifeline } from "./lifeline.ts";\narmLifeline();\n${main}`);
   execFileSync(bun, ["build", "--compile", join(dir, "native.ts"), "--outfile", join(dir, "native")], { stdio: "ignore" });
   for (const [how, cmd, args] of [["script", bun, [join(dir, "native.ts")]], ["compiled", join(dir, "native"), []]]) for (const fd3 of [false, true]) {
-    const r = []; for (let i = 0; i < 3; i++) r.push(await run(cmd, args, fd3));
-    console.log(`${name} | ${how} | fd3 ${fd3} | hung ${r.filter((x) => x.hung).length}/3 | codes ${r.map((x) => x.code)} | ms ${r.map((x) => x.ms)} | out ${r.filter((x) => x.out !== "").length}/3 | err ${r[0].err ?? ""}`);
+    const r = []; for (let i = 0; i < 2; i++) r.push(await run(cmd, args, fd3));
+    console.log(`${name} | ${how} | fd3 ${fd3} | hung ${r.filter((x) => x.hung).length}/2 | codes ${r.map((x) => x.code)} | ms ${r.map((x) => x.ms)} | out ${r.filter((x) => x.out !== "").length}/2 | err ${r[0].err ?? ""}`);
     if (r[0].info) console.log("    threads", r[0].info);
   }
 }
