@@ -542,8 +542,11 @@ not move `latest`.
 
 - **Reject** instead if the build is wrong. A rejected launcher version is
   re-staged by dispatching `release.yml` again with the next `launcher_rc`
-  (X-rc.N+1); a rejected platform package needs a new X, because every rc pins
-  its platforms at X.
+  (X-rc.N+1). A rejected platform package can be staged again at the same X,
+  says npm's documentation; we have not measured it yet.
+- If the upload stopped before all packages were staged, approve **none** of
+  them: an approved package uses up X for its name. Reject every staged package
+  of this version, then start the workflow again.
 - A staged, unapproved version is **not** live and is not visible to
   `npm view`.
 

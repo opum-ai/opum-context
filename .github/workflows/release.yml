@@ -3163,7 +3163,7 @@ jobs:
             case "$staged_match" in
               match:*)
                 /bin/cat "$staged_err"
-                echo "::error::${name}@${version} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: approve it, or reject it and start this workflow again; not yet measured by us ('npm stage reject', per npm help stage, 'Tag Behavior'). Do NOT run npm unpublish."
+                echo "::error::${name}@${version} is ALREADY STAGED (stage ${staged_match#match:}). Under DEC-331 a staged version is not live until the operator approves it on npmjs.com, and staging it again is not a resume: if the upload stopped before all packages were staged, approve none of them: reject every staged package of this version ('npm stage reject') and start this workflow again; not yet measured by us (npm help stage, 'Tag Behavior'). Only when all are staged and checked are they approved. Do NOT run npm unpublish."
                 exit 1 ;;
             esac
             local probe probe_err="$RUNNER_TEMP/publish-version-probe.err" probe_rc=0 present=false

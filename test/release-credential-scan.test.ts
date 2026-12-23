@@ -1347,7 +1347,7 @@ exit 0
     const ws = stageWorkspace({ stageList: { stagedVersion: `${X}-rc.1` } });
     expect(ws.code).not.toBe(0);
     expect(ws.out).toContain(`@opum-ai/context@${X}-rc.1 is ALREADY STAGED (stage stg_7)`);
-    expect(ws.out).toContain("approve it, or reject it and start this workflow again; not yet measured by us");
+    expect(ws.out).toContain("approve none of them: reject every staged package of this version");
     expect(ws.out).toContain("npm stage reject");
     expect(ws.out).not.toContain("needs a new X");
     expect(ws.out).not.toContain("do not re-stage it");

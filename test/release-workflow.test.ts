@@ -395,7 +395,7 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
     expect(script).toContain(".id // .stageId");
     // A match -> refuse with the operator's remedy, and never re-stage.
     expect(script).toContain("is ALREADY STAGED");
-    expect(script).toContain("approve it, or reject it and start this workflow again; not yet measured by us");
+    expect(script).toContain("approve none of them: reject every staged package of this version");
     expect(script).toContain("npm stage reject");
     expect(script).not.toContain("needs a new X");
     expect(script).not.toContain("do not re-stage it");
