@@ -36,6 +36,7 @@ import type { AgentPluginPort } from "../src/core/agent-plugins.ts";
 import { PRINTED_COMMAND_VERBS, setStartedName, tasksName } from "../src/core/command-name.ts";
 import { parseExplorerSnapshot } from "../src/core/explorer-contract.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/core/legacy-alias.ts";
+import { buildManifest, findManifestCommand } from "../src/core/manifest.ts";
 import { loadProfile } from "../src/core/profile.ts";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../src/core/reconcile.ts";
 import { LoreError } from "../src/errors.ts";
@@ -1631,4 +1632,173 @@ describe("OCTX-958 a printed finding names the command the program was started w
     expect(legacyJson.stderr).toBe(modernJson.stderr);
     expect(modernJson.stderr).toContain(`"hint":"${hint} \`lore validate\`"`);
   });
+});
+
+/**
+ * OCTX-958 point 5: every command named in a hint or message exists, with every flag it names,
+ * against the CLI's own manifest. The command forms come out of the string literals and templates
+ * in src/ and hooks/, including the forms built with the started-name helper (`startedName()` and
+ * `inStartedName(...)`). A minimum count fails an empty read.
+ */
+interface NamedCommandForm {
+  readonly file: string;
+  readonly text: string;
+  readonly command: string;
+  readonly flags: readonly string[];
+}
+
+function renderedCommandText(node: ts.Node): string | null {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (!ts.isTemplateExpression(node)) return null;
+  let value = node.head.text;
+  for (const span of node.templateSpans) {
+    const expr = span.expression;
+    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
+      if (expr.expression.text === "startedName") {
+        value += "opum-context";
+      } else if (expr.expression.text === "inStartedName") {
+        const arg = expr.arguments[0];
+        const inner = arg === undefined ? null : renderedCommandText(arg);
+        value += inner ?? "<expr>";
+      } else {
+        value += "<expr>";
+      }
+    } else if (ts.isIdentifier(expr)) {
+      value += `<${expr.text}>`;
+    } else {
+      value += "<expr>";
+    }
+    value += span.literal.text;
+  }
+  return value;
+}
+
+function commandFormsIn(file: string, text: string, strictStart = false): NamedCommandForm[] {
+  const forms: NamedCommandForm[] = [];
+  const parts = text.split("`");
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index] ?? "";
+    const inCode = index % 2 === 1;
+    for (const token of ["opum-context", "lore"] as const) {
+      let from = 0;
+      while (true) {
+        const at = part.indexOf(token, from);
+        if (at < 0) break;
+        from = at + 1;
+        const before = at === 0 ? "" : (part[at - 1] ?? "");
+        if (/[\w@./:_-]/.test(before)) continue;
+        const after = part[at + token.length] ?? "";
+        if (token === "opum-context") {
+          if (/[\w@-]/.test(after) || after === "/" || after === ".") continue;
+        } else if (after !== " " && after !== "\t") {
+          continue;
+        }
+        let scope = part.slice(at);
+        if (!inCode) {
+          const stop = scope.search(/\n|[.;]\s/u);
+          if (stop >= 0) scope = scope.slice(0, stop);
+        }
+        scope = scope.trimEnd();
+        const tokens = scope.split(/\s+/u).filter((entry) => entry !== "");
+        const verb = (tokens[1] ?? "").replace(/^[`'"([{]+/u, "").replace(/[`'"),.;:\]}]+$/u, "");
+        if (verb === "") continue;
+        if (verb.startsWith("-")) {
+          forms.push({
+            file,
+            text: scope,
+            command: "",
+            flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
+          });
+          continue;
+        }
+        if (verb.startsWith("<") || verb.startsWith("$") || verb.startsWith("[")) continue;
+        const introduced =
+          inCode ||
+          (strictStart && at === 0) ||
+          /(?:^|[\s(])(?:run|rerun|e\.g\.|use|then|via|like|stop)\s+$/iu.test(part.slice(0, at));
+        const known = findManifestCommand(verb, token === "lore") !== undefined;
+        if (!known) {
+          if (introduced) forms.push({ file, text: scope, command: verb, flags: [] });
+          continue;
+        }
+        forms.push({
+          file,
+          text: scope,
+          command: verb,
+          flags: [...scope.matchAll(/--([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? ""),
+        });
+      }
+    }
+  }
+  return forms;
+}
+
+function commandFormsInSource(): NamedCommandForm[] {
+  const files = [
+    ...[...new Bun.Glob("src/**/*.ts").scanSync({ cwd: join(import.meta.dir, "..") })],
+    ...[...new Bun.Glob("hooks/**/*.{ts,tsx}").scanSync({ cwd: join(import.meta.dir, "..") })],
+  ]
+    .map((file) => file.replaceAll("\\", "/"))
+    .sort();
+  const forms: NamedCommandForm[] = [];
+  for (const file of files) {
+    const text = readFileSync(join(import.meta.dir, "..", file), "utf8");
+    const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const seen = new Set<string>();
+    const add = (found: readonly NamedCommandForm[]): void => {
+      for (const form of found) {
+        const key = `${form.file}\0${form.text}\0${form.command}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        forms.push(form);
+      }
+    };
+    const visit = (node: ts.Node): void => {
+      const rendered = renderedCommandText(node);
+      if (rendered !== null) add(commandFormsIn(file, rendered));
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "inStartedName"
+      ) {
+        const arg = node.arguments[0];
+        const renderedArg = arg === undefined ? null : renderedCommandText(arg);
+        if (renderedArg !== null) add(commandFormsIn(file, renderedArg, true));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return forms;
+}
+
+test("every command named in a hint or message exists with the flags it names, checked against the manifest", () => {
+  const manifest = buildManifest();
+  const commands = new Map(buildManifest(true).commands.map((command) => [command.name, command]));
+  const globalFlags = new Set(manifest.globalFlags.map((flag) => flag.name));
+  const forms = commandFormsInSource();
+  expect(forms.length).toBeGreaterThanOrEqual(80);
+  const failures: string[] = [];
+  for (const form of forms) {
+    if (form.command === "") {
+      const bad = form.flags.filter((flag) => !globalFlags.has(flag));
+      if (bad.length > 0) {
+        failures.push(`${form.file}: unknown global flag --${bad.join(", --")} in ${JSON.stringify(form.text)}`);
+      }
+      continue;
+    }
+    const command = commands.get(form.command);
+    if (command === undefined) {
+      failures.push(`${form.file}: unknown command "${form.command}" in ${JSON.stringify(form.text)}`);
+      continue;
+    }
+    const allowed = new Set([...command.flags.map((flag) => flag.name), ...globalFlags]);
+    const bad = [...new Set(form.flags.filter((flag) => !allowed.has(flag)))];
+    if (bad.length > 0) {
+      failures.push(
+        `${form.file}: unknown flag(s) --${bad.join(", --")} for ${form.command} in ${JSON.stringify(form.text)}`,
+      );
+    }
+  }
+  expect(failures).toEqual([]);
 });

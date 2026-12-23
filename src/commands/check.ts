@@ -1655,7 +1655,7 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
       continue;
     }
     if (ignoredByGit(enclosing, folder)) {
-      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context checked")} 0 files in it`);
+      warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context")} checked 0 files in it`);
     }
     const index = loaded.get(enclosing);
     if (index !== undefined) {
