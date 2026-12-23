@@ -400,9 +400,14 @@ describe("childAnswer", () => {
     try {
       const script =
         'const fs=require("node:fs"),os=require("node:os");process.stdout.write(JSON.stringify(fs.readdirSync(os.tmpdir()).filter((n)=>n.startsWith("opum-context-"))));';
-      const out = withTmpDir(dir, () => childAnswer(process.execPath, ["-e", script]));
-      expect(JSON.parse(out.stdout.toString())).toEqual([]);
-      expect(leftoverFiles(dir)).toEqual([]);
+      // The control proves the child listed `dir`: a child does not see a TMPDIR set in this process
+      // after its start, so it gets the folder through `env`.
+      writeFileSync(join(dir, "opum-context-control"), "");
+      const out = withTmpDir(dir, () =>
+        childAnswer(process.execPath, ["-e", script], { env: { ...process.env, ...tempEnv(dir) } }),
+      );
+      expect(JSON.parse(out.stdout.toString())).toEqual(["opum-context-control"]);
+      expect(leftoverFiles(dir)).toEqual(["opum-context-control"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
