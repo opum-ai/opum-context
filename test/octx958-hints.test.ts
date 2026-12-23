@@ -16,6 +16,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -707,8 +708,8 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
       "45e98264b9ec1b71",
       "d8bab81b98e74a20",
       "f9228acdce83e8fd",
-      "4fa576ac3e407c52",
-      "25bbb937b20612fc",
+      "d829217ae1b100d2",
+      "1da32370eb68b8e0",
       "afeeabc4020cca3e",
       "880c5ffa82e7219d",
     ],
@@ -1582,32 +1583,39 @@ describe("OCTX-958 a printed finding names the command the program was started w
     expect(modernJson.stdout).toContain("run `lore sync` to regenerate it from live task data");
   });
 
-  test("schema-drift: printed text follows the started name, JSON keeps the stored bytes", async () => {
-    const root = fixture("schema");
-    runInit({
-      root,
-      args: ["--allow-no-git"],
-      output: JSON_OUTPUT,
-      stdout: capture(),
-      clock: () => new Date("2026-06-25T12:00:00Z"),
-    });
-    const storyPath = join(root, ".opum/context/schemas/story.schema.json");
-    const schema = JSON.parse(readFileSync(storyPath, "utf8")) as { properties: Record<string, unknown> };
-    const dropped = Object.keys(schema.properties).find((key) => key.startsWith("claim_") || key === "relations");
-    expect(dropped).toBeDefined();
-    delete schema.properties[dropped as string];
-    writeFileSync(storyPath, `${JSON.stringify(schema, null, 2)}\n`);
-    const modern = await checkAs(root, false, "plain");
-    expect(modern.code).toBe(6);
-    expect(modern.stdout).toContain("run `opum-context schema export` and commit `.lore/schemas/`");
-    expect(modern.stdout).not.toContain("run `lore schema export`");
-    const legacy = await checkAs(root, true, "plain");
-    expect(legacy.stdout).toContain("run `lore schema export` and commit `.lore/schemas/`");
-    expect(legacy.stdout).not.toContain("run `opum-context schema export`");
-    const modernJson = await checkAs(root, false, "json");
-    const legacyJson = await checkAs(root, true, "json");
-    expect(legacyJson.stdout).toBe(modernJson.stdout);
-    expect(modernJson.stdout).toContain("run `lore schema export` and commit `.lore/schemas/`");
+  test("schema-drift: the printed remedy names the folder in use in both layouts, JSON keeps the stored bytes", async () => {
+    for (const layout of ["new", "legacy"] as const) {
+      const root = fixture(`schema-${layout}`);
+      await runInit({
+        root,
+        args: ["--allow-no-git"],
+        output: JSON_OUTPUT,
+        stdout: capture(),
+        clock: () => new Date("2026-06-25T12:00:00Z"),
+      });
+      if (layout === "legacy") {
+        renameSync(join(root, ".opum/context"), join(root, ".lore"));
+      }
+      const schemasDir = layout === "legacy" ? ".lore/schemas" : ".opum/context/schemas";
+      const storyPath = join(root, schemasDir, "story.schema.json");
+      const schema = JSON.parse(readFileSync(storyPath, "utf8")) as { properties: Record<string, unknown> };
+      const dropped = Object.keys(schema.properties).find((key) => key.startsWith("claim_") || key === "relations");
+      expect(dropped).toBeDefined();
+      delete schema.properties[dropped as string];
+      writeFileSync(storyPath, `${JSON.stringify(schema, null, 2)}\n`);
+      const modern = await checkAs(root, false, "plain");
+      expect(modern.code).toBe(6);
+      expect(modern.stdout).toContain(`run \`opum-context schema export\` and commit \`${schemasDir}/\``);
+      expect(modern.stdout).not.toContain("run `lore schema export`");
+      const legacy = await checkAs(root, true, "plain");
+      expect(legacy.stdout).toContain(`run \`lore schema export\` and commit \`${schemasDir}/\``);
+      expect(legacy.stdout).not.toContain("run `opum-context schema export`");
+      const modernJson = await checkAs(root, false, "json");
+      const legacyJson = await checkAs(root, true, "json");
+      expect(legacyJson.stdout).toBe(modernJson.stdout);
+      expect(modernJson.stdout).toContain(`run \`lore schema export\` and commit \`${schemasDir}/\``);
+      expect(modernJson.stdout).toContain('"rule":"schema-drift"');
+    }
   });
 
   test("frontmatter refusal hint prints the started name and keeps the JSON hint fixed", async () => {
@@ -1756,11 +1764,7 @@ function commandFormsInSource(): NamedCommandForm[] {
     const visit = (node: ts.Node): void => {
       const rendered = renderedCommandText(node);
       if (rendered !== null) add(commandFormsIn(file, rendered));
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === "inStartedName"
-      ) {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "inStartedName") {
         const arg = node.arguments[0];
         const renderedArg = arg === undefined ? null : renderedCommandText(arg);
         if (renderedArg !== null) add(commandFormsIn(file, renderedArg, true));

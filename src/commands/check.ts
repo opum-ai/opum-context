@@ -1161,6 +1161,7 @@ function schemaDriftForRoot(root: string, profile: Profile): CheckFinding[] {
     regenerated,
     profileDigest: profileDigest(profile),
     loreVersion: VERSION,
+    schemasDir,
   });
 }
 
