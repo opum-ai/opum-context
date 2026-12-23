@@ -8,6 +8,7 @@
 
 import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
+import { TempFolderError } from "../adapters/child-answer";
 import { listTasksWithSource } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { type BundleGraph, loadBundle } from "./bundle";
@@ -263,7 +264,7 @@ export async function loadRetrievalGraph(options: RetrievalGraphOptions): Promis
     if (policy === "indexed") throw cause;
     const reference = await loadReferenceGraph(options);
     await finishTaskReadWarning(options, indexedWarnings, reference);
-    warnReferenceFallback(options.warnings, fallbackReason(cause, attemptState.nativeReached, options.platform));
+    warnReferenceFallback(options.warnings, fallbackReason(cause, attemptState.nativeReached, options.platform), cause);
     return reference;
   }
 }
@@ -377,8 +378,14 @@ const FALLBACK_CAUSES: Readonly<Record<ReferenceFallbackReason, string>> = Objec
   unexpected: "indexed retrieval failed for an unrecognised reason",
 });
 
-function warnReferenceFallback(warnings: WarningCollector | undefined, reason: ReferenceFallbackReason): void {
-  warnings?.add(referenceFallbackMessage(reason));
+/** `cause` adds its message for a broken temp folder only, so that the folder is named. */
+function warnReferenceFallback(
+  warnings: WarningCollector | undefined,
+  reason: ReferenceFallbackReason,
+  cause?: unknown,
+): void {
+  const folder = cause instanceof TempFolderError ? ` (${cause.message})` : "";
+  warnings?.add(`${referenceFallbackMessage(reason)}${folder}`);
 }
 
 /**

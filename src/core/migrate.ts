@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { childAnswer } from "../adapters/child-answer";
+import { childAnswer, TempFolderError } from "../adapters/child-answer";
 import { LoreError } from "../errors";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
@@ -1378,7 +1378,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
         if (!gitSucceeded(update)) failure = gitFailureReason(update);
       } catch (error) {
         // The folder is ALREADY moved: a temp-folder error must still say the workspace was moved.
-        if (!(error instanceof LoreError)) throw error;
+        if (!(error instanceof TempFolderError)) throw error;
         failure = error.message;
       }
     }
@@ -1407,14 +1407,19 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
         lock = await lockRemedy(root);
       } catch (error) {
         // Preparing the report must not replace the staging failure that says the move is done.
-        if (!(error instanceof LoreError)) throw error;
+        if (!(error instanceof TempFolderError)) throw error;
+        if (!failure.includes(error.message)) lock = ` A git lock file could not be looked for: ${error.message}.`;
       }
       let remedy: string;
       try {
         const { command, notes } = await completion(root, prefix, names, old);
         remedy = `${notes} Run: ${command}`;
-      } catch {
-        remedy = " Look at git status.";
+      } catch (error) {
+        const why =
+          error instanceof TempFolderError && !failure.includes(error.message)
+            ? ` The command that records the move could not be prepared: ${error.message}.`
+            : "";
+        remedy = `${why} Look at git status.`;
       }
       // Deliberately NOT rolled back: the workspace is migrated and correct on disk.
       throw new MigrationStagingFailure(
@@ -1424,12 +1429,14 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   }
   const moved = wasIgnored.map(movedPath);
   let stillIgnored: Set<string>;
+  let unchecked = "";
   try {
     stillIgnored = ignoredAmong(root, moved);
   } catch (error) {
     // The move and its staging are done; a report helper's temp-folder error must not replace it.
-    if (!(error instanceof LoreError)) throw error;
+    if (!(error instanceof TempFolderError)) throw error;
     stillIgnored = new Set(moved);
+    unchecked = ` Could not check whether git still ignores what it ignored under ${LEGACY_DATA_DIRECTORY}/: ${error.message}.`;
   }
   const inGit = old.size > 0;
   let outcome = ".";
@@ -1444,7 +1451,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     message: `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s)${outcome}${unignoredSentence(
       moved.filter((path) => !stillIgnored.has(path)),
       "",
-    )}`,
+    )}${unchecked}`,
   };
 }
 

@@ -6,7 +6,7 @@
  * where a git wrapper drops one call's stdout at every position, and a source guard so no
  * synchronous pipe can come back unnoticed.
  */
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -23,9 +23,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import { childAnswer, writeAfterChild } from "../src/adapters/child-answer";
+import * as childAnswerModule from "../src/adapters/child-answer";
+import { childAnswer, TempFolderError, writeAfterChild } from "../src/adapters/child-answer";
+import { gitTrackedState } from "../src/adapters/git";
+import { realGitPreflight } from "../src/adapters/git-preflight";
+import { runAgent } from "../src/commands/agent";
+import { runCheck } from "../src/commands/check";
+import { gitIgnoredEntries } from "../src/commands/discover";
+import { stripRetrievalBackend } from "../src/core/retrieval";
+import { loadWorkspaceProjection } from "../src/core/workspace-source";
 import { exitCodeFor, LoreError } from "../src/errors";
 import { VERSION } from "../src/meta";
+import { capture } from "./helpers";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 const REAL_GIT = Bun.which("git") as string;
@@ -545,7 +554,8 @@ describe("temp folder trouble", () => {
   );
 });
 
-describe("temp folder trouble after the move", () => {
+// The git wrappers are shell scripts, so none of these can run on Windows.
+describe.skipIf(process.platform === "win32")("temp folder trouble after the move", () => {
   function makeMigrateRepoWithIgnored(root: string): void {
     makeMigrateRepo(root);
     write(root, ".gitignore", "node_modules/\n.lore/ignored.txt\n");
@@ -672,8 +682,192 @@ exec ${realGit} "$@"`;
     const report = JSON.parse(result.stdout).data as { outcome: string; message: string };
     expect(report.outcome).toBe("migrated");
     expect(report.message).toContain("Moved .lore/ to .opum/context/");
+    expect(report.message).toContain("Could not check whether git still ignores what it ignored under .lore/");
+    expect(report.message).toContain(`cannot write a temporary file in ${result.tmp}`);
     expect(result.stderr).toBe("");
     expect(snapshot(result.root)).toEqual(snapshot(result.baseline));
+  });
+});
+
+/** Run `work` with every child answer's file read failing with EIO. */
+function withBrokenRead(work: () => void): void {
+  const real = childAnswerModule.childAnswer;
+  const spy = spyOn(childAnswerModule, "childAnswer").mockImplementation((command, args, options) =>
+    real(command, args, {
+      ...options,
+      read: () => {
+        throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+      },
+    }),
+  );
+  try {
+    work();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+function caught(work: () => unknown): unknown {
+  try {
+    return { returned: work() };
+  } catch (error) {
+    return error;
+  }
+}
+
+function makeIgnoredLinkRepo(root: string): void {
+  write(root, ".opum/context/config.toml", 'root = "docs"\n');
+  write(root, "docs/index.md", "# Docs\n");
+  write(root, "docs/.gitignore", "secret.md\n");
+  write(root, "docs/reference/page.md", REF("Page", "See [secret](secret.md)."));
+  write(root, "docs/reference/secret.md", REF("Secret", "Ignored."));
+  initRepo(root);
+  commitAll(root);
+}
+
+describe("an error of our own temp files reaches the user", () => {
+  test("a read failing with EIO is this error for ignored, tracked, preflight and check, never an answer", () => {
+    const root = join(BASE, "e-eio");
+    makeIgnoredLinkRepo(root);
+    const run = (): unknown =>
+      runCheck({
+        root,
+        output: { mode: "json", color: false },
+        args: [],
+        stdout: capture(),
+        stderr: capture(),
+      });
+    // Control: with a working read every one of them answers.
+    expect(gitIgnoredEntries(join(root, "docs"))?.size).toBeGreaterThan(0);
+    expect(gitTrackedState(root, "docs/index.md")).toBe("tracked");
+    expect(realGitPreflight(root).isRepository()).toBe(true);
+    expect(run()).toBe(6);
+
+    withBrokenRead(() => {
+      for (const work of [
+        () => gitIgnoredEntries(join(root, "docs")),
+        () => gitTrackedState(root, "docs/index.md"),
+        () => realGitPreflight(root).isRepository(),
+        () => realGitPreflight(root).initialize(),
+        run,
+      ]) {
+        const error = caught(work);
+        expect(error).toBeInstanceOf(TempFolderError);
+        expect((error as Error).message).toContain("EIO");
+        expect(exitCodeFor(error as LoreError)).toBe(4);
+      }
+    });
+  });
+
+  test.skipIf(process.platform === "win32")("the full-disk write runs after the child when none is injected", () => {
+    const dir = mkdtempSync(join(BASE, "e-after-write-"));
+    const script = join(dir, "child.ts");
+    writeFileSync(
+      script,
+      `import { childAnswer, TempFolderError } from ${JSON.stringify(join(import.meta.dir, "..", "src", "adapters", "child-answer.ts"))};
+try {
+  process.stdout.write("answered " + childAnswer("/bin/sh", ["-c", "printf ok"]).stdout.toString());
+} catch (error) {
+  process.stdout.write(error instanceof TempFolderError ? "temp-folder-error" : "other " + String(error));
+}
+`,
+    );
+    // One block of file size: the two bytes fit, the 8192-byte write after the child does not.
+    const proc = spawnSync("sh", ["-c", 'trap "" XFSZ; ulimit -f 1; exec "$0" "$1"', process.execPath, script], {
+      env: envFor(tempEnv(dir)),
+      encoding: "utf8",
+    });
+    expect(proc.stdout).toBe("temp-folder-error");
+  });
+
+  const MEMBERS = ["alpha", "beta"] as const;
+
+  function makeWorkspace(slug: string): string {
+    const root = join(BASE, slug);
+    for (const member of MEMBERS) makeCheckRepo(join(root, "members", member));
+    write(
+      root,
+      "workspace.json",
+      JSON.stringify({
+        schemaVersion: "lore-workspace-manifest/1",
+        workspaceId: "octx965",
+        members: MEMBERS.map((memberId) => ({
+          memberId,
+          locator: `members/${memberId}`,
+          displayName: memberId,
+          expectedRef: null,
+        })),
+        links: [],
+      }),
+    );
+    write(
+      root,
+      ".opum/context/agents/dev.toml",
+      'schema_version = 1\nname = "dev"\ndescription = "Development context."\nkind = "specialist"\nmax_tokens = 1200\npinned = []\nsources = ["reference/page"]\n',
+    );
+    makeCheckRepo(root);
+    return root;
+  }
+
+  test("query and agent context over a workspace exit 4 and name a temp folder that does not exist", async () => {
+    const root = makeWorkspace("e-workspace");
+    const missing = join(BASE, "e-workspace-no-such-tmp");
+    for (const args of [
+      ["query", "Body", "--workspace", "workspace.json", "--json"],
+      ["agent", "context", "dev", "--task", "Body", "--workspace", "workspace.json", "--json"],
+    ]) {
+      const clean = await runCli(root, args);
+      expect(clean.code).toBe(0);
+      const broken = await runCli(root, args, tempEnv(missing));
+      expect(broken.code).toBe(4);
+      expect(errorEnvelope(broken.stderr).message).toContain(`cannot write a temporary file in ${missing}`);
+    }
+  });
+
+  test("one member's temp folder error ends agent context, and no member is skipped for it", async () => {
+    const root = makeWorkspace("e-member");
+    const run = async (failure: Error): Promise<number> =>
+      runAgent({
+        root,
+        output: { mode: "json", color: false },
+        args: ["context", "dev", "--task", "Body", "--workspace", "workspace.json"],
+        stdout: capture(),
+        stderr: capture(),
+        loadWorkspaceProjection: (options) =>
+          loadWorkspaceProjection({
+            ...options,
+            resolveGitRef: (memberRoot) => {
+              if (basename(memberRoot) === "beta") throw failure;
+              return "refs/heads/main";
+            },
+          }),
+      });
+    // Control: any other failure of one member alone is tolerated.
+    expect(await run(new Error("broken member"))).toBe(0);
+    const failure = new TempFolderError("/no/such/tmp", new Error("ENOENT"));
+    await expect(run(failure)).rejects.toBe(failure);
+  });
+
+  test("indexed query and graph answer completely without git and name the temp folder in the warning", async () => {
+    const template = join(BASE, "e-indexed", "template");
+    makeCheckRepo(template);
+    const missing = join(BASE, "e-indexed", "no-such-tmp");
+    for (const args of [
+      ["query", "Body", "--json"],
+      ["graph", "--json"],
+    ]) {
+      const cleanRoot = join(BASE, "e-indexed", `clean-${args[0]}`);
+      const brokenRoot = join(BASE, "e-indexed", `broken-${args[0]}`);
+      cpSync(template, cleanRoot, { recursive: true });
+      cpSync(template, brokenRoot, { recursive: true });
+      const clean = await runCli(cleanRoot, args);
+      const broken = await runCli(brokenRoot, args, tempEnv(missing));
+      expect(clean.code).toBe(0);
+      expect(broken.code).toBe(0);
+      expect(clean.stderr).not.toContain(missing);
+      expect(stripRetrievalBackend(broken.stdout)).toBe(stripRetrievalBackend(clean.stdout));
+      expect(broken.stderr).toContain(`cannot write a temporary file in ${missing}`);
+    }
   });
 });
 
@@ -713,6 +907,8 @@ describe("sweep: one git call's stdout dropped at every position", () => {
     join(bin, "git"),
     `#!/bin/sh
 printf 'x\\n' >> "$OCTX965_GIT_COUNT"
+for a in "$@"; do printf '%s\\037' "$a"; done >> "$OCTX965_GIT_COUNT.args"
+printf '\\036' >> "$OCTX965_GIT_COUNT.args"
 n=0
 while IFS= read -r _line; do n=$((n + 1)); done < "$OCTX965_GIT_COUNT"
 if [ -n "$OCTX965_DROP_CALL" ] && [ "$n" = "$OCTX965_DROP_CALL" ]; then
@@ -749,10 +945,38 @@ exit 2
     readonly expectedCleanCode: number;
     readonly extraEnv?: Record<string, string>;
     readonly build: (root: string) => void;
-    /** Positions that do not simply match the clean run, with the outcome asserted today. */
+    /**
+     * The calls whose lost answer does not simply match the clean run, with the outcome asserted
+     * today. A key is the git command ({@link gitCommands}), never a position: the series of calls
+     * differs per system.
+     */
     readonly known?: Readonly<
-      Record<number, (result: SweepResult, clean: SweepResult, template: SweepTemplate) => void>
+      Record<string, (result: SweepResult, clean: SweepResult, template: SweepTemplate) => void>
     >;
+  }
+
+  /**
+   * One name per recorded git call: its arguments without the `-C <folder>` pair, without the paths
+   * after `--` and with commit ids replaced, then `#n` for the n-th such call of the run.
+   */
+  function gitCommands(recorded: string): string[] {
+    const seen = new Map<string, number>();
+    return recorded
+      .split("\x1e")
+      .slice(0, -1)
+      .map((record) => {
+        let args = record.split("\x1f").slice(0, -1);
+        if (args[0] === "-C") args = args.slice(2);
+        const paths = args.indexOf("--");
+        if (paths >= 0) args = args.slice(0, paths);
+        const command = args
+          .join(" ")
+          .replace(/--pretty=format:[\s\S]*?(?= [0-9a-f]{40}|$)/, "--pretty=<format>")
+          .replace(/[0-9a-f]{40}/g, "<sha>");
+        const nth = (seen.get(command) ?? 0) + 1;
+        seen.set(command, nth);
+        return `${command} #${nth}`;
+      });
   }
 
   interface SweepResult {
@@ -762,6 +986,7 @@ exit 2
     readonly files: Record<string, string>;
     readonly index: string;
     readonly calls: number;
+    readonly commands: readonly string[];
   }
 
   interface SweepTemplate {
@@ -820,14 +1045,14 @@ exit 2
         commitAll(root);
       },
       known: {
-        13: (result, clean) => {
+        "rev-parse HEAD #3": (result, clean) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("`git show -s --format=%cI <HEAD>` exited 128");
           expect(result.files).toEqual(clean.files);
           expect(result.index).toBe(clean.index);
         },
-        14: (result, clean) => {
+        "show -s --format=%cI <sha> #1": (result, clean) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("git returned a malformed HEAD committer date");
@@ -853,8 +1078,8 @@ exit 2
         // KNOWN ANSWER, not a failure: when git's ignored-files answer is dropped, git itself
         // said nothing (exit 0, empty stdout), Context believes git, walks secret.md as a bundle
         // page, and `check` over the ignored link ends with 0. This is the fault OCTX-965 is
-        // repairing being asserted as today's answer at this position, not as a pass condition.
-        12: (result, clean) => {
+        // repairing being asserted as today's answer for this call, not as a pass condition.
+        "ls-files --others --ignored --exclude-standard --directory #1": (result, clean) => {
           expect(result.code).toBe(0);
           const report = JSON.parse(result.stdout).data as {
             findings: unknown[];
@@ -880,27 +1105,27 @@ exit 2
       expectedCleanCode: 0,
       build: makeMigrateRepo,
       known: {
-        1: (result, _clean, template) => {
+        "rev-parse --is-inside-work-tree #1": (result, _clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(errorEnvelope(result.stderr).message).toContain('git answered ""');
           expect(result.files).toEqual(template.files);
           expect(result.index).toBe(template.index);
         },
-        5: (result, clean) => {
+        "ls-files -s -z #1": (result, clean) => {
           expect(result.code).toBe(0);
           expect(JSON.parse(result.stdout).data.staged).toBe(false);
           expect(result.files).toEqual(clean.files);
           expect(result.index).not.toBe(clean.index);
         },
-        8: (result, _clean, template) => {
+        "ls-files -z #1": (result, _clean, template) => {
           expect(result.code).toBe(5);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("The tree has uncommitted changes under the paths migrate would touch");
           expect(result.files).toEqual(template.files);
           expect(result.index).toBe(template.index);
         },
-        17: (result, clean) => {
+        "ls-files -z #2": (result, clean) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("staging them failed");
@@ -908,7 +1133,7 @@ exit 2
           expect(result.files).toEqual(clean.files);
           expect(result.index).toBe(clean.index);
         },
-        18: (result, clean) => {
+        "ls-files -s -z #3": (result, clean) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("staging them failed");
@@ -929,7 +1154,7 @@ exit 2
         commitAll(root);
       },
       known: {
-        12: (result, clean, template) => {
+        "rev-parse HEAD #3": (result, clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("`git log` exited 128");
@@ -940,7 +1165,7 @@ exit 2
           );
           expect(result.index).toBe(template.index);
         },
-        13: (result, clean, template) => {
+        "-c core.quotePath=false log --name-only --relative --pretty=<format> <sha> #1": (result, clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("`git log` parsing produced 0 commit(s)");
@@ -950,7 +1175,7 @@ exit 2
           );
           expect(result.index).toBe(template.index);
         },
-        14: (result, clean, template) => {
+        "rev-list --count <sha> #1": (result, clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("`git rev-list --count` reports NaN");
@@ -1022,7 +1247,7 @@ exit 2
         );
       },
       known: {
-        1: (result, _clean, template) => {
+        "remote get-url origin #1": (result, _clean, template) => {
           expect(result.code).toBe(2);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("cannot qualify a decision id");
@@ -1044,6 +1269,7 @@ exit 2
     rmSync(countFile, { force: true });
     cpSync(templateDir, runDir, { recursive: true });
     writeFileSync(countFile, "");
+    writeFileSync(`${countFile}.args`, "");
     const env: Record<string, string | undefined> = {
       ...setupEnv,
       PATH: `${bin}:${process.env.PATH ?? ""}`,
@@ -1066,9 +1292,19 @@ exit 2
     const calls = readFileSync(countFile, "utf8")
       .split("\n")
       .filter((line) => line.length > 0).length;
-    const result: SweepResult = { code, stdout, stderr, files: snapshot(runDir), index: indexSignature(runDir), calls };
+    const commands = gitCommands(readFileSync(`${countFile}.args`, "utf8"));
+    const result: SweepResult = {
+      code,
+      stdout,
+      stderr,
+      files: snapshot(runDir),
+      index: indexSignature(runDir),
+      calls,
+      commands,
+    };
     rmSync(runDir, { recursive: true, force: true });
     rmSync(countFile, { force: true });
+    rmSync(`${countFile}.args`, { force: true });
     return result;
   }
 
@@ -1099,6 +1335,7 @@ exit 2
           undefined,
         );
         expect(clean.code).toBe(scenario.expectedCleanCode);
+        expect(clean.commands).toHaveLength(clean.calls);
         if (scenario.slug === "link-task") {
           // With the Quest stub, link's back-reference write is not git-backed, so it starts no
           // git child at all: there is no position to drop.
@@ -1114,6 +1351,7 @@ exit 2
 
         const positions = Array.from({ length: clean.calls }, (_, index) => index + 1);
         let next = 0;
+        const met: string[] = [];
         const worker = async (): Promise<void> => {
           for (;;) {
             const position = positions[next];
@@ -1126,8 +1364,12 @@ exit 2
               scenario,
               position,
             );
-            const known = scenario.known?.[position];
+            const command = clean.commands[position - 1] as string;
+            // The call that lost its answer is the one the clean run makes at this position.
+            expect(result.commands[position - 1]).toBe(command);
+            const known = scenario.known?.[command];
             if (known !== undefined) {
+              met.push(command);
               known(result, clean, templateSnapshot);
             } else {
               expect(result.code).toBe(clean.code);
@@ -1139,6 +1381,8 @@ exit 2
           }
         };
         await Promise.all(Array.from({ length: Math.min(4, positions.length) }, () => worker()));
+        // The control: every known answer was met exactly once; a renamed call cannot pass unnoticed.
+        expect(met.sort()).toEqual(Object.keys(scenario.known ?? {}).sort());
         rmSync(template, { recursive: true, force: true });
       }
     },
@@ -1188,7 +1432,7 @@ describe("source guard", () => {
     return out;
   }
 
-  test("no spawnSync, execSync or execFileSync in src/ outside child-answer.ts and lifeline.ts", () => {
+  test("no spawnSync outside child-answer.ts and lifeline.ts, no execSync or execFileSync anywhere in src/", () => {
     const srcRoot = join(import.meta.dir, "..", "src");
     const offenders: string[] = [];
     const walk = (dir: string): void => {
@@ -1198,9 +1442,10 @@ describe("source guard", () => {
           walk(path);
         } else if (entry.isFile() && path.endsWith(".ts")) {
           const rel = relative(srcRoot, path).split("\\").join("/");
-          if (rel === "adapters/child-answer.ts" || rel === "core/lifeline.ts") continue;
+          // The two exempt files may use spawnSync only; the next test counts their pipes.
+          const exempt = rel === "adapters/child-answer.ts" || rel === "core/lifeline.ts";
           const text = readFileSync(path, "utf8");
-          for (const token of ["spawnSync", "execSync", "execFileSync"]) {
+          for (const token of exempt ? ["execSync", "execFileSync"] : ["spawnSync", "execSync", "execFileSync"]) {
             if (text.includes(token)) offenders.push(`${rel}: ${token}`);
           }
         }
@@ -1216,7 +1461,10 @@ describe("source guard", () => {
     for (const path of sourceFiles(srcRoot)) {
       const rel = relative(srcRoot, path).split("\\").join("/");
       for (const call of spawnSyncCalls(readFileSync(path, "utf8"))) {
-        const usesPipe = !/\bstdio\s*:/.test(call) || call.includes("pipe");
+        // No pipe only with three named stdio entries: a missing or undefined one is a pipe too.
+        const entries = /\bstdio\s*:\s*\[([^\]]*)\]/.exec(call)?.[1]?.split(",") ?? [];
+        const usesPipe =
+          entries.length !== 3 || entries.some((entry) => /pipe|overlapped|undefined|null|^\s*$/.test(entry));
         if (usesPipe) piped.push(`${rel}: ${call.replace(/\s+/g, " ")}`);
       }
     }

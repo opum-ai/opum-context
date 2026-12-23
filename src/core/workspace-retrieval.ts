@@ -1,6 +1,7 @@
 /** Indexed/reference retrieval for one explicitly selected workspace. */
 
 import type { BacklogAdapter } from "../adapters/backlog";
+import { TempFolderError } from "../adapters/child-answer";
 import { LoreError, WarningCollector } from "../errors";
 import { reconcileLadybugProjection } from "./ladybug-lifecycle";
 import {
@@ -131,9 +132,10 @@ export async function loadWorkspaceRetrievalGraph(options: LoadWorkspaceRetrieva
     // a partial indexed candidate.
     try {
       const reference = await loadReference(options);
-      warnReferenceFallback(options.warnings, workspaceFallbackReason(cause, options.platform));
+      warnReferenceFallback(options.warnings, workspaceFallbackReason(cause, options.platform), cause);
       return reference;
-    } catch {
+    } catch (referenceFailure) {
+      if (referenceFailure instanceof TempFolderError) throw referenceFailure;
       throw cause;
     }
   }
@@ -219,8 +221,14 @@ function copyWarnings(from: WarningCollector, to?: WarningCollector): void {
  * that drift. Adding a reason there adds it here with no change needed, which is the point of
  * deriving the sentence rather than restating it.
  */
-function warnReferenceFallback(warnings: WarningCollector | undefined, reason: ReferenceFallbackReason): void {
-  warnings?.add(referenceFallbackMessage(reason).replace("indexed retrieval", "indexed workspace retrieval"));
+function warnReferenceFallback(
+  warnings: WarningCollector | undefined,
+  reason: ReferenceFallbackReason,
+  cause?: unknown,
+): void {
+  const folder = cause instanceof TempFolderError ? ` (${cause.message})` : "";
+  const message = referenceFallbackMessage(reason).replace("indexed retrieval", "indexed workspace retrieval");
+  warnings?.add(`${message}${folder}`);
 }
 
 /**

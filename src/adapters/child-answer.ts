@@ -82,15 +82,26 @@ export function writeAfterChild(fd: number, size: number): void {
 }
 
 /** The `denied` (exit 4) error a temp-folder failure raises, naming the folder and the system's reason. */
-function tempFolderError(folder: string, cause: unknown): LoreError {
-  const reason = cause instanceof Error ? cause.message : String(cause);
-  const code = errnoCode(cause);
-  return new LoreError(
-    "denied",
-    `cannot write a temporary file in ${folder}: ${reason}`,
-    "check that the temporary directory exists and is writable, or set TMPDIR to a writable folder",
-    { tmpdir: folder, ...(code === undefined ? {} : { code }) },
-  );
+export class TempFolderError extends LoreError {
+  constructor(folder: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    const code = errnoCode(cause);
+    super(
+      "denied",
+      `cannot write a temporary file in ${folder}: ${reason}`,
+      "check that the temporary directory exists and is writable, or set TMPDIR to a writable folder",
+      { tmpdir: folder, ...(code === undefined ? {} : { code }) },
+    );
+  }
+}
+
+/** Run file work on our own temp files: whatever it throws is a {@link TempFolderError}. */
+function ownFileWork<T>(folder: string, work: () => T): T {
+  try {
+    return work();
+  } catch (cause) {
+    throw cause instanceof TempFolderError ? cause : new TempFolderError(folder, cause);
+  }
 }
 
 /** The error Node's `spawnSync` raises when either stream passes `maxBuffer`. */
@@ -122,7 +133,7 @@ function readByPosition(fd: number, size: number, folder: string, read: ChildAns
   while (offset < size) {
     const count = read(fd, buffer, offset, size - offset, offset);
     if (count <= 0) {
-      throw tempFolderError(folder, new Error(`the file ended at ${offset} of ${size} bytes`));
+      throw new TempFolderError(folder, new Error(`the file ended at ${offset} of ${size} bytes`));
     }
     offset += count;
   }
@@ -138,8 +149,8 @@ interface TempHandle {
  * Run one synchronous child with no pipe at all: stdout and stderr land in temp files directly in
  * `os.tmpdir()`, unlinked before the child starts (deferred to after close where an open file
  * cannot be unlinked, as Windows may refuse). Returns the child's exit code, signal, Buffers and
- * pid. Throws for a child that could not be started or a stream over `maxBuffer`; a temp-folder
- * failure throws the {@link LoreError} from {@link tempFolderError}.
+ * pid. Throws for a child that could not be started or a stream over `maxBuffer`; every failure of
+ * the temp-file work, before, during or after the child, throws a {@link TempFolderError}.
  */
 export function childAnswer(command: string, args: readonly string[], options: ChildAnswerOptions = {}): ChildAnswer {
   const folder = tmpdir();
@@ -166,7 +177,7 @@ export function childAnswer(command: string, args: readonly string[], options: C
   };
 
   try {
-    try {
+    ownFileWork(folder, () => {
       stdoutHandle = openTemp();
       stderrHandle = openTemp();
       if (options.input !== undefined) {
@@ -181,29 +192,25 @@ export function childAnswer(command: string, args: readonly string[], options: C
       }
       unlinkBeforeChild(stdoutHandle);
       unlinkBeforeChild(stderrHandle);
-    } catch (cause) {
-      throw tempFolderError(folder, cause);
-    }
+    });
+    const stdoutFd = (stdoutHandle as unknown as TempHandle).fd;
+    const stderrFd = (stderrHandle as unknown as TempHandle).fd;
 
     const stdin: "ignore" | number = inputReadFd ?? "ignore";
     const result = spawnSync(command, [...args], {
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       ...(options.env === undefined ? {} : { env: options.env }),
-      stdio: [stdin, stdoutHandle.fd, stderrHandle.fd],
+      stdio: [stdin, stdoutFd, stderrFd],
     });
     if (result.error !== undefined) {
       throw result.error;
     }
 
-    const sizeAfterChild = fstatSync(stdoutHandle.fd).size;
-    try {
-      (options.afterWrite ?? writeAfterChild)(stdoutHandle.fd, sizeAfterChild);
-    } catch (cause) {
-      throw tempFolderError(folder, cause);
-    }
-
-    const stdoutSize = sizeAfterChild;
-    const stderrSize = fstatSync(stderrHandle.fd).size;
+    const { stdoutSize, stderrSize } = ownFileWork(folder, () => {
+      const size = fstatSync(stdoutFd).size;
+      (options.afterWrite ?? writeAfterChild)(stdoutFd, size);
+      return { stdoutSize: size, stderrSize: fstatSync(stderrFd).size };
+    });
     const maxBuffer = options.maxBuffer;
     if (exceedsMaxBuffer(stdoutSize, maxBuffer) || exceedsMaxBuffer(stderrSize, maxBuffer)) {
       throw maxBufferError(command);
@@ -211,8 +218,8 @@ export function childAnswer(command: string, args: readonly string[], options: C
 
     const read: ChildAnswerRead =
       options.read ?? ((fd, buffer, offset, length, position) => readSync(fd, buffer, offset, length, position));
-    const stdout = readByPosition(stdoutHandle.fd, stdoutSize, folder, read);
-    const stderr = readByPosition(stderrHandle.fd, stderrSize, folder, read);
+    const stdout = ownFileWork(folder, () => readByPosition(stdoutFd, stdoutSize, folder, read));
+    const stderr = ownFileWork(folder, () => readByPosition(stderrFd, stderrSize, folder, read));
     return {
       exitCode: result.status,
       signal: result.signal,

@@ -41,11 +41,22 @@ import { writeSync } from "node:fs";
 const LAUNCH_PARENT = process.ppid;
 const WATCHER_SOURCE = String.raw`
 import { createReadStream, readdirSync, readFileSync } from "node:fs";
-import { closeSync, fstatSync, ftruncateSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, ftruncateSync, openSync, readSync, unlinkSync, write, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 const own = __OWN__;
+let warned = false;
+// Once per clean-up, and never a blocking write: a full stderr nobody reads must not stop the kill
+// phase. The short wait lets the line out before this process is killed.
+function warnUnknown() {
+  if (warned) return;
+  warned = true;
+  try {
+    write(2, "warning: the list of processes could not be read, so some may still run\n", () => {});
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  } catch {}
+}
 function processTable() {
   // [pid, ppid] for every process. Linux reads /proc directly, so the walk does
   // not depend on procps being installed; other platforms ask ps, and the ps
@@ -111,12 +122,12 @@ function processTable() {
     }
     return out;
   };
-  // ps always lists at least itself: an empty list, or one whose last line has no newline, is NOT
-  // KNOWN. Rows of an incomplete list are never used.
+  // A whole list holds this process: an empty one, one whose last line has no newline, or one cut at
+  // a line end before this process's row, is NOT KNOWN. Rows of such a list are never used.
   const known = (text) => {
     if (typeof text !== "string" || text.trim() === "" || !text.endsWith("\n")) return null;
     const listed = parse(text);
-    return listed.length > 0 ? listed : null;
+    return listed.some((row) => row[0] === process.pid) ? listed : null;
   };
   let rows = fromFile ? known(stdout) : null;
   if (rows === null) {
@@ -126,9 +137,7 @@ function processTable() {
   }
   if (rows === null) {
     rows = [];
-    try {
-      writeSync(2, "warning: the list of processes could not be read, so some may still run\n");
-    } catch {}
+    warnUnknown();
   }
   return { rows, self };
 }
