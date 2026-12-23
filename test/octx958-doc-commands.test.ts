@@ -41,7 +41,7 @@ const LEGACY_FOLDER_NOTE =
   "A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them to `.opum/context/`.";
 
 /**
- * Exact `.lore/` occurrences allowed in a checked page's text: the repository's own `$schema`
+ * Exact `.lore` occurrences (with or without the slash) allowed in a checked page's text: the repository's own `$schema`
  * modeline, the ADR-0013 title, the migrate section's references to the legacy folder itself, and
  * the legacy-folder note. Keyed by page, line, and an exact anchor in that line, so a shifted line
  * or a path put back cannot silently inherit an exemption.
@@ -174,13 +174,14 @@ const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
 ];
 
 /**
- * Exact `context`/`tasks` code spans that name something else. Keyed by page, line, and an exact
- * anchor in that line, so a shifted line cannot silently inherit an exemption.
+ * Exact code spans starting with `context`/`tasks` that name something else. Keyed by page, line,
+ * the whole span, and an exact anchor in that line, so neither a shifted line nor a longer span can
+ * silently inherit an exemption.
  */
 interface FormerVerbException {
   readonly page: string;
   readonly line: number;
-  readonly verb: string;
+  readonly span: string;
   readonly reason: string;
   readonly anchor: string;
 }
@@ -189,35 +190,70 @@ const FORMER_VERB_EXCEPTIONS: readonly FormerVerbException[] = [
   {
     page: "docs/reference/cli-surface.md",
     line: 625,
-    verb: "tasks",
+    span: "tasks",
     reason: "the JSON field in link.result",
     anchor: "payload carries `decisions` instead and `tasks` is `[]`",
   },
   {
     page: "docs/reference/cli-surface.md",
+    line: 1127,
+    span: "context <name>",
+    reason: "the `agent context` subcommand, in its table row",
+    anchor: "| `context <name>` | Exactly one of",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 1128,
+    span: "context <name>",
+    reason: "the `agent context` subcommand, in its table row",
+    anchor: "| `context <name>` binding seam |",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 1159,
+    span: "context --contract",
+    reason: "the `agent context` subcommand",
+    anchor: "only: `project` and `context --contract` embed a hit-free pack",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 1177,
+    span: "context --contract",
+    reason: "the `agent context` subcommand",
+    anchor: "Constitution as well), and to the pack `project` and `context --contract`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 1211,
+    span: "context --workspace <manifest> --repository <member-id>",
+    reason: "the `agent context` subcommand",
+    anchor: "**`context --workspace <manifest> --repository <member-id>` (repeatable; LCLI-432)",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
     line: 1130,
-    verb: "context",
+    span: "context",
     reason: "the `agent context` subcommand",
     anchor: "`context` reserves space for metadata and mandatory pins",
   },
   {
     page: "docs/reference/cli-surface.md",
     line: 1138,
-    verb: "context",
+    span: "context",
     reason: "the `agent context` subcommand",
     anchor: "**Every plain `context` pack is query-augmented (LCLI-575).**",
   },
   {
     page: "docs/reference/cli-surface.md",
     line: 1152,
-    verb: "context",
+    span: "context",
     reason: "the `agent context` subcommand",
     anchor: "A `context` call naming a profile that",
   },
   {
     page: "docs/reference/cli-surface.md",
     line: 1172,
-    verb: "context",
+    span: "context",
     reason: "the `agent context` subcommand",
     anchor: "block from, `context` adds that whole document to the pack",
   },
@@ -364,6 +400,11 @@ const globalFlags = new Set<string>(manifest.globalFlags.map((flag) => flag.name
 const flagsByCommand = new Map<string, Set<string>>(
   manifest.commands.map((command) => [command.name, new Set(command.flags.map((flag) => flag.name))]),
 );
+const LEADING_GLOBAL_FLAGS = new RegExp(
+  `^(?:(?:${manifest.globalFlags
+    .flatMap((flag) => [`--${flag.name}`, ...(flag.alias === undefined ? [] : [`-${flag.alias}`])])
+    .join("|")})(?![\\w=-])[\\s\`"'()[\\]{},;:*_]*)+`,
+);
 const legacyVerbs = [...new Set([...commandNames, ...FORMER_VERBS.keys()])].sort((a, b) => b.length - a.length);
 const CANONICAL = /(?<![\w@./:_-])opum-context(?![\w@-])(?!\/)(?!\.\w)/;
 const LEGACY = new RegExp(`(?<![\\w@./:_-])lore(?=\\s+(?:(?:${legacyVerbs.join("|")})\\b|--|…|<))`);
@@ -378,40 +419,39 @@ function isExactedFormerVerb(page: string, source: CommandSource, lines: readonl
     (exception) =>
       exception.page === page &&
       exception.line === source.line &&
-      exception.verb === source.text &&
+      exception.span === source.text &&
       (lines[source.line - 1] ?? "").includes(exception.anchor),
   );
 }
 
-const LEGACY_PATH = ".lore/";
+/** The legacy folder's name as a word: `.lore`, `.lore/` and `.lore/x`, not `.lorem`. */
+const LEGACY_PATH = /(?<![\w-])\.lore(?![\w-])/;
 
-function countOccurrences(text: string, needle: string): number {
-  let count = 0;
-  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) count += 1;
-  return count;
+function countLegacyPaths(text: string): number {
+  return [...text.matchAll(new RegExp(LEGACY_PATH.source, "g"))].length;
 }
 
 /**
- * Every `.lore/` substring in the document must be matched one-for-one by an exact listed exception
- * on the same page and line whose anchor is present there. README is held to the same rule and has
- * no exceptions: a `.lore/` path written there is a violation.
+ * Every `.lore` word in the document must be matched one-for-one by an exact listed exception on the
+ * same page and line whose anchor is present there. README is held to the same rule and has no
+ * exceptions: the legacy folder named there is a violation.
  */
 function legacyPathViolations(page: string, doc: string): string[] {
   const violations: string[] = [];
   for (const [index, line] of doc.split("\n").entries()) {
     const lineNumber = index + 1;
-    const occurrences = countOccurrences(line, LEGACY_PATH);
+    const occurrences = countLegacyPaths(line);
     if (occurrences === 0) continue;
     const allowed = LEGACY_PATH_EXCEPTIONS.filter(
       (exception) =>
         exception.page === page &&
         exception.line === lineNumber &&
-        exception.anchor.includes(LEGACY_PATH) &&
+        LEGACY_PATH.test(exception.anchor) &&
         line.includes(exception.anchor),
     );
     if (allowed.length !== occurrences) {
       violations.push(
-        `${page}:${lineNumber} has ${occurrences} .lore/ occurrence(s) but ${allowed.length} listed: ${line.trim()}`,
+        `${page}:${lineNumber} has ${occurrences} .lore occurrence(s) but ${allowed.length} listed: ${line.trim()}`,
       );
     }
   }
@@ -425,9 +465,12 @@ function checkPage(page: string, doc: string): PageResult {
 
   for (const source of commandSources(doc)) {
     if (source.origin === "code span") {
-      const replacement = FORMER_VERBS.get(source.text);
+      const verb = source.text.trim().split(/\s+/)[0] ?? "";
+      const replacement = FORMER_VERBS.get(verb);
       if (replacement !== undefined && !isExactedFormerVerb(page, source, lines)) {
-        violations.push(`code span uses the former command name "${source.text}"; the command is "${replacement}"`);
+        violations.push(
+          `line ${source.line}: code span "${source.text}" uses the former command name "${verb}"; the command is "${replacement}"`,
+        );
       }
     }
 
@@ -441,7 +484,12 @@ function checkPage(page: string, doc: string): PageResult {
       const next = after.search(CANONICAL);
       if (next >= 0) after = after.slice(0, next);
       const rest = after.replace(/^[\s`"'()[\]{},;:*_]+/, "");
-      const token = rest.match(/^(--[a-zA-Z][a-zA-Z0-9-]*|<[^>]+>|…|[a-zA-Z][a-zA-Z0-9-]*)/)?.[1];
+      // Declared global flags may precede the command (`opum-context --json query`); the command is
+      // the first thing after them. None of them takes a value.
+      const operands = rest.replace(LEADING_GLOBAL_FLAGS, "");
+      const token = (operands === "" ? rest : operands).match(
+        /^(--[a-zA-Z][a-zA-Z0-9-]*|<[^>]+>|…|[a-zA-Z][a-zA-Z0-9-]*)/,
+      )?.[1];
       // A bare `opum-context` (e.g. "every `opum-context` command", "(bin `opum-context`)") names
       // the program, not a command form.
       if (token === undefined) continue;
@@ -568,6 +616,32 @@ describe("OCTX-958: parsed Markdown keeps every backtick pair", () => {
     });
   }
 
+  test("a former command verb that starts a span is a violation", () => {
+    const { violations } = checkPage("test/fixture.md", "Run `context stories/x --max-tokens 4000`.");
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain('uses the former command name "context"; the command is "pack"');
+  });
+
+  test("the command after leading global flags is still checked", () => {
+    for (const [doc, command] of [
+      ["`opum-context --json bogus`", "bogus"],
+      ["`opum-context --json context x`", "context"],
+      ["`opum-context --plain --json bogus`", "bogus"],
+    ] as const) {
+      const { violations } = checkPage("test/fixture.md", doc);
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toContain(`command "${command}" is not declared by the manifest`);
+    }
+    expect(checkPage("test/fixture.md", "`opum-context --json query x`").commands).toEqual(["query"]);
+    expect(checkPage("test/fixture.md", "`opum-context --version`").violations).toEqual([]);
+  });
+
+  test("the legacy folder is found with and without its slash", () => {
+    expect(legacyPathViolations("test/fixture.md", "Keep `.lore` and .lore/x.")).toHaveLength(1);
+    expect(legacyPathViolations("test/fixture.md", "Keep `.lore`.")).toHaveLength(1);
+    expect(legacyPathViolations("test/fixture.md", "Some .lorem text.")).toEqual([]);
+  });
+
   test("a bare former command verb is a violation", () => {
     const { violations } = checkPage("test/fixture.md", "Run `graph`, `context`, or `tasks`.");
     expect(violations).toHaveLength(2);
@@ -578,12 +652,12 @@ describe("OCTX-958: parsed Markdown keeps every backtick pair", () => {
 
 describe("OCTX-958: former-verb exceptions are exact", () => {
   for (const exception of FORMER_VERB_EXCEPTIONS) {
-    test(`${exception.page}:${exception.line} ${exception.verb} (${exception.reason})`, () => {
+    test(`${exception.page}:${exception.line} ${exception.span} (${exception.reason})`, () => {
       const doc = readFileSync(join(ROOT, exception.page), "utf8");
       const line = doc.split("\n")[exception.line - 1] ?? "";
       expect(line).toContain(exception.anchor);
       const matching = commandSources(doc).filter(
-        (source) => source.origin === "code span" && source.line === exception.line && source.text === exception.verb,
+        (source) => source.origin === "code span" && source.line === exception.line && source.text === exception.span,
       );
       expect(matching).toHaveLength(1);
     });
@@ -614,7 +688,7 @@ describe("OCTX-958: the pages write .opum/context and name .lore/ only where lis
     test(`listed .lore/ place ${exception.page}:${exception.line} (${exception.reason})`, () => {
       const doc = readFileSync(join(ROOT, exception.page), "utf8");
       const line = doc.split("\n")[exception.line - 1] ?? "";
-      expect(exception.anchor).toContain(LEGACY_PATH);
+      expect(exception.anchor).toMatch(LEGACY_PATH);
       expect(line).toContain(exception.anchor);
     });
   }
