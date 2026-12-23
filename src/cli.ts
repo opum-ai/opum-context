@@ -276,7 +276,7 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
         const text = legacy ? `${VERSION} (${MODULE_PACKAGE_NAME})` : VERSION;
         return emitMeta("version", data, text, output, stdout);
       }
-      const helpText = renderTopLevelHelp(buildManifest(legacy));
+      const helpText = renderTopLevelHelp(buildManifest(legacy), context.cwd || process.cwd());
       return emitMeta("help", { usage: helpText }, helpText, output, stdout);
     }
     if (globals.help) {
@@ -286,7 +286,7 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
       // user actually typed (LORE-107). Still reject a stray unrecognized flag first (same
       // invariant as the `--version`/no-command paths above): a typo'd flag must never be
       // swallowed just because `--help` also appears on the line.
-      return runHelp({ output, args: [parsed.command], stdout, legacy });
+      return runHelp({ root: context.cwd || process.cwd(), output, args: [parsed.command], stdout, legacy });
     }
     // `stderrIsTTY` is threaded into `dispatch`'s context the same way `stdinIsTTY` already is
     // (LORE-260 review round 2, BLOCKING-1): it was resolved above but never actually reached
@@ -773,7 +773,8 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       // using it here produced empty evidence packs for an indexed repository.
       retrieval: context.retrieval ?? loadReferenceRetrievalGraph,
     }),
-  instructions: (args, context, output) => runInstructions({ output, args, stdout: context.stdout }),
+  instructions: (args, context, output) =>
+    runInstructions({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout }),
   agents: (args, context, output) =>
     runAgents({
       root: context.cwd || process.cwd(),
@@ -782,7 +783,8 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       stdout: context.stdout,
       agentPlugins: context.agentPlugins,
     }),
-  help: (args, context, output, legacy) => runHelp({ output, args, stdout: context.stdout, legacy }),
+  help: (args, context, output, legacy) =>
+    runHelp({ root: context.cwd || process.cwd(), output, args, stdout: context.stdout, legacy }),
 };
 
 /** Command-handler registry names in declarative dispatch order (test/bridge lockstep seam). */

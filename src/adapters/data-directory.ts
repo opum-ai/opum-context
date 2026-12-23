@@ -59,6 +59,16 @@ export function dataPath(root: string, legacyRel: string): string {
 }
 
 /**
+ * Resolve every data path named in printed guide or help text through {@link dataPath} (OCTX-958):
+ * a repository that still uses `.lore/` keeps it, a new one (and a directory outside any repository,
+ * whose classification is `none`) names `.opum/context/...`. Pass only guide/help text whose path
+ * tokens are all data paths; sentences about the legacy folder itself live in their own printers.
+ */
+export function rebaseDataPathsInText(root: string, text: string): string {
+  return text.replace(/\.lore(?:\/[^\s`'"()]*)?(?![\w-])/gu, (path) => dataPath(root, path));
+}
+
+/**
  * OCTX-833: the legacy-write guard, called by each WRITE command's handler as its first workspace
  * access — after the handler has validated its own arguments, before it reads or writes anything.
  *
