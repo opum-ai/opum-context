@@ -23,7 +23,9 @@
 //   --alias <tgz>               explicit alias tarball
 //   --platform <platform>       platform label (default: this host's process.platform-process.arch)
 //   --repo-root <dir>           repository root (default: parent of this script)
-//   --plugin-skill <path>       plugin skill file (default: <repo-root>/skills/context/SKILL.md)
+//   --plugin-skill <path>       plugin skill file (default: the packed package's
+//                               skills/context/SKILL.md when it contains one, else
+//                               <repo-root>/skills/context/SKILL.md with a notice)
 //   --work-dir <dir>            parent for the scratch tree (default: <repo-root>/dist/trial)
 //
 // Exit: 0 when every check passed; 1 on any failure or anything not read; 2 on a usage error.
@@ -101,8 +103,12 @@ export const MINIMUM_COMMANDS = Object.freeze({
 
 export const PLACEHOLDER = /^<[^>]+>$/u;
 
-const FALLBACK_OLD_NAME =
-  /\b(?:old|older|legacy)\b[^.\n]{0,60}\b(?:names?|commands?|spellings?|alias(?:es)?)\b|\balias(?:es)?\b|\b(?:goes\s+on\s+working|still\s+works?|remains?\s+available|compatibility)\b/iu;
+/** The ruled one-line note naming the older package's command; compared exactly, never by pattern. */
+export const FALLBACK_LINE =
+  "If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.";
+
+/** The plugin skill path inside the packed package and the repository. */
+export const PLUGIN_SKILL_REL_PATH = "skills/context/SKILL.md";
 
 /** Collapse all whitespace in a candidate command to one space and trim it. */
 export function normalizeCommandText(raw) {
@@ -196,15 +202,12 @@ export function extractCommands(text) {
   return commands;
 }
 
-/** Whether a single line is the one-line note that the older name(s) still work through the alias. */
+/** Whether a single line is the ruled fallback line, byte for byte after trimming the line ends. */
 export function isFallbackLine(line) {
-  const text = line.trim();
-  if (text === "" || !/\blore\b/iu.test(text)) return false;
-  if (/@opum-ai\/lore\b/u.test(text)) return true;
-  return FALLBACK_OLD_NAME.test(text);
+  return line.trim() === FALLBACK_LINE;
 }
 
-/** Every line in a text that is the fallback line on the older names. */
+/** Every line in a text that is exactly the ruled fallback line. */
 export function findFallbackLines(text) {
   return text
     .replace(/\r\n?/gu, "\n")
@@ -216,6 +219,53 @@ export function findFallbackLines(text) {
 /** Replace the leading command name of a command with another name. */
 export function replaceCommandName(command, name = "lore") {
   return command.replace(/^opum-context(?=\s|$)/u, name);
+}
+
+/**
+ * The plugin skill inside a packed/installed package root, or null when the package carries none.
+ * A package that ships the plugin skill puts it at {@link PLUGIN_SKILL_REL_PATH}.
+ */
+export function findPluginSkillInPackage(packageRoot) {
+  if (typeof packageRoot !== "string" || packageRoot === "") return null;
+  const candidate = join(packageRoot, ...PLUGIN_SKILL_REL_PATH.split("/"));
+  try {
+    return statSync(candidate).isFile() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pick the plugin skill to judge: an explicit `--plugin-skill` wins; otherwise the packed package's
+ * own copy when it contains one; otherwise the repository copy, and the returned `message` says
+ * plainly that the packed package carried no plugin skill.
+ */
+export function selectPluginSkill({ explicit = null, packedPackageRoot = null, repoRoot }) {
+  if (explicit !== null) {
+    const path = resolve(explicit);
+    return { path, source: "explicit", message: `plugin skill from --plugin-skill: ${path}` };
+  }
+  const packed = findPluginSkillInPackage(packedPackageRoot);
+  if (packed !== null) {
+    return { path: packed, source: "packed-package", message: `plugin skill read from packed package ${packed}` };
+  }
+  const path = resolve(repoRoot, PLUGIN_SKILL_REL_PATH);
+  return {
+    path,
+    source: "repository",
+    message: `packed package contains no plugin skill (${PLUGIN_SKILL_REL_PATH}); reading ${path}`,
+  };
+}
+
+/** The installed root of the launcher package named `@opum-ai/context` under an npm prefix, or null. */
+function findInstalledLauncherRoot(prefix) {
+  for (const candidate of [
+    join(prefix, "lib", "node_modules", "@opum-ai", "context"),
+    join(prefix, "node_modules", "@opum-ai", "context"),
+  ]) {
+    if (existsSync(join(candidate, "package.json"))) return candidate;
+  }
+  return null;
 }
 
 /**
@@ -606,7 +656,6 @@ function main(argv) {
 
   const repoRoot = resolve(options.repoRoot ?? join(dirname(fileURLToPath(import.meta.url)), ".."));
   const platform = options.platform ?? `${process.platform}-${process.arch}`;
-  const pluginSkillPath = resolve(options.pluginSkill ?? join(repoRoot, "skills/context/SKILL.md"));
   /** @type {string[]} */
   const failures = [];
   /** @type {Array<{ label: string, commands: string[] }>} */
@@ -711,6 +760,13 @@ function main(argv) {
     }
 
     // --- plugin skill + generated files -----------------------------------
+    const pluginSkill = selectPluginSkill({
+      explicit: options.pluginSkill,
+      packedPackageRoot: findInstalledLauncherRoot(newPrefix),
+      repoRoot,
+    });
+    console.log(`new-name-install-proof: ${pluginSkill.message}`);
+    const pluginSkillPath = pluginSkill.path;
     if (!existsSync(pluginSkillPath)) {
       failures.push(`not read: plugin skill ${pluginSkillPath}`);
     } else {
