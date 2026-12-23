@@ -88,6 +88,25 @@ interface CheckData {
   readonly findings: readonly CheckFinding[];
 }
 
+function warningKeys(data: CheckData): string[] {
+  return data.findings
+    .filter((finding) => finding.severity === "warning")
+    .map((finding) => `${finding.file}\u0000${finding.rule}\u0000${finding.message}`)
+    .sort();
+}
+
+function addedWarnings(before: readonly string[], after: readonly string[]): string[] {
+  const remaining = new Map<string, number>();
+  for (const key of before) remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  const added: string[] = [];
+  for (const key of after) {
+    const count = remaining.get(key) ?? 0;
+    if (count > 0) remaining.set(key, count - 1);
+    else added.push(key);
+  }
+  return added;
+}
+
 async function checkJson(cwd: string, args: readonly string[] = []): Promise<{ code: number; data: CheckData }> {
   const stdout = capture();
   const code = await runCheck({
@@ -148,8 +167,10 @@ interface CompareOptions {
   readonly moved?: readonly MovedFile[];
   /** After-side relative path -> the frontmatter keys allowed to differ for that file. */
   readonly allowedKeys?: ReadonlyMap<string, readonly string[]>;
-  /** Concept id before -> concept id after, used to compare repointed links by target. */
+  /** Concept id before -> concept id after, used to map the BEFORE side's links to new names. */
   readonly linkTargetMap?: ReadonlyMap<string, string>;
+  /** Per-file replacement for {@link linkTargetMap}, for files a command leaves unrewritten. */
+  readonly linkTargetMapFor?: (afterRel: string) => ReadonlyMap<string, string>;
   readonly requireXKeys?: boolean;
 }
 
@@ -243,6 +264,11 @@ function maskManagedBlocks(text: string): string {
   );
 }
 
+/**
+ * Map a BEFORE-side body's links to the destinations the rename and supersede should write: only
+ * links to a moved or superseded concept change, and they keep the writer's `.md` suffix and
+ * relative or root-absolute form. The AFTER side is never mapped; it is compared as it is on disk.
+ */
 function normalizeLinks(text: string, filePath: string, targetMap: ReadonlyMap<string, string>): string {
   return text.replace(/(\]\()([^)\s]+)(\))/g, (whole: string, pre: string, dest: string, post: string) => {
     const suffixAt = dest.search(/[?#]/);
@@ -251,7 +277,8 @@ function normalizeLinks(text: string, filePath: string, targetMap: ReadonlyMap<s
     if (pathPart === "" || /^[a-z][a-z0-9+.-]*:/i.test(pathPart)) {
       return whole;
     }
-    const joined = pathPart.startsWith("/")
+    const rootAbsolute = pathPart.startsWith("/");
+    const joined = rootAbsolute
       ? posix.normalize(pathPart.slice(1))
       : posix.normalize(posix.join(posix.dirname(filePath), pathPart));
     let decoded = joined;
@@ -261,7 +288,15 @@ function normalizeLinks(text: string, filePath: string, targetMap: ReadonlyMap<s
       // keep the raw path when it is not valid percent-encoding
     }
     const id = decoded.endsWith(".md") ? decoded.slice(0, -3) : decoded;
-    return `${pre}${targetMap.get(id) ?? id}${suffix}${post}`;
+    const mapped = targetMap.get(id);
+    if (mapped === undefined) {
+      return whole;
+    }
+    if (rootAbsolute) {
+      return `${pre}/${mapped}.md${suffix}${post}`;
+    }
+    const relative = posix.relative(posix.dirname(filePath), `${mapped}.md`);
+    return `${pre}${relative}${suffix}${post}`;
   });
 }
 
@@ -301,9 +336,20 @@ function compareMarkdown(
         problems.push(`${afterPath}: frontmatter key "${name}" changed`);
       }
     }
+    const beforeOrder = [...beforeKeys.keys.keys()];
+    const afterOrder = [...afterKeys.keys.keys()];
+    const beforeNames = new Set(beforeOrder);
+    const afterNames = new Set(afterOrder);
+    const expectedOrder = [
+      ...beforeOrder.filter((name) => afterNames.has(name)),
+      ...afterOrder.filter((name) => !beforeNames.has(name)),
+    ];
+    if (expectedOrder.join("\n") !== afterOrder.join("\n")) {
+      problems.push(`${afterPath}: frontmatter key order changed`);
+    }
   }
   const beforeBody = normalizeLinks(maskManagedBlocks(before?.body ?? beforeText), beforePath, targetMap);
-  const afterBody = normalizeLinks(maskManagedBlocks(after?.body ?? afterText), afterPath, targetMap);
+  const afterBody = maskManagedBlocks(after?.body ?? afterText);
   if (beforeBody !== afterBody) {
     problems.push(`${afterPath}: body changed`);
   }
@@ -346,7 +392,7 @@ function compareBundles(beforeDir: string, afterDir: string, options: CompareOpt
       beforeBytes.toString("utf8"),
       afterBytes.toString("utf8"),
       options.allowedKeys?.get(afterRel) ?? [],
-      targetMap,
+      options.linkTargetMapFor?.(afterRel) ?? targetMap,
       problems,
     );
   }
@@ -402,6 +448,8 @@ async function roundTrip(spec: RoundTripCase): Promise<void> {
   const beforeCheck = await checkJson(repo, asArgs);
   expect(beforeCheck.code).toBe(0);
   expect(beforeCheck.data.errorCount).toBe(0);
+  // A warning about the renamed page moves with it; the before side alone is mapped to its new path.
+  const beforeWarnings = warningKeys(beforeCheck.data).map((key) => key.replaceAll(`${spec.a}.md`, `${spec.b}.md`));
 
   const exportStdout = capture();
   expect(
@@ -458,10 +506,19 @@ async function roundTrip(spec: RoundTripCase): Promise<void> {
       [`${spec.b}.md`, ["supersedes"]],
       [`${spec.c}.md`, ["status", "superseded_by"]],
     ]),
-    linkTargetMap: new Map([
-      [spec.a, spec.b],
-      [spec.c, spec.b],
-    ]),
+    // Supersede leaves the two principals and the machine-owned index/log hubs unrewritten, so
+    // those files keep a link to the superseded id while other files are repointed to the successor.
+    linkTargetMapFor: (afterRel) => {
+      const stem = posix.basename(afterRel, ".md");
+      const unrewrittenBySupersede =
+        afterRel === `${spec.b}.md` || afterRel === `${spec.c}.md` || stem === "index" || stem === "log";
+      return unrewrittenBySupersede
+        ? new Map([[spec.a, spec.b]])
+        : new Map([
+            [spec.a, spec.b],
+            [spec.c, spec.b],
+          ]);
+    },
     requireXKeys: spec.requireXKeys,
   });
   expect(compared.problems).toEqual([]);
@@ -479,6 +536,7 @@ async function roundTrip(spec: RoundTripCase): Promise<void> {
   const afterCheck = await checkJson(repo, asArgs);
   expect(afterCheck.code).toBe(0);
   expect(afterCheck.data.errorCount).toBe(0);
+  expect(addedWarnings(beforeWarnings, warningKeys(afterCheck.data))).toEqual([]);
 }
 
 describe("OCTX-954 H3 — a full OKF 0.3 round trip on the fixtures", () => {

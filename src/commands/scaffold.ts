@@ -152,6 +152,9 @@ export interface ApplyScaffoldOptions {
 export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
   const { root, target, force } = options;
   const clock = options.clock ?? (() => new Date());
+  // A spaced root-index fence hiding its declared version is refused before any target writes,
+  // including a target that never otherwise reads the bundle state.
+  loadBundleStateOrLegacy(join(root, DOCS_DIR));
   // Only mkdocs's builder reads `profile` (to decide docs/tags.md's $schema modeline and form) —
   // loading it unconditionally for every target would make `lore scaffold docusaurus` fail on a
   // malformed .lore/profile.toml/json it never reads, contradicting

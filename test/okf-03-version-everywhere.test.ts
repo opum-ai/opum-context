@@ -130,9 +130,19 @@ describe("sync and check agree on index lines in 0.3", () => {
 });
 
 describe("the bundle root index is read by the rules of the version it declares", () => {
-  test("loadBundleState does not read a spaced 0.3 fence as a declaration", () => {
+  test("loadBundleState refuses a spaced 0.3 fence that hides its declared version", () => {
     write("docs/index.md", '--- \nokf_version: "0.3"\ntitle: Root\n---\n# Root\n');
-    expect(loadBundleState(join(root, "docs"))).toEqual({ okfVersion: "0.1", source: "legacy-missing" });
+    let caught: unknown;
+    try {
+      loadBundleState(join(root, "docs"));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(LoreError);
+    const error = caught as LoreError;
+    expect(error.type).toBe("validation");
+    expect(`${error.message} ${error.hint ?? ""}`).toContain("space after `---`");
+    expect(`${error.message} ${error.hint ?? ""}`).toContain("hides the declared version");
   });
 
   test("agent governance reads pages and the root index by the bundle version", () => {

@@ -6,6 +6,7 @@ import { runExport } from "../src/commands/export";
 import { buildGraph, loadBundleState } from "../src/core/bundle";
 import {
   DEFAULT_OKF_VERSION,
+  declaresOkfPaths,
   isSupportedOkfVersion,
   KNOWN_OKF_VERSIONS,
   LEGACY_OKF_VERSION,
@@ -165,6 +166,31 @@ describe("OKF bundle-version negotiation", () => {
     expect(resolved.issues).toEqual([
       expect.objectContaining({ severity: "warning", message: expect.stringContaining("best-effort 0.3 semantics") }),
     ]);
+  });
+
+  test.each([
+    ["0.3.0", "0.3", true],
+    ["0.4", "0.3", true],
+    ["1.0", "0.3", true],
+    ["v0.3", "0.3", true],
+    ["0.2.0", "0.2", false],
+    ["v0.2", "0.2", false],
+    ["0.1.5", "0.2", false],
+    ["draft", "0.2", false],
+  ] as const)("unknown version %s takes %s rules and declaresOkfPaths=%s", (value, applied, okfPaths) => {
+    const resolved = resolveBundleState({ okf_version: value });
+    expect(resolved.state).toEqual({
+      okfVersion: applied,
+      source: "future-best-effort",
+      declaredVersion: value,
+    });
+    expect(resolved.issues).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        message: expect.stringContaining(`best-effort ${applied} semantics`),
+      }),
+    ]);
+    expect(declaresOkfPaths(value)).toBe(okfPaths);
   });
 
   for (const [label, value] of [
