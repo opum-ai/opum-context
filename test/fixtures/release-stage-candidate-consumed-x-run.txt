@@ -11,7 +11,7 @@ for platform in $PLATFORM_NAMES_SPACE; do
   fi
   if [ "$probe_rc" -eq 0 ] && [ -z "${probe//[[:space:]]/}" ]; then
     echo "not published (npm view: exit 0 with empty output): ${name}@${VERSION}"
-  elif /usr/bin/grep -qE 'E404|No match found' "$probe_err" || /usr/bin/grep -qE 'E404|No match found' <<< "$probe"; then
+  elif /usr/bin/grep -qE 'E404|No match found for version' "$probe_err" || /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
     echo "not published (npm view: npm's E404): ${name}@${VERSION}"
   else
     printf '%s\n' "$probe"

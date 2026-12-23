@@ -452,7 +452,7 @@ publish_or_skip() {
   probe="$(npm view "${name}@${version}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2> "$probe_err")" || probe_rc=$?
   if [ "$probe_rc" -eq 0 ] && [ -n "${probe//[[:space:]]/}" ]; then
     present=true
-  elif [ "$probe_rc" -eq 0 ] || { ! /usr/bin/grep -qE 'E404|No match found' "$probe_err" && ! /usr/bin/grep -qE 'E404|No match found' <<< "$probe"; }; then
+  elif [ "$probe_rc" -eq 0 ] || { ! /usr/bin/grep -qE 'E404|No match found for version' "$probe_err" && ! /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; }; then
     printf '%s\n' "$probe"
     /bin/cat "$probe_err"
     echo "::error::could not tell whether ${name}@${version} is already on the registry: npm view exited ${probe_rc} without npm's not-found (E404); its output is above. Whether it is skipped rests on that answer, so the step stops. Re-run once npm view answers; publishing is resumable."

@@ -863,7 +863,7 @@ jobs:
           fi
           if [ "$probe_rc" -eq 0 ]; then
             echo "not published (npm view: exit 0 with empty output, a measured absent form): @opum-ai/lore@${LAUNCHER_VERSION}"
-          elif /usr/bin/grep -qE 'E404|No match found' "$probe_err" || /usr/bin/grep -qE 'E404|No match found' <<< "$probe"; then
+          elif /usr/bin/grep -qE 'E404|No match found for version' "$probe_err" || /usr/bin/grep -qE 'E404|No match found for version' <<< "$probe"; then
             echo "not published (npm view: npm's E404, the other measured absent form): @opum-ai/lore@${LAUNCHER_VERSION}"
           else
             printf '%s\n' "$probe"
