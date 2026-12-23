@@ -9,7 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **OKF 0.3 support.** OKF 0.3 is read and written when a bundle declares it; new bundles stay on 0.2. Set `okf_version = "0.3"` in the profile to use it. A bundle that already declares `okf_version: "0.3"` is now judged and written by 0.3 rules; an unknown future version uses 0.3 rules with a warning. Nothing changes for OKF 0.1 and 0.2 bundles.
+
 - **A guide for moving a bundle to OKF 0.3.** [Move a bundle to OKF 0.3](docs/runbooks/move-a-bundle-to-okf-0.3.md) gives the explicit steps for Lore 1.0.0, which reads and writes OKF 0.3 when a bundle declares it; new bundles still start on OKF 0.2 (DEC-317 (a67)), and nobody is moved without asking. In OKF 0.3 a broken link is a warning, so CI uses `opum-context check --strict`.
+
+### Changed
+
+- **OKF 0.3 bundles follow OKF 0.3 in `check` and `validate`.** A malformed optional field, an unquoted `yes`, `no`, `on` or `off`, an unknown `status`, a different spelling of a profile type, and a `.md` file without `type` (skipped with a warning) warn and keep their values; a broken body link warns (`--strict` exits 6). `index.md` and `log.md` are reserved files, not concepts, and only the root `index.md` may carry frontmatter. `check --as-of` takes a date-time with an offset as well as a date.
+
+- **OKF 0.3 bundles follow OKF 0.3 in the writers and readers.** `sync` writes a dated `log.md` (converting old folder headings on its first run) and index lines with descriptions, leaves an unmarked `index.md` unchanged, and leaves a 0.3 `log.md` holding lines Lore did not write unchanged with a warning. `link` and `unlink` change only `tasks`; `sync`, `rename` and `supersede` change only the keys they own and keep other bytes; `supersede` writes `superseded_by: /x.md` and keeps `supersedes` a bare id. `new` writes `description` and `generated` provenance; `query` reads `description` as the summary and only text as tags; path fields and links resolve as OKF 0.3 says.
 
 ### Fixed
 

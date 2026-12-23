@@ -37,8 +37,11 @@ The rules are in [OKF conformance](../reference/okf-conformance.md) and
 1. **Set `okf_version = "0.3"` in the profile.** In `.lore/profile.toml` (or
    `.opum/context/profile.toml` in a repository using the new data directory),
    change `[profile] okf_version` from `"0.2"` (or `"0.1"`) to `"0.3"`. If the
-   repository has no profile file, the built-in profile follows the bundle's
-   declared version, so there is no file to edit.
+   repository has committed schema files, the version change can make them
+   stale: `opum-context check` then reports `schema-drift` naming
+   `schema export`. Run `opum-context schema export` and commit the regenerated
+   schema files. If the repository has no profile file, the built-in
+   profile follows the bundle's declared version, so there is no file to edit.
 2. **Set the root index to `"0.3"` and remove its `type`.** In the bundle-root
    `docs/index.md`, quote the version: `okf_version: "0.3"`. Remove `type` from
    that frontmatter: on OKF 0.3 every `index.md` and every `log.md` is a
@@ -71,8 +74,12 @@ The rules are in [OKF conformance](../reference/okf-conformance.md) and
      tracker for pages with tasks.
    - **`timestamp`.** On 0.3 it is a legacy key that warns on every page that
      has it, so `check --strict` fails. Replace it with
-     `generated: { by: "human:<your-id>", at: "<the same value>" }` (§5.2), or
-     delete it. `at` is a date, or a date-time with `Z` or an offset.
+     `generated: { by: "<who wrote it>", at: "<the same value>" }` (§5.2), or
+     delete it. `by` names whoever wrote the page: a person as `human:<id>`, a
+     process as `process:<id>`, or a tool or agent as `<name>/<version>` (§7).
+     Add `generated` only if the page does not already have one: a second
+     `generated` key is a duplicate key, an error in YAML (§4). `at` is a date,
+     or a date-time with `Z` or an offset.
 5. **Leave other values you do not mean to change alone.** An unquoted `yes`,
    `no`, `on`, or `off` is read as text on OKF 0.3 and warns; it is not converted
    and an edit elsewhere leaves its bytes alone. No value is ever converted and
@@ -86,9 +93,12 @@ The rules are in [OKF conformance](../reference/okf-conformance.md) and
    leaves the file unchanged and warns, naming the file and the first such line;
    that log is not reported as updated.
    - Frontmatter in any `log.md`, and a `##` heading that is no date, **must**
-     go: with them the bundle does not conform (§9, §11.1). The old
-     `## <folder>` headings Lore wrote are converted by sync; if sync leaves the
-     log unchanged because of other lines, they stay and you must remove them.
+     go: with them the bundle does not conform (§9, §11.1). Remove those lines
+     yourself. Leave the old `## <folder>` headings Lore wrote for sync: do not
+     delete a folder heading by hand, because its entries would lose their
+     folder. If sync leaves the log unchanged because of other lines, move or
+     remove those other lines and run sync again; it converts the folder
+     headings to date headings and keeps each entry's folder.
    - Other lines Lore did not write are your choice. Remove or move them if you
      want sync to manage the log.
 7. **Run `opum-context check --strict`.** On OKF 0.3 a broken body link is a
@@ -110,9 +120,11 @@ Pages created later in a 0.3 bundle use the 0.3 form (`description` as the
 summary, `generated` provenance); no later step converts an existing value.
 
 Every command checks what can refuse before its first write: a command that
-refuses has changed nothing. If a key edit refuses because the page's YAML has a
-shape the editor cannot change safely, fix that page by hand and run the
-command again.
+refuses during those checks has changed nothing. A failure after its writes
+begin — a tracker edit or commit failing after the documentation files are
+written — leaves those written files in place; fix the cause and run the command
+again. If a key edit refuses because the page's YAML has a shape the editor
+cannot change safely, fix that page by hand and run the command again.
 
 ## Going back
 
@@ -120,3 +132,6 @@ command again.
   then `git switch` to the branch you came from. Changed, staged, and new files
   stay on `okf-0.3`, and nothing is lost.
 - **After it is merged:** `git revert` the commit that brought the move in.
+  If that commit is a merge commit, use `git revert -m 1 <commit>`. Later
+  changes to `log.md` may conflict with the revert; resolve them in `log.md`
+  and run `opum-context sync`.

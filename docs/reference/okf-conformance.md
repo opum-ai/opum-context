@@ -118,8 +118,10 @@ or on a rule that the OKF text makes an error; Lore's own rules advise. A
 malformed optional field, an unknown `status`, a different spelling of a profile
 type, a typeless `.md` file, and an unquoted `yes`, `no`, `on`, or `off` all warn
 and keep the value as written. No value is ever converted and written back, and
-a command that refuses has changed nothing: it checks everything that can refuse
-before its first write.
+a command that refuses during its checks has changed nothing: it checks
+everything that can refuse before its first write. A failure after its writes
+begin, such as a tracker edit or commit failing after `sync` writes the
+documentation files, leaves those written files in place.
 
 `--strict` promotes warnings for repository policy. That promotion is a Lore CI
 choice, not a retroactive claim that OKF rejects the document.
@@ -148,7 +150,7 @@ written; only a project rule or an OKF error refuses the page.
 | `sources[]`, shared or per-source `usage_window` | Recognized 0.2 provenance family; malformed nested values are Lore producer-profile errors | Same family; each entry needs `resource` (§5.1); one item reads as a list of one (§11.2); a `resource` path resolves per §6.2 | Missing internal `.md` targets produce warning-tier `broken-source`; URLs and scope descriptors are not graph edges; in-bundle source paths are edges of kind `sources` |
 | `status` | Recognized lifecycle value: `draft`, `stable`, or `deprecated` | Same vocabulary on every type (§5.4); an unknown value is not `stable`, is kept as written, and warns (§5.4, §11.2) | Absence means stable under OKF |
 | `superseded_by` | Reserved coupling field | OKF lifecycle path field: one path (§5.4, §6.2), written with a leading `/` by Lore on 0.3 | `lore supersede` writes `superseded_by: /<id>.md`; `supersedes` stays a bare Lore id |
-| `stale_after` | Recognized absolute date; malformed values are a Lore producer-profile error | RFC 3339 date-time or date only (§5); stale when `now >= stale_after` (§5.5); malformed values warn and are never treated as fresh | Elapsed dates produce warning-tier `stale-after`, evaluated from `check --as-of YYYY-MM-DD` or HEAD's commit date, never the machine clock |
+| `stale_after` | Recognized absolute date; malformed values are a Lore producer-profile error | RFC 3339 date-time or date only (§5); stale when `now >= stale_after` (§5.5); malformed values warn and are never treated as fresh | Elapsed dates produce warning-tier `stale-after`, evaluated from `check --as-of` (a date, or a date-time with an offset) or HEAD's commit date, never the machine clock |
 | `runtime`, `parameters`, `computation`, `executor`, `attester` | Recognized for a known `Attested Computation`; `runtime` is required by the Lore profile and malformed contracts are errors | Attested Computation contract fields (§10.2); `runtime` and `attester` are required to show a value as attested (§10.2); `parameters` entries need `name` and `type`; path fields resolve per §6.2 | A missing local `computation` asset produces warning-tier `broken-computation`; Lore never opens or executes it; edges from `computation`, `executor.resource`, and `attester.resource` use kind `sources` |
 | `lore_task_status` | Recognized Lore extension for linked-task progress under 0.2 | Same key, separate from lifecycle `status`; a malformed value is an error in `check` and `validate` while the page still loads ([ADR-0019](../adr/0019-separate-okf-lifecycle-from-lore-task-progress.md), 2026-12-22 amendment) | Status drift and `index.md` drift are Lore coherence errors; `lore:tasks` block drift is a warning that gates only under `--strict` (DEC-282 item 3) |
 | `relations`, `claim_outcome`, `claim_evidence_level`, `claim_version` | Lore extensions (ADR-0021) | Same; `relations[].target` stays a bare concept id on 0.3 | Structural shape is an error on 0.2 and a warning on 0.3 unless a project rule requires it; vocabulary membership is a warning |
@@ -199,7 +201,8 @@ events, those at or after `generated.at` or when `generated` is absent (§5.3).
 time without changing lifecycle or task progress. On 0.3 it is an absolute
 instant (a date-only value means the start of that day in UTC, §5) and a concept
 is stale when `now >= stale_after` (§5.5). The comparison uses one pinned date
-for the entire run: `--as-of YYYY-MM-DD` when supplied, otherwise HEAD's recorded
+for the entire run: `--as-of` when supplied (a `YYYY-MM-DD` date, or a date-time
+with an offset), otherwise HEAD's recorded
 committer calendar date. `check` never reads the machine clock; an unborn HEAD
 requires an explicit pin only when a date-sensitive rule is present. `validate`
 checks the field's shape but does not evaluate whether it has elapsed. See
