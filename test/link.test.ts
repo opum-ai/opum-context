@@ -432,10 +432,10 @@ describe("lore link — wiring (AC#1)", () => {
     const adapter = fakeAdapter([makeTask("LORE-1")]);
     const err = await expectLinkError(["stories/missing", "lore-1"], adapter);
     expect(err.type).toBe("not_found");
-    // LORE-259: the hint points at a command that actually lists concept ids — `lore query`
-    // and `lore graph` (run with no args) both do; `lore check` only prints a summary count.
-    expect(err.hint).toContain("lore query");
-    expect(err.hint).not.toContain("lore check");
+    // LORE-259: the hint points at a command that actually lists concept ids — `opum-context query`
+    // and `opum-context graph` (run with no args) both do; `opum-context check` only prints a summary count.
+    expect(err.hint).toContain("opum-context query");
+    expect(err.hint).not.toContain("opum-context check");
   });
 
   test("usage errors: missing concept id, missing task ids, unknown flag", async () => {

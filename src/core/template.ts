@@ -42,6 +42,7 @@
 import { posix } from "node:path";
 import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
+import { inStartedName } from "./command-name";
 import { type Concept, idFromPath, serializeConcept, serializeConceptWithModeline } from "./concept";
 import { encodePathSegments } from "./links";
 import { type BundleState, type OkfVersion, okfCapabilities } from "./okf-version";
@@ -343,7 +344,9 @@ function warnShadowedVars(
 ): void {
   for (const token of [...AUTO_TOKENS, ...Object.keys(seed?.vars ?? {})]) {
     if (Object.hasOwn(vars, token)) {
-      warnings.add(`ignoring --var ${token} in ${path}; \`${token}\` is set automatically by \`lore new\``);
+      warnings.add(
+        `ignoring --var ${token} in ${path}; \`${token}\` is set automatically by \`${inStartedName("opum-context")} new\``,
+      );
     }
   }
 }

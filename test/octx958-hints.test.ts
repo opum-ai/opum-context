@@ -661,8 +661,8 @@ interface AllowEntry {
   readonly hashes: readonly string[];
 }
 
-// src/core/log.ts is also left for the OKF slices, but has no matching string today; an entry is
-// added only when one appears, and the scan catches that addition.
+// src/core/log.ts has no matching string today; an entry is added only when one appears, and the
+// scan catches that addition.
 const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/adapters/quest-data-directory.ts",
@@ -702,11 +702,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["d80dd1955c8b1161"],
   },
   {
-    file: "src/commands/check.ts",
-    reason: "left for the OKF slices",
-    hashes: ["db6687988d5f2a23"],
-  },
-  {
     file: "src/commands/explorer.ts",
     reason: "generated file with a fixed name (explorer artifact default path)",
     hashes: ["4181b8a5631316ad"],
@@ -723,18 +718,8 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/commands/link.ts",
-    reason: "left for the OKF slices",
-    hashes: [
-      "5a10ae217cb1d894",
-      "a2cb67ab0b829257",
-      "408221f5ed4f2f6a",
-      "c5138ce3a398e9b1",
-      "8244ee37c666ebd2",
-      "f596518c7f450935",
-      "f12a241e2e2cb37e",
-      "eea5f7619839632b",
-      "e10c2316e894feec",
-    ],
+    reason: "generated commit messages (fixed text)",
+    hashes: ["5a10ae217cb1d894", "a2cb67ab0b829257"],
   },
   {
     file: "src/commands/new.ts",
@@ -745,16 +730,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     file: "src/commands/rename.ts",
     reason: "generated commit message (fixed text)",
     hashes: ["ce4a8935c62c9453"],
-  },
-  {
-    file: "src/commands/scaffold.ts",
-    reason: "left for the OKF slices",
-    hashes: ["4f4f1d1656e61187", "bb927bd6b6ffeb8a", "6efc55545e684799"],
-  },
-  {
-    file: "src/commands/sync.ts",
-    reason: "left for the OKF slices",
-    hashes: ["4a80fd8d51dae89d", "d122cd11dfc02d96", "30120a4783bfd9df"],
   },
   {
     file: "src/config.ts",
@@ -788,22 +763,10 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
     hashes: ["187fc87645783868"],
   },
   {
-    file: "src/core/bundle.ts",
-    reason: "left for the OKF slices",
-    hashes: ["0a9390afb1166a59", "88f7e89f4789655b"],
-  },
-  {
     file: "src/core/check.ts",
-    reason: "left for the OKF slices",
-    hashes: [
-      "45e98264b9ec1b71",
-      "d8bab81b98e74a20",
-      "f9228acdce83e8fd",
-      "4fa576ac3e407c52",
-      "25bbb937b20612fc",
-      "afeeabc4020cca3e",
-      "880c5ffa82e7219d",
-    ],
+    reason:
+      "recorded check output (check.json) and the unattributable message's running-program name and fixed profile path",
+    hashes: ["45e98264b9ec1b71", "d8bab81b98e74a20", "f9228acdce83e8fd", "afeeabc4020cca3e", "880c5ffa82e7219d"],
   },
   {
     file: "src/core/codex-bridge.ts",
@@ -894,7 +857,8 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/schema.ts",
-    reason: "left for the OKF slices",
+    reason:
+      "recorded output-golden.json hint, printed message naming the historical supersede command, and fixed legacy-relative schema path",
     hashes: ["824e3d12cac62da4", "e8a7de4843b77823", "3fc9a725ff1c774d"],
   },
   {
@@ -904,8 +868,8 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/template.ts",
-    reason: "left for the OKF slices",
-    hashes: ["d474ca9f064b0deb", "9110a02cad8e791c", "86ca6c45bd62c0c3"],
+    reason: "generated file text (Constitution and Constants body templates)",
+    hashes: ["9110a02cad8e791c", "86ca6c45bd62c0c3"],
   },
   {
     file: "src/core/workspace-retrieval.ts",
@@ -1519,5 +1483,31 @@ describe("OCTX-958 the found Tasks name is used, never a fixed one", () => {
     expect((JSON.parse(outAgain.stdout) as { data: { write: { action: string } } }).data.write.action).toBe(
       "unchanged",
     );
+  });
+
+  test("two converted usage texts name the command the program was started with", async () => {
+    const repo = await makeRepo("new");
+    const rows = [
+      {
+        args: ["scaffold"],
+        modern: "`opum-context scaffold` needs a target",
+        legacy: "`lore scaffold` needs a target",
+      },
+      {
+        args: ["link"],
+        modern: "`opum-context link` needs a concept id",
+        legacy: "`lore link` needs a concept id",
+      },
+    ] as const;
+    for (const row of rows) {
+      const modern = await cli(repo.root, row.args);
+      expect(modern.code).toBe(2);
+      expect(modern.stderr).toContain(row.modern);
+      expect(modern.stderr).not.toContain(row.legacy);
+      const legacy = await cli(repo.root, row.args, true);
+      expect(legacy.code).toBe(2);
+      expect(legacy.stderr).toContain(row.legacy);
+      expect(legacy.stderr).not.toContain(row.modern);
+    }
   });
 });

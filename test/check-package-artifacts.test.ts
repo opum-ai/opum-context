@@ -574,3 +574,13 @@ describe("the set assertion is ONE script invoked from two call sites", () => {
     expect(text).not.toContain("optionalDepNames");
   });
 });
+
+test("neither package.json asks for Bun, and both ask for Node 18 or newer (OCTX-958)", () => {
+  for (const path of ["package.json", join("npm", "lore-alias", "package.json")]) {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, path), "utf8")) as {
+      engines?: Record<string, string>;
+    };
+    expect(pkg.engines?.bun).toBeUndefined();
+    expect(pkg.engines?.node).toBe(">=18");
+  }
+});

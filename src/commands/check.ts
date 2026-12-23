@@ -290,7 +290,7 @@ export function escalateToIndeterminate(err: unknown, unattributable: readonly s
   }
   return new LoreError(
     "indeterminate",
-    `${err.message} — and lore cannot judge ${unattributable.join(", ")} (an unattributable committed schema, exit 7): do NOT run \`lore schema export\` or \`lore sync\` as a repair; read \`git log\` on it`,
+    `${err.message} — and ${inStartedName("opum-context")} cannot judge ${unattributable.join(", ")} (an unattributable committed schema, exit 7): do NOT run \`${inStartedName("opum-context")} schema export\` or \`${inStartedName("opum-context")} sync\` as a repair; read \`git log\` on it`,
     err.hint,
     err.input,
     err.printedHint,

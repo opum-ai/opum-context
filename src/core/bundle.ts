@@ -69,6 +69,7 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { deriveMessage, errnoCode, ioError, LoreError, WarningCollector } from "../errors";
+import { inStartedName } from "./command-name";
 import {
   type Concept,
   idFromPath,
@@ -942,7 +943,7 @@ export function conceptNotInBundle(id: string): LoreError {
   return new LoreError(
     "not_found",
     `concept "${id}" is not in the bundle`,
-    "run `lore query` or `lore graph` to see known concept ids",
+    inStartedName("run `opum-context query` or `opum-context graph` to see known concept ids"),
     { id },
   );
 }
@@ -1191,7 +1192,7 @@ function makeTokenEstimate(
       throw new LoreError(
         "not_found",
         `concept "${id}" is not in the bundle`,
-        "run `lore query` to find the right id, or check the path",
+        inStartedName("run `opum-context query` to find the right id, or check the path"),
         { id },
       );
     }

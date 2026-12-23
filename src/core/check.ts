@@ -63,6 +63,7 @@ import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { AgentProfileCapacity } from "./agent-context";
 import { extractLinkTargets, nodeText, resolveRef, walkMdast } from "./bundle";
+import { inStartedName } from "./command-name";
 import { hasStrayFrontmatterFence, idFromPath, normalizeInput, splitRawConcept, tryReadFrontmatter } from "./concept";
 import { type Finding, isAdviceOnlyFinding as isAdviceOnly, type Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
@@ -80,7 +81,7 @@ import { compareCodeUnits } from "./order";
 import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeDeclaresField } from "./profile";
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
 import { claimVersion, RELATION_KINDS, readRelations, relationVersionState } from "./relations";
-import { foldSchemaName, readGeneratorStamp, typeDirectory } from "./schema";
+import { foldSchemaName, readGeneratorStamp, SCHEMAS_DIR, typeDirectory } from "./schema";
 import { isIsoCalendarDate, reservedFileFindings, strayFenceMessage } from "./validate";
 
 export { isIsoCalendarDate };
@@ -1517,10 +1518,10 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
   // check has to derive that step (opum-marketplace, 2026-09-19: 7/7 schemas, exit 6, and the
   // changelog named neither the command nor the commit). Same inline-hint idiom the status-drift and
   // managed-block-drift findings above already use: a local const interpolated into the message.
-  const hint = "run `lore schema export` and commit `.lore/schemas/`";
+  const hint = inStartedName(`run \`opum-context schema export\` and commit \`${SCHEMAS_DIR}/\``);
   // Orphaned prunes rather than writes, so it gets its own wording -- for the same reason, and in the
   // same idiom.
-  const pruneHint = "run `lore schema export` to prune it, then commit `.lore/schemas/`";
+  const pruneHint = inStartedName(`run \`opum-context schema export\` to prune it, then commit \`${SCHEMAS_DIR}/\``);
   // A committed name that differs from an owned one only in letter case may BE that file on a
   // case-insensitive filesystem (LCLI-565 review). It stands in for the owned schema ONLY when the
   // exact owned name is absent AND the variant carries this binary's own stamp — the APFS state an

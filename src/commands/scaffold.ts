@@ -41,6 +41,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
 import { loadBundleStateOrLegacy, profileForWrittenFile } from "../core/bundle";
+import { inStartedName } from "../core/command-name";
 import { tryReadFrontmatter } from "../core/concept";
 import {
   buildDocusaurusScaffold,
@@ -348,12 +349,15 @@ function parseScaffoldArgs(args: readonly string[]): ScaffoldArgs {
   const target = positionals[0];
   if (target === undefined) {
     throw usage(
-      "`lore scaffold` needs a target",
-      "pass a target, e.g. `lore scaffold mkdocs` (mkdocs | docusaurus | obsidian)",
+      inStartedName("`opum-context scaffold` needs a target"),
+      inStartedName("pass a target, e.g. `opum-context scaffold mkdocs` (mkdocs | docusaurus | obsidian)"),
     );
   }
   if (positionals.length > 1) {
-    throw usage(`unexpected argument "${positionals[1]}"`, "run `lore scaffold <target> [--force]`");
+    throw usage(
+      `unexpected argument "${positionals[1]}"`,
+      inStartedName("run `opum-context scaffold <target> [--force]`"),
+    );
   }
   if (!TARGETS.has(target)) {
     throw usage(`unknown scaffold target "${target}"`, "valid targets are mkdocs, docusaurus, obsidian");

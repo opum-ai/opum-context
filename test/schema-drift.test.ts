@@ -72,7 +72,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings[0]?.message).toMatch(/no longer matches/);
     // LCLI-545: the remedy is named IN FULL — regenerating is not enough, the result must be
     // committed, and the failure output is where the reader is when it matters.
-    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("run `opum-context schema export` and commit `.lore/schemas/`");
   });
 
   test("a profile type with no committed schema at all is MISSING", () => {
@@ -83,7 +83,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings[0]?.schemaClass).toBe("missing");
     expect(findings[0]?.file).toBe(`${SCHEMAS}/spec.schema.json`);
     expect(findings[0]?.message).toMatch(/no schema is committed/);
-    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("run `opum-context schema export` and commit `.lore/schemas/`");
   });
 
   test("an orphan whose stamp EQUALS this binary's digest is ORPHANED — drift, prune advised", () => {
@@ -105,7 +105,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings).toHaveLength(1);
     expect(findings[0]?.rule).toBe("schema-unattributable");
     expect(findings[0]?.schemaClass).toBe("unattributable");
-    expect(findings[0]?.message).not.toMatch(/to prune it|run `lore schema export`/);
+    expect(findings[0]?.message).not.toMatch(/to prune it|run `opum-context schema export`/);
     expect(findings[0]?.message).toMatch(/do NOT prune/);
     expect(findings[0]?.message).toMatch(/`git log`/);
     expect(findings[0]?.message).toMatch(/lore 9\.9\.9-test/);
@@ -119,7 +119,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings).toHaveLength(1);
     expect(findings[0]?.rule).toBe("schema-unattributable");
     expect(findings[0]?.schemaClass).toBe("unattributable");
-    expect(findings[0]?.message).not.toMatch(/to prune it|run `lore schema export`/);
+    expect(findings[0]?.message).not.toMatch(/to prune it|run `opum-context schema export`/);
     expect(findings[0]?.message).toMatch(/carries no generator stamp/);
   });
 
@@ -194,7 +194,7 @@ describe("schemaDriftFindings — the pure comparison (LCLI-539, LCLI-565)", () 
     expect(findings[0]?.message).toMatch(
       /differs only in letter case from \.opum\/context\/schemas\/story\.schema\.json/,
     );
-    expect(findings[0]?.message).not.toMatch(/to prune it|run `lore schema export`/);
+    expect(findings[0]?.message).not.toMatch(/to prune it|run `opum-context schema export`/);
   });
 
   test("the four conditions are reported independently rather than collapsing into one finding", () => {
@@ -278,7 +278,7 @@ describe("runCheck — committed-schema drift gates the bundle (LCLI-539)", () =
     expect(findings[0]?.file).toBe(`${SCHEMAS}/story.schema.json`);
     expect(findings[0]?.message).toMatch(/no longer matches what this profile generates/);
     // LCLI-545: the remedy rides on the real `lore check` output, not only the pure pass's finding.
-    expect(findings[0]?.message).toContain("run `lore schema export` and commit `.lore/schemas/`");
+    expect(findings[0]?.message).toContain("run `opum-context schema export` and commit `.lore/schemas/`");
   });
 
   test("deleting a committed schema fails the gate rather than passing for want of something to compare", async () => {
@@ -304,7 +304,7 @@ describe("runCheck — committed-schema drift gates the bundle (LCLI-539)", () =
     expect(code).toBe(EXIT_CODES.validation);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ rule: "schema-drift", schemaClass: "orphaned" });
-    expect(findings[0]?.message).toMatch(/run `lore schema export` to prune it/);
+    expect(findings[0]?.message).toMatch(/run `opum-context schema export` to prune it/);
     expect(findings[0]?.message).toContain("then commit `.lore/schemas/`");
   });
 
@@ -316,7 +316,7 @@ describe("runCheck — committed-schema drift gates the bundle (LCLI-539)", () =
     expect(code).toBe(EXIT_CODES.indeterminate);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ rule: "schema-unattributable", schemaClass: "unattributable" });
-    expect(findings[0]?.message).not.toMatch(/to prune it|run `lore schema export`/);
+    expect(findings[0]?.message).not.toMatch(/to prune it|run `opum-context schema export`/);
   });
 
   test("an orphan whose stamp is from ANOTHER profile is unattributable: exit 7, and no prune is advised", async () => {
@@ -332,7 +332,7 @@ describe("runCheck — committed-schema drift gates the bundle (LCLI-539)", () =
     expect(code).toBe(EXIT_CODES.indeterminate);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ rule: "schema-unattributable", schemaClass: "unattributable" });
-    expect(findings[0]?.message).not.toMatch(/to prune it|run `lore schema export`/);
+    expect(findings[0]?.message).not.toMatch(/to prune it|run `opum-context schema export`/);
   });
 
   test("a run with BOTH a stale and an unattributable schema exits 7 and still reports each with its own class (OPAG-373)", async () => {

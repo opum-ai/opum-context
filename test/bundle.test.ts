@@ -471,7 +471,7 @@ describe("buildGraph — tokenEstimate", () => {
 // ── conceptNotInBundle: the shared not_found hint ─────────────────────────────────
 
 describe("conceptNotInBundle", () => {
-  test("hints at `lore query`/`lore graph`, never `lore check` (LORE-259)", () => {
+  test("hints at `opum-context query`/`opum-context graph`, never `opum-context check` (LORE-259)", () => {
     // `link`/`unlink`, `tasks`, `supersede`, `lore rename`'s rewrite engine, and `lore graph`/
     // `context`'s subgraph traversal all surface a bad id through this ONE function — `lore check`
     // only prints a pass/fail summary count, never a concept-id listing, so pointing there was a
@@ -479,9 +479,9 @@ describe("conceptNotInBundle", () => {
     const err = conceptNotInBundle("stories/ghost");
     expect(err.type).toBe("not_found");
     expect(err.message).toContain("stories/ghost");
-    expect(err.hint).toContain("lore query");
-    expect(err.hint).toContain("lore graph");
-    expect(err.hint).not.toContain("lore check");
+    expect(err.hint).toContain("opum-context query");
+    expect(err.hint).toContain("opum-context graph");
+    expect(err.hint).not.toContain("opum-context check");
   });
 });
 
