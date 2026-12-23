@@ -20,6 +20,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+
 This runbook is the operational source of truth for **how a coding agent
 (including Claude Code and Codex) discovers and uses lore**. It defines the canonical
 agent loop that the generated `.claude/skills/lore/SKILL.md` mirrors and that
@@ -355,7 +357,7 @@ Backlog.md that is the minimum `--json` version in the
 
 ### 2.5 Opt in to a task-scoped Lore profile
 
-When the repository defines `.lore/agents/<name>.toml`, an existing native
+When the repository defines `.opum/context/agents/<name>.toml`, an existing native
 agent can add one small adapter instruction:
 
 > Opum Context profile: `frontend-dev`. Before working, run `opum-context agent context

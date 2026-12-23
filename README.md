@@ -207,7 +207,7 @@ git init
 #    (`[tracker] backend = "quest"` in .opum/context/config.toml; Backlog.md and Jira
 #    are the alternatives), and the interactive wizard refuses a Quest backend
 #    whose workspace is not initialized yet. Quest writes, including the ones
-#    opum-context makes for you, need an explicit actor.
+#    Context makes for you, need an explicit actor.
 opum-tasks init --name "Orders" --task-id-prefix task --skill-source none
 export OPUM_CONTEXT_QUEST_ACTOR=jdoe OPUM_CONTEXT_QUEST_ACTOR_KIND=human
 opum-tasks task create "Bulk archive" --actor jdoe --actor-kind human   # -> task-1
@@ -371,7 +371,7 @@ Tracked as Backlog.md milestones, built in order:
 | **M0** | Foundations: repo, runtime pin, build/distribution skeleton |
 | **M1** | Core + scaffolding: `init`, `new`, `validate`, concept/frontmatter lib (gray-matter + Zod), bundle walk |
 | **M2** | Backlog coupling: `link`, `sync`, `check`, managed block (remark), status reconciliation |
-| **M3** | Navigability, search & refactoring: `graph`, `orphans`, `query`, `context`, `replace`, `rename`, `supersede` |
+| **M3** | Navigability, search & refactoring: `graph`, `orphans`, `query`, `pack`, `replace`, `rename`, `supersede` |
 | **M4** | Agent bridge: generated `SKILL.md`, CLAUDE.md nudge, `opum-context instructions` |
 | **M5** | Browsable + graph consumers: `opum-context scaffold` for MkDocs/Docusaurus/Obsidian |
 | _M6 (deferred)_ | MCP server — same core functions over a deferred transport |

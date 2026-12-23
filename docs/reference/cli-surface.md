@@ -21,6 +21,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+
 The **CLI is lore's primary interface** — for humans at a terminal, for Claude
 Code and Codex through generated agent bridges, and for CI gates. (The MCP server is
 [secondary and deferred to v2](./mcp-tools.md); when it ships it will wrap the
@@ -81,7 +83,7 @@ is not repeated. A concept `<id>` is a bundle path **minus** the `.md` suffix
 
 Initialize a lore bundle in the current repo: create the `docs/` OKF bundle
 with a root `index.md` (the only file carrying `okf_version`), and create the
-`.lore/` [state directory](../adr/0013-lore-state-directory.md) (`config.toml`,
+`.opum/context/` [state directory](../adr/0013-lore-state-directory.md) (`config.toml`,
 `profile.toml`, `.gitignore`, `templates/`, exported JSON `schemas/`). Runs
 **idempotently**: every file is created only when absent (an atomic write, so
 there is no clobber of a user's edits), so a re-run with no intervening change
@@ -137,7 +139,7 @@ the installed 0.2.2 candidate had not passed that executable gate as of
 2026-08-17; delivery remains blocked until actor-free migration writes are
 denied and the actorful lifecycle passes against the installed native artifact.
 An explicit wizard or `--tracker` choice also writes `backend` under
-`[tracker]` in `.lore/config.toml`.
+`[tracker]` in `.opum/context/config.toml`.
 
 **The wizard shows what it found before it asks.** Before the tracker
 question, `init` reports one line per backend on stderr: whether `quest`,
@@ -198,7 +200,7 @@ with these commands instead.
 
 **After a migration, `backlog/` is kept unless the run says otherwise, and
 removal deletes it.** `--remove-backlog` writes a verified ZIP of every file to
-`.lore/archive/` and then **deletes** `backlog/` from the working tree. That
+`.opum/context/archive/` and then **deletes** `backlog/` from the working tree. That
 archive is repository-local and gitignored (the directory carries its own
 `.gitignore`), never committed and never published, so it is a convenience copy
 rather than the safety net: **git is**, and until the deletion is committed
@@ -241,7 +243,7 @@ and validates it live with `jira project get <KEY> --profile <name>`. A key that
 does not resolve fails the run carrying jira-cli's own sentence, and nothing is
 written. The persisted table records `profile`, `project`, `issue_type` (read
 from the validated project's own issue types), `default_labels`, and
-`status_flow`; no credential ever reaches `.lore/config.toml`. With no profiles
+`status_flow`; no credential ever reaches `.opum/context/config.toml`. With no profiles
 at all the run exits telling the operator to run `jira init` themselves — that
 command is interactive and handles credentials, so Lore never runs it.
 `--jira-profile <name>` and `--jira-project <KEY>` are the prompt-free
@@ -352,7 +354,7 @@ opum-context migrate
 ### `opum-context new`
 
 Scaffold a new typed concept file with valid OKF frontmatter and the per-type
-required sections. The body is rendered from `.lore/templates/<type>.md` (a
+required sections. The body is rendered from `.opum/context/templates/<type>.md` (a
 template with `{{placeholders}}`) when present, else a built-in default for the
 type. Writes the file at the conventional path for its type and prints the new
 concept id.
@@ -369,13 +371,13 @@ opum-context new reference "Orders table" --template reference --var owner=payme
 `Story`, the lore-only `Constitution`, `Constants`, `Standard`) or an unknown
 one, accepted (OKF tolerance) and scaffolded with the lenient `type`-only shape,
 **unless** the active profile sets `[profile] strict_types = true`
-(`.lore/profile.toml`, LCLI-538), in which case an unrecognized `<type>` is
+(`.opum/context/profile.toml`, LCLI-538), in which case an unrecognized `<type>` is
 refused outright — see [ADR-0007's amendment](../adr/0007-validation-and-coherence.md).
 
 | | |
 |---|---|
 | **Args** | `<type>` `"<title>"` |
-| **Key flags** | `--tags a,b` · `--template <name>` (file under `.lore/templates/`) · `--var k=v` (repeatable; fills `{{k}}`) · `--summary "<sentence>"` |
+| **Key flags** | `--tags a,b` · `--template <name>` (file under `.opum/context/templates/`) · `--var k=v` (repeatable; fills `{{k}}`) · `--summary "<sentence>"` |
 | **Output** | `kind: new.result` — `{ id, path, type }` |
 | **Exit** | `0` ok · `2` bad type/var syntax · `5` target path already exists · `6` template missing required `{{var}}`, or an unrecognized `<type>` under `strict_types` |
 
@@ -417,7 +419,7 @@ Tiered per-file validation:
 
 ### `opum-context check`
 
-The **drift gate** — read-only: it never writes to the working tree, `.lore/`, or the docs bundle.
+The **drift gate** — read-only: it never writes to the working tree, `.opum/context/`, or the docs bundle.
 The one thing it may write is its own clone-local coordination state under
 `<git-common-dir>/lore/advisory/`, which is not authored state (see
 [CLI contract §4.2](cli-contract.md#42-read-only-commands-and-clone-local-coordination-state)). Aggregates:
@@ -485,12 +487,12 @@ The one thing it may write is its own clone-local coordination state under
   trailing-slash directory links); and MDX hazards (raw `<`/`{` in prose,
   angle-bracket autolinks, raw HTML, leading-underscore and `.mdx` file names).
 - **Committed-schema drift** (LCLI-539, LCLI-565) — compares each committed
-  `.lore/schemas/*.schema.json` with what the active profile generates now.
+  `.opum/context/schemas/*.schema.json` with what the active profile generates now.
   Every finding carries a `schemaClass`: `missing` or `stale` (`opum-context schema
   export` writes or rewrites it) and `orphaned` (no type owns it, but its
   `x-lore-generator.profileDigest` stamp is this binary's own, so export may
   prune it), each remedied by `opum-context schema export` AND then committing
-  `.lore/schemas/` — the drift clears only once the regenerated files are
+  `.opum/context/schemas/` — the drift clears only once the regenerated files are
   committed. All three are rule `schema-drift`, exit `6`. An orphan whose stamp is absent
   or is another profile's is `unattributable`, rule `schema-unattributable`,
   exit `7`: lore cannot tell a removed type from a binary older than the tree,
@@ -542,7 +544,7 @@ differs from the rules above in these points:
 The **write** counterpart to `check`. For every concept whose `tasks:` links
 Backlog tasks: recomputes `status` from each linked task's live status
 (`backlog task view <id> --json` per id) — honoring any `[reconcile.overrides]`
-in `.lore/config.toml` (ADR-0009 §3) — and rewrites it when changed; regenerates
+in `.opum/context/config.toml` (ADR-0009 §3) — and rewrites it when changed; regenerates
 each `<!-- lore:tasks -->` managed region from the same data. Unless
 `--no-index`, also regenerates the root `index.md` / sub-index listings (each
 concept's `title`, falling back to its file name) and the git-history-derived
@@ -822,37 +824,37 @@ Ladybug-native identifiers. See [Bounded path and impact](../specs/bounded-path-
 
 ### `opum-context cache`
 
-Clear one checkout's `.lore/cache`. Projection generations published before LCLI-718 (DEC-281 (a3))
+Clear one checkout's `.opum/context/cache`. Projection generations published before LCLI-718 (DEC-281 (a3))
 are sealed read-only (0555), and a mixed-version checkout can still hold one of those
 ([ADR-0018](../adr/0018-persistent-local-graph-projection-with-ladybugdb.md)), so a plain recursive
 delete cannot remove them and `git worktree remove` fails partway. A generation published by (a3) or
 later keeps its directory owner-writable and seals only its files, so it needs no clearing. `cache
 clear` thaws and deletes
 through the lifecycle's own removal path (LCLI-740, DEC-208). It touches only
-`<path>/.lore/cache`, works on a directory that is no longer a registered worktree, takes no writer
-lock, creates nothing, and refuses a symlinked `.lore` or `cache`. Generations stay immutable while
+`<path>/.opum/context/cache`, works on a directory that is no longer a registered worktree, takes no writer
+lock, creates nothing, and refuses a symlinked `.opum/context` or `cache`. Generations stay immutable while
 they live; this is an explicit owner action, never run implicitly.
 
 It is the first step of worktree removal, so it is idempotent: a directory that is not a lore
-checkout, or has no `.lore/cache`, exits `0` with action `absent` and names the path it looked at.
+checkout, or has no `.opum/context/cache`, exits `0` with action `absent` and names the path it looked at.
 A relative `<path>` resolves against the working directory lore was started in.
 
 Success is the postcondition: it exits `0` with `cleared` only once the cache directory itself is
 gone (`lstat` returns `ENOENT`). An `ENOENT` ends that walk; the cache is walked again, up to 3
 re-walks. With the cache still present after the 3 re-walks it exits `4`, naming `ENOENT` and saying
 the cache is still being written, and the caller owns the retry. A stray non-directory
-`<path>/.lore` means there is no cache: it exits `0` with `absent`, and the reason names
-`<path>/.lore` as not a directory. A symlinked `<path>/.lore` is refused with `4` in every case
+`<path>/.opum/context` means there is no cache: it exits `0` with `absent`, and the reason names
+`<path>/.opum/context` as not a directory. A symlinked `<path>/.opum/context` is refused with `4` in every case
 (dangling, or pointing at a directory or a file), because the command never follows a symlink. An
 `lstat` inside the removal walk, and the check after it, are removal errors and exit `4`. If a clear
-fails partway (for example `denied` on a read-only `.lore`), generations already thawed to `0700`
+fails partway (for example `denied` on a read-only `.opum/context`), generations already thawed to `0700`
 stay thawed and partly deleted; fix the permission and rerun it to finish.
 
 | | |
 |---|---|
-| **Args** | `clear <path>` (the checkout, or its `.lore/cache` directly) |
+| **Args** | `clear <path>` (the checkout, or its `.opum/context/cache` directly) |
 | **Output** | `kind: cache.result` — `cleared` or `absent`, and the canonical cache path |
-| **Exit** | `0` ok (including an absent cache) · `2` invalid arguments · `3` path missing, it exists but is not a directory, or any other unclassified errno while resolving it (ELOOP, EIO, ENAMETOOLONG, a race after `realpath`), with the errno named · `4` a symlinked `.lore` or `cache`, or a non-directory `cache`, refused; a permission or busy errno (including EACCES on an ancestor), or any errno while removing, with the errno named |
+| **Exit** | `0` ok (including an absent cache) · `2` invalid arguments · `3` path missing, it exists but is not a directory, or any other unclassified errno while resolving it (ELOOP, EIO, ENAMETOOLONG, a race after `realpath`), with the errno named · `4` a symlinked `.opum/context` or `cache`, or a non-directory `cache`, refused; a permission or busy errno (including EACCES on an ancestor), or any errno while removing, with the errno named |
 
 ### `opum-context snapshot`
 
@@ -896,7 +898,7 @@ record, and source evidence.
 
 Build a deterministic, self-contained, read-only HTML explorer from the same
 validated projection source used by Lore's persistent local index. The default
-artifact is `.lore/explorer/index.html`; it embeds canonical
+artifact is `.opum/context/explorer/index.html`; it embeds canonical
 `lore-explorer-snapshot/1` bytes, inline styles, and a semantic browser runtime
 under a Content Security Policy whose network and form actions are disabled.
 Opening the file requires no server and performs no network request.
@@ -918,7 +920,7 @@ those selectors preserves the ordinary explorer artifact exactly.
 | | |
 |---|---|
 | **Args** | none |
-| **Key flags** | `--out <file>` (repo-relative `.html`; default `.lore/explorer/index.html`) · `--force` (replace a differing custom output) · `--snapshot <selector>` or paired `--from <selector> --to <selector>` · `--workspace <manifest>` · `--repository <member-id>` (repeatable) |
+| **Key flags** | `--out <file>` (repo-relative `.html`; default `.opum/context/explorer/index.html`) · `--force` (replace a differing custom output) · `--snapshot <selector>` or paired `--from <selector> --to <selector>` · `--workspace <manifest>` · `--repository <member-id>` (repeatable) |
 | **Output** | `kind: explorer.artifact` — artifact/snapshot versions, snapshot key, path, create/update/unchanged action, byte length, SHA-256 digest, and graph-health counts |
 | **Exit** | `0` created, updated, or unchanged · `2` invalid flag/path · `3` source record unavailable · `4` read/write denied · `5` custom-output collision or symlink · `6` malformed bundle/profile/projection |
 
@@ -980,7 +982,7 @@ the pull request as `owner/repo#N` (null for a ref that is not a PR head), and t
 commit actually read. It is a **separate key from `provenance`**, which in `--workspace` mode holds
 a locator-free workspace identity — two unrelated shapes never share a key.
 
-**Each ref is read with its own vocabulary.** A ref's `.lore/profile.toml` (or `profile.json`) is
+**Each ref is read with its own vocabulary.** A ref's `.opum/context/profile.toml` (or `profile.json`) is
 read from that ref, not from the working tree, and it governs both the loader and the query — so a
 branch that declares a type or an alias resolves it there. `--type` is therefore ref-local for the
 same reason `score` is: the same value can select different documents on two refs, and the view
@@ -1103,7 +1105,7 @@ there is no backend choice to report.
 
 ### `opum-context agent`
 
-Discovers committed `.lore/agents/*.toml` profiles and compiles deterministic,
+Discovers committed `.opum/context/agents/*.toml` profiles and compiles deterministic,
 task-ranked evidence from each profile's explicit Lore source allowlist. The
 singular family is distinct from the plural [`agents`](#opum-context-agents) bridge command:
 it does not create, patch, or run native Claude Code or Codex agents.
@@ -1115,7 +1117,7 @@ opum-context agent context frontend-dev --task "Add accessible dialog focus mana
 opum-context agent context frontend-dev --task-file task.txt --max-tokens 6000
 echo '{"contract":"opum-agent-workflow","supportedVersions":[1],"requestId":"<32hex>","taskId":"T-1","profileId":"frontend-dev"}' | opum-context agent context frontend-dev --task T-1 --contract opum-agent-workflow/v1 --json
 echo '{"contract":"opum-agent-workflow","supportedVersions":[1],"requestId":"<32hex>","taskId":"T-1","profileId":"frontend-dev"}' | opum-context agent context frontend-dev --contract opum-agent-workflow/v1 --json
-opum-context agent context orchestration --task "audit the release pipeline" --workspace .lore/workspaces/opum-family.json --repository opum-agent --repository lore-cli
+opum-context agent context orchestration --task "audit the release pipeline" --workspace .opum/context/workspaces/opum-family.json --repository opum-agent --repository lore-cli
 ```
 
 | Subcommand | Contract |
@@ -1176,7 +1178,7 @@ Constitution as well), and to the pack `project` and `context --contract`
 embed. There it is a catalog entry like any other, so its file is listed in
 `inputRevisions` and its reference in `sources`. A `--workspace` pack spans
 several bundles and gets no auto-pin. There are two exceptions. A
-`Constitution` type the repository's own `.lore/profile.toml` declares is not
+`Constitution` type the repository's own `.opum/context/profile.toml` declares is not
 lore's built-in type and is never auto-pinned (the ADR's R12). A profile that
 references the Constitution itself, in `pinned` or `sources`, whole or by
 heading, keeps its own reference in its own place and gets no second copy;
@@ -1357,7 +1359,7 @@ but does **not** guarantee cross-renderer parity — that is the consumer's job.
 ### `opum-context schema`
 
 Export the Zod-derived **Draft-7 JSON Schemas** (one per type) to
-`.lore/schemas/` for editor autocomplete. These back the
+`.opum/context/schemas/` for editor autocomplete. These back the
 `# yaml-language-server: $schema=…` modeline injected into scaffolded concept
 files. Zod is the single source of truth (see
 [ADR-0006](../adr/0006-schema-types-templates.md)).
@@ -1369,8 +1371,8 @@ opum-context schema export
 | | |
 |---|---|
 | **Args** | `export` (subcommand) |
-| **Key flags** | `--out <dir>` (default `.lore/schemas/`) · `--type <T>` (one type) |
-| **Output** | `kind: schema.result` — `files` written, `removed` (orphans whose generator stamp is this binary's own, pruned on a full export to `.lore/schemas/`), `keptUnattributable` (orphans with an absent or foreign stamp, never pruned; a stderr warning names each outside `--json`), `count`. Every written file carries `x-lore-generator.profileDigest` (LCLI-565). |
+| **Key flags** | `--out <dir>` (default `.opum/context/schemas/`) · `--type <T>` (one type) |
+| **Output** | `kind: schema.result` — `files` written, `removed` (orphans whose generator stamp is this binary's own, pruned on a full export to `.opum/context/schemas/`), `keptUnattributable` (orphans with an absent or foreign stamp, never pruned; a stderr warning names each outside `--json`), `count`. Every written file carries `x-lore-generator.profileDigest` (LCLI-565). |
 | **Exit** | `0` ok · `4` `--out` not writable |
 
 ---
@@ -1388,9 +1390,9 @@ slug, required body sections, declared template (if any), and full field set —
 requiredness, a short shape label (`string`/`list`/`datetime`/`number`/`integer`/`boolean`/`enum`/…),
 enum values when it has a closed vocabulary, and whether it's `common` (carried by every declared
 type) or specific to this one. Read-only and requires no type name up front — unlike [`opum-context schema
-export`](#opum-context-schema), which writes `.lore/schemas/*.schema.json` files and requires already knowing a
+export`](#opum-context-schema), which writes `.opum/context/schemas/*.schema.json` files and requires already knowing a
 type to inspect one usefully. Field shapes are read from the same generated Draft-7 JSON Schema
-`schema export` writes, so a `types` report and what's on disk under `.lore/schemas/` never disagree.
+`schema export` writes, so a `types` report and what's on disk under `.opum/context/schemas/` never disagree.
 
 ```
 opum-context types
@@ -1432,10 +1434,10 @@ neither document the block is byte-identical to what it was before R8.
 
 The documents are found the way `opum-context check` finds and types them: git-ignored
 files under `docs/` are never read, so the block is always computable from a
-clean clone, and a `.lore/profile.toml` that declares its own `Constitution` or
+clean clone, and a `.opum/context/profile.toml` that declares its own `Constitution` or
 `Constants` renders nothing (Amendment 3, R12). With two of a type, the first
 in sorted path order is rendered. A document lore cannot read or parse is
-skipped; a malformed `.lore/profile.toml` or `docs/index.md` fails the command,
+skipped; a malformed `.opum/context/profile.toml` or `docs/index.md` fails the command,
 exit `6`, since without them lore cannot tell which document is which. Document
 prose is made inert before it is written. ANSI escapes, control bytes and bidi
 or invisible format characters are removed. Then the characters that can open
@@ -1450,7 +1452,7 @@ bare URL or email address in a rule, showing the author's own text. Paths,
 versions and `id = value` lines are code spans. `opum-context init --claude` and
 `opum-context init --codex` write the same lines.
 
-**`.lore/config.toml`'s `[agents].skill_source` (LCLI-443) can opt SKILL.md out of
+**`.opum/context/config.toml`'s `[agents].skill_source` (LCLI-443) can opt SKILL.md out of
 per-repo generation entirely.** The default, `"repo"`, is this section's behavior
 above, unchanged. `"plugin"` means the `opum-lore` marketplace plugin owns the
 skill instead: a bare `opum-context agents` then never creates or updates SKILL.md, and

@@ -532,7 +532,7 @@ describe("the schema-drift remedy names the commit on every surface it appears (
   test("docs/reference/cli-surface.md names the commit", () => {
     const surface = readFileSync(join(import.meta.dir, "..", "docs", "reference", "cli-surface.md"), "utf8");
     expect(surface.replace(/\s+/g, " ")).toContain(
-      "each remedied by `opum-context schema export` AND then committing `.lore/schemas/`",
+      "each remedied by `opum-context schema export` AND then committing `.opum/context/schemas/`",
     );
   });
 });

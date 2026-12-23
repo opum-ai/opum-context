@@ -18,6 +18,8 @@ okf_version: "0.1"
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+
 **lore** is a thin, OKF-native documentation CLI — Bun + TypeScript, published
 on npm as [`@opum-ai/context`](https://www.npmjs.com/package/@opum-ai/context)
 (command `opum-context`); the current version and its release evidence live in
@@ -89,7 +91,7 @@ How lore is built and how its pieces fit together.
   gates, the local graph explorer, workspace impact, and provenance.
 - [Architecture](reference/architecture.md) — the deterministic-core /
   thin-transport shape: `core/` library, the CLI as primary transport, the
-  Backlog and Confluence adapters, and `.lore/` state.
+  Backlog and Confluence adapters, and `.opum/context/` state.
 - [Tech stack](reference/tech-stack.md) — Bun (pinned), TypeScript, the
   exact-pinned Commander parser and Lore-owned lifecycle/output seams, the
   `js-yaml` frontmatter boundary, mdast parsing, Zod, and approved generic

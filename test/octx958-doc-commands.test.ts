@@ -36,6 +36,143 @@ const FORMER_VERBS: ReadonlyMap<string, string> = new Map([
   ["tasks", "rollup"],
 ]);
 
+/** The note every checked page that names the 1.0.0 data directory carries, exactly once. */
+const LEGACY_FOLDER_NOTE =
+  "A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.";
+
+/**
+ * Exact `.lore/` occurrences allowed in a checked page's text: the repository's own `$schema`
+ * modeline, the ADR-0013 title, the migrate section's references to the legacy folder itself, and
+ * the legacy-folder note. Keyed by page, line, and an exact anchor in that line, so a shifted line
+ * or a path put back cannot silently inherit an exemption.
+ */
+interface LegacyPathException {
+  readonly page: string;
+  readonly line: number;
+  readonly reason: string;
+  readonly anchor: string;
+}
+
+const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
+  { page: "docs/index.md", line: 21, reason: "the legacy-folder note", anchor: LEGACY_FOLDER_NOTE },
+  {
+    page: "docs/index.md",
+    line: 170,
+    reason: "the title of ADR-0013",
+    anchor: "0013 — `.lore/` state directory",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 2,
+    reason: "the repository's own $schema modeline",
+    anchor: "$schema=../../.lore/schemas/Reference.schema.json",
+  },
+  { page: "docs/reference/cli-contract.md", line: 15, reason: "the legacy-folder note", anchor: LEGACY_FOLDER_NOTE },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 2,
+    reason: "the repository's own $schema modeline",
+    anchor: "$schema=../../.lore/schemas/reference.schema.json",
+  },
+  { page: "docs/reference/cli-surface.md", line: 24, reason: "the legacy-folder note", anchor: LEGACY_FOLDER_NOTE },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 285,
+    reason: "the migrate section, describing the legacy folder",
+    anchor: "Move a repository's legacy `.lore/` data directory to `.opum/context/`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 293,
+    reason: "the migrate section, naming both folders",
+    anchor: "`.lore/`, `.opum/` or `.opum/context/`, a dirty tree",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 303,
+    reason: "the migrate section, started in a subfolder",
+    anchor: "Started in a subfolder that has neither `.lore/` nor `.opum/context/`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 305,
+    reason: "the migrate section, started in a subfolder",
+    anchor: "nearest parent with either folder has `.lore/`, it writes nothing",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 310,
+    reason: "the migrate section, git could not record the move",
+    anchor: "cause when git could not record the move: an entry under `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 312,
+    reason: "the migrate section, a submodule in the legacy folder",
+    anchor: "a submodule inside `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 316,
+    reason: "the migrate section, an ignored legacy folder",
+    anchor: "an ignored `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 318,
+    reason: "the migrate section, ignored entries under the legacy folder",
+    anchor: "`.lore/` and are not under `.opum/context/` are named",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 334,
+    reason: "the migrate section, a relative $schema inside the legacy folder",
+    anchor: "relative `$schema` in a file inside `.lore/` that points",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 335,
+    reason: "the migrate section, a relative $schema pointing outside the legacy folder",
+    anchor: "outside `.lore/` can gain one more `..`",
+  },
+  {
+    page: "docs/reference/cli-surface.md",
+    line: 352,
+    reason: "the migrate section exit codes, a parent holding the legacy folder",
+    anchor: "parent in the repository holds `.lore/` (nothing written)",
+  },
+  {
+    page: "docs/reference/consumer-compatibility.md",
+    line: 2,
+    reason: "the repository's own $schema modeline",
+    anchor: "$schema=../../.lore/schemas/reference.schema.json",
+  },
+  {
+    page: "docs/reference/consumer-compatibility.md",
+    line: 15,
+    reason: "the legacy-folder note",
+    anchor: LEGACY_FOLDER_NOTE,
+  },
+  {
+    page: "docs/reference/portable-markdown.md",
+    line: 2,
+    reason: "the repository's own $schema modeline",
+    anchor: "$schema=../../.lore/schemas/reference.schema.json",
+  },
+  {
+    page: "docs/runbooks/agent-onboarding.md",
+    line: 23,
+    reason: "the legacy-folder note",
+    anchor: LEGACY_FOLDER_NOTE,
+  },
+  {
+    page: "docs/runbooks/move-a-bundle-to-okf-0.3.md",
+    line: 18,
+    reason: "the legacy-folder note",
+    anchor: LEGACY_FOLDER_NOTE,
+  },
+];
+
 /**
  * Exact `context`/`tasks` code spans that name something else. Keyed by page, line, and an exact
  * anchor in that line, so a shifted line cannot silently inherit an exemption.
@@ -51,35 +188,35 @@ interface FormerVerbException {
 const FORMER_VERB_EXCEPTIONS: readonly FormerVerbException[] = [
   {
     page: "docs/reference/cli-surface.md",
-    line: 623,
+    line: 625,
     verb: "tasks",
     reason: "the JSON field in link.result",
     anchor: "payload carries `decisions` instead and `tasks` is `[]`",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 1128,
+    line: 1130,
     verb: "context",
     reason: "the `agent context` subcommand",
     anchor: "`context` reserves space for metadata and mandatory pins",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 1136,
+    line: 1138,
     verb: "context",
     reason: "the `agent context` subcommand",
     anchor: "**Every plain `context` pack is query-augmented (LCLI-575).**",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 1150,
+    line: 1152,
     verb: "context",
     reason: "the `agent context` subcommand",
     anchor: "A `context` call naming a profile that",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 1170,
+    line: 1172,
     verb: "context",
     reason: "the `agent context` subcommand",
     anchor: "block from, `context` adds that whole document to the pack",
@@ -244,6 +381,41 @@ function isExactedFormerVerb(page: string, source: CommandSource, lines: readonl
       exception.verb === source.text &&
       (lines[source.line - 1] ?? "").includes(exception.anchor),
   );
+}
+
+const LEGACY_PATH = ".lore/";
+
+function countOccurrences(text: string, needle: string): number {
+  let count = 0;
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) count += 1;
+  return count;
+}
+
+/**
+ * Every `.lore/` substring in the document must be matched one-for-one by an exact listed exception
+ * on the same page and line whose anchor is present there. README is held to the same rule and has
+ * no exceptions: a `.lore/` path written there is a violation.
+ */
+function legacyPathViolations(page: string, doc: string): string[] {
+  const violations: string[] = [];
+  for (const [index, line] of doc.split("\n").entries()) {
+    const lineNumber = index + 1;
+    const occurrences = countOccurrences(line, LEGACY_PATH);
+    if (occurrences === 0) continue;
+    const allowed = LEGACY_PATH_EXCEPTIONS.filter(
+      (exception) =>
+        exception.page === page &&
+        exception.line === lineNumber &&
+        exception.anchor.includes(LEGACY_PATH) &&
+        line.includes(exception.anchor),
+    );
+    if (allowed.length !== occurrences) {
+      violations.push(
+        `${page}:${lineNumber} has ${occurrences} .lore/ occurrence(s) but ${allowed.length} listed: ${line.trim()}`,
+      );
+    }
+  }
+  return violations;
 }
 
 function checkPage(page: string, doc: string): PageResult {
@@ -416,4 +588,42 @@ describe("OCTX-958: former-verb exceptions are exact", () => {
       expect(matching).toHaveLength(1);
     });
   }
+});
+
+describe("OCTX-958: the pages write .opum/context and name .lore/ only where listed", () => {
+  for (const page of CHECKED) {
+    test(`${page} .lore/ occurrences`, () => {
+      const doc = readFileSync(join(ROOT, page), "utf8");
+      expect(legacyPathViolations(page, doc)).toEqual([]);
+    });
+  }
+
+  test("README.md .lore/ occurrences", () => {
+    expect(legacyPathViolations("README.md", README)).toEqual([]);
+  });
+
+  for (const page of CHECKED) {
+    test(`${page} legacy-folder note`, () => {
+      const doc = readFileSync(join(ROOT, page), "utf8");
+      const noteLines = doc.split("\n").filter((line) => line.trim() === LEGACY_FOLDER_NOTE);
+      expect(noteLines.length, `${page} legacy-folder note line count`).toBe(doc.includes(".opum/context") ? 1 : 0);
+    });
+  }
+
+  for (const exception of LEGACY_PATH_EXCEPTIONS) {
+    test(`listed .lore/ place ${exception.page}:${exception.line} (${exception.reason})`, () => {
+      const doc = readFileSync(join(ROOT, exception.page), "utf8");
+      const line = doc.split("\n")[exception.line - 1] ?? "";
+      expect(exception.anchor).toContain(LEGACY_PATH);
+      expect(line).toContain(exception.anchor);
+    });
+  }
+});
+
+describe("OCTX-958: README.md itself names opum-context", () => {
+  test("README commands and former verbs", () => {
+    const { commands, violations } = checkPage("README.md", README);
+    expect(violations).toEqual([]);
+    expect(commands.length).toBeGreaterThan(0);
+  });
 });

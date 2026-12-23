@@ -12,6 +12,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+
 lore produces exactly **one** OKF bundle under `docs/`. The same files —
 unmodified, with or without lore installed — are meant to render and navigate
 across five consumers:
@@ -122,7 +124,7 @@ edges without a community plugin).
 Recommended manual setup:
 
 1. Open `docs/` directly as the vault (not the repo root), so only the OKF
-   bundle is indexed and `.lore/` JSON/TOML stays hidden.
+   bundle is indexed and `.opum/context/` JSON/TOML stays hidden.
 2. Settings → **Files & Links**:
    - **New link format** = *Relative path to file*
    - **Use `[[Wikilinks]]`** = **OFF**
@@ -247,7 +249,7 @@ files/folders — Docusaurus excludes them by default.
 
 Confluence is **not** "the same files served live." It is a one-way **publish**
 target (implementation deferred). At publish time the adapter rewrites
-bundle-relative links against `.lore/sync-state.json` to Confluence page links;
+bundle-relative links against `.opum/context/sync-state.json` to Confluence page links;
 unresolved targets render as plain text plus a tracked warning, never a broken
 macro. Because rewriting happens at publish, Confluence imposes **no** on-disk
 link constraint — the same resolver from `links.ts` is reused. Details and the

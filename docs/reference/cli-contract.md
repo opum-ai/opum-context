@@ -12,6 +12,8 @@ timestamp: 2026-06-21T00:00:00Z
 
 If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
 
+A repository from before 1.0.0 keeps these files in `.lore/` until `opum-context migrate` moves them.
+
 This is the **normative** specification of how the `lore` CLI behaves toward
 non-human callers: Claude Code (via the generated agent bridge), CI pipelines,
 and shell scripts. Where the human-facing command catalog ("what commands exist
@@ -239,7 +241,7 @@ build. It also carries the two **meta** envelopes emitted by the `--version` /
 | `init.result` | `opum-context init` | created/skipped paths, bundle root, `interactive`/`scaffolds` always, `tracker` after a wizard or explicit choice, and `agents` (Claude), `codex`, and `backlog` only when they ran; `plugins.<runtime>` (the `opum-lore` marketplace plugin state, LCLI-592) only when a Claude or Codex bridge was selected |
 | `new.result` | `opum-context new` | new concept id, path, applied template/vars |
 | `validate.report` | `opum-context validate` | tiered findings (errors/warnings), counts |
-| `check.report` | `opum-context check` | bundle-scoped drift/link/anchor/portability findings and counts, plus `opum-context validate`'s own `required-section` and error-tier `frontmatter` findings for every type (LCLI-606) and its error-tier `quote-safety` findings (LCLI-612; same rule names, additive), including informational `skippedOutOfBundleLinkCount` for relative `.md` targets above the selected bundle root, optional informational `readCounts` (per registered type, e.g. Constants: `entries`, `comparableSources`, `notComparableSources`, `references`; LCLI-596), and optional informational `agentProfileCounts` — `{ read, overCapacity, unmeasurable }` over the repository's `.lore/agents/*.toml` profiles, present whenever it declares any (LCLI-642). The `agent-profile-capacity` finding is **warning-tier for one release, then an error** (DEC-11; the flip is LCLI-646); a second, independent finding — `agent-profile-pin-capacity` (LCLI-702, DEC-172 (4at)) — is **error-tier from its first release** and fails the gate when a source several profiles name (in `pinned` or `sources`) leaves ANY of those profiles over capacity, naming each; it is computed from the declaration and the bundle, never from a compiled task pack — the measured size reserves the worst-case bundle-wide query section and renders score annotations at full width, so it stands for the largest pack a task can compile, with ADR-0025's recorded residual (the pack header's task line, which grows with the task text) as the one bound outside it (LCLI-662, DEC-98 B) |
+| `check.report` | `opum-context check` | bundle-scoped drift/link/anchor/portability findings and counts, plus `opum-context validate`'s own `required-section` and error-tier `frontmatter` findings for every type (LCLI-606) and its error-tier `quote-safety` findings (LCLI-612; same rule names, additive), including informational `skippedOutOfBundleLinkCount` for relative `.md` targets above the selected bundle root, optional informational `readCounts` (per registered type, e.g. Constants: `entries`, `comparableSources`, `notComparableSources`, `references`; LCLI-596), and optional informational `agentProfileCounts` — `{ read, overCapacity, unmeasurable }` over the repository's `.opum/context/agents/*.toml` profiles, present whenever it declares any (LCLI-642). The `agent-profile-capacity` finding is **warning-tier for one release, then an error** (DEC-11; the flip is LCLI-646); a second, independent finding — `agent-profile-pin-capacity` (LCLI-702, DEC-172 (4at)) — is **error-tier from its first release** and fails the gate when a source several profiles name (in `pinned` or `sources`) leaves ANY of those profiles over capacity, naming each; it is computed from the declaration and the bundle, never from a compiled task pack — the measured size reserves the worst-case bundle-wide query section and renders score annotations at full width, so it stands for the largest pack a task can compile, with ADR-0025's recorded residual (the pack header's task line, which grows with the task text) as the one bound outside it (LCLI-662, DEC-98 B) |
 | `replace.result` | `opum-context replace` | per-file match/replace counts; skipped managed regions |
 | `rename.result` / `supersede.result` | `opum-context rename` / `opum-context supersede` | rewritten inbound links + frontmatter refs (`rename` also: moved back-refs + the `backlog/` commit) |
 | `link.result` / `unlink.result` | `opum-context link` / `opum-context unlink` | frontmatter refs incl. `decisions`, task labels + `backlog/` commit |
@@ -253,7 +255,7 @@ build. It also carries the two **meta** envelopes emitted by the `--version` /
 | `path.result` | `opum-context path` | normalized typed scope, selected edge kinds, effective limits, shortest exact edge chains, endpoint and edge provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-path-result/1`) |
 | `impact.result` | `opum-context impact` | normalized typed root, selected edge kinds, effective limits, direct/transitive impacts, exact evidence chains and provenance, `shown`, `edgeVisits`, `depthBoundReached`, `truncated`, `complete`, `backend` (schema `lore-impact-result/1`) |
 | `context.migrated` | `opum-context migrate` | the data-directory migration report — `outcome` (`migrated`, `already-migrated`, `nothing-to-migrate`, or `planned` for a `--dry-run`), `dryRun`, `from`/`to`, `moves`, `rewrites` (each `schema-path` or `instruction-block`), `staged`, `leftovers`, `dirty` and `ignored` (the entries that make a real run refuse; both always present and empty when clean), and `message` |
-| `cache.result` | `opum-context cache` | `cleared` or `absent` action and the canonical `.lore/cache` path |
+| `cache.result` | `opum-context cache` | `cleared` or `absent` action and the canonical `.opum/context/cache` path |
 | `snapshot.result` | `opum-context snapshot` | retained/unchanged/listed/deleted action, exact snapshot descriptors, count, maximum |
 | `changed.result` | `opum-context changed` | normalized filters/bounds, paired fact deltas, shown/total/scanned, truncation, completeness (schema `lore-changed-result/1`) |
 | `provenance.result` | `opum-context provenance` | snapshot descriptor, authored fact, complete locator-free provenance (schema `lore-provenance-result/1`) |
@@ -379,7 +381,7 @@ commands non-fatal on advisory findings while letting gates enforce them.
 ### 4.2 Read-only commands and clone-local coordination state
 
 A command documented as **read-only** (`opum-context check` is the one that matters) does not mutate the
-working tree, `.lore/`, or the docs bundle, and does not change any tracked or authored byte. One
+working tree, `.opum/context/`, or the docs bundle, and does not change any tracked or authored byte. One
 exception is named exactly, ruled by DEC-282 (a17) under ODOC-610 (2026-11-22): **lore's own
 coordination state under `<git-common-dir>/lore/advisory/` is not authored state, so a read-only
 command may create or update it.** It exists because `opum-context check` and `opum-context sync` take an advisory
@@ -426,7 +428,7 @@ unrelated condition.
 | `4` | denied | The operation is refused: e.g. an edit targeting a lore-managed region, or a guarded destructive op without the required confirmation. |
 | `5` | conflict | Already-exists / write-race: id collision on `new`, supersede target already superseded, concurrent-write conflict. |
 | `6` | `validation` / `drift` | A gate failed: `opum-context validate` non-conformance (`validation`), or `opum-context check` drift / bundle-scoped broken-link / heading-anchor / portability failure, or an error-tier `required-section`, `frontmatter` or `quote-safety` finding that `opum-context validate` also reports (every type since LCLI-606; `quote-safety` since LCLI-612), or a Constants `source-of-truth` or `zero-entries-read` finding (`drift`, LCLI-596), or an `agent-profile-capacity` finding once DEC-11's flip lands — warning-tier until then (LCLI-642; flip held by LCLI-646) — or an `agent-profile-pin-capacity` finding (error-tier from its first release; a source several profiles name with any pinning profile over capacity, LCLI-702, DEC-172 (4at)). Relative `.md` links that resolve above the selected bundle root are counted in `skippedOutOfBundleLinkCount`, not resolved or failed. Two distinct `error_type` strings sharing exit `6` (§5.3). |
-| `7` | `indeterminate` | A gate looked and **cannot judge from here**, so it neither passes nor reports a repairable failure. Today: `opum-context check` on a committed `.lore/schemas/*.schema.json` no profile type owns whose generator stamp is absent or is not this binary's (`schema-unattributable`); it never advises a prune. When one run has both a `6`-class failure and an indeterminate finding it exits `7`, and the `check.report` still lists every finding with its own class. Added 2026-09-22 (§5.5). |
+| `7` | `indeterminate` | A gate looked and **cannot judge from here**, so it neither passes nor reports a repairable failure. Today: `opum-context check` on a committed `.opum/context/schemas/*.schema.json` no profile type owns whose generator stamp is absent or is not this binary's (`schema-unattributable`); it never advises a prune. When one run has both a `6`-class failure and an indeterminate finding it exits `7`, and the `check.report` still lists every finding with its own class. Added 2026-09-22 (§5.5). |
 
 **Code `1` is intentionally NOT used for any expected, classifiable
 condition.** It is reserved to mean "unexpected / uncaught" — a crash or bug.
@@ -550,7 +552,7 @@ non-zero need no change; callers that branch on `6` must not fold `7` into it.
 Recorded as an amendment for the same reason as §5.5: it changes what an
 existing invocation exits with, which §7.2 names a contract-level change and
 §7.1 lists as "remapping an existing exit code". Before LCLI-575, `opum-context agent
-context <name>` naming a profile with no `.lore/agents/<name>.toml` was
+context <name>` naming a profile with no `.opum/context/agents/<name>.toml` was
 `not_found`, exit `3`. It now exits `0` with a degraded pack: the bundle-wide
 query section only, `profileMissing: true` in `--json`, a `> Warning:` line in
 the pack, and the same warning on stderr. Nothing else moves: `agent show` and
