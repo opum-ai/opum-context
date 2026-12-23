@@ -15,21 +15,21 @@ permissions: { actions: read, contents: read }
 # case only the receipt's integrity is checked.
 env:
   CONTEXT_REPO: opum-ai/opum-context
-  CONTEXT_RUN_ID: "50682842972"
-  CONTEXT_SHA: "2a511d9181ba505c21ac6b4a9de1db7263f8bd33"
+  CONTEXT_RUN_ID: "51242639936"
+  CONTEXT_SHA: "180f471fce8102bbca732f78806c04211018bf40"
   CONTEXT_BUN_VERSION: "1.3.14" # .bun-version at CONTEXT_SHA
   CONTEXT_BUN_TARGET: "bun-linux-x64-baseline" # linux-x64 in release.yml's matrix
   CONTEXT_TARBALL: "opum-ai-context-1.0.0.tgz"
-  CONTEXT_TARBALL_SHA512: "sha512-MysiPKJ1Q1EHTN/bYtysMgcuFsFfMQxASMSwJ7D9onGaerwkNboM0R1Xf7xd40BEjvrloluGcCCh2mROXzaqqg=="
+  CONTEXT_TARBALL_SHA512: "sha512-ZX7tXWX5uBOQVHJBTNhGSWM+nTxytwI8YPri/Qq2dYq+xpudJYL7WUu1IUdaZyegbupKpX88HvSQFtf950F+zg=="
   CONTEXT_PLATFORM_TARBALL: "opum-ai-context-linux-x64-1.0.0.tgz"
-  CONTEXT_PLATFORM_SHA512: "sha512-riFXQIL4pgOA/Es5A7flVj7PdVS1mGbHC+0GOAn61lndBU1C+etlrX7dnhIgjO1uoKYbOqQNdi5Xa9Rlo9pMLg=="
+  CONTEXT_PLATFORM_SHA512: "sha512-RHOGw6a/C81NJwr2dsnRRvvwVGlkXjRJnrB2+WuDLs3hs5aYI16/VIbc13VD6pjSEL2BuSZlUDLzUnFLhd/law=="
   TASKS_REPO: opum-ai/opum-tasks
-  TASKS_RUN_ID: "50647103129"
-  TASKS_SHA: "bad921c186de1bcf37ef58c1265b2dee155baba3"
+  TASKS_RUN_ID: "51239468239"
+  TASKS_SHA: "4dd562db836f0ca8d63b540c7fa861b0fcc5c251"
   TASKS_TARBALL: "opum-ai-tasks-1.0.0.tgz"
-  TASKS_TARBALL_SHA512: "sha512-bTKS16fnc2rlqMIdK71Tvo1897K35XLeazroCme6W+FjXbyyGn4Hvd9MYNqV0aOtkDSq/abtwJhH48tNn6R6hQ=="
+  TASKS_TARBALL_SHA512: "sha512-kSxZ1fZp272NUrHzP4hMVXcpXPQTix2tz4mpp4QopLVVU5y7vj+LmRhlai0FNecAxqFFrzMpex6lAzISR9qONw=="
   TASKS_PLATFORM_TARBALL: "opum-ai-tasks-linux-x64-1.0.0.tgz"
-  TASKS_PLATFORM_SHA512: "sha512-iBy5mBKX3vrG9I2CkvsPLoEOJ48vO0Rh6SFUcxitZCtJKYcjP4PRRqWzjDqqPuEPf1UgDDNYEeuqxNREBFmtIg=="
+  TASKS_PLATFORM_SHA512: "sha512-u89dVpasUMRXMBGZm3u9Px7xUuWGJMhvDEX5KOfl0I8NVA/Upw9RqHnCs2MMltdFYUYh6VeaQbGi0w0xF0JAJQ=="
 
 jobs:
   probe:
