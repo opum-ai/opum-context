@@ -296,6 +296,12 @@ only in how an accent is stored, is the same file where git treats it so
 (`core.ignorecase`, and `core.precomposeunicode` on macOS); it keeps the index's
 spelling.
 
+Started in a subfolder that has neither `.lore/` nor `.opum/context/`, `migrate`
+looks at each parent up to and including the top of the git repository. If the
+nearest parent with either folder has `.lore/`, it writes nothing and exits `3`,
+naming that folder to run the command in, with or without `--dry-run`. Outside a
+git repository it looks at the current folder only.
+
 Before writing anything, `migrate` exits `6` with the git command that ends the
 cause when git could not record the move: an entry under `.lore/`, or a docs or
 instruction file it would rewrite, flagged assume-unchanged or skip-worktree (so
@@ -339,7 +345,7 @@ lore migrate
 | **Args** | none |
 | **Key flags** | `--dry-run` (print the plan and write nothing) |
 | **Output** | `kind: context.migrated` — `outcome` (`migrated` · `planned` · `already-migrated` · `nothing-to-migrate`), `dryRun`, `from`/`to`, `moves`, `rewrites` (`schema-path` · `instruction-block`), `staged`, `leftovers`, `dirty`, `ignored`, `message` |
-| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` a path vanished between plan and write · `4` a read-only file, directory or filesystem · `5` a refusal that wrote nothing (both directories, a symbolic link, a dirty tree, a gitignored rewrite target, a rename conflict, a full disk or I/O fault) — and a `--dry-run` whose plan a real run would refuse · `6` the move and rewrites succeeded but staging with git failed, the index still lists paths under the old folder after a move, git ignores the new folder, or git could not be asked |
+| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` started in a subfolder while a parent in the repository holds `.lore/` (nothing written), or a path vanished between plan and write · `4` a read-only file, directory or filesystem · `5` a refusal that wrote nothing (both directories, a symbolic link, a dirty tree, a gitignored rewrite target, a rename conflict, a full disk or I/O fault) — and a `--dry-run` whose plan a real run would refuse · `6` the move and rewrites succeeded but staging with git failed, the index still lists paths under the old folder after a move, git ignores the new folder, or git could not be asked |
 
 ### `new`
 

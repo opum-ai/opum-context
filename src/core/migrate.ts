@@ -174,6 +174,32 @@ export class MigrationConflict extends Error {}
 export class MigrationStagingFailure extends Error {}
 
 /**
+ * Started in a subfolder: neither data directory is here, but `workspace`, a parent inside the same
+ * git repository, holds the old one. Nothing was written.
+ */
+export class MigrationElsewhere extends Error {
+  constructor(readonly workspace: string) {
+    super(`${join(workspace, LEGACY_DATA_DIRECTORY)} exists above this folder`);
+  }
+}
+
+/**
+ * The nearest parent of `root`, up to and including the top of the git repository, that holds the
+ * old data directory, by the same is-a-directory test `root` itself gets. Null outside a
+ * repository, and where a nearer parent holds only the new one.
+ */
+async function oldWorkspaceAbove(root: string): Promise<string | null> {
+  if (!(await hasGitEntryAtOrAbove(root))) return null;
+  let directory = resolve(root);
+  while (!(await pathExists(join(directory, ".git")))) {
+    directory = dirname(directory);
+    if (await isDirectory(join(directory, LEGACY_DATA_DIRECTORY))) return directory;
+    if (await isDirectory(join(directory, NEW_DATA_DIRECTORY))) return null;
+  }
+  return null;
+}
+
+/**
  * `.lore` -> `.opum/context` in a path value: anything that is not a filesystem path is returned
  * untouched even when it mentions the legacy directory — any URI with a scheme (`https:`, and
  * `file:` too: OCTX-834 F9 leaves it alone rather than translating it into something the editor
@@ -1095,6 +1121,10 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
           `${LEGACY_DATA_DIRECTORY}/ is gone and ${NEW_DATA_DIRECTORY}/ is in place, but git's index still lists ${old.size} path${old.size === 1 ? "" : "s"} under ${LEGACY_DATA_DIRECTORY}/, so the move is not recorded in git. Nothing was written.${lock}${notes} Run: ${command}`,
         );
       }
+    }
+    if (!hasNew) {
+      const workspace = await oldWorkspaceAbove(root);
+      if (workspace !== null) throw new MigrationElsewhere(workspace);
     }
     return {
       ...base,
