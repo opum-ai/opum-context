@@ -704,7 +704,7 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   {
     file: "src/core/check.ts",
     reason:
-      "stored check finding messages (kept fixed in JSON, rendered in the started name when printed) and the unattributable message's running-program name and fixed profile path",
+      "stored check finding messages (kept fixed in JSON, rendered in the started name when printed) and the unattributable message's running-program name",
     hashes: [
       "45e98264b9ec1b71",
       "d8bab81b98e74a20",
@@ -712,7 +712,6 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
       "d829217ae1b100d2",
       "1da32370eb68b8e0",
       "afeeabc4020cca3e",
-      "880c5ffa82e7219d",
     ],
   },
   {
@@ -1616,6 +1615,30 @@ describe("OCTX-958 a printed finding names the command the program was started w
       expect(legacyJson.stdout).toBe(modernJson.stdout);
       expect(modernJson.stdout).toContain(`run \`lore schema export\` and commit \`${schemasDir}/\``);
       expect(modernJson.stdout).toContain('"rule":"schema-drift"');
+    }
+  });
+
+  test("schema-unattributable: the message names the profile file in use in both layouts", async () => {
+    for (const layout of ["new", "legacy"] as const) {
+      const root = fixture(`orphan-${layout}`);
+      await runInit({
+        root,
+        args: ["--allow-no-git"],
+        output: JSON_OUTPUT,
+        stdout: capture(),
+        clock: () => new Date("2026-06-25T12:00:00Z"),
+      });
+      if (layout === "legacy") {
+        renameSync(join(root, ".opum/context"), join(root, ".lore"));
+      }
+      const dataDir = layout === "legacy" ? ".lore" : ".opum/context";
+      writeFileSync(join(root, dataDir, "schemas", "gone.schema.json"), "{}\n");
+      for (const mode of ["plain", "json"] as const) {
+        const result = await checkAs(root, false, mode);
+        expect(result.stdout).toContain(`on the profile (\`${dataDir}/profile.toml\`, or`);
+        if (layout === "new") expect(result.stdout).not.toContain(".lore/");
+        if (mode === "json") expect(result.stdout).toContain('"rule":"schema-unattributable"');
+      }
     }
   });
 

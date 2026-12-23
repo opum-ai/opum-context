@@ -77,7 +77,13 @@ import {
   type TaskRollupField,
 } from "./okf-version";
 import { compareCodeUnits } from "./order";
-import { ATTESTED_COMPUTATION_TYPE, type Profile, profileForBundle, profileTypeDeclaresField } from "./profile";
+import {
+  ATTESTED_COMPUTATION_TYPE,
+  PROFILE_REL_PATH,
+  type Profile,
+  profileForBundle,
+  profileTypeDeclaresField,
+} from "./profile";
 import { RECONCILED_STATUSES, type ReconciledStatus } from "./reconcile";
 import { claimVersion, RELATION_KINDS, readRelations, relationVersionState } from "./relations";
 import { foldSchemaName, readGeneratorStamp, SCHEMAS_DIR, typeDirectory } from "./schema";
@@ -1470,6 +1476,11 @@ export interface SchemaDriftInput {
    * caller that compares raw emitter paths.
    */
   readonly schemasDir?: string;
+  /**
+   * The repository-relative profile file in use (resolved like `schemasDir`), named in the
+   * unattributable message. Defaults to the legacy-relative {@link PROFILE_REL_PATH}.
+   */
+  readonly profilePath?: string;
 }
 
 /**
@@ -1605,7 +1616,7 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
         rule: "schema-unattributable",
         schemaClass: "unattributable",
         file: path,
-        message: unattributableMessage(stamp, input.loreVersion),
+        message: unattributableMessage(stamp, input.loreVersion, input.profilePath ?? PROFILE_REL_PATH),
       });
     }
   }
@@ -1617,7 +1628,7 @@ export function schemaDriftFindings(input: SchemaDriftInput): CheckFinding[] {
  * taken on the digest), says what the reader cannot be told, and routes them to `git log` rather
  * than to any command, because there is no command whose effect here is known to be safe.
  */
-function unattributableMessage(stamp: string | null, loreVersion: string): string {
+function unattributableMessage(stamp: string | null, loreVersion: string, profilePath: string): string {
   const provenance =
     stamp === null
       ? "it carries no generator stamp (it predates stamping, or was written by hand)"
@@ -1625,7 +1636,7 @@ function unattributableMessage(stamp: string | null, loreVersion: string): strin
   return (
     `no type in the active profile owns this schema, and ${provenance}; this is lore ${loreVersion}, ` +
     "which cannot tell a removed type from a lore older than this tree — do NOT prune it: read " +
-    "`git log` on this file and on the profile (`.lore/profile.toml`, or the lore release supplying the built-in profile) and delete it by hand only if the type was removed"
+    `\`git log\` on this file and on the profile (\`${profilePath}\`, or the lore release supplying the built-in profile) and delete it by hand only if the type was removed`
   );
 }
 

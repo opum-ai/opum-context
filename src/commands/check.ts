@@ -100,6 +100,7 @@ import { compareCodeUnits } from "../core/order";
 import {
   activeProfilePath,
   loadProfile,
+  PROFILE_REL_PATH,
   type Profile,
   profileForBundle,
   profileTypeDeclaresField,
@@ -1162,6 +1163,8 @@ function schemaDriftForRoot(root: string, profile: Profile): CheckFinding[] {
     profileDigest: profileDigest(profile),
     loreVersion: VERSION,
     schemasDir,
+    // The populated profile file when there is one (either form), else where the folder's would be.
+    profilePath: activeProfilePath(root) ?? dataPath(root, PROFILE_REL_PATH),
   });
 }
 
