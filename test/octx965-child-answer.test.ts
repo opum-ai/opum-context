@@ -41,6 +41,8 @@ const REAL_GIT = Bun.which("git") as string;
 const BASE = mkdtempSync(join(tmpdir(), "octx965-child-answer-"));
 const HOME = join(BASE, "home");
 mkdirSync(HOME, { recursive: true });
+/** Root ignores a folder's write permission. */
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 afterAll(() => {
   rmSync(BASE, { recursive: true, force: true });
@@ -517,7 +519,6 @@ describe("temp folder trouble", () => {
     expect(indexSignature(migrateRoot)).toBe(beforeIndex);
   });
 
-  const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
   test.skipIf(process.platform === "win32" || IS_ROOT)(
     "a read-only temp folder is a denied error naming it, for check and migrate, and migrate changes nothing",
     async () => {
@@ -554,8 +555,9 @@ describe("temp folder trouble", () => {
   );
 });
 
-// The git wrappers are shell scripts, so none of these can run on Windows.
-describe.skipIf(process.platform === "win32")("temp folder trouble after the move", () => {
+// The git wrappers are shell scripts, so none of these can run on Windows. They take away a
+// folder's write permission, so none of them can run as root either.
+describe.skipIf(process.platform === "win32" || IS_ROOT)("temp folder trouble after the move", () => {
   function makeMigrateRepoWithIgnored(root: string): void {
     makeMigrateRepo(root);
     write(root, ".gitignore", "node_modules/\n.lore/ignored.txt\n");
@@ -863,7 +865,9 @@ try {
       expect(broken.code).toBe(0);
       expect(clean.stderr).not.toContain(missing);
       expect(stripRetrievalBackend(broken.stdout)).toBe(stripRetrievalBackend(clean.stdout));
-      expect(broken.stderr).toContain(`cannot write a temporary file in ${missing}`);
+      // On Windows retrieval answers from memory before any git call, so no temp folder is used.
+      if (process.platform === "win32") expect(broken.stderr).toBe(clean.stderr);
+      else expect(broken.stderr).toContain(`cannot write a temporary file in ${missing}`);
     }
   });
 });
