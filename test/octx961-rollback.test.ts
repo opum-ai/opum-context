@@ -335,7 +335,8 @@ describe("OCTX-961 writeManyAtomicOrRollback errors, mode and finish", () => {
         ),
       ).toThrow(/nothing was changed/);
       expect(readFileSync(a, "utf8")).toBe("before");
-      expect(statSync(a).mode & 0o777).toBe(0o640);
+      // Windows has no Unix modes: every writable file reads as 0666 there.
+      if (process.platform !== "win32") expect(statSync(a).mode & 0o777).toBe(0o640);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
