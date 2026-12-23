@@ -62,7 +62,7 @@ import * as yaml from "js-yaml";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { AgentProfileCapacity } from "./agent-context";
-import { extractLinkTargets, nodeText, resolveRef, walkMdast } from "./bundle";
+import { extractLinkTargets, footnoteDefinitionLinks, nodeText, resolveRef, walkMdast } from "./bundle";
 import { hasStrayFrontmatterFence, idFromPath, normalizeInput, splitRawConcept, tryReadFrontmatter } from "./concept";
 import { type Finding, isAdviceOnlyFinding as isAdviceOnly, type Severity } from "./finding";
 import { INDEX_BLOCK_BEGIN } from "./indexes";
@@ -397,7 +397,8 @@ export function collectExternalLinks(files: readonly CheckInputFile[], state?: B
     const body = bodyText(file.raw, state?.okfVersion);
     const tree = fromMarkdown(body);
     const seen = new Set<string>();
-    for (const target of extractLinkTargets(tree)) {
+    const okfPaths = capabilities?.pathFields === "okf-paths";
+    for (const target of extractLinkTargets(tree, okfPaths)) {
       const url = target.trim();
       if (HTTP_URL.test(url) && !seen.has(url)) {
         seen.add(url);
@@ -846,22 +847,27 @@ interface ExtractedLinkTarget {
 function extractLinkTargetsFor(tree: Nodes, okfPaths: boolean): ExtractedLinkTarget[] {
   if (!okfPaths) return extractLinkTargets(tree).map((target) => ({ target }));
   const definitions = new Map<string, { readonly url: string; readonly line?: number }>();
+  walkMdast(tree, (node) => {
+    if (node.type === "definition" && !node.identifier.startsWith("^") && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, { url: node.url, line: node.position?.start.line });
+    }
+  });
+  const labels = [...definitions.keys()];
   const events: Array<
     { readonly url: string; readonly line?: number } | { readonly ref: string; readonly line?: number }
   > = [];
   walkMdast(tree, (node) => {
     if (node.type === "definition") {
       const line = node.position?.start.line;
-      if (node.identifier.startsWith("^")) {
-        walkMdast(fromMarkdown(node.url), (child) => {
+      const footnote = footnoteDefinitionLinks(node, undefined, labels);
+      if (footnote !== null) {
+        for (const child of footnote.links) {
           if (child.type === "link") {
             events.push({ url: child.url, line });
           } else if (child.type === "linkReference" && !child.identifier.startsWith("^")) {
             events.push({ ref: child.identifier, line });
           }
-        });
-      } else if (!definitions.has(node.identifier)) {
-        definitions.set(node.identifier, { url: node.url, line });
+        }
       }
     } else if (node.type === "link") {
       events.push({ url: node.url, line: node.position?.start.line });
@@ -1978,11 +1984,12 @@ export function linksInto(
   if (targets.length === 0) {
     return links;
   }
+  const okfPaths = state !== undefined && okfCapabilities(state.okfVersion).pathFields === "okf-paths";
   for (const file of files) {
     const dir = posix.dirname(file.path);
     const fromId = idFromPath(file.path);
     const body = bodyText(file.raw, state?.okfVersion);
-    for (const target of extractLinkTargets(fromMarkdown(body))) {
+    for (const target of extractLinkTargets(fromMarkdown(body), okfPaths)) {
       const internal = resolveInternalTarget(target, dir, fromId);
       const path = internal === null ? undefined : byId.get(internal.targetId);
       if (internal !== null && path !== undefined) {
