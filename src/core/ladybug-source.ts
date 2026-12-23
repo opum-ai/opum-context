@@ -15,8 +15,9 @@ import { resolveHeadSha } from "../adapters/git";
 import { listTasksWithSource, type TaskReadState, taskReadFingerprint } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { VERSION } from "../meta";
-import { loadBundle, toRefList, walkMarkdown } from "./bundle";
+import { loadBundle, readRootIndexFrontmatter, toRefList, walkMarkdown } from "./bundle";
 import { inStartedName } from "./command-name";
+import { okfCapabilities } from "./okf-version";
 import { loadProfile, PROFILE_JSON_REL_PATH, PROFILE_REL_PATH } from "./profile";
 import {
   buildProjection,
@@ -191,6 +192,8 @@ export interface LadybugProjectionSource {
   readonly ladybugVersion: string;
   readonly ladybugStorageVersion: string;
   readonly counts: LadybugProjectionCounts;
+  /** The bundle-root index frontmatter in 0.3 (where it is not a concept), else absent. */
+  readonly rootIndex?: Record<string, unknown> | null;
 }
 
 export interface PrepareLadybugProjectionSourceOptions {
@@ -203,6 +206,7 @@ export interface PrepareLadybugProjectionSourceOptions {
   readonly warnings?: readonly string[];
   /** Defaults to `complete` for callers that build a projection without a tracker read. */
   readonly taskRead?: TaskReadState;
+  readonly rootIndex?: Record<string, unknown> | null;
 }
 
 export interface LadybugProjectionFreshness {
@@ -251,6 +255,9 @@ export async function loadLadybugProjectionSource(
     addTaskReadWarning(attemptWarnings, graph, listing.taskRead);
     const tasks = listing.tasks;
     const gitCommit = resolveGitCommit(options.root);
+    const rootIndex = okfCapabilities(graph.state.okfVersion).rootIndexHasType
+      ? null
+      : readRootIndexFrontmatter(options.root, graph.state.okfVersion);
     const projection = buildProjection({
       graph,
       tasks,
@@ -267,6 +274,7 @@ export async function loadLadybugProjectionSource(
       gitCommit,
       generatedAt: null,
       profile,
+      rootIndex,
       materializeJsonl: false,
     });
     const finalInventory = readSourceInventory(options.root);
@@ -286,6 +294,7 @@ export async function loadLadybugProjectionSource(
         loreVersion: VERSION,
         warnings: attemptWarnings?.list() ?? [],
         taskRead: listing.taskRead,
+        rootIndex,
       });
       if (attemptWarnings !== undefined && options.warnings !== undefined) {
         options.warnings.merge(attemptWarnings);
@@ -403,6 +412,7 @@ export function prepareLadybugProjectionSource(
       tasks: tasks.length,
       authoredEdges: authoredEdges.length,
     },
+    ...(options.rootIndex == null ? {} : { rootIndex: options.rootIndex }),
   };
 }
 

@@ -235,6 +235,13 @@ export interface RawConcept {
   readonly body: string;
 }
 
+/** An opening fence with trailing spaces or tabs, which OKF 0.3's exact fence does not accept. */
+const SPACED_OPENING_FENCE = /^\uFEFF*---[ \t]+(?:\r\n|\r|\n|$)/;
+/** Whether the file opens with `---` followed by spaces or tabs, which OKF 0.3 does not accept. */
+export function hasSpacedOpeningFence(raw: string): boolean {
+  return SPACED_OPENING_FENCE.test(raw);
+}
+
 /**
  * The one line-end and BOM rule shared by the exact-fence reader and {@link splitRawConcept}: any
  * number of leading BOMs is accepted, and a line ends in LF, CRLF or a lone CR.
@@ -506,7 +513,8 @@ export function parseConcept(path: string, raw: string, options: ParseConceptOpt
   const version = options.bundleState?.okfVersion ?? options.profile?.okfVersion;
   const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
   if (!split.present) {
-    throw absentFrontmatterError(path, split.reason);
+    const spaced = version !== undefined && okfCapabilities(version).exactFences && hasSpacedOpeningFence(raw);
+    throw absentFrontmatterError(path, split.reason, spaced);
   }
   return conceptFromSplit(path, split, options, raw, version);
 }
@@ -564,6 +572,24 @@ function hasVisibleType(frontmatter: Record<string, unknown>): boolean {
 export function tryReadFrontmatter(path: string, raw: string, version?: OkfVersion): Record<string, unknown> | null {
   const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
   return split.present ? split.frontmatter : null;
+}
+
+/** Whether a page's frontmatter block holds something that is no mapping: a list or a bare value. */
+export function hasNonMappingFrontmatter(path: string, raw: string, version: OkfVersion): boolean {
+  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
+  return !split.present && split.reason === "non-mapping";
+}
+
+/** An `okf_version` line inside frontmatter that cannot be parsed as a whole. */
+const OKF_VERSION_LINE = /^okf_version:[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)')[ \t]*(?:#.*)?$/m;
+
+/**
+ * The version a root index.md declares although its frontmatter is not valid YAML, or `undefined`.
+ * One bad line in the root index must not turn a 0.3 bundle into a run that ends at once.
+ */
+export function visibleOkfVersion(raw: string): string | undefined {
+  const line = OKF_VERSION_LINE.exec(splitRawConcept(raw).head);
+  return line?.[1] ?? line?.[2];
 }
 
 /**
@@ -893,13 +919,21 @@ export function hasStrayFrontmatterFence(body: string): boolean {
  * `null`. The message matches the absent `reason` so the diagnostic points at the
  * real fix.
  */
-function absentFrontmatterError(path: string, reason: "non-mapping" | "missing"): LoreError {
+function absentFrontmatterError(path: string, reason: "non-mapping" | "missing", spaced = false): LoreError {
   if (reason === "non-mapping") {
     return new LoreError(
       "validation",
       `frontmatter in ${path} must be a YAML mapping`,
       "write frontmatter as `key: value` lines between the --- fences",
       { path },
+    );
+  }
+  if (spaced) {
+    return new LoreError(
+      "validation",
+      `${path} has no usable frontmatter (it is missing, empty, or null); a concept file needs at least a \`type:\` — the opening \`---\` line has a space after it`,
+      "remove the space after the opening `---` on line 1, then run the command again",
+      { path, line: 1 },
     );
   }
   return new LoreError(

@@ -2,7 +2,7 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { okfTags } from "./bundle";
+import { frontmatterText, okfTags } from "./bundle";
 import {
   EXPLORER_CHANGE_SNAPSHOT_SCHEMA_VERSION,
   EXPLORER_RENDER_LIMITS,
@@ -15,7 +15,7 @@ import {
   serializeExplorerSnapshot,
 } from "./explorer-contract";
 import type { LadybugProjectionSource, ProjectionConceptRecord, ProjectionEdgeRecord } from "./ladybug-source";
-import { okfCapabilities, resolveBundleState } from "./okf-version";
+import { type OkfVersion, okfCapabilities, resolveBundleState } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { CHANGED_MAX_LIMIT, compareRetainedSnapshots, type RetainedSnapshot } from "./snapshot";
 
@@ -100,11 +100,12 @@ export function buildExplorerSnapshot(source: LadybugProjectionSource): Explorer
     gitCommit: source.manifest.bundle.gitCommit,
     exportDigest: source.exportDigest,
   };
-  const caps = okfCapabilities(resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state.okfVersion);
+  const version = resolveBundleState({ okf_version: source.manifest.bundle.okfVersion }).state.okfVersion;
+  const caps = okfCapabilities(version);
   // On 0.3 one text value is one tag (OKF §11.2 rule 2).
   const tagsOf = (value: unknown): unknown => (caps.optionalFieldProblem === "warning" ? okfTags(value) : value);
   const concepts = source.concepts
-    .map((record) => conceptFact(record, common, tagsOf(record.frontmatter.tags)))
+    .map((record) => conceptFact(record, common, tagsOf(record.frontmatter.tags), version))
     .sort((a, b) => compareCodeUnits(a.recordKey, b.recordKey));
   const tasks = source.tasks
     .map((record) => ({
@@ -134,7 +135,7 @@ export function buildExplorerSnapshot(source: LadybugProjectionSource): Explorer
           ...common,
           kind: "repository" as const,
           docsRoot: source.manifest.bundle.docsRoot,
-          displayName: repositoryDisplayName(source),
+          displayName: repositoryDisplayName(source, version),
         },
       ]
     : [];
@@ -358,7 +359,13 @@ function conceptFact(
     readonly exportDigest: string;
   },
   tags: unknown,
+  version: OkfVersion,
 ) {
+  // Each version prefers its own summary key and falls back to the other one.
+  const summary =
+    okfCapabilities(version).summaryKey === "description"
+      ? (scalar(record.frontmatter.description) ?? scalar(record.frontmatter.summary))
+      : (scalar(record.frontmatter.summary) ?? scalar(record.frontmatter.description));
   return {
     ...common,
     recordKey: record.key,
@@ -367,7 +374,7 @@ function conceptFact(
     conceptId: record.id,
     conceptType: bounded(record.type, 256) ?? "Concept",
     title: bounded(scalar(record.frontmatter.title), 1_024),
-    summary: bounded(scalar(record.frontmatter.summary) ?? scalar(record.frontmatter.description), 4_096),
+    summary: bounded(summary, 4_096),
     status: bounded(scalar(record.frontmatter.status), 256),
     tags: boundedList(tags, 256, 256),
     contentHash: record.contentHash,
@@ -400,9 +407,11 @@ function edgeFact(
   };
 }
 
-function repositoryDisplayName(source: LadybugProjectionSource): string {
-  const root = source.concepts.find((concept) => concept.id === "index");
-  return bounded(scalar(root?.frontmatter.title), 256) ?? source.manifest.bundle.docsRoot;
+function repositoryDisplayName(source: LadybugProjectionSource, version: OkfVersion): string {
+  const title = okfCapabilities(version).rootIndexHasType
+    ? scalar(source.concepts.find((concept) => concept.id === "index")?.frontmatter.title)
+    : (frontmatterText(source.rootIndex?.title, version) ?? null);
+  return bounded(title, 256) ?? source.manifest.bundle.docsRoot;
 }
 
 function explorerNodes(snapshot: ExplorerSnapshot): ExplorerViewNode[] {

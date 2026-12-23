@@ -841,15 +841,15 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
       "3a8547b1c097e190",
       "28aa32f7ac1568eb",
       "c0ad139754970610",
-      "102c0bbc26982f17",
       "12e4de418a8d18c9",
       "9505b58d57146681",
       "fd29aa03c482b9fb",
       "7f87b08e1b9e3396",
       "b8bbe8f6ba566fb8",
       "c38e1f93191d4c16",
+      "783379b7682727f9",
+      "553978c331a96ff9",
       "a533fefe0f51daba",
-      "df5e9291ef42a27d",
     ],
   },
   {
@@ -1098,7 +1098,13 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
       "566b9b1dba8a24e8",
       "79b27cb3c7a562ab",
       "79b27cb3c7a562ab",
+      "da726d037c254983",
     ],
+  },
+  {
+    file: "src/core/scaffold.ts",
+    reason: "generated file (the OKF 0.3 root index), read by whoever opens it, whoever generated it",
+    hashes: ["c8a9d759fad4bbd9"],
   },
 ];
 

@@ -415,7 +415,8 @@ The one thing it may write is its own clone-local coordination state under
   required sections, a missing `type`, missing or mistyped fields, and invalid
   enum values (e.g. OKF 0.2 lifecycle `status`). Each file is judged exactly as
   `validate` judges it: by its repository-relative path, against the `docs/`
-  root's OKF version and profile, even in a scoped `lore check <dir>`. A stray
+  root's OKF version and profile, even in a scoped `lore check <dir>`. OKF 0.3
+  judges whole bundles instead; see "OKF 0.3 bundles" below. A stray
   second frontmatter fence is reported once, under `check`'s own
   `double-frontmatter` rule (LCLI-372), not also as `frontmatter`. A file
   without frontmatter is skipped here, as `validate` skips it. Run
@@ -466,14 +467,38 @@ The one thing it may write is its own clone-local coordination state under
   Every such rule receives one pinned evaluation date: `--as-of YYYY-MM-DD`
   when supplied, otherwise HEAD's recorded committer calendar date. `check`
   never reads the machine clock. If the bundle contains a date-sensitive rule
-  and HEAD has no commit, pass `--as-of` or commit the bundle.
+  and HEAD has no commit, pass `--as-of` or commit the bundle. `--as-of` also
+  takes a date-time with a zone (`2026-08-13T12:00:00Z`): an OKF 0.3 bundle
+  compares the instant, and older bundles compare its UTC day.
+
+**OKF 0.3 bundles.** A bundle whose root `index.md` declares `okf_version: "0.3"`
+differs from the rules above in these points:
+
+- **A broken link only warns.** A link or path whose target is not in the bundle,
+  and a heading anchor that is not there, are warnings and exit `0`. A
+  `broken-link` warning names the page, the line and the target, and the summary
+  prints how many there are. To make CI fail on them, run `lore check --strict`.
+- **The unit is the bundle.** `lore check <dir>` on a folder inside the bundle
+  reports exactly what the whole run reports about the files in that folder, with
+  the same paths. A folder whose own `index.md` declares a version is a bundle of
+  its own.
+- **Links to assets and folders are good.** A link to any file or folder that
+  exists in the bundle gives no finding, and so does a link that starts with `/`,
+  which means the bundle root.
+- **A `.md` file without a `type` is not a concept.** It gets one `not-a-concept`
+  warning, which never changes the exit code, not even under `--strict`.
+- **`index.md` and `log.md` are never concepts**, whatever keys they have. Only
+  the root `index.md` may have frontmatter, and the `##` headings of a `log.md`
+  must be dates (`YYYY-MM-DD`); a fault there is an error.
+- **One page never ends the run.** A page that cannot be read or parsed is an
+  error about that page (exit `6`), and every other page is still checked.
 
 | | |
 |---|---|
 | **Args** | optional `[paths…]` (default: whole bundle) |
 | **Key flags** | `--strict` (treat deterministic warnings as failures for the exit code) · `--as-of YYYY-MM-DD` (pin date-sensitive rules; default HEAD commit date) · `--external` (also probe external-URL liveness — advisory, never gates) |
 | **Output** | `kind: check.report` — `findings`, `errorCount`, `warningCount`, `fileCount`, `skippedOutOfBundleLinkCount`, `complete`; plus optional `externalFindings` when `--external` ran, and optional `readCounts` when the bundle holds a Constants document (per type: `entries`, `comparableSources`, `notComparableSources`, `references`; LCLI-596). The skipped and read counts are informational and never affect severity counts or exit status. |
-| **Exit** | `0` no broken bundle-scoped links/anchors, no status drift and no non-`lore:tasks` drift, and no error-tier `required-section`, `frontmatter` or `quote-safety` finding — a bare `<!-- lore:tasks -->` block drift alone is a **warning** and exits `0` · `2` invalid/non-calendar `--as-of` · `3` a linked task id no longer exists, or a date-sensitive rule needs the absent HEAD commit date · `6` any broken bundle-scoped link/anchor, any status drift, any `lore:tasks` block drift under `--strict`, any `<!-- lore:index -->` block drift (`index-drift`), any `required-section` or error-tier `frontmatter` or `quote-safety` finding (or any deterministic warning under `--strict`, or an unknown type under `strict_types`), or any `missing`/`stale`/`orphaned` committed schema · `7` an `unattributable` committed schema (indeterminate — never auto-repair); a run with both `6`- and `7`-class findings exits `7` and still reports every finding. Skipped out-of-bundle links and external-liveness results never affect the exit. |
+| **Exit** | `0` no broken bundle-scoped links/anchors, no status drift and no non-`lore:tasks` drift, and no error-tier `required-section`, `frontmatter` or `quote-safety` finding — a bare `<!-- lore:tasks -->` block drift alone is a **warning** and exits `0` · `2` invalid/non-calendar `--as-of` · `3` a linked task id no longer exists, or a date-sensitive rule needs the absent HEAD commit date · `6` any broken bundle-scoped link/anchor (in an OKF 0.3 bundle only under `--strict`), any status drift, any `lore:tasks` block drift under `--strict`, any `<!-- lore:index -->` block drift (`index-drift`), any `required-section` or error-tier `frontmatter` or `quote-safety` finding (or any deterministic warning under `--strict`, or an unknown type under `strict_types`), or any `missing`/`stale`/`orphaned` committed schema · `7` an `unattributable` committed schema (indeterminate — never auto-repair); a run with both `6`- and `7`-class findings exits `7` and still reports every finding. Skipped out-of-bundle links and external-liveness results never affect the exit. |
 
 ---
 

@@ -60,8 +60,9 @@ import { isQuestActorContextFailure, referenceKey } from "../adapters/quest";
 import { createConfiguredTrackerAdapter } from "../adapters/tracker";
 import type { TrackerBackend } from "../config";
 import { type BundleGraph, conceptNotInBundle, loadBundle, toRefList } from "../core/bundle";
-import { type Concept, idFromPath, serializeConcept } from "../core/concept";
+import { type Concept, frontmatterCodec, idFromPath, serializeConcept } from "../core/concept";
 import { qualifyDecisionRef, resolveDecisionQualifier } from "../core/decision-ref";
+import { editFrontmatter, REMOVE } from "../core/frontmatter-edit";
 import { isAbsent, listOf } from "../core/okf-fields";
 import { okfCapabilities } from "../core/okf-version";
 import { loadProfile, type Profile, profileForBundle, profileTypeDeclaresField } from "../core/profile";
@@ -77,6 +78,7 @@ import { assertNotReservedStem, optionValues, parseCommandArgs, singleOptionValu
 // `link -> reconcile-shared -> link` cycle.
 import { mapWithConcurrency, TASK_DETAILS_CONCURRENCY } from "./concurrency";
 import { writeFileOverwriting } from "./fswrite";
+import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
 
 /** Options shared by {@link runLink} and {@link runUnlink}; `root`, the streams, and `adapter` are injectable for tests. */
 export interface LinkOptions {
@@ -275,7 +277,7 @@ export async function runLink(options: LinkOptions): Promise<number> {
     willCommit: (detail) => backend === "backlog" && !noBackRef && commitFileFor(backend, detail.file) !== null,
   });
 
-  const existingTasks = toRefList(concept.frontmatter.tasks);
+  const existingTasks = toRefList(concept.frontmatter.tasks, profile.okfVersion);
   assertListWritable(concept, "tasks", profile);
   const tasks: LinkedTask[] = taskIds.map((taskId) => {
     const alreadyLinked = containsTaskReference(existingTasks, taskId);
@@ -417,7 +419,7 @@ export async function runUnlink(options: LinkOptions): Promise<number> {
   let changed = false;
   if (concept !== undefined) {
     assertListWritable(concept, "tasks", profile);
-    const existingTasks = toRefList(concept.frontmatter.tasks);
+    const existingTasks = toRefList(concept.frontmatter.tasks, profile.okfVersion);
     tasks = taskIds.map((taskId) => {
       const wasLinked = containsTaskReference(existingTasks, taskId);
       return { task: taskId, status: wasLinked ? "removed" : "not-linked", backRef: "skipped" };
@@ -1019,6 +1021,7 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
     profile: producerProfile,
   });
   const profile = profileForBundle(producerProfile, graph.state);
+  warnSpacedFencePages(docsRoot, graph, advisories, () => "so it is not a concept");
   advisories.flush({ color: options.output.color, stderr: options.stderr });
 
   const concept = graph.concepts.get(id);
@@ -1042,6 +1045,8 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
         lintByPath,
       };
     }
+    const spaced = okfCapabilities(graph.state.okfVersion).exactFences ? spacedFenceTargetError(docsRoot, id) : null;
+    if (spaced !== null) throw spaced;
     throw conceptNotInBundle(id);
   }
   if (sendsLabel) {
@@ -1260,7 +1265,7 @@ export function assertListWritable(concept: Concept, key: "tasks" | "decisions",
  * Serializes under the active profile so an already-canonical concept's other frontmatter and body
  * round-trip byte-for-byte and the `tasks:` edit is the only diff (ADR-0011).
  */
-function writeTasksIfChanged(
+export function writeTasksIfChanged(
   docsRoot: string,
   concept: Concept,
   existingTasks: readonly string[],
@@ -1274,20 +1279,29 @@ function writeTasksIfChanged(
   if (sameList(existingTasks, nextTasks) && !removeUnsupportedEmptyField) {
     return false;
   }
-  const frontmatter = { ...concept.frontmatter };
-  if (removeUnsupportedEmptyField) {
-    // Recovery for links created before the capability gate existed: once the final legacy link is
-    // removed, the unsupported key must disappear too or `validate --strict` remains red forever.
-    delete frontmatter.tasks;
+  const value = removeUnsupportedEmptyField ? REMOVE : [...nextTasks];
+  let bytes: string;
+  if (concept.raw !== undefined) {
+    const head = editFrontmatter(
+      repoRelativePath(concept.path),
+      concept.raw.head,
+      [{ path: ["tasks"], value }],
+      frontmatterCodec(profile.okfVersion),
+    );
+    bytes = head + concept.raw.body;
   } else {
-    frontmatter.tasks = [...nextTasks];
+    const frontmatter = { ...concept.frontmatter };
+    if (removeUnsupportedEmptyField) {
+      // Recovery for links created before the capability gate existed: once the final legacy link is
+      // removed, the unsupported key must disappear too or `validate --strict` remains red forever.
+      delete frontmatter.tasks;
+    } else {
+      frontmatter.tasks = [...nextTasks];
+    }
+    const updated: Concept = { ...concept, frontmatter };
+    bytes = serializeConcept(updated, { profile });
   }
-  const updated: Concept = { ...concept, frontmatter };
-  writeFileOverwriting(
-    join(docsRoot, concept.path),
-    serializeConcept(updated, { profile }),
-    repoRelativePath(concept.path),
-  );
+  writeFileOverwriting(join(docsRoot, concept.path), bytes, repoRelativePath(concept.path));
   return true;
 }
 
@@ -1317,7 +1331,7 @@ function runLinkDecisions(
   // qualified `lore-cli:DEC-9`, are one entry, not two rows both reporting `added`.
   const qualified = dedupeDecisionRefs(decisions.map((raw) => qualifyDecisionRef(raw, qualifier)));
   assertListWritable(concept, "decisions", profile);
-  const existing = toRefList(concept.frontmatter.decisions);
+  const existing = toRefList(concept.frontmatter.decisions, profile.okfVersion);
   const rows: LinkedDecision[] = qualified.map((decision) => ({
     decision,
     status: containsCaseInsensitive(existing, decision) ? "already-linked" : "added",
@@ -1346,7 +1360,7 @@ function renderDecisionReport(data: LinkReport): string {
 }
 
 /** Write the concept's `decisions:` list when it changes; returns whether the file was written. */
-function writeDecisionsIfChanged(
+export function writeDecisionsIfChanged(
   docsRoot: string,
   concept: Concept,
   existing: readonly string[],
@@ -1356,12 +1370,20 @@ function writeDecisionsIfChanged(
   if (sameList(existing, next)) {
     return false;
   }
-  const updated: Concept = { ...concept, frontmatter: { ...concept.frontmatter, decisions: [...next] } };
-  writeFileOverwriting(
-    join(docsRoot, concept.path),
-    serializeConcept(updated, { profile }),
-    repoRelativePath(concept.path),
-  );
+  let bytes: string;
+  if (concept.raw !== undefined) {
+    const head = editFrontmatter(
+      repoRelativePath(concept.path),
+      concept.raw.head,
+      [{ path: ["decisions"], value: [...next] }],
+      frontmatterCodec(profile.okfVersion),
+    );
+    bytes = head + concept.raw.body;
+  } else {
+    const updated: Concept = { ...concept, frontmatter: { ...concept.frontmatter, decisions: [...next] } };
+    bytes = serializeConcept(updated, { profile });
+  }
+  writeFileOverwriting(join(docsRoot, concept.path), bytes, repoRelativePath(concept.path));
   return true;
 }
 

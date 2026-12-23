@@ -298,6 +298,35 @@ function supersededByWarnings(
   }
 }
 
+const TEXT_KEY_NAMES = ["title", "description", "resource", "summary"] as const;
+const REFERENCE_TEXT_KEY_NAMES = ["specs", "supersedes", "tasks"] as const;
+
+/**
+ * Keys slice C's field rules read as text or a list of text: the OKF optional text fields and
+ * type, plus Lore's reserved text keys. A non-text value is absent for these, never converted.
+ */
+const TEXT_ONLY_FIELDS: ReadonlySet<string> = new Set([
+  ...TEXT_KEY_NAMES,
+  ...REFERENCE_TEXT_KEY_NAMES,
+  "type",
+  "tags",
+  "status",
+  "timestamp",
+  "superseded_by",
+  "stale_after",
+  "runtime",
+  "computation",
+  "decisions",
+  "claim_version",
+  "lore_task_status",
+  "okf_version",
+]);
+
+/** Whether OKF 0.3 reads `key` as text or a list of text, so a non-text value never matches. */
+export function isTextOnlyField(key: string): boolean {
+  return TEXT_ONLY_FIELDS.has(key.toLowerCase());
+}
+
 function textKeyWarnings(
   fm: Record<string, unknown>,
   where: string,
@@ -305,7 +334,7 @@ function textKeyWarnings(
   warnings: string[],
   keys: Set<string>,
 ): void {
-  for (const key of ["title", "description", "resource", "summary"] as const) {
+  for (const key of TEXT_KEY_NAMES) {
     if (!isPresent(fm, key)) continue;
     const result = z.string().safeParse(fm[key]);
     if (result.success) continue;
@@ -352,7 +381,7 @@ function tagWarnings(
 
 /** One warning per key whose references are not all text: a reader takes only the text ones. */
 function referenceWarnings(fm: Record<string, unknown>, where: string, warnings: string[], keys: Set<string>): void {
-  for (const key of ["specs", "supersedes", "tasks"] as const) {
+  for (const key of REFERENCE_TEXT_KEY_NAMES) {
     if (!isPresent(fm, key)) continue;
     const value = fm[key];
     const at = listOf(value).findIndex((item) => typeof item !== "string");

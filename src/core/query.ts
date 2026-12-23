@@ -24,9 +24,12 @@
 import { singleLine } from "../errors";
 import { type BundleGraph, conceptNotInBundle, type Edge, frontmatterScalar, frontmatterText, okfTags } from "./bundle";
 import type { Concept } from "./concept";
+import { conceptSummary } from "./concept-summary";
 // Type-only, so the runtime dependency stays one-directional: cross-ref.ts imports this module's
 // engine, and this module never imports its loader.
 import type { RefProvenance } from "./cross-ref";
+import { rawFrontmatterScalars } from "./frontmatter-edit";
+import { isTextOnlyField } from "./okf-fields";
 import { type OkfVersion, okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { defaultProfile, type Profile } from "./profile";
@@ -270,7 +273,7 @@ export function queryWithBm25Index(graph: BundleGraph, options: QueryOptions = {
   const activeIndex = hasText ? (index ?? buildBm25Index(graph)) : undefined;
   const idf = activeIndex !== undefined ? idfForTerms(activeIndex, queryTerms) : undefined;
   for (const concept of graph.concepts.values()) {
-    if (!matchesFilters(concept, options)) {
+    if (!matchesFilters(concept, options, graph.state.okfVersion)) {
       continue;
     }
     if (activeIndex === undefined || idf === undefined) {
@@ -300,10 +303,10 @@ export function queryWithBm25Index(graph: BundleGraph, options: QueryOptions = {
   };
 }
 
-/** Shape one matched concept into its {@link QueryHit} (title verbatim; snippet = `summary` → `title` → none). */
+/** Shape one matched concept into its {@link QueryHit} (title verbatim; snippet = summary → `title` → none). */
 function toHit(concept: Concept, score: number, version: OkfVersion): QueryHit {
   const title = frontmatterText(concept.frontmatter.title, version);
-  const snippet = oneLine(frontmatterText(concept.frontmatter.summary, version) ?? title);
+  const snippet = oneLine(conceptSummary(concept.frontmatter, version) ?? title);
   return {
     id: concept.id,
     type: concept.type,
@@ -320,23 +323,23 @@ function toHit(concept: Concept, score: number, version: OkfVersion): QueryHit {
  * the scalar-vs-list and case rules can never diverge between them and an arbitrary
  * `--field`). All comparisons fold case.
  */
-function matchesFilters(concept: Concept, options: QueryOptions): boolean {
+function matchesFilters(concept: Concept, options: QueryOptions, version: OkfVersion): boolean {
   if (options.type !== undefined && !sameType(concept.type, options.type, options.profile)) {
     return false;
   }
-  if (options.status !== undefined && !matchesField(concept, { key: "status", value: options.status })) {
+  if (options.status !== undefined && !matchesField(concept, { key: "status", value: options.status }, version)) {
     return false;
   }
   if (options.tags !== undefined) {
     for (const want of options.tags) {
-      if (!matchesField(concept, { key: "tags", value: want })) {
+      if (!matchesField(concept, { key: "tags", value: want }, version)) {
         return false;
       }
     }
   }
   if (options.fields !== undefined) {
     for (const filter of options.fields) {
-      if (!matchesField(concept, filter)) {
+      if (!matchesField(concept, filter, version)) {
         return false;
       }
     }
@@ -361,18 +364,34 @@ function matchesFilters(concept: Concept, options: QueryOptions): boolean {
  * frontmatter parsing as distinct own keys). Every such candidate key is checked, not
  * only the first one enumeration happens to reach, so a match under *any*
  * case-variant key succeeds regardless of author insertion order.
+ *
+ * On 0.3 the text-only rule holds only for keys OKF defines as text or lists of text
+ * ({@link isTextOnlyField}); other keys keep matching numbers and booleans, by the text written in
+ * the file when the concept retains its raw bytes ({@link rawFrontmatterScalars}), else by the
+ * parsed scalar. 0.1 and 0.2 keep the older scalar conversion everywhere.
  */
-function matchesField(concept: Concept, filter: FieldFilter): boolean {
+function matchesField(concept: Concept, filter: FieldFilter, version: OkfVersion): boolean {
+  const caps = okfCapabilities(version);
+  const lenient = caps.optionalFieldProblem === "warning";
+  const textOnly = lenient && isTextOnlyField(filter.key);
+  if (lenient && !textOnly && concept.raw !== undefined) {
+    const rawTexts = rawFrontmatterScalars(concept.raw.head, filter.key);
+    if (rawTexts !== undefined && rawTexts.length > 0) {
+      return rawTexts.some((text) => equalsFold(text, filter.value));
+    }
+  }
   const keys = Object.keys(concept.frontmatter).filter((candidate) => equalsFold(candidate, filter.key));
   return keys.some((key) => {
     const raw = concept.frontmatter[key];
+    const read = (item: unknown): string | undefined =>
+      textOnly ? frontmatterText(item, version) : frontmatterScalar(item);
     if (Array.isArray(raw)) {
       return raw.some((item) => {
-        const value = frontmatterScalar(item);
+        const value = read(item);
         return value !== undefined && equalsFold(value, filter.value);
       });
     }
-    const value = frontmatterScalar(raw);
+    const value = read(raw);
     return value !== undefined && equalsFold(value, filter.value);
   });
 }

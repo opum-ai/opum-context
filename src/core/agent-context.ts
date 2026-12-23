@@ -18,6 +18,7 @@ import {
 import { type BundleGraph, estimateTokens, frontmatterText, nodeText, okfTags } from "./bundle";
 import { startedName } from "./command-name";
 import type { Concept } from "./concept";
+import { conceptSummary } from "./concept-summary";
 import { type OkfVersion, okfCapabilities } from "./okf-version";
 import { compareCodeUnits } from "./order";
 import { query, scoreBm25Records } from "./query";
@@ -936,7 +937,7 @@ const CAPACITY_MEASUREMENT_SCORE = 1234.567891;
  */
 function capacityReserveHit(concept: Concept, version: OkfVersion): AgentContextQueryHit {
   const title = frontmatterText(concept.frontmatter.title, version);
-  const snippet = frontmatterText(concept.frontmatter.summary, version) ?? title;
+  const snippet = conceptSummary(concept.frontmatter, version) ?? title;
   return {
     id: concept.id,
     ...(title === undefined ? {} : { title }),
@@ -1772,7 +1773,7 @@ function candidateForRegion(
 ): RankedCandidate {
   const base = item(reference, concept, version, body, breadcrumb, provenance);
   const title = titleOf(concept, version) ?? "";
-  const summary = frontmatterText(concept.frontmatter.summary, version) ?? "";
+  const summary = conceptSummary(concept.frontmatter, version) ?? "";
   const written = concept.frontmatter.tags;
   const list = okfCapabilities(version).optionalFieldProblem === "warning" ? okfTags(written) : written;
   const tags = Array.isArray(list) ? list.join(" ") : "";

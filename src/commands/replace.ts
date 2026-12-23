@@ -27,9 +27,9 @@
 import { lstatSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
-import { loadBundleState, walkMarkdown } from "../core/bundle";
+import { loadBundleStateOrLegacy, walkMarkdown } from "../core/bundle";
 import { inStartedName } from "../core/command-name";
-import { type BundleState, LEGACY_OKF_VERSION, okfCapabilities } from "../core/okf-version";
+import { type BundleState, okfCapabilities } from "../core/okf-version";
 import { compileReplacer, type Replacer } from "../core/replace";
 import { DOCS_DIR } from "../core/scaffold";
 import { EXIT_OK, LoreError, singleLine, stripAnsiAndControls, WarningCollector, type Writer } from "../errors";
@@ -128,7 +128,9 @@ export function runReplace(options: ReplaceOptions): number {
 
   const advisories = new WarningCollector();
   const docsRoot = join(options.root, DOCS_DIR);
-  const state = options.bundleState ?? replaceBundleState(docsRoot, advisories);
+  // A malformed root index is the very text `replace` may be asked to fix: it is never a refusal,
+  // and on the legacy path dot-paths remain part of the bundle.
+  const state = options.bundleState ?? loadBundleStateOrLegacy(docsRoot, advisories);
   const includeDotPaths = okfCapabilities(state.okfVersion).dotPathsAreBundle;
   const targets = discoverFiles(options.root, parsed.in, advisories, includeDotPaths);
 
@@ -212,22 +214,6 @@ function parseReplaceArgs(args: readonly string[]): ReplaceArgs {
 }
 
 // ── File discovery ─────────────────────────────────────────────────────────────
-
-/**
- * Resolve the bundle state `replace` needs for dot-path discovery without ever refusing a bundle:
- * a malformed root index (broken YAML or an unquoted `okf_version`, the very text `replace` may be
- * asked to fix) falls back to legacy semantics, where dot-paths remain part of the bundle.
- */
-function replaceBundleState(docsRoot: string, warnings: WarningCollector): BundleState {
-  try {
-    return loadBundleState(docsRoot, warnings);
-  } catch (error) {
-    if (!(error instanceof LoreError)) {
-      throw error;
-    }
-    return { okfVersion: LEGACY_OKF_VERSION, source: "legacy-missing" };
-  }
-}
 
 /**
  * Discover the `.md` files to rewrite as canonical {@link Target}s in ascending display order. With no

@@ -128,6 +128,7 @@ import {
   renderPluginPretty,
   thenMaybe,
 } from "../core/agent-plugins";
+import { profileForWrittenFile } from "../core/bundle";
 import { inStartedName, startedName, tasksName, tasksRunAdvice } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildScaffold, DOCS_DIR } from "../core/scaffold";
@@ -498,7 +499,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
   // failure.
   const plan = buildScaffold({
     timestamp: clock().toISOString(),
-    profile: loadProfile({ root: options.root }),
+    profile: profileForWrittenFile(options.root, loadProfile({ root: options.root })),
     dataDirectory: resolveDataDirectorySync(options.root),
   });
   assertScaffoldPathsFree(

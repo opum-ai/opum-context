@@ -21,6 +21,8 @@ type ScalarNode = {
   value: string;
   inFlow: boolean;
   decorated: boolean;
+  /** The tag as written (`!!null`), or "" when the scalar has none. */
+  tag: string;
 };
 type SequenceNode = { kind: "sequence"; start: number; items: YNode[] };
 type MappingNode = { kind: "mapping"; start: number; flow: boolean; pairs: Array<{ key: YNode; value: YNode }> };
@@ -38,14 +40,25 @@ function isPlainOrQuoted(node: YNode): node is ScalarNode {
     (node.style === PLAIN || node.style === SINGLE || node.style === DOUBLE)
   );
 }
+function keysText(edits: readonly FrontmatterEdit[]): string {
+  return edits.map((edit) => edit.path.join(".")).join(", ");
+}
 function failure(file: string, edits: readonly FrontmatterEdit[]): LoreError {
-  const keys = edits.map((edit) => edit.path.join(".")).join(", ");
+  const keys = keysText(edits);
   return new LoreError(
     "validation",
     `cannot change ${keys} in ${file} without changing other frontmatter`,
     "edit that key by hand, or write the frontmatter as simple `key: value` lines without anchors",
     { path: file },
   );
+}
+/** The 1-based page line of a character offset inside the YAML text (line 1 is the opening fence). */
+function pageLine(text: string, position: number): number {
+  let line = 2;
+  for (let index = 0; index < position && index < text.length; index += 1) {
+    if (text[index] === "\n") line += 1;
+  }
+  return line;
 }
 function invalid(file: string, message: string): LoreError {
   return new LoreError("validation", message, "write simple `key: value` frontmatter lines", { path: file });
@@ -65,13 +78,17 @@ function readOriginal<T>(file: string, read: () => T): T {
   } catch (error) {
     if (error instanceof LoreError || !(error instanceof yaml.YAMLException)) throw error;
     const duplicate = error.reason === "duplicated mapping key";
+    const rawLine = (error as { mark?: { line?: unknown } }).mark?.line;
+    const line = typeof rawLine === "number" ? rawLine + 2 : undefined;
     throw new LoreError(
       "validation",
       `cannot change frontmatter in ${file}: ${duplicate ? "it has a duplicate key" : `it is not valid YAML (${error.reason})`}`,
       duplicate
         ? "remove the repeated key, then run the command again"
-        : "correct the YAML, then run the command again",
-      { path: file },
+        : line === undefined
+          ? "correct the YAML, then run the command again"
+          : `correct the YAML on line ${line}, then run the command again`,
+      { path: file, ...(line === undefined ? {} : { line }) },
     );
   }
 }
@@ -190,6 +207,7 @@ function parseTree(file: string, text: string): YNode | null {
         value: omitted ? "" : yaml.getScalarValue(text, event),
         inFlow,
         decorated: event.anchorStart !== -1 || event.tagStart !== -1,
+        tag: event.tagStart === -1 ? "" : text.slice(event.tagStart, event.tagEnd),
       };
     }
     if (event.type === yaml.EVENT_ALIAS) return { kind: "alias", start: event.anchorStart - 1 };
@@ -214,6 +232,47 @@ function parseTree(file: string, text: string): YNode | null {
     throw new Error(`unexpected YAML event ${event.type}`);
   };
   return parseNode(false);
+}
+/**
+ * Whether a scalar is YAML core's null: tagged as null, or a plain, untagged `null`, `~` or nothing.
+ * An anchor changes no value; any other tag (`!!str null`) makes the scalar something else.
+ */
+function isNullScalar(node: ScalarNode): boolean {
+  if (node.tag !== "") return node.tag === "!!null" || node.tag === "!<tag:yaml.org,2002:null>";
+  return node.style === PLAIN && /^(?:|~|null|Null|NULL)$/.test(node.value);
+}
+/**
+ * The scalar text written for every top-level `key` (matched case-insensitively) in a raw
+ * frontmatter head: a scalar value as its authored token, a sequence's scalar items in order.
+ * A null is no value and is left out (OKF §11.2 rule 1); the quoted text "null" is kept.
+ * `undefined` when the key is absent or the head cannot be read; `[]` when the value holds no
+ * scalar (for example a mapping). Used to compare a number or date by the text in the file rather
+ * than by a converted value.
+ */
+export function rawFrontmatterScalars(head: string, key: string): readonly string[] | undefined {
+  try {
+    const { text } = splitHead("<frontmatter>", head);
+    const root = parseTree("<frontmatter>", text);
+    if (root === null || root.kind !== "mapping") return undefined;
+    const pairs = root.pairs.filter(
+      (pair) => isPlainOrQuoted(pair.key) && pair.key.value.toLowerCase() === key.toLowerCase(),
+    );
+    if (pairs.length === 0) return undefined;
+    const texts: string[] = [];
+    for (const pair of pairs) {
+      const value = pair.value;
+      if (isPlainOrQuoted(value)) {
+        if (value.start >= 0 && !isNullScalar(value)) texts.push(value.value);
+      } else if (value.kind === "sequence") {
+        for (const item of value.items) {
+          if (isPlainOrQuoted(item) && item.start >= 0 && !isNullScalar(item)) texts.push(item.value);
+        }
+      }
+    }
+    return texts;
+  } catch {
+    return undefined;
+  }
 }
 function maxValueEnd(node: YNode): number {
   if (node.kind === "scalar") return node.valueEnd;
@@ -242,6 +301,100 @@ function resolveNode(start: YNode, path: readonly (string | number)[]): YNode | 
     }
   }
   return current;
+}
+/** The value at `path` in a loaded mapping, with whether every step existed. */
+function valueAt(value: unknown, path: readonly (string | number)[]): { found: boolean; value: unknown } {
+  let current = value;
+  for (const step of path) {
+    if (typeof step === "number") {
+      if (!Array.isArray(current) || step < 0 || step >= current.length) return { found: false, value: undefined };
+      current = current[step];
+    } else {
+      if (!isRecord(current) || !Object.hasOwn(current, step)) return { found: false, value: undefined };
+      current = current[step];
+    }
+  }
+  return { found: true, value: current };
+}
+/** The deepest parsed node on `path` that exists, for naming a missing nested key's line. */
+function lastKnownNode(start: YNode, path: readonly (string | number)[]): YNode {
+  let current = start;
+  let last = start;
+  for (const step of path) {
+    if (typeof step === "number") {
+      if (current.kind !== "sequence" || !Number.isInteger(step) || step < 0) break;
+      const next = current.items[step];
+      if (next === undefined) break;
+      current = next;
+      last = next;
+    } else {
+      if (current.kind !== "mapping") break;
+      const pair = pairFor(current, step);
+      if (pair === undefined) break;
+      current = pair.value;
+      last = pair.value;
+    }
+  }
+  return last;
+}
+function missingKeyFailure(
+  file: string,
+  edits: readonly FrontmatterEdit[],
+  edit: FrontmatterEdit,
+  text: string,
+  root: MappingNode,
+): LoreError {
+  const last = lastKnownNode(root, edit.path);
+  const at = pageLine(text, last.start >= 0 ? last.start : 0);
+  return new LoreError(
+    "validation",
+    `cannot change ${keysText(edits)} in ${file} without changing other frontmatter: the nested key at line ${at} is missing`,
+    "add the missing nested key by hand, then run the command again",
+    { path: file, line: at },
+  );
+}
+/** Whether a splice replaces a range covering `lineText` with fewer copies of it than it held. */
+function lineLostBySplice(
+  text: string,
+  start: number,
+  end: number,
+  lineText: string,
+  splices: readonly Splice[],
+): boolean {
+  for (const splice of splices) {
+    if (start < splice.start || end > splice.end) continue;
+    const before = text
+      .slice(splice.start, splice.end)
+      .split("\n")
+      .filter((line) => line === lineText).length;
+    const after = splice.text.split("\n").filter((line) => line === lineText).length;
+    if (before > after) return true;
+  }
+  return false;
+}
+/** The first blank or comment line inside an edited entry's value that a replacement would drop. */
+function blankLineInsideEdit(
+  text: string,
+  root: MappingNode,
+  edit: FrontmatterEdit,
+  splices: readonly Splice[],
+): number | null {
+  const top = edit.path[0];
+  if (typeof top !== "string") return null;
+  const pairIndex = root.pairs.findIndex((pair) => isPlainOrQuoted(pair.key) && pair.key.value === top);
+  if (pairIndex < 0) return null;
+  const pair = root.pairs[pairIndex] as MappingPair;
+  const range = entryRange(text, pair.key, pair.value, root.pairs[pairIndex + 1]?.key);
+  const floor = Math.max(maxValueEnd(pair.key), maxValueEnd(pair.value));
+  for (let start = lineEndOf(text, range.start) + 1; start < range.end; ) {
+    const end = lineEndOf(text, start);
+    const line = text.slice(start, end);
+    if (start >= floor && isBlankOrCommentLine(line) && lineLostBySplice(text, start, end, line, splices)) {
+      return pageLine(text, start);
+    }
+    start = end + 1;
+  }
+  return null;
 }
 function entryRange(
   text: string,
@@ -280,8 +433,12 @@ function lineEndOf(text: string, lineStart: number): number {
   const newline = text.indexOf("\n", lineStart);
   return newline === -1 ? text.length : newline;
 }
-/** The comment on one line with the spaces before it, or "" when the line has none. */
-function commentSuffixOnLine(text: string, lineStart: number, pair: MappingPair): string {
+/** The comment on one line with the spaces before it, or null when the line has none. */
+function commentOnLine(
+  text: string,
+  lineStart: number,
+  pair: MappingPair,
+): { readonly index: number; readonly suffix: string } | null {
   const lineEnd = lineEndOf(text, lineStart);
   const ranges: Array<[number, number]> = [];
   collectTextRanges(pair.key, ranges);
@@ -292,9 +449,13 @@ function commentSuffixOnLine(text: string, lineStart: number, pair: MappingPair)
     if (ranges.some(([start, end]) => index >= start && index < end)) continue;
     let start = index;
     while (start > lineStart && (text[start - 1] === " " || text[start - 1] === "\t")) start -= 1;
-    return text.slice(start, lineEnd);
+    return { index, suffix: text.slice(start, lineEnd) };
   }
-  return "";
+  return null;
+}
+/** The comment on one line with the spaces before it, or "" when the line has none. */
+function commentSuffixOnLine(text: string, lineStart: number, pair: MappingPair): string {
+  return commentOnLine(text, lineStart, pair)?.suffix ?? "";
 }
 /**
  * Refuse to replace or remove an entry with a comment below its key's line. A comment on the key's
@@ -308,12 +469,14 @@ function refuseInnerComments(
   pair: MappingPair,
 ): void {
   for (let line = lineEndOf(text, range.start) + 1; line < range.end; line = lineEndOf(text, line) + 1) {
-    if (commentSuffixOnLine(text, line, pair) === "") continue;
+    const comment = commentOnLine(text, line, pair);
+    if (comment === null) continue;
+    const at = pageLine(text, comment.index);
     throw new LoreError(
       "validation",
       `cannot change \`${key}\` in ${file}: a comment inside its value would be lost`,
-      "move the comment first, then run the command again",
-      { path: file },
+      `move the comment on line ${at} first, then run the command again`,
+      { path: file, line: at },
     );
   }
 }
@@ -423,6 +586,48 @@ export function spliceAndCheck(
   }
   return editedYaml;
 }
+/** Whether applying `splices` loses protected lines other than blank or comment lines. */
+function onlyBlankLinesWereLost(
+  file: string,
+  text: string,
+  edits: readonly FrontmatterEdit[],
+  splices: readonly Splice[],
+): boolean {
+  for (const [first, one] of splices.entries()) {
+    for (const two of splices.slice(first + 1)) {
+      if (splicesOverlap(one, two)) return false;
+    }
+  }
+  let editedYaml = text;
+  for (const splice of [...splices].sort((a, b) => b.start - a.start || b.order - a.order)) {
+    editedYaml = editedYaml.slice(0, splice.start) + splice.text + editedYaml.slice(splice.end);
+  }
+  const edited = new Set(edits.map((edit) => edit.path[0]));
+  let before: string[];
+  let after: string[];
+  try {
+    before = protectedLines(file, text, edited);
+    after = protectedLines(file, editedYaml, edited);
+  } catch {
+    return false;
+  }
+  const remaining = new Map<string, number>();
+  for (const line of after) {
+    remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  }
+  const missing: string[] = [];
+  for (const line of before) {
+    const count = remaining.get(line) ?? 0;
+    if (count > 0) {
+      remaining.set(line, count - 1);
+    } else {
+      missing.push(line);
+    }
+  }
+  return (
+    missing.length > 0 && missing.every((line) => isBlankOrCommentLine(line.endsWith("\n") ? line.slice(0, -1) : line))
+  );
+}
 function editFrontmatterText(file: string, head: string, edits: readonly FrontmatterEdit[], codec: EditCodec): string {
   refusePathOverlaps(file, edits);
   const { prefix, open, text, close, crlf } = splitHead(file, head);
@@ -443,6 +648,10 @@ function editFrontmatterText(file: string, head: string, edits: readonly Frontma
     if (typeof top !== "string") throw failure(file, edits);
     const pairIndex = root.pairs.findIndex((pair) => isPlainOrQuoted(pair.key) && pair.key.value === top);
     const pair = pairIndex >= 0 ? root.pairs[pairIndex] : undefined;
+    if (edit.value !== REMOVE) {
+      const current = valueAt(original, edit.path);
+      if (current.found && isDeepStrictEqual(current.value, edit.value)) continue;
+    }
     if (edit.value === REMOVE) {
       if (edit.path.length !== 1) throw failure(file, edits);
       if (pair === undefined) continue;
@@ -452,14 +661,14 @@ function editFrontmatterText(file: string, head: string, edits: readonly Frontma
       continue;
     }
     if (pair === undefined) {
-      if (rest.length > 0) throw failure(file, edits);
+      if (rest.length > 0) throw missingKeyFailure(file, edits, edit, text, root);
       const entry = dumpEntry(top, edit.value, indent, codec);
       const lead = text.length > 0 && !text.endsWith("\n") ? "\n" : "";
       add(text.length, text.length, lead + entry);
       continue;
     }
     const target = resolveNode(pair.value, rest);
-    if (target === null) throw failure(file, edits);
+    if (target === null) throw missingKeyFailure(file, edits, edit, text, root);
     if (isPlainOrQuoted(target) && !target.decorated) {
       const token = tokenFor(edit.value, target.inFlow, codec);
       if (token !== null) {
@@ -473,7 +682,30 @@ function editFrontmatterText(file: string, head: string, edits: readonly Frontma
     const suffix = commentSuffixOnLine(text, range.start, pair);
     add(range.start, range.end, dumpEntry(top, edit.value, indent, codec, suffix));
   }
-  const editedYaml = spliceAndCheck(file, text, edits, splices);
+  let editedYaml: string;
+  try {
+    editedYaml = spliceAndCheck(file, text, edits, splices);
+  } catch (error) {
+    if (
+      error instanceof LoreError &&
+      error.message === failure(file, edits).message &&
+      onlyBlankLinesWereLost(file, text, edits, splices)
+    ) {
+      for (const edit of edits) {
+        if (edit.value === REMOVE) continue;
+        const at = blankLineInsideEdit(text, root, edit, splices);
+        if (at !== null) {
+          throw new LoreError(
+            "validation",
+            `cannot change ${keysText(edits)} in ${file}: a blank or comment line at line ${at} inside its value would be lost`,
+            `remove or move the line at line ${at} by hand, then run the command again`,
+            { path: file, line: at },
+          );
+        }
+      }
+    }
+    throw error;
+  }
   const expected = applyEdits(original, edits);
   const actual = loadMapping(editedYaml, codec);
   if (!isDeepStrictEqual(actual, expected)) throw failure(file, edits);

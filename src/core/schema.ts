@@ -83,7 +83,7 @@ import {
 const ROOT_INDEX_PATHS: ReadonlySet<string> = new Set(["index.md", "docs/index.md"]);
 
 /** Whether `path` names the bundle-root index, under either convention {@link ROOT_INDEX_PATHS} pins. */
-function isRootIndexPath(path: string | undefined): boolean {
+export function isRootIndexPath(path: string | undefined): boolean {
   return path !== undefined && ROOT_INDEX_PATHS.has(path);
 }
 

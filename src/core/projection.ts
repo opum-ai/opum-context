@@ -11,8 +11,9 @@ import type { BacklogTask } from "../adapters/backlog";
 import { referenceKey } from "../adapters/quest";
 import { LoreError } from "../errors";
 import type { BundleGraph, Edge } from "./bundle";
-import { effectiveProfileFor, toRefList } from "./bundle";
+import { effectiveProfileFor, frontmatterText, toRefList } from "./bundle";
 import { serializeConcept } from "./concept";
+import { okfCapabilities } from "./okf-version";
 import { defaultProfile, type Profile } from "./profile";
 
 export const PROJECTION_SCHEMA_VERSION = "1.1";
@@ -75,6 +76,11 @@ export interface ProjectionInput {
   readonly sourceAdapterVersion: string | null;
   /** Active producer profile, used only for canonical concept serialization. */
   readonly profile?: Profile;
+  /**
+   * The bundle-root index's frontmatter, read by the caller when the bundle walk did not load it
+   * as a concept (OKF 0.3): the root index gives the bundle's title, version and resource identity.
+   */
+  readonly rootIndex?: Record<string, unknown> | null;
   /** Internal large-snapshot optimization; public export callers keep the default `true`. */
   readonly materializeJsonl?: boolean;
 }
@@ -89,12 +95,24 @@ export interface Projection {
 /** Build the complete projection in deterministic record order. */
 export function buildProjection(input: ProjectionInput): Projection {
   const profile = input.profile ?? defaultProfile();
+  const version = input.graph.state.okfVersion;
   const root = input.graph.concepts.get("index");
-  const identitySeed = JSON.stringify({
-    docsRoot: input.docsRoot,
-    title: scalar(root?.frontmatter.title) ?? null,
-    resource: scalar(root?.frontmatter.resource) ?? null,
-  });
+  const rootFrontmatter = root?.frontmatter ?? input.rootIndex ?? null;
+  // 0.1 and 0.2 keep their exact seed. On 0.3 the root index is not a concept, so the seed comes
+  // from its metadata (title, version) and the repository identity already read for other cases
+  // (the root resource); without this every 0.3 bundle with the same docs folder name collided.
+  const identitySeed = okfCapabilities(version).rootIndexHasType
+    ? JSON.stringify({
+        docsRoot: input.docsRoot,
+        title: scalar(root?.frontmatter.title) ?? null,
+        resource: scalar(root?.frontmatter.resource) ?? null,
+      })
+    : JSON.stringify({
+        docsRoot: input.docsRoot,
+        title: frontmatterText(rootFrontmatter?.title, version) ?? null,
+        version: frontmatterText(rootFrontmatter?.okf_version, version) ?? input.okfVersion,
+        resource: frontmatterText(rootFrontmatter?.resource, version) ?? null,
+      });
   const bundleId = hash(identitySeed);
   const conceptKeys = new Map<string, string>();
   for (const concept of input.graph.concepts.values()) {

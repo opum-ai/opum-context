@@ -40,6 +40,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assertWorkspaceWritable, dataPath } from "../adapters/data-directory";
+import { profileForWrittenFile } from "../core/bundle";
 import { tryReadFrontmatter } from "../core/concept";
 import {
   buildDocusaurusScaffold,
@@ -150,11 +151,12 @@ export interface ApplyScaffoldOptions {
 export function applyScaffold(options: ApplyScaffoldOptions): ScaffoldResult {
   const { root, target, force } = options;
   const clock = options.clock ?? (() => new Date());
-  // Only mkdocs's builder reads `profile` (to decide docs/tags.md's $schema modeline) — loading
-  // it unconditionally for every target would make `lore scaffold docusaurus` fail on a malformed
-  // .lore/profile.toml/json it never reads, contradicting ConsumerScaffoldOptions.profile's own
-  // "unused by buildDocusaurusScaffold" contract.
-  const profile = target === "mkdocs" ? loadProfile({ root }) : undefined;
+  // Only mkdocs's builder reads `profile` (to decide docs/tags.md's $schema modeline and form) —
+  // loading it unconditionally for every target would make `lore scaffold docusaurus` fail on a
+  // malformed .lore/profile.toml/json it never reads, contradicting
+  // ConsumerScaffoldOptions.profile's own "unused by buildDocusaurusScaffold" contract. A 0.3
+  // bundle gets a profile made for its version so docs/tags.md writes `description`, not `summary`.
+  const profile = target === "mkdocs" ? profileForWrittenFile(root, loadProfile({ root })) : undefined;
   const build = BUILDERS[target];
   if (!build) {
     // Callers validate `target` against TARGETS (derived from BUILDERS' own keys) before calling —

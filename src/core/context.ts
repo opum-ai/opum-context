@@ -53,6 +53,7 @@ import { LoreError, singleLine } from "../errors";
 import { type BundleGraph, estimateTokens, frontmatterText } from "./bundle";
 import { inStartedName } from "./command-name";
 import type { Concept } from "./concept";
+import { conceptSummary } from "./concept-summary";
 import type { OkfVersion } from "./okf-version";
 import { subgraph } from "./query";
 import type { WorkspaceRecordProvenance, WorkspaceResultScope } from "./workspace-contract";
@@ -298,7 +299,7 @@ export function buildContext(graph: BundleGraph, root: string, options: BuildCon
  */
 function neighborOf(concept: Concept, id: string, version: OkfVersion): ContextNeighbor {
   const title = frontmatterText(concept.frontmatter.title, version);
-  const summary = oneLine(frontmatterText(concept.frontmatter.summary, version) ?? title);
+  const summary = oneLine(conceptSummary(concept.frontmatter, version) ?? title);
   const titlePart = title !== undefined ? ` ${title}` : "";
   const summaryPart = summary !== undefined ? ` ${summary}` : "";
   return {

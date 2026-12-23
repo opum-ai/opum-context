@@ -52,7 +52,8 @@ function fixedGitAdapter(): GitAdapter {
   };
 }
 
-function indexDoc(bundle: OkfOldBundle): string {
+/** The root index of the fixture, declaring the variant's version (or none). */
+export function indexDoc(bundle: OkfOldBundle): string {
   const versionLine = bundle === "none" ? "" : `okf_version: "${bundle}"\n`;
   return (
     "---\n" +
@@ -97,6 +98,16 @@ const ORDERS_DOC =
   "Orders are processed in batches.\n\n" +
   "See [the old decision](../adr/0001-old.md).\n";
 
+const QUOTED_DOC =
+  "---\n" +
+  "type: Reference\n" +
+  'title: "yes"\n' +
+  "summary: A page whose strings need quotes.\n" +
+  "description: 'a: b'\n" +
+  "---\n" +
+  "# Quoted\n\n" +
+  "See [the old decision](../adr/0001-old.md).\n";
+
 function storyDoc(bundle: OkfOldBundle): string {
   // 0.2 uses the OKF 0.2 `sources` provenance family; 0.1 and an undeclared bundle keep the
   // `specs` frontmatter ref that version accepts. Every Story also carries the same two
@@ -133,18 +144,21 @@ function storyDoc(bundle: OkfOldBundle): string {
   );
 }
 
-function writeDoc(root: string, rel: string, contents: string): void {
+/** Write one file at a docs-relative path, creating its directories. */
+export function writeDoc(root: string, rel: string, contents: string): void {
   const abs = join(root, "docs", rel);
   mkdirSync(join(abs, ".."), { recursive: true });
   writeFileSync(abs, contents);
 }
 
-function buildFixture(root: string, bundle: OkfOldBundle): void {
+/** The whole fixture bundle of one variant under `root/docs`. */
+export function buildFixture(root: string, bundle: OkfOldBundle): void {
   mkdirSync(join(root, "docs"), { recursive: true });
   writeDoc(root, "index.md", indexDoc(bundle));
   writeDoc(root, "adr/0001-old.md", adrDoc("Old decision", "The old ADR.", "The old decision needs a record."));
   writeDoc(root, "adr/0002-new.md", adrDoc("New decision", "The new ADR.", "A newer decision replaces the old one."));
   writeDoc(root, "reference/orders.md", ORDERS_DOC);
+  writeDoc(root, "reference/quoted.md", QUOTED_DOC);
   writeDoc(root, "stories/bulk.md", storyDoc(bundle));
 }
 

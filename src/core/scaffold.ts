@@ -27,7 +27,8 @@
 import { CONFIG_REL_PATH } from "../config";
 import { type Concept, idFromPath, serializeConcept, serializeConceptWithModeline } from "./concept";
 import { activeDataDirectory, type DataDirectoryKind, LEGACY_DATA_DIRECTORY, rebaseDataPath } from "./data-directory";
-import { defaultProfile, PROFILE_REL_PATH, type Profile } from "./profile";
+import { okfCapabilities } from "./okf-version";
+import { defaultProfile, PROFILE_REL_PATH, type Profile, profileForBundle } from "./profile";
 import { emitSchemaFiles, SCHEMAS_DIR, schemaModeline } from "./schema";
 import { versionedProvenance } from "./template";
 
@@ -166,6 +167,15 @@ function schemaFiles(profile: Profile): ScaffoldFile[] {
  * opens the fence and re-emits it on every serialize, LCLI-601.)
  */
 function rootIndexDocument(timestamp: string, profile: Profile, schemasDir: string): string {
+  if (!okfCapabilities(profile.okfVersion).rootIndexHasType) {
+    // Under OKF 0.3 the root index is bundle metadata, not a concept: no `type`, a quoted version,
+    // and the listing markers generateIndexes needs so sync can fill a fresh bundle's root listing.
+    // The marker names are spelled here rather than imported because indexes.ts imports bundle.ts,
+    // which imports scaffold.ts; they must match INDEX_BLOCK_BEGIN/INDEX_BLOCK_END exactly.
+    const indexBlockBegin = "<!-- lore:index:begin -->";
+    const indexBlockEnd = "<!-- lore:index:end -->";
+    return `---\nokf_version: "${profile.okfVersion}"\ntitle: "Documentation"\ndescription: "Root index of this OKF documentation bundle."\n---\n${ROOT_INDEX_BODY_03}\n${indexBlockBegin}\n\n${indexBlockEnd}\n`;
+  }
   const concept: Concept = {
     id: idFromPath(ROOT_INDEX_PATH),
     path: ROOT_INDEX_PATH,
@@ -200,7 +210,11 @@ export function serializeStructuralConcept(
   profile: Profile,
   schemasDir: string = SCHEMAS_DIR,
 ): string {
-  const structural = defaultProfile();
+  // Only a version whose root index is no concept (0.3) takes its own built-in profile; 0.1 and
+  // 0.2 keep the default one, so their structural files do not move.
+  const structural = okfCapabilities(profile.okfVersion).rootIndexHasType
+    ? defaultProfile()
+    : profileForBundle(defaultProfile(), { okfVersion: profile.okfVersion, source: "declared" });
   return profile.types.has(concept.type)
     ? serializeConceptWithModeline(concept, schemaModeline(concept.path, concept.type, schemasDir), {
         profile: structural,
@@ -216,6 +230,15 @@ const ROOT_INDEX_BODY = `
 # Documentation
 
 This is the root index of an OKF documentation bundle, created by \`lore init\`.
+Add concepts under \`docs/\` and link them from here. This file is the bundle's
+entry point and the only one that carries \`okf_version\`.
+`;
+
+/** The body of the scaffolded 0.3 root index, naming the fixed CLI name. */
+const ROOT_INDEX_BODY_03 = `
+# Documentation
+
+This is the root index of an OKF documentation bundle, created by \`opum-context init\`.
 Add concepts under \`docs/\` and link them from here. This file is the bundle's
 entry point and the only one that carries \`okf_version\`.
 `;

@@ -165,7 +165,7 @@ export interface BuildNewConceptInput {
   type: string;
   /** The title — set on `title:` and available as `{{title}}` in the body. */
   title: string;
-  /** The one-line summary — set on `summary:` and available as `{{summary}}` in the body. */
+  /** The one-line summary — set on `summary:` (0.1/0.2) or `description:` (0.3) and `{{summary}}` in the body. */
   summary: string;
   /** The ISO-8601 creation instant — emitted as versioned provenance and available as `{{timestamp}}`. */
   timestamp: string;
@@ -226,12 +226,20 @@ export function buildNewConcept(input: BuildNewConceptInput): BuildNewConceptRes
   warnShadowedVars(input.vars, input.docPath, warnings, seed);
   const body = renderBody(input, seed);
 
+  const capabilities = okfCapabilities(profile.okfVersion);
+  // OKF 0.3 writes the one-line summary as `description` and never writes Lore's old `summary` key.
+  // An empty or blank summary writes no key at all there: the validator's missing-description
+  // warning stays the advisory it is, and no empty `description:` reaches the file.
+  const summaryEntry =
+    capabilities.summaryKey === "description" && input.summary.trim() === ""
+      ? {}
+      : { [capabilities.summaryKey]: input.summary };
   const frontmatter: Record<string, unknown> = {
     type: input.type,
     title: input.title,
-    summary: input.summary,
+    ...summaryEntry,
     ...seed?.frontmatter,
-    ...(okfCapabilities(profile.okfVersion).attestedComputation &&
+    ...(capabilities.attestedComputation &&
     input.type === ATTESTED_COMPUTATION_TYPE &&
     profile.types.has(ATTESTED_COMPUTATION_TYPE)
       ? { runtime: "TODO" }
