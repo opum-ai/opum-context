@@ -1,6 +1,6 @@
 # MEASUREMENT ONLY (OCTX-926): never merges. Installs the packed 1.0.0
 # candidates of Context and Tasks and runs their commands on Node 18.
-name: Node 18 with the installed candidates (OCTX-926)
+name: Strict engine install, 0.15.1 and the candidate (OCTX-926)
 on:
   push:
     branches: ["measure/OCTX-926-node-18"]
@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
-        node: ["18.0.0", "18"]
+        os: [ubuntu-24.04]
+        node: ["18", "20", "22"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults: { run: { shell: bash } }
@@ -26,12 +26,15 @@ jobs:
           set -euo pipefail
           gh run download 51242639936 -R opum-ai/opum-context -n candidate-tarballs -D c/context
           gh run download 51239468239 -R opum-ai/opum-tasks -n candidate-tarballs -D c/tasks
-      - name: Install and run
+      - name: Install four ways and print what happens
         run: |
-          set -euo pipefail
-          p="$(node -p 'process.platform + "-" + process.arch')"; root="$PWD"
-          mkdir -p "$root/i" && cd "$root/i" && echo '{"private":true}' > package.json
-          files=(../c/context/opum-ai-context-1.0.0.tgz ../c/context/opum-ai-lore-1.0.0.tgz "../c/context/opum-ai-context-$p-1.0.0.tgz" ../c/tasks/opum-ai-tasks-1.0.0.tgz ../c/tasks/opum-ai-quest-1.0.0.tgz "../c/tasks/opum-ai-tasks-$p-1.0.0.tgz")
-          sha256sum "${files[@]}"
-          npm install --no-audit --no-fund --ignore-scripts "${files[@]}"
-          bash "$root/scripts/measure/node18.sh" "$root/i" "$RUNNER_TEMP/n18"
+          set -uo pipefail
+          echo "node $(node --version) npm $(npm --version)"; root="$PWD"; n=0
+          t() { n=$((n+1)); mkdir -p "$RUNNER_TEMP/s$n"; cd "$RUNNER_TEMP/s$n"; echo '{"private":true}' > package.json
+            label="$1"; shift; npm install --no-audit --no-fund --ignore-scripts "$@" > log.txt 2>&1; code=$?
+            echo "RESULT node=$(node --version) $label exit=$code warnings=$(grep -c 'EBADENGINE' log.txt) codes=$(grep -oE 'code [A-Z]+' log.txt | sort -u | tr '\n' ' ')"; cd "$root"; }
+          c=("$root/c/tasks/opum-ai-tasks-1.0.0.tgz" "$root/c/tasks/opum-ai-tasks-linux-x64-1.0.0.tgz")
+          t "0.15.1 default" @opum-ai/quest@0.15.1
+          t "0.15.1 strict" --engine-strict=true @opum-ai/quest@0.15.1
+          t "candidate default" "${c[@]}"
+          t "candidate strict" --engine-strict=true "${c[@]}"
