@@ -869,7 +869,7 @@ function main(argv) {
     );
     if (!installNew.ok) {
       failures.push(
-        `npm install (new package) exited ${installNew.result.status}: ${singleLine(installNew.result.stderr || installNew.result.stdout)}`,
+        `installing the new package with npm exited ${installNew.result.status}: ${singleLine(installNew.result.stderr || installNew.result.stdout)}`,
       );
     }
     const newBinary = findExecutable("opum-context", newPath);
@@ -1033,7 +1033,7 @@ function main(argv) {
     );
     if (!installAlias.ok) {
       failures.push(
-        `npm install (alias) exited ${installAlias.result.status}: ${singleLine(installAlias.result.stderr || installAlias.result.stdout)}`,
+        `installing the alias package with npm exited ${installAlias.result.status}: ${singleLine(installAlias.result.stderr || installAlias.result.stdout)}`,
       );
     }
     const aliasShim = join(aliasPrefix, "bin", oldName);
