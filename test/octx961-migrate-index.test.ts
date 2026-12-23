@@ -21,6 +21,7 @@ import { gitRun } from "./helpers";
  */
 
 const roots: string[] = [];
+const MIGRATE_URL = new URL("../src/core/migrate.ts", import.meta.url).href;
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -99,15 +100,21 @@ async function failsWithIndexStep(root: string, step: (real: string) => string):
     `#!/bin/sh\nfor a in "$@"; do [ "$a" = "--add" ] && { ${step(real)}; exit 0; }; done\nexec ${real} "$@"\n`,
   );
   chmodSync(join(bin, "git"), 0o755);
-  const previous = process.env.PATH;
-  process.env.PATH = `${bin}:${previous}`;
-  try {
-    const error = await migrateDataDirectory(root, { dryRun: false }).catch((thrown: unknown) => thrown);
-    expect(error).toBeInstanceOf(MigrationStagingFailure);
-    return (error as Error).message;
-  } finally {
-    process.env.PATH = previous;
-  }
+  // In a child: Bun.spawnSync looks a program up in the PATH its process started with.
+  const script = `
+    import { migrateDataDirectory } from ${JSON.stringify(MIGRATE_URL)};
+    const error = await migrateDataDirectory(${JSON.stringify(root)}, { dryRun: false }).catch((thrown) => thrown);
+    console.log(JSON.stringify({ name: error?.constructor?.name, message: error?.message }));
+  `;
+  const proc = Bun.spawnSync([process.execPath, "-e", script], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) throw new Error(`migrate child: ${proc.stderr.toString("utf8")}`);
+  const error = JSON.parse(proc.stdout.toString("utf8")) as { name?: string; message: string };
+  expect(error.name).toBe("MigrationStagingFailure");
+  return error.message;
 }
 
 /** Nothing on disk differs from the index, and the page there points at the new folder. */

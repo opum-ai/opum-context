@@ -150,6 +150,34 @@ async function cli(root: string, ...args: string[]) {
   return { code, stdout: stdout.text(), stderr: stderr.text() };
 }
 
+/**
+ * {@link cli} in a child process whose PATH is an empty folder, so it finds no git. A child, because
+ * Bun.spawnSync looks a program up in the PATH its process started with.
+ */
+function cliWithoutGit(root: string, ...args: string[]) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+  const script = `
+    import { run } from ${JSON.stringify(new URL("../src/cli.ts", import.meta.url).href)};
+    let stdout = "";
+    let stderr = "";
+    const code = await run(${JSON.stringify(["bun", "lore", "migrate", ...args])}, {
+      cwd: ${JSON.stringify(root)},
+      stdout: { write: (s) => { stdout += s; } },
+      stderr: { write: (s) => { stderr += s; } },
+      isTTY: false,
+      env: {},
+    });
+    console.log(JSON.stringify({ code, stdout, stderr }));
+  `;
+  const proc = Bun.spawnSync([process.execPath, "-e", script], {
+    env: { ...env, PATH: fixture() },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) throw new Error(`cli child: ${proc.stderr.toString("utf8")}`);
+  return JSON.parse(proc.stdout.toString("utf8")) as Awaited<ReturnType<typeof cli>>;
+}
+
 /** A git worktree whose `.lore/` has two tracked files, so the old-path count is meaningful. */
 function trackedWorkspace(): string {
   const root = fixture();
@@ -816,23 +844,16 @@ describe("migrate — a half-recorded move (OCTX-961)", () => {
     write(repoFree, ".opum/context/config.toml", 'root = "docs"\n');
     const withGit = trackedWorkspace();
     halfRecorded(withGit);
-    const bin = fixture();
-    const previous = process.env.PATH;
-    process.env.PATH = bin;
-    try {
-      const clean = await cli(repoFree, "--json");
-      expect(clean.code).toBe(0);
-      expect((JSON.parse(clean.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
+    const clean = cliWithoutGit(repoFree, "--json");
+    expect(clean.code).toBe(0);
+    expect((JSON.parse(clean.stdout) as { data: MigrationReport }).data.outcome).toBe("already-migrated");
 
-      const blocked = await cli(withGit, "--json");
-      expect(blocked.code).toBe(6);
-      expect(blocked.stdout).toBe("");
-      const envelope = JSON.parse(blocked.stderr) as { error_type: string; message: string };
-      expect(envelope.error_type).toBe("drift");
-      expect(envelope.message).toMatch(/Could not ask git whether \.lore\/ is still in its index: .+/);
-    } finally {
-      process.env.PATH = previous;
-    }
+    const blocked = cliWithoutGit(withGit, "--json");
+    expect(blocked.code).toBe(6);
+    expect(blocked.stdout).toBe("");
+    const envelope = JSON.parse(blocked.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toMatch(/Could not ask git whether \.lore\/ is still in its index: .+/);
   });
 
   test("no false alarm after a staged move: the next migrate is already-migrated exit 0", async () => {
@@ -1135,21 +1156,14 @@ describe("migrate — the named command covers everything migrate changed (OCTX-
     expect(read(broken, ".lore/stories/one.md")).toBe(before);
 
     const noGit = gitDocsInstructionWorkspace();
-    const bin = fixture();
-    const previous = process.env.PATH;
-    process.env.PATH = bin;
-    try {
-      const missing = await cli(noGit, "--json");
-      expect(missing.code).toBe(6);
-      expect(missing.stdout).toBe("");
-      const envelope = JSON.parse(missing.stderr) as { error_type: string; message: string };
-      expect(envelope.error_type).toBe("drift");
-      expect(envelope.message).toMatch(/Could not ask git whether this workspace is a git worktree: .+/);
-      expect(existsSync(join(noGit, ".lore"))).toBe(true);
-      expect(existsSync(join(noGit, ".opum"))).toBe(false);
-    } finally {
-      process.env.PATH = previous;
-    }
+    const missing = cliWithoutGit(noGit, "--json");
+    expect(missing.code).toBe(6);
+    expect(missing.stdout).toBe("");
+    const envelope = JSON.parse(missing.stderr) as { error_type: string; message: string };
+    expect(envelope.error_type).toBe("drift");
+    expect(envelope.message).toMatch(/Could not ask git whether this workspace is a git worktree: .+/);
+    expect(existsSync(join(noGit, ".lore"))).toBe(true);
+    expect(existsSync(join(noGit, ".opum"))).toBe(false);
   });
 });
 

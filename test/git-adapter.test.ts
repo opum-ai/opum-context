@@ -434,7 +434,8 @@ const root = ${JSON.stringify(root)};
   }
 }
 
-describe("a git child killed by a signal is never an answer (OCTX-964)", () => {
+// Windows has no signals and cannot run the shell-script stand-in.
+describe.skipIf(process.platform === "win32")("a git child killed by a signal is never an answer (OCTX-964)", () => {
   test("history(): a killed `git log` is a drift error, not an empty history", () => {
     const root = freshRepo();
     try {
