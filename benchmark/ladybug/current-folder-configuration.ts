@@ -1,6 +1,6 @@
 /** Checks that the program does not load configuration from the current folder. */
 
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { packageBuildConfig } from "./package-build";
 
@@ -128,6 +128,8 @@ export async function verifyCurrentFolderConfiguration(
     throw new Error("the compiled control program is missing or empty");
   }
 
+  const version = (JSON.parse(readFileSync(join(REPOSITORY_ROOT, "package.json"), "utf8")) as { version: string })
+    .version;
   const marker = join(configuredRoot, MARKER_FILENAME);
   writeFileSync(join(configuredRoot, "bunfig.toml"), 'preload = ["./loaded.js"]\n');
   writeFileSync(
@@ -173,6 +175,14 @@ export async function verifyCurrentFolderConfiguration(
         if (command.name === "environment variable" && !showsVariable(result)) {
           throw new Error("the control did not load the configuration, so this check proves nothing");
         }
+      } else if (command.name === "environment variable" && result.exitCode !== 6) {
+        throw new Error(
+          `${subject.name} ${command.name} did not give the program's own answer (exit ${result.exitCode})`,
+        );
+      } else if (command.name === "--version" && result.stdout.trim() !== version) {
+        throw new Error(`${subject.name} answered ${JSON.stringify(result.stdout)}, not version ${version}`);
+      } else if (`${result.stdout}${result.stderr}`.trim() === "") {
+        throw new Error(`${subject.name} ${command.name} printed nothing`);
       } else if (mentionsVariable(result)) {
         throw new Error(`${subject.name} shows ${CONFIG_VARIABLE} in the configured folder`);
       }
