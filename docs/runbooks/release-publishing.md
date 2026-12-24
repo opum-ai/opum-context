@@ -63,8 +63,12 @@ following exactly: a later item depends on the earlier ones.
    Measured 2026-12-09: this repository has **zero** environments. A preflight
    that refuses a credentialed job against an unprotected environment is filed
    as OCTX-853.
-3. **The stage-only token.** Create an npm token that can stage but not publish
-   plainly (Bypass 2FA on, DEC-331 (a10)), and store it as **`NPM_STAGE_TOKEN`, an
+3. **The stage-only token.** Create a granular npm token with the permission
+   "Read and write (stage only)" and Bypass 2FA **on** (DEC-331 (a10)). The
+   stage-only permission is what refuses a direct publish, bypass or not; every
+   staged version still needs the operator's approval. The bypass lets CI move
+   dist-tags: without it npm answers EOTP. So the token can point `latest` at a
+   version that exists. Store it as **`NPM_STAGE_TOKEN`, an
    environment secret on `npm-release`** — never a repository or organisation
    secret, or every workflow in the repository could read it.
 4. **G1**, the first real stage, and its measurements (below).
