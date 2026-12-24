@@ -286,6 +286,64 @@ describe.skipIf(!ignoresCase)("migrate — a name whose case differs on disk (OC
     expect(output(root, ["show", ":docs/page.md"])).toContain(".opum/context/");
     expect(output(root, ["show", ":docs/Page.md"])).toContain("../.lore/");
   });
+
+  // OCTX-970 regression guards: the new ignored-file questions must accept the index spellings
+  // exactly as the old ones did — these two are expected to pass WITHOUT a change.
+  test("the whole .lore folder known to git in another case still migrates", async () => {
+    const root = fixture();
+    const files = {
+      ".gitignore": "node_modules/\n",
+      ".LORE/config.toml": 'root = "docs"\n',
+      "docs/a.md": modeline("../.lore/schemas/adr.schema.json"),
+    };
+    for (const [path, content] of Object.entries(files)) write(root, path, content);
+    gitRun(root, ["init", "-q"]);
+    commit(root);
+    expect(output(root, ["ls-files", "-z"])).toContain(".LORE/config.toml\0");
+
+    await migrates(root);
+
+    expect(output(root, ["ls-files", "-z"])).toContain(".opum/context/config.toml\0");
+    expect(readFileSync(join(root, "docs", "a.md"), "utf8")).toContain("../.opum/context/schemas/adr.schema.json");
+  });
+
+  test("a migrate interrupted after the move with such names reruns to the undisturbed end", async () => {
+    const root = fixture();
+    const files = {
+      ".gitignore": "node_modules/\n",
+      ".LORE/config.toml": 'root = "docs"\n',
+      "docs/a.md": modeline("../.lore/schemas/adr.schema.json"),
+    };
+    for (const [path, content] of Object.entries(files)) write(root, path, content);
+    gitRun(root, ["init", "-q"]);
+    commit(root);
+    expect(output(root, ["ls-files", "-z"])).toContain(".LORE/config.toml\0");
+
+    const script = `
+      const { migrateDataDirectory } = await import(${JSON.stringify(MIGRATE_URL)});
+      const fs = await import("node:fs/promises");
+      await migrateDataDirectory(${JSON.stringify(root)}, {
+        dryRun: false,
+        move: async (from, to) => {
+          await fs.rename(from, to);
+          process.kill(process.pid, "SIGKILL");
+          await new Promise(() => {});
+        },
+      });
+    `;
+    const proc = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+    expect(proc.exitCode).not.toBe(0);
+
+    // The rerun names the case-folded spellings in the command that completes the move, exactly as
+    // the undisturbed run's would; running it leaves the index at the undisturbed end state.
+    const error = await migrateDataDirectory(root, { dryRun: false }).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(MigrationStagingFailure);
+    const message = (error as Error).message;
+    expect(message).toContain("Run: git add -A -- .LORE .opum/context docs/a.md");
+    runPrinted(root, message);
+    expect(output(root, ["ls-files"])).toContain(".opum/context/config.toml");
+    expect(output(root, ["ls-files", "--", ".lore"])).toBe("");
+  });
 });
 
 describe("migrate — refuses before writing what git could not record (OCTX-961)", () => {

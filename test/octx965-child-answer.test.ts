@@ -612,12 +612,19 @@ describe.skipIf(process.platform === "win32" || IS_ROOT)("temp folder trouble af
   const realGit = shQuote(REAL_GIT);
 
   test("temp folder unusable just before the move still says the workspace was moved", async () => {
+    // OCTX-970: the ignored-file questions are asked in the one-record-per-path form
+    // (`check-ignore -v -n -z --stdin`), and the SECOND such call is the last git question before
+    // the move — break the temp folder there, as the old `check-ignore --stdin` wrapper did.
     const wrapper = `case "$*" in
-  *"check-ignore --stdin"*)
-    ${realGit} "$@"
-    status=$?
-    /bin/chmod 500 "$OCTX965_TMP_BREAK"
-    exit $status
+  *"check-ignore -v -n -z --stdin"*)
+    printf 'x\\n' >> "$OCTX965_WRAPPER_STATE"
+    n=$(wc -l < "$OCTX965_WRAPPER_STATE" | tr -d ' ')
+    if [ "$n" = "2" ]; then
+      ${realGit} "$@"
+      status=$?
+      /bin/chmod 500 "$OCTX965_TMP_BREAK"
+      exit $status
+    fi
     ;;
 esac
 exec ${realGit} "$@"`;
@@ -1123,6 +1130,23 @@ exit 2
           expect(result.stderr).toBe(clean.stderr);
           expect(result.files).toEqual(clean.files);
           expect(result.index).toBe(clean.index);
+        },
+        // OCTX-970: the ignored-file questions are asked in the one-record-per-path form; the drop
+        // keeps the REAL exit code (1: nothing ignored in this fixture) while erasing every record,
+        // so the count proof refuses before the first move.
+        "check-ignore -v -n -z --stdin #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("answered for 0 of");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        "check-ignore -v -n -z --stdin #2": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("answered for 0 of");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
         },
         "rev-parse --is-inside-work-tree #1": (result, _clean, template) => {
           expect(result.code).toBe(6);
