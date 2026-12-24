@@ -36,7 +36,13 @@ const lib = join(prefix, win ? "" : "lib", "node_modules", "@opum-ai"); const st
 const nativeOf = (n) => { const name = `${n}-${process.platform}-${process.arch}`; const d = [join(lib, name), join(lib, n, "node_modules", "@opum-ai", name)].find(existsSync); if (!d) { console.log(`NOT RUN no ${name}`); process.exit(3); } return join(d, "bin", readdirSync(join(d, "bin")).find((f) => f.startsWith(`opum-${n}`))); };
 // The controls, compiled from the same commits with both options on.
 const compile = async (source, entry, name) => { const d = join(root, `control-${name}`); mkdirSync(d); const out = join(d, `opum-${name}${exe}`); must(await run(bun, ["build", "--compile", "--compile-autoload-bunfig", "--compile-autoload-dotenv", entry, `--outfile=${out}`], { cwd: source }), `compile the control of ${name}`); return out; };
-const controls = { context: await compile(contextSource, "src/compiled.ts", "context"), tasks: await compile(tasksSource, "src/cli/main.ts", "tasks") };
+// Context: the product's own build, with only the two options turned on.
+const contextControl = async () => {
+  const d = join(root, "control-context"); mkdirSync(d); const out = join(d, `opum-context${exe}`); const target = `bun-${win ? "windows" : process.platform}-${process.arch}${process.arch === "x64" ? "-baseline" : ""}`; const file = join(root, "control-context.ts");
+  writeFileSync(file, `import { packageBuildConfig } from ${JSON.stringify(join(contextSource, "benchmark/ladybug/package-build.ts"))};\nconst c = packageBuildConfig("src/compiled.ts", ${JSON.stringify(target)}, ${JSON.stringify(out)});\nif (c.compile.autoloadBunfig !== false || c.compile.autoloadDotenv !== false) throw new Error("the product's build has the options on");\nc.compile.autoloadBunfig = true; c.compile.autoloadDotenv = true;\nconst r = await Bun.build(c); if (!r.success) { console.error(r.logs); process.exit(1); }\n`);
+  must(await run(bun, [file], { cwd: contextSource }), "compile the control of context"); return out;
+};
+const controls = { context: await contextControl(), tasks: await compile(tasksSource, "src/cli/main.ts", "tasks") };
 // A workspace that both programs know, then the two files in it. The variable names a second, empty task store.
 const repo = join(root, "repo"); mkdirSync(repo); const node = (n, a, o = {}) => run(process.execPath, [start(n), ...a], { cwd: repo, env, ...o });
 for (const a of [["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"]]) must(await run("git", a, { cwd: repo, env }), "git");
