@@ -24,8 +24,8 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           set -euo pipefail
-          gh run download 51274036346 -R opum-ai/opum-context -n candidate-tarballs -D c/context
-          gh run download 51239468239 -R opum-ai/opum-tasks -n candidate-tarballs -D c/tasks
+          gh run download 51493980717 -R opum-ai/opum-context -n candidate-tarballs -D c/context
+          gh run download 51495790693 -R opum-ai/opum-tasks -n candidate-tarballs -D c/tasks
       - name: Install and run
         run: |
           set -euo pipefail
