@@ -22,6 +22,7 @@
 
 import { LoreError } from "../errors";
 import { bunJiraSpawn, type JiraSpawn, type JiraSpawnResult } from "./jira";
+import { startRefusal } from "./start-program";
 
 const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init` in the project root";
 
@@ -110,6 +111,8 @@ async function invokeJson(
         binary: "jira",
       });
     }
+    const refusal = startRefusal(cause);
+    if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: "jira", code });
     throw new LoreError(
       "conflict",
       `the \`jira\` CLI could not be started${cause instanceof Error ? `: ${cause.message}` : ""}`,

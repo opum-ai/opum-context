@@ -100,9 +100,11 @@ function notAWorkTree(root: string): LoreError {
 
 /** The missing-git refusal shared by the preflight's rev-parse and status spawns. */
 function missingGit(cause: unknown): LoreError {
+  const refusal = startRefusal(cause);
+  if (refusal !== null) return new LoreError("not_found", refusal);
   return new LoreError(
     "not_found",
-    startRefusal(cause) ?? "could not run `git`: the binary is not installed or not on PATH",
+    "could not run `git`: the binary is not installed or not on PATH",
     "install git and rerun the command",
     { cause: deriveMessage(cause) },
   );

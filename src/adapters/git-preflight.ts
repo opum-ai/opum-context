@@ -38,9 +38,11 @@ const NO_REPOSITORY = /not a git repository/i;
 
 /** A `git` binary that could not be started at all, reported as such rather than as "no repository". */
 function missingGit(cause: unknown, acceptsAllowNoGit: boolean): LoreError {
+  const refusal = startRefusal(cause);
+  if (refusal !== null) return new LoreError("not_found", refusal);
   return new LoreError(
     "not_found",
-    startRefusal(cause) ?? "could not run `git`: the binary is not installed or not on PATH",
+    "could not run `git`: the binary is not installed or not on PATH",
     acceptsAllowNoGit
       ? "install `git` and put it on PATH, then rerun the command, or rerun with `--allow-no-git` for a docs-only bundle"
       : "install `git` and put it on PATH, then rerun the command",

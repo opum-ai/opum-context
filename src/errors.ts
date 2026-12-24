@@ -776,3 +776,16 @@ export class WarningCollector {
     return this.messages.length;
   }
 }
+
+/**
+ * Whether a program was found but not started, because an argument would not have arrived whole. It
+ * says nothing about the thing that was asked for, so a caller never reads it as "no such task".
+ */
+export function isRefusedStart(error: unknown): boolean {
+  return (
+    error instanceof LoreError &&
+    typeof error.input === "object" &&
+    error.input !== null &&
+    (error.input as { code?: unknown }).code === "START_REFUSED"
+  );
+}

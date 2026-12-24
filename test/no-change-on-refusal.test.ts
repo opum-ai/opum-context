@@ -423,6 +423,19 @@ describe("Quest adapter viewTask distinguishes the four answers", () => {
     expect(err.input).toMatchObject({ code: "tracker.unavailable" });
     expect(stub.calls.some((args) => args[0] === "task" && args[1] === "view")).toBe(true);
   });
+
+  test("a refused start of the read rejects with its own sentence, never null", async () => {
+    const stub = questStub({ task: null });
+    const refusal = Object.assign(new Error("cannot start tool.cmd. Nothing was started."), { code: "START_REFUSED" });
+    const adapter = createQuestAdapter(root, {
+      spawn: (args) => (args[0] === "task" && args[1] === "view" ? Promise.reject(refusal) : stub.spawn(args)),
+      binary: "opum-tasks",
+      workspaceInitialized: () => true,
+    });
+    const err = await expectLoreError(() => adapter.viewTask("T-1"));
+    expect(err.type).toBe("not_found");
+    expect(err.message).toBe("cannot start tool.cmd. Nothing was started.");
+  });
 });
 
 describe("unlink checks before the page is written", () => {

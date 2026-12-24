@@ -210,7 +210,7 @@ async function spawnOrThrow(spawn: BacklogSpawn, args: readonly string[]): Promi
       throw new LoreError("not_found", "`backlog` was not found on PATH.", RUNBOOK_HINT, { binary: BACKLOG_BINARY });
     }
     const refusal = startRefusal(cause);
-    if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: BACKLOG_BINARY });
+    if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: BACKLOG_BINARY, code });
     if (code === "EACCES" || code === "EPERM") {
       throw new LoreError(
         "denied",

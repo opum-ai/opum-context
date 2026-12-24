@@ -2,7 +2,7 @@
 
 import { CONFIG_REL_PATH, type JiraTrackerConfig } from "../config";
 import { jiraStatusFlowHints } from "../core/reconcile";
-import { errnoCode, LoreError } from "../errors";
+import { errnoCode, isRefusedStart, LoreError } from "../errors";
 import type {
   BacklogComment,
   BacklogCriterion,
@@ -110,7 +110,8 @@ export function createJiraAdapter(
         });
       }
       const refusal = startRefusal(cause);
-      if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: options.binary ?? "jira" });
+      if (refusal !== null)
+        throw new LoreError("not_found", refusal, undefined, { binary: options.binary ?? "jira", code });
       throw new LoreError(
         "conflict",
         `the \`jira\` CLI could not be started${cause instanceof Error ? `: ${cause.message}` : ""}`,
@@ -212,7 +213,7 @@ export function createJiraAdapter(
       const data = await invokeJson(["issue", "get", id], "issue get");
       return recordAt(data, "issue", "jira issue get");
     } catch (error) {
-      if (error instanceof LoreError && error.type === "not_found") return null;
+      if (error instanceof LoreError && error.type === "not_found" && !isRefusedStart(error)) return null;
       throw error;
     }
   }
