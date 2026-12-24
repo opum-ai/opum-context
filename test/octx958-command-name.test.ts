@@ -89,7 +89,7 @@ const fakeGit: GitRunner = (root, args) => {
   if (invocation === "rev-parse --show-toplevel") return { ok: true, stdout: root };
   if (invocation === "rev-parse HEAD") return { ok: true, stdout: "abc123\n" };
   if (invocation === "show -s --format=%cI HEAD") return { ok: true, stdout: "2026-12-22T00:00:00Z\n" };
-  if (invocation.startsWith("diff ")) return { ok: true, stdout: "" };
+  if (invocation.startsWith("-c diff.autoRefreshIndex=true diff ")) return { ok: true, stdout: "" };
   if (invocation.startsWith("status ")) return { ok: true, stdout: "# branch.oid abc123\0# branch.head main\0" };
   return { ok: false, stdout: "" };
 };

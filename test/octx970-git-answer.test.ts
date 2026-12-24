@@ -23,6 +23,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -542,7 +543,7 @@ describe("the lock questions (advisory-lock.ts)", () => {
 
   test("a killed diff or untracked answer is a drift error; the command never runs", async () => {
     for (const [slug, match] of [
-      ["diff", (args: readonly string[]) => args[0] === "diff"],
+      ["diff", (args: readonly string[]) => args[2] === "diff"],
       ["untracked", (args: readonly string[]) => args[0] === "status"],
     ] as const) {
       const root = freshRoot(`l-${slug}-killed`);
@@ -563,7 +564,7 @@ describe("the lock questions (advisory-lock.ts)", () => {
     const root = freshRoot("l-diff-empty-ok");
     makeCheckRepo(root);
     writeFileSync(join(root, "docs", "reference", "page.md"), REF("Page", "Body changed."));
-    const result = await lockedRun(root, (args) => (args[0] === "diff" ? emptyAnswer() : undefined));
+    const result = await lockedRun(root, (args) => (args[2] === "diff" ? emptyAnswer() : undefined));
     expect(result.thrown).toBeNull();
     expect(result.ran).toBe(true);
     expect(existsSync(resultPath(root))).toBe(true);
@@ -580,10 +581,36 @@ describe("the lock questions (advisory-lock.ts)", () => {
       stderr: Buffer.alloc(0),
       pid: 1,
     };
-    const result = await lockedRun(root, (args) => (args[0] === "diff" ? exitOneEmpty : undefined));
+    const result = await lockedRun(root, (args) => (args[2] === "diff" ? exitOneEmpty : undefined));
     expect(result.thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(result.thrown)).toBe(6);
-    expect((result.thrown as Error).message).toContain("ended well but gave no answer");
+    expect((result.thrown as Error).message).toBe(
+      "`git diff HEAD --binary --no-color --no-ext-diff --no-textconv --exit-code` reported differences (exit 1) but gave no output: could not compute the tree hash for the check/sync lock",
+    );
+    expect(result.ran).toBe(false);
+    expect(existsSync(resultPath(root))).toBe(false);
+    expect(existsSync(lockPath(root))).toBe(false);
+  });
+
+  test("on the unborn branch, diff --cached with staged files, exit 1 and no output, is a drift error", async () => {
+    const root = freshRoot("l-unborn-diff-exit1-empty");
+    write(root, ".opum/context/config.toml", 'root = "docs"\n');
+    write(root, "docs/index.md", "# Docs\n");
+    initRepo(root); // no commits
+    gitRun(root, ["add", "-A"]);
+    const exitOneEmpty: ChildAnswer = {
+      exitCode: 1,
+      signal: null,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      pid: 1,
+    };
+    const result = await lockedRun(root, (args) => (args[2] === "diff" ? exitOneEmpty : undefined));
+    expect(result.thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(result.thrown)).toBe(6);
+    expect((result.thrown as Error).message).toBe(
+      "`git diff --cached --binary --no-color --no-ext-diff --no-textconv --exit-code` reported differences (exit 1) but gave no output: could not compute the tree hash for the check/sync lock",
+    );
     expect(result.ran).toBe(false);
     expect(existsSync(resultPath(root))).toBe(false);
     expect(existsSync(lockPath(root))).toBe(false);
@@ -598,14 +625,14 @@ describe("the lock questions (advisory-lock.ts)", () => {
       return root;
     };
     const killedRoot = unborn("l-unborn-diff-killed");
-    const killed = await lockedRun(killedRoot, (args) => (args[0] === "diff" ? killedAnswer() : undefined));
+    const killed = await lockedRun(killedRoot, (args) => (args[2] === "diff" ? killedAnswer() : undefined));
     expect(killed.thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(killed.thrown)).toBe(6);
     expect((killed.thrown as Error).message).toContain("git diff --cached");
     expect(killed.ran).toBe(false);
 
     const emptyRoot = unborn("l-unborn-diff-empty");
-    const empty = await lockedRun(emptyRoot, (args) => (args[0] === "diff" ? emptyAnswer() : undefined));
+    const empty = await lockedRun(emptyRoot, (args) => (args[2] === "diff" ? emptyAnswer() : undefined));
     expect(empty.thrown).toBeNull();
     expect(empty.ran).toBe(true);
   });
@@ -819,6 +846,39 @@ describe("the untracked paths and the hash they feed", () => {
     expect(statusUntracked(root, ["-c", "status.relativePaths=false"])).toEqual(expected);
     expect(statusUntracked(root, ["-c", "core.quotePath=true"])).toEqual(expected);
     expect(statusUntracked(root, ["-c", "core.quotePath=false"])).toEqual(expected);
+  });
+
+  test("with diff.autoRefreshIndex=false, a file with a new time only is no lost answer", async () => {
+    const root = freshRoot("hash-new-time");
+    makeCheckRepo(root);
+    gitRun(root, ["config", "diff.autoRefreshIndex", "false"]);
+    const before = hashOf(root);
+
+    utimesSync(join(root, "docs", "reference", "page.md"), new Date("2001-01-01"), new Date("2001-01-01"));
+    // Control: without the refresh this Git reports differences and prints nothing, asked with the
+    // lock's own flags.
+    const control = spawnSync(
+      REAL_GIT,
+      [
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "HEAD",
+        "--binary",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--exit-code",
+      ],
+      { cwd: root, encoding: "utf8", env: setupEnv },
+    );
+    expect(control.status).toBe(1);
+    expect(control.stdout).toBe("");
+
+    const result = await runCli(root, ["check", "--json"]);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(hashOf(root)).toBe(before);
   });
 
   test("an unchanged tree hashes the same twice; one changed byte in a tracked or untracked file changes it", () => {

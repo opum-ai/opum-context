@@ -481,7 +481,9 @@ export function commandInputHash(options: CommandInputOptions): string | null {
       ? ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"]
       : ["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"];
   const diffQuestion = `git ${diffArgs.join(" ")}`;
-  const diff = git(toplevel, diffArgs);
+  // With the user's `diff.autoRefreshIndex=false`, a file with a new time but the same content
+  // gives exit 1 and no output; refreshing makes git answer "no differences" (exit 0).
+  const diff = git(toplevel, ["-c", "diff.autoRefreshIndex=true", ...diffArgs]);
   // A killed child throws here. Exit 0 with no output IS the answer ("no differences"), so the
   // judge lets it pass and the exit code below decides what the output means.
   const diffOutput = judgedGitOutput(diff, {
@@ -494,7 +496,7 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   if (diffExit === null) return null; // an injected seam that carried a non-zero status without an answer
   if (diffExit === 1 && diffOutput.trim() === "") {
     // Differences (exit 1) with no output: the diff was lost, never "clean".
-    throw new GitAnswerError(diffQuestion, { kind: "empty" }, consequence, hashHint);
+    throw new GitAnswerError(diffQuestion, { kind: "lost-differences" }, consequence, hashHint);
   }
   if (diffExit !== 0 && diffExit !== 1) return null; // a git error: cannot describe the tree
   const untrackedQuestion = "git status --porcelain=v2 --branch --untracked-files=all --no-renames -z";

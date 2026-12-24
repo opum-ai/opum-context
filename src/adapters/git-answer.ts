@@ -26,8 +26,14 @@ export class GitAnswerError extends LoreError {
   constructor(
     /** The question as the user sees it, e.g. `` `git rev-parse HEAD` ``. */
     readonly question: string,
-    /** How the answer was lost: the child was killed, or it ended well but said nothing. */
-    failure: { readonly kind: "signal"; readonly signal: string } | { readonly kind: "empty" },
+    /**
+     * How the answer was lost: the child was killed, it ended well but said nothing, or a diff
+     * reported differences (exit 1) but printed none.
+     */
+    failure:
+      | { readonly kind: "signal"; readonly signal: string }
+      | { readonly kind: "empty" }
+      | { readonly kind: "lost-differences" },
     /** What a lost answer would have silently broken, e.g. "could not resolve the repository's history". */
     consequence: string,
     /** The actionable hint attached to the error. */
@@ -38,7 +44,9 @@ export class GitAnswerError extends LoreError {
     const message =
       failure.kind === "signal"
         ? `\`${question}\` was terminated by ${failure.signal}: ${consequence}`
-        : `\`${question}\` ended well but gave no answer: ${consequence}`;
+        : failure.kind === "empty"
+          ? `\`${question}\` ended well but gave no answer: ${consequence}`
+          : `\`${question}\` reported differences (exit 1) but gave no output: ${consequence}`;
     super("drift", message, hint, {
       ...input,
       ...(failure.kind === "signal" ? { signal: failure.signal } : {}),
