@@ -27,9 +27,9 @@ let origin; const server = createServer((q, s) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r)); origin = `http://127.0.0.1:${server.address().port}`;
 const prefix = join(root, "prefix"), home = join(root, "home"), rc = join(root, "npmrc"); for (const d of [prefix, home]) mkdirSync(d);
 writeFileSync(rc, `@opum-ai:registry=${origin}/\nprefix=${prefix}\ncache=${join(root, "cache")}\nupdate-notifier=false\nfund=false\naudit=false\n`);
-const env = { ...process.env, HOME: home, USERPROFILE: home, NPM_CONFIG_USERCONFIG: rc }; const path = Object.entries(env).find(([k]) => k.toLowerCase() === "path")[1];
-for (const k of Object.keys(env)) if (k.toLowerCase() === "path" || /^(OPUM|QUEST|LORE)_/.test(k)) delete env[k];
-Object.assign(env, { OPUM_CONTEXT_QUEST_ACTOR: "test", OPUM_CONTEXT_QUEST_ACTOR_KIND: "human" });
+const env = { ...process.env }; const path = Object.entries(env).find(([k]) => k.toLowerCase() === "path")[1];
+for (const k of Object.keys(env)) if (k.toLowerCase() === "path" || /^(OPUM|QUEST|LORE|npm_config)_/i.test(k) || /^(home|userprofile)$/i.test(k)) delete env[k];
+Object.assign(env, { HOME: home, USERPROFILE: home, NPM_CONFIG_USERCONFIG: rc, OPUM_CONTEXT_QUEST_ACTOR: "test", OPUM_CONTEXT_QUEST_ACTOR_KIND: "human" });
 const bin = win ? prefix : join(prefix, "bin"); env.PATH = [bin, nodeDir, path].join(delimiter);
 must(await run(process.execPath, [npmCli, "install", "-g", "@opum-ai/core", "@opum-ai/context", "@opum-ai/tasks"], { cwd: root, env }), "npm install");
 const lib = join(prefix, win ? "" : "lib", "node_modules", "@opum-ai"); const start = (n) => { const d = join(lib, n); return join(d, Object.values(JSON.parse(readFileSync(join(d, "package.json"), "utf8")).bin)[0]); };
