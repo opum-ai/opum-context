@@ -832,7 +832,8 @@ describe("the untracked paths and the hash they feed", () => {
     const root = freshRoot("paths-parity");
     makeCheckRepo(root);
     write(root, "space name.md", "s\n");
-    write(root, "line1\nline2.md", "l\n");
+    // Windows does not allow a line break in a file name.
+    if (process.platform !== "win32") write(root, "line1\nline2.md", "l\n");
     write(root, "äöü.md", "u\n");
     write(root, "untracked-folder/one.md", "1\n");
     write(root, "untracked-folder/two.md", "2\n");
