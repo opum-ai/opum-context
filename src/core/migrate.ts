@@ -686,7 +686,7 @@ function ignoredAmong(root: string, paths: readonly string[]): Set<string> {
  * `git check-ignore -v -n -z --stdin`, asked for EVERY `paths` at once (OCTX-970): with `-n`, git
  * answers one record per asked path — a path some rule ignores as
  * `source <NUL> line <NUL> pattern <NUL> path`, any other path as three EMPTY fields and the path
- * (measured; pinned in test/scratch-probe.test.ts). The one-record-per-path shape is what tells a
+ * (measured; pinned in test/octx970-git-shapes.test.ts). The one-record-per-path shape is what tells a
  * lost answer — a killed child, an exit-0 empty answer, or an answer with fewer records than paths
  * — from the real answer "nothing is ignored", which `check-ignore` reports as exit 1. Returns the
  * ignored paths with the rule that matches each. `nothingWasWritten` picks the claim the refusal
