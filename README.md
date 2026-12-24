@@ -44,7 +44,8 @@ semantic exit codes, machine-readable `--json`).
 Every package of 1.0.0 is built and staged by GitHub Actions with npm
 provenance. `npm audit signatures`, run in a project that has the package
 installed, verifies it. The command also passes when a package has no
-attestation, so check that this one is listed by
+attestation, so check that this one and its platform package, which holds the
+program, are in the `verified` list of
 `npm audit signatures --json --include-attestations`. Use it with Opum Tasks
 1.0.0; the two are tested together.
 
@@ -148,7 +149,8 @@ Backlog.md (>=1.49.0) — e.g. `npm install -g backlog.md`; see the
 
 ## Quickstart (CLI-first)
 
-Every command is idempotent and emits stable exit codes. All of them are
+Every command emits stable exit codes; a write that would replace an existing
+page stops with exit code 5. All of them are
 non-interactive by default — the one exception is `opum-context init`, which runs a
 guided wizard on a bare, interactive-terminal invocation (detecting and offering
 Claude Code and Codex agent bridges, downstream doc-site scaffolds, and a backlog
@@ -267,13 +269,14 @@ opum-context graph --json                     # cross-link graph + token estimat
 opum-context graph --dot                      # Graphviz DOT
 opum-context export > lore-projection.jsonl   # full consumer-neutral OKF/task projection
 opum-context orphans                          # tasks with no owning doc; docs whose tasks vanished
-opum-context replace "OldName" "NewName" --in 'reference/**' --dry-run
+opum-context replace "OldName" "NewName" --in 'docs/reference/**' --dry-run
 opum-context rename reference/orders reference/order-lines   # graph-aware: rewrites inbound links
-opum-context supersede adr/0004-foo adr/0009-bar             # sets superseded_by/supersedes/status
+opum-context supersede adr/0004-foo adr/0009-bar --rewrite-links   # sets superseded_by/supersedes/status, moves links
 ```
 
-`replace` skips the regions Opum Context manages; `rename`/`supersede` use the bundle
-graph to rewrite all inbound links and frontmatter refs.
+`replace` skips the regions Opum Context manages; its `--in` pattern starts at the
+repository root. `rename` rewrites inbound links and frontmatter refs. `supersede`
+moves inbound links to the successor only with `--rewrite-links`.
 
 ---
 
