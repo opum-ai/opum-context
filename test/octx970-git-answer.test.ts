@@ -28,10 +28,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { createBacklogAdapter } from "../src/adapters/backlog";
 import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
-import { createBacklogAdapter } from "../src/adapters/backlog";
+import { realForgeAdapter } from "../src/adapters/forge";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../src/adapters/git-answer";
 import { realGitPreflight } from "../src/adapters/git-preflight";
@@ -39,10 +40,15 @@ import { runLockedCommand } from "../src/commands/advisory-run";
 import { runAgents } from "../src/commands/agents";
 import { runCheck } from "../src/commands/check";
 import { gitIgnoredEntries } from "../src/commands/discover";
+import { runGraph } from "../src/commands/graph";
 import { runInit } from "../src/commands/init";
+import { runQuery } from "../src/commands/query";
 import { advisoryLockPath, advisoryResultPath, commandInputHash, realGitRunner } from "../src/core/advisory-lock";
+import { loadCrossRef } from "../src/core/cross-ref";
 import { resolveDecisionQualifier } from "../src/core/decision-ref";
-import { exitCodeFor, LoreError } from "../src/errors";
+import { loadRetrievalGraph } from "../src/core/retrieval";
+import { loadWorkspaceProjection } from "../src/core/workspace-source";
+import { exitCodeFor, LoreError, WarningCollector } from "../src/errors";
 import type { OutputContext } from "../src/output";
 import { commitBacklogIfDirty, type GitSpawn, type GitSpawnResult } from "../src/state";
 import { preflightTrackerPersistence } from "../src/tracker-persistence";
@@ -83,12 +89,12 @@ function okAnswer(stdout: string): ChildAnswer {
  */
 async function withInjectedGitAnswer(
   work: () => unknown,
-  answerFor: (args: readonly string[]) => ChildAnswer | undefined,
+  answerFor: (args: readonly string[], options?: { readonly cwd?: string }) => ChildAnswer | undefined,
 ): Promise<void> {
   const real = childAnswerModule.childAnswer;
   const spy = spyOn(childAnswerModule, "childAnswer").mockImplementation((command, args, options) => {
     if (command === "git") {
-      const answer = answerFor(args);
+      const answer = answerFor(args, options);
       if (answer !== undefined) return answer;
     }
     return real(command, args, options);
@@ -723,27 +729,424 @@ describe("the init preflight questions (git-preflight.ts)", () => {
     expect((error as LoreError).type).toBe("validation");
   });
 
-  test.skipIf(process.platform === "win32")("init with an empty work-tree answer exits 6, writes nothing, and never offers git init", async () => {
-    const bin = join(BASE, "pf-bin");
-    mkdirSync(bin, { recursive: true });
-    const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-    writeFileSync(
-      join(bin, "git"),
-      `#!/bin/sh
+  test.skipIf(process.platform === "win32")(
+    "init with an empty work-tree answer exits 6, writes nothing, and never offers git init",
+    async () => {
+      const bin = join(BASE, "pf-bin");
+      mkdirSync(bin, { recursive: true });
+      const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh
 if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then exit 0; fi
 exec ${shQuote(REAL_GIT)} "$@"
 `,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const plain = freshRoot("pf-cli-empty");
+      const result = await runCli(plain, ["init", "--no-tracker", "--json"], {
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+      });
+      expect(result.code).toBe(6);
+      expect(result.stderr).toContain("`git rev-parse --is-inside-work-tree` ended well but gave no answer");
+      expect(result.stderr).not.toContain("not a git worktree");
+      expect(result.stderr).not.toContain("`git init`");
+      expect(snapshot(plain)).toEqual({});
+    },
+  );
+});
+
+describe("the workspace member branch question (workspace-source.ts)", () => {
+  /** A two-member workspace fixture: each member is a real repository, the manifest expects no ref. */
+  function makeWorkspace(slug: string): string {
+    const root = freshRoot(slug);
+    for (const member of ["alpha", "beta"]) {
+      makeCheckRepo(join(root, "members", member));
+    }
+    write(
+      root,
+      "workspace.json",
+      JSON.stringify({
+        schemaVersion: "lore-workspace-manifest/1",
+        workspaceId: slug,
+        members: ["alpha", "beta"].map((memberId) => ({
+          memberId,
+          locator: `members/${memberId}`,
+          displayName: memberId,
+          expectedRef: null,
+        })),
+        links: [],
+      }),
     );
-    chmodSync(join(bin, "git"), 0o755);
-    const plain = freshRoot("pf-cli-empty");
-    const result = await runCli(plain, ["init", "--no-tracker", "--json"], {
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
+    return root;
+  }
+
+  const load = (root: string, tolerate: boolean) =>
+    loadWorkspaceProjection({ root, manifestPath: "workspace.json", tolerateMemberFailures: tolerate });
+
+  test("a killed branch answer ends the load with 6, for the tolerant caller too: no member is skipped", async () => {
+    for (const tolerate of [false, true]) {
+      const root = makeWorkspace(`ws-killed-${tolerate}`);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await load(root, tolerate);
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args, options) =>
+          args[0] === "symbolic-ref" && options?.cwd !== undefined && basename(options.cwd) === "beta"
+            ? killedAnswer()
+            : undefined,
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect((thrown as Error).message).toBe(
+        "`git symbolic-ref -q HEAD` was terminated by SIGKILL: could not tell which branch a workspace member is on",
+      );
+    }
+  });
+
+  test("an empty branch answer is a drift error too: a symbolic HEAD always prints its target", async () => {
+    const root = makeWorkspace("ws-empty");
+    let thrown: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            await load(root, false);
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      (args) => (args[0] === "symbolic-ref" ? emptyAnswer() : undefined),
+    );
+    expect(thrown).toBeInstanceOf(GitAnswerError);
+    expect((thrown as Error).message).toContain("ended well but gave no answer");
+  });
+
+  test("an ordinary member failure is still skipped by the tolerant caller, and a member without git too", async () => {
+    // Control: the new refusal is only for a LOST answer — a broken member remains skippable.
+    const root = makeWorkspace("ws-ordinary");
+    const loaded = await loadWorkspaceProjection({
+      root,
+      manifestPath: "workspace.json",
+      tolerateMemberFailures: true,
+      resolveGitRef: (memberRoot) => {
+        if (basename(memberRoot) === "beta") throw new Error("broken member");
+        return "refs/heads/main";
+      },
     });
-    expect(result.code).toBe(6);
-    expect(result.stderr).toContain("`git rev-parse --is-inside-work-tree` ended well but gave no answer");
-    expect(result.stderr).not.toContain("not a git worktree");
-    expect(result.stderr).not.toContain("`git init`");
-    expect(snapshot(plain)).toEqual({});
+    expect(loaded.skippedMembers.map((skipped) => skipped.memberId)).toEqual(["beta"]);
+    expect(loaded.members.map((member) => member.memberId)).toEqual(["alpha"]);
+
+    // A member without git is the wrapped validation failure, skipped as before (OCTX-970 keeps it).
+    const noGit = makeWorkspace("ws-nogit");
+    let skipped: unknown = null;
+    await withMissingGit(async () => {
+      skipped = await load(noGit, true).catch((thrown: unknown) => thrown);
+    });
+    expect(skipped).not.toBeInstanceOf(GitAnswerError);
+  });
+});
+
+describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () => {
+  /** A repo with `origin` configured and `origin/dev` anchored, so the view's reads run for real. */
+  function crossRepo(slug: string): string {
+    const root = freshRoot(slug);
+    makeCheckRepo(root);
+    gitRun(root, ["branch", "-m", "dev"]);
+    appendFileSync(
+      join(root, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:opum-ai/lore-cli.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+    );
+    gitRun(root, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    return root;
+  }
+
+  /** The same fixture, but `origin` points at an OFFLINE bare repository the view can fetch dev from. */
+  function fetchableCrossRepo(slug: string): string {
+    const root = freshRoot(slug);
+    makeCheckRepo(root);
+    const bare = freshRoot(`${slug}-remote`);
+    gitRun(bare, ["init", "--bare", "-q"]);
+    gitRun(root, ["push", "-q", bare, "HEAD:refs/heads/dev"]);
+    appendFileSync(
+      join(root, ".git", "config"),
+      `[remote "origin"]\n\turl = "${bare.replaceAll("\\", "/")}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+    );
+    gitRun(root, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    return root;
+  }
+
+  async function view(root: string, answerFor: Parameters<typeof withInjectedGitAnswer>[1], allowPartial = true) {
+    const warnings = new WarningCollector();
+    let thrown: unknown = null;
+    let result: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            result = await loadCrossRef({
+              root,
+              selection: { mode: "explicit", refs: ["origin/dev", "refs/heads/dev"] },
+              query: { text: "Body" },
+              warnings,
+              allowPartial,
+            });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      answerFor,
+    );
+    return { thrown, result, warnings: warnings.list() };
+  }
+
+  /** The second ref's resolve answer is lost: the first ref is read, the view answers partially. */
+  test("a killed or empty resolve answer makes the ref unreadable naming the killed git", async () => {
+    let resolves = 0;
+    const killed = await view(crossRepo("cr-resolve-killed"), (args) => {
+      if (args[0] !== "rev-parse" || args[1] !== "--verify") return undefined;
+      resolves += 1;
+      return resolves === 2 ? killedAnswer() : undefined;
+    });
+    expect(killed.thrown).toBeNull();
+    expect(
+      killed.warnings.some((warning) => warning.includes("`git rev-parse --verify --quiet` was terminated by SIGKILL")),
+    ).toBe(true);
+    const coverage = (killed.result as { coverage: { refsUnreadable: { reason: string }[] } }).coverage;
+    expect(
+      coverage.refsUnreadable.some((ref) =>
+        ref.reason.includes("`git rev-parse --verify --quiet` was terminated by SIGKILL"),
+      ),
+    ).toBe(true);
+
+    let empties = 0;
+    const empty = await view(crossRepo("cr-resolve-empty"), (args) => {
+      if (args[0] !== "rev-parse" || args[1] !== "--verify") return undefined;
+      empties += 1;
+      return empties === 2 ? emptyAnswer() : undefined;
+    });
+    expect(empty.thrown).toBeNull();
+    expect(
+      empty.warnings.some((warning) =>
+        warning.includes("`git rev-parse --verify --quiet` ended well but gave no answer"),
+      ),
+    ).toBe(true);
+  });
+
+  test("a killed archive makes the ref unreadable naming the killed git", async () => {
+    // Only the FIRST ref's docs archive loses its answer; the second ref is still read.
+    let archives = 0;
+    const { thrown, warnings } = await view(crossRepo("cr-archive"), (args) => {
+      if (args[0] !== "archive") return undefined;
+      archives += 1;
+      return archives === 1 ? killedAnswer() : undefined;
+    });
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git archive` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("a killed PROFILE archive makes the ref unreadable too, never silently skipped", async () => {
+    // The docs archive answers first; the profile archive is the SECOND archive call.
+    let archives = 0;
+    const { thrown, warnings } = await view(crossRepo("cr-profile"), (args) => {
+      if (args[0] !== "archive") return undefined;
+      archives += 1;
+      return archives === 2 ? killedAnswer() : undefined;
+    });
+    expect(thrown).toBeNull();
+    expect(archives).toBeGreaterThanOrEqual(2);
+    expect(warnings.some((warning) => warning.includes("`git archive` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("a killed origin answer to the anchor check is the drift error naming it, never 'no origin'", async () => {
+    const { thrown } = await openPrs(
+      fetchableCrossRepo("cr-hasremote"),
+      (args) => (args[0] === "remote" ? killedAnswer() : undefined),
+      false,
+    );
+    expect(thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect((thrown as Error).message).toContain("`git remote get-url origin` was terminated by SIGKILL");
+  });
+
+  /** The open-PR population over the fetchable fixture, with one PR whose head is the local commit. */
+  async function openPrs(root: string, answerFor: Parameters<typeof withInjectedGitAnswer>[1], allowPartial: boolean) {
+    const head = gitRun(root, ["rev-parse", "HEAD"]).trim();
+    const warnings = new WarningCollector();
+    let thrown: unknown = null;
+    let result: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            result = await loadCrossRef({
+              root,
+              selection: { mode: "open-prs", refs: [] },
+              query: { text: "Body" },
+              forge: {
+                listOpenPullRequests: async () => ({
+                  ok: true,
+                  repository: "opum-ai/lore-cli",
+                  pullRequests: [{ number: 1, headRefName: "feature-1", headRefOid: head }],
+                }),
+              },
+              warnings,
+              allowPartial,
+            });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      answerFor,
+    );
+    return { thrown, result, warnings: warnings.list() };
+  }
+
+  test("a killed has-object answer makes the pull-request ref unreadable naming the killed git", async () => {
+    const { thrown, warnings } = await openPrs(
+      fetchableCrossRepo("cr-has-object"),
+      (args) => (args[0] === "cat-file" ? killedAnswer() : undefined),
+      true,
+    );
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git cat-file -e` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("a killed fetch answer makes the ref unreadable naming the killed git", async () => {
+    const { thrown, warnings } = await openPrs(
+      fetchableCrossRepo("cr-fetch"),
+      (args) => (args[0] === "fetch" ? killedAnswer() : undefined),
+      true,
+    );
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git fetch` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("a killed origin answer inside the forge discovery is incomplete coverage naming the killed git", async () => {
+    // The open-PR population: hasRemote and resolve answer for real (anchor checks), then the
+    // forge's OWN origin read — the second `remote get-url origin` — loses its answer.
+    const run = async (root: string, allowPartial: boolean) => {
+      let remoteCalls = 0;
+      let thrown: unknown = null;
+      let result: unknown = null;
+      const warnings = new WarningCollector();
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              result = await loadCrossRef({
+                root,
+                selection: { mode: "open-prs", refs: [] },
+                query: { text: "Body" },
+                forge: realForgeAdapter(),
+                warnings,
+                allowPartial,
+              });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args) => {
+          if (args[0] !== "remote") return undefined;
+          remoteCalls += 1;
+          return remoteCalls === 2 ? killedAnswer() : undefined;
+        },
+      );
+      return { thrown, result, warnings: warnings.list(), remoteCalls };
+    };
+
+    const partial = await run(fetchableCrossRepo("cr-forge-partial"), true);
+    expect(partial.thrown).toBeNull();
+    expect(partial.remoteCalls).toBe(2);
+    // The discovery failure is carried by the coverage object (the --json vehicle), never as a
+    // claim that no origin remote is configured.
+    const coverage = (partial.result as { coverage: { refsUnreadable: { reason: string }[] } }).coverage;
+    expect(
+      coverage.refsUnreadable.some((ref) =>
+        ref.reason.includes("`git remote get-url origin` was terminated by SIGKILL"),
+      ),
+    ).toBe(true);
+    expect(coverage.refsUnreadable.some((ref) => ref.reason.includes("no `origin` remote is configured"))).toBe(false);
+
+    const refused = await run(fetchableCrossRepo("cr-forge-refused"), false);
+    expect(refused.thrown).toBeInstanceOf(LoreError);
+    expect(exitCodeFor(refused.thrown)).toBe(6);
+    expect((refused.thrown as Error).message).toContain("`git remote get-url origin` was terminated by SIGKILL");
+  });
+});
+
+describe("the indexed fallback names the killed git (retrieval.ts)", () => {
+  test("query and graph answer with exit 0 and a warning naming the killed HEAD answer, also in --json", async () => {
+    const root = freshRoot("rt-fallback");
+    makeCheckRepo(root);
+    for (const mode of ["plain", "json"] as const) {
+      const out = capture();
+      const err = capture();
+      let code: number | Promise<number> = 0;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            code = runQuery({
+              root,
+              args: ["Body"],
+              output: { mode, color: false },
+              stdout: out,
+              stderr: err,
+              retrieval: loadRetrievalGraph,
+            });
+          })(),
+        (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+      );
+      expect(await code).toBe(0);
+      expect(out.text()).toContain("reference/page");
+      expect(err.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
+      expect(err.text()).toContain("using the in-memory reference backend");
+    }
+
+    const graphOut = capture();
+    const graphErr = capture();
+    let graphCode: number | Promise<number> = 0;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          graphCode = runGraph({
+            root,
+            output: { mode: "plain", color: false },
+            args: [],
+            stdout: graphOut,
+            stderr: graphErr,
+            retrieval: loadRetrievalGraph,
+          });
+        })(),
+      (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+    );
+    expect(await graphCode).toBe(0);
+    expect(graphErr.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
+  });
+
+  test("under the indexed policy the lost answer is the drift error, exit 6, nothing published", async () => {
+    const root = freshRoot("rt-indexed");
+    makeCheckRepo(root);
+    let thrown: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            await loadRetrievalGraph({ root, policy: "indexed" });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+    );
+    expect(thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(thrown)).toBe(6);
   });
 });
 
@@ -757,7 +1160,7 @@ describe("the status-before-write question (backlog.ts)", () => {
 
     await withInjectedGitAnswer(
       () => {
-        const error = caught(() => adapter.assertWriteReady());
+        const error = caught(() => adapter.assertWriteReady?.());
         expect(error).toBeInstanceOf(GitAnswerError);
         expect((error as Error).message).toBe(
           "`git status` was terminated by SIGKILL: lore could not commit backlog/ changes",
@@ -770,7 +1173,7 @@ describe("the status-before-write question (backlog.ts)", () => {
     await withInjectedGitAnswer(
       () => {
         // The output is not read and the exit code decides: an exit-0 empty answer IS "clean".
-        expect(() => adapter.assertWriteReady()).not.toThrow();
+        expect(() => adapter.assertWriteReady?.()).not.toThrow();
       },
       (args) => (args[0] === "status" ? emptyAnswer() : undefined),
     );
@@ -782,10 +1185,7 @@ describe("the origin question (decision-ref.ts)", () => {
   function repoWithOrigin(slug: string): string {
     const root = freshRoot(slug);
     makeCheckRepo(root);
-    appendFileSync(
-      join(root, ".git", "config"),
-      "[remote \"origin\"]\n\turl = git@github.com:opum-ai/lore-cli.git\n",
-    );
+    appendFileSync(join(root, ".git", "config"), '[remote "origin"]\n\turl = git@github.com:opum-ai/lore-cli.git\n');
     return root;
   }
 

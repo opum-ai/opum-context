@@ -43,6 +43,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { type ForgeAdapter, realForgeAdapter } from "../adapters/forge";
+import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { LoreError, singleLine, stripAnsiAndControls, type WarningCollector } from "../errors";
 import { parseStoreZip } from "../zip-store";
 import { type BundleGraph, loadBundle } from "./bundle";
@@ -99,14 +100,20 @@ export interface CrossRefSelection {
 /** One step of local git plumbing, classified rather than thrown (the view's failures are coverage, not crashes). */
 export type GitStep<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
 
-/** The injectable git seam the view reads refs through; the real one shells `git`, never throws. */
+/**
+ * The injectable git seam the view reads refs through; the real one shells `git`. Its failures are
+ * classified, never thrown — with one judged exception (OCTX-970): a LOST answer (a killed child,
+ * or an exit-0 empty answer on a question where empty is not a real answer) is never read as data;
+ * it is the classified reason naming the question and the signal, except `hasRemote`'s, which
+ * throws the `drift` error so "no origin" is never claimed for it.
+ */
 export interface CrossRefGit {
-  /** Whether a remote of this name is configured. */
+  /** Whether a remote of this name is configured. A lost answer throws the judged drift error. */
   hasRemote(cwd: string, name: string): boolean;
   /** Resolve a local ref to its full commit SHA. */
   resolve(cwd: string, ref: string): GitStep<string>;
-  /** Whether a commit object is already present locally. */
-  hasObject(cwd: string, sha: string): boolean;
+  /** Whether a commit object is already present locally; a lost answer is the classified reason. */
+  hasObject(cwd: string, sha: string): GitStep<boolean>;
   /** Fetch one refspec into the object store, returning the SHA fetched (FETCH_HEAD). */
   fetch(cwd: string, refspec: string): GitStep<string>;
   /** Read `<sha>:<path>` as a parsed stored zip; a path absent at that ref is `ok` with an empty map. */
@@ -407,7 +414,10 @@ function readOneRef(
     const bundleSafe = materialize(archive.value, tempRoot);
     if (!bundleSafe.ok) return unreadable(bundleSafe.reason);
     for (const profileArchive of profileArchives) {
-      if (!profileArchive.ok || profileArchive.value.size === 0) continue;
+      // A lost profile archive (a killed git) makes the ref unreadable, never silently skipped
+      // (OCTX-970); a profile simply absent at the ref is an EMPTY archive, which stays a skip.
+      if (!profileArchive.ok) return unreadable(profileArchive.reason);
+      if (profileArchive.value.size === 0) continue;
       const written = materialize(profileArchive.value, tempRoot);
       if (!written.ok) return unreadable(written.reason);
     }
@@ -467,7 +477,9 @@ function resolveRefSha(planned: PlannedRef, cwd: string, git: CrossRefGit): GitS
   if (planned.kind === "pull-request") {
     // Discovered heads are usually remote-only objects; when the commit is already local there is
     // nothing to fetch and the discovered SHA IS what gets read.
-    if (git.hasObject(cwd, planned.headRefOid)) return { ok: true, value: planned.headRefOid };
+    const local = git.hasObject(cwd, planned.headRefOid);
+    if (!local.ok) return local; // a lost answer names the killed git; the ref reads unreadable
+    if (local.value) return { ok: true, value: planned.headRefOid };
     return git.fetch(cwd, planned.ref);
   }
   // dev is always re-read from the remote: a stale remote-tracking ref would answer for a
@@ -553,19 +565,53 @@ function scrubPaths(text: string): string {
   return text.replace(/(?:[A-Za-z]:)?[\\/]{1,2}[^\s'"`,;)\]]*/gu, "<path>");
 }
 
-/** Build the real {@link CrossRefGit}, shelling `git` in `cwd`. Never throws. */
+/** Build the real {@link CrossRefGit}, shelling `git` in `cwd`. Its failures are classified, never thrown. */
 export function realCrossRefGit(): CrossRefGit {
   return {
     hasRemote(cwd, name) {
-      return run(cwd, ["remote", "get-url", name]).ok;
+      // A configured remote always prints its URL, so a lost answer must never read as "no origin"
+      // (OCTX-970): it throws the judged drift error instead of the exit-3 claim.
+      const result = run(cwd, ["remote", "get-url", name], {
+        judge: {
+          command: `git remote get-url ${name}`,
+          consequence: "the cross-ref view could not tell whether the remote exists",
+          emptyIsLegitimate: false,
+          throwOnLost: true,
+        },
+      });
+      return result.ok;
     },
     resolve(cwd, ref) {
-      const proc = run(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-      if (!proc.ok) return { ok: false, reason: `\`${ref}\` does not resolve to a commit in this checkout` };
-      return { ok: true, value: proc.value };
+      const result = run(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+        judge: {
+          command: "git rev-parse --verify --quiet",
+          consequence: `could not resolve ${ref} to a commit`,
+          emptyIsLegitimate: false, // a resolved ref always prints its full sha
+        },
+      });
+      if (!result.ok) {
+        // A lost answer keeps its own reason (which names the killed git); a plain failure keeps
+        // the ref-shaped message.
+        return result.lost === true
+          ? { ok: false, reason: result.reason }
+          : { ok: false, reason: `\`${ref}\` does not resolve to a commit in this checkout` };
+      }
+      return { ok: true, value: result.value };
     },
     hasObject(cwd, sha) {
-      return run(cwd, ["cat-file", "-e", `${sha}^{commit}`]).ok;
+      const result = run(cwd, ["cat-file", "-e", `${sha}^{commit}`], {
+        judge: {
+          command: "git cat-file -e",
+          consequence: `could not tell whether ${sha} is already local`,
+          emptyIsLegitimate: true, // the exit code decides; `cat-file -e` prints nothing
+        },
+      });
+      if (!result.ok) {
+        // A lost answer names the killed git (unreadable); a non-zero exit IS the answer
+        // "not local", which the caller turns into a fetch.
+        return result.lost === true ? result : { ok: true, value: false };
+      }
+      return { ok: true, value: true };
     },
     fetch(cwd, refspec) {
       // `--refmap=` (an EMPTY refmap) is what makes this read-only, and it is not decoration: with
@@ -579,6 +625,11 @@ export function realCrossRefGit(): CrossRefGit {
       // reviewer would not look.
       const fetched = run(cwd, ["fetch", "--no-tags", "--quiet", "--refmap=", "origin", refspec], {
         keepStderr: true,
+        judge: {
+          command: "git fetch",
+          consequence: "could not fetch the ref",
+          emptyIsLegitimate: true, // `--quiet` prints nothing; the exit code decides
+        },
       });
       if (!fetched.ok) return { ok: false, reason: fetched.reason };
       const head = run(cwd, ["rev-parse", "FETCH_HEAD"]);
@@ -592,6 +643,20 @@ export function realCrossRefGit(): CrossRefGit {
       } catch (cause) {
         if (cause instanceof LoreError) throw cause;
         return { ok: false, reason: "the `git` CLI is not installed or not on PATH" };
+      }
+      try {
+        // A zip always has bytes, so an exit-0 empty answer is a lost one, never an empty archive;
+        // a killed child is never an answer at all. Both become the classified reason, so the ref
+        // reads unreadable and the coverage names the killed git (OCTX-970).
+        judgeGitAnswer(proc, {
+          command: "git archive",
+          consequence: `could not read ${path} at the ref`,
+          hint: "check that git is healthy and rerun the command",
+          emptyIsLegitimate: false,
+        });
+      } catch (error) {
+        if (error instanceof GitAnswerError) return { ok: false, reason: error.message };
+        throw error;
       }
       if (proc.exitCode !== 0) {
         const stderr = decode(proc.stderr);
@@ -610,12 +675,31 @@ export function realCrossRefGit(): CrossRefGit {
   };
 }
 
-/** Run one git command, returning stdout trimmed on success and a classified reason on failure. */
+/** The one judgement a `run` caller asks for its question (OCTX-970). */
+interface RunJudgement {
+  /** The question as the user sees it. */
+  readonly command: string;
+  /** What a lost answer would have silently broken. */
+  readonly consequence: string;
+  /** Whether an exit-0 empty answer is a real answer for this question. */
+  readonly emptyIsLegitimate: boolean;
+  /** Throw the judged drift error instead of classifying it (the anchor check, never "no origin"). */
+  readonly throwOnLost?: boolean;
+}
+
+/** `run`'s failure: `lost` marks a lost answer whose reason names the killed git. */
+type RunFailure = { readonly ok: false; readonly reason: string; readonly lost: boolean };
+
+/**
+ * Run one git command, returning stdout trimmed on success and a classified reason on failure.
+ * With {@link RunJudgement}, a lost answer — a killed child, or an exit-0 empty answer where empty
+ * is not a real answer — is classified (or thrown) instead of being read as data (OCTX-970).
+ */
 function run(
   cwd: string,
   args: readonly string[],
-  options: { readonly keepStderr?: boolean } = {},
-): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string } {
+  options: { readonly keepStderr?: boolean; readonly judge?: RunJudgement } = {},
+): { readonly ok: true; readonly value: string; readonly exitCode: number } | RunFailure {
   let proc: ChildAnswer;
   try {
     proc = childAnswer("git", args, { cwd });
@@ -625,7 +709,17 @@ function run(
     // a missing binary. Unguarded, a PATH without git would escape this module's
     // classified-failure contract as an uncaught exit 1, which is exactly what the operator's
     // condition forbids.
-    return { ok: false, reason: "the `git` CLI is not installed or not on PATH" };
+    return { ok: false, lost: false, reason: "the `git` CLI is not installed or not on PATH" };
+  }
+  if (options.judge !== undefined) {
+    try {
+      judgeGitAnswer(proc, { hint: "check that git is healthy and rerun the command", ...options.judge });
+    } catch (error) {
+      if (error instanceof GitAnswerError && options.judge.throwOnLost !== true) {
+        return { ok: false, lost: true, reason: error.message };
+      }
+      throw error;
+    }
   }
   if (proc.exitCode !== 0) {
     // CLASSIFIED, never quoted (see `classifyFetchFailure`): git's stderr echoes the remote URL or
@@ -634,8 +728,9 @@ function run(
     const stderr = options.keepStderr === true ? decode(proc.stderr) : "";
     return {
       ok: false,
+      lost: false,
       reason: `\`git ${args[0] ?? ""}\` exited ${proc.exitCode}${stderr === "" ? "" : ` (${classifyFetchFailure(stderr)})`}`,
     };
   }
-  return { ok: true, value: decode(proc.stdout).trim() };
+  return { ok: true, value: decode(proc.stdout).trim(), exitCode: proc.exitCode };
 }

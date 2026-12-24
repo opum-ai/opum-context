@@ -188,12 +188,10 @@ export function resolveDecisionQualifier(options: { root: string; repoFlag?: str
     // A lost git answer is not "no remote" (OCTX-970): the same usage refusal, but naming what
     // really happened — `git remote get-url origin` was killed, or ended well and answered nothing.
     if (cause instanceof GitAnswerError) {
-      throw new LoreError(
-        "usage",
-        `cannot qualify a decision id: ${cause.message}`,
-        cause.hint,
-        { root: options.root, ...cause.input },
-      );
+      throw new LoreError("usage", `cannot qualify a decision id: ${cause.message}`, cause.hint, {
+        root: options.root,
+        ...(cause.input ?? {}),
+      });
     }
     throw cause;
   }
