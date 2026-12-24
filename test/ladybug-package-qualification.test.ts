@@ -234,9 +234,13 @@ describe("matching-host Ladybug package qualification", () => {
       scripts?: { build?: string };
     };
     expect(rootPackage.scripts?.build).toContain("src/compiled.ts");
-    expect(readFileSync(CI_PATH, "utf8")).toContain("bun build --compile src/compiled.ts --outfile dist/opum-context");
+    expect(rootPackage.scripts?.build).toContain("--no-compile-autoload-bunfig");
+    expect(rootPackage.scripts?.build).toContain("--no-compile-autoload-dotenv");
+    expect(readFileSync(CI_PATH, "utf8")).toContain(
+      "bun build --compile src/compiled.ts --outfile dist/opum-context --no-compile-autoload-bunfig --no-compile-autoload-dotenv",
+    );
     expect(readFileSync(DOCKER_E2E_PATH, "utf8")).toContain(
-      "bun build --compile src/compiled.ts --outfile /usr/local/bin/lore",
+      "bun build --compile src/compiled.ts --outfile /usr/local/bin/lore --no-compile-autoload-bunfig --no-compile-autoload-dotenv",
     );
     expect(readFileSync(COMPILED_ENTRYPOINT_PATH, "utf8")).toContain('import { main } from "./cli";');
     expect(readFileSync(COMPILED_ENTRYPOINT_PATH, "utf8")).toContain("await main();");

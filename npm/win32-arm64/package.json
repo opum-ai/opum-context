@@ -1,7 +1,7 @@
 {
   "name": "@opum-ai/context-win32-arm64",
   "version": "1.0.0",
-  "description": "lore compiled binary for Windows (arm64). Do not depend on this directly — install @opum-ai/context.",
+  "description": "Opum Context program for Windows (arm64). Do not depend on this directly — install @opum-ai/context.",
   "publishConfig": {
     "access": "public"
   },

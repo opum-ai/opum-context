@@ -40,6 +40,9 @@ export function packageBuildConfig(entrypoint: string, target: string, outfile: 
     compile: {
       target: target as Bun.Build.CompileTarget,
       outfile: resolve(outfile),
+      // The program does not load configuration from the current folder.
+      autoloadBunfig: false,
+      autoloadDotenv: false,
     },
     plugins: target.startsWith("bun-windows-") ? [windowsReferenceOnlyLadybugPlugin] : [],
   };
