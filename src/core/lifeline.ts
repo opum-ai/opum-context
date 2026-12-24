@@ -33,6 +33,7 @@
  *   - a SIGKILL of this process while it reaps: see THE GAP at `reap` (OCTX-953).
  */
 import { writeSync } from "node:fs";
+import { planStart } from "../adapters/start-program";
 
 /** The parent at the moment this module is evaluated, before the rest of the
  * import graph runs. If the wrapper dies while the graph is still loading, this
@@ -74,9 +75,10 @@ function processTable() {
     }
     return { rows, self: 0 };
   }
-  // An absolute path on darwin, so a poisoned PATH cannot name the kill set.
-  const command = process.platform === "darwin" ? "/bin/ps" : "ps";
+  // The program is started by its full path.
+  const command = __PS_COMMAND__;
   const args = ["-A", "-o", "pid=,ppid="];
+  const startEnv = { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" };
   const path = tmpdir() + "/opum-context-" + randomUUID();
   let stdout = "";
   let self = 0;
@@ -85,7 +87,7 @@ function processTable() {
   try {
     fd = openSync(path, "wx+", 0o600);
     try { unlinkSync(path); } catch {}
-    const result = spawnSync(command, args, { stdio: ["ignore", fd, "ignore"] });
+    const result = spawnSync(command, args, { env: startEnv, stdio: ["ignore", fd, "ignore"] });
     self = result.pid;
     const size = fstatSync(fd).size;
     // A full disk can cut ps's write short without ps reporting it: write 8192 bytes at the end of
@@ -131,7 +133,7 @@ function processTable() {
   };
   let rows = fromFile ? known(stdout) : null;
   if (rows === null) {
-    const listing = spawnSync(command, args, { encoding: "utf8" });
+    const listing = spawnSync(command, args, { env: startEnv, encoding: "utf8" });
     self = listing.pid;
     rows = known(listing.stdout);
   }
@@ -205,6 +207,17 @@ lifeline.on("error", () => {});
 lifeline.on("close", reap);
 `;
 
+function lifelinePsCommand(env: NodeJS.ProcessEnv, platform: string): string {
+  if (platform === "darwin" || platform === "linux") return "/bin/ps";
+  try {
+    return (
+      planStart("ps", ["-A", "-o", "pid=,ppid="], env, { platform: platform as NodeJS.Platform }).argv[0] ?? "/bin/ps"
+    );
+  } catch {
+    return "/bin/ps";
+  }
+}
+
 export function armLifeline(
   env: NodeJS.ProcessEnv = process.env,
   parentPid: number = LAUNCH_PARENT,
@@ -214,7 +227,9 @@ export function armLifeline(
   delete env.OPUM_CONTEXT_LIFELINE;
   const match = /^(\d+):(own|shared)$/.exec(value ?? "");
   if (!match || Number(match[1]) !== parentPid || platform === "win32") return false;
-  const source = WATCHER_SOURCE.replace("__OWN__", String(match[2] === "own"));
+  const source = WATCHER_SOURCE.replace("__OWN__", String(match[2] === "own")).replace("__PS_COMMAND__", () =>
+    JSON.stringify(lifelinePsCommand(env, platform)),
+  );
   try {
     const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
     // A worker that fails to load must not take the run down with it; the

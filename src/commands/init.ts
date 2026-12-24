@@ -101,6 +101,7 @@ import {
   type QuestBacklogMigrationOptions,
 } from "../adapters/quest";
 import { activeQuestDataDirectory } from "../adapters/quest-data-directory";
+import { findProgram } from "../adapters/start-program";
 import { createTrackerAdapter } from "../adapters/tracker";
 import {
   detectTrackerEnvironment,
@@ -2507,13 +2508,13 @@ function detectAgentAvailability(options: InitOptions): AgentAvailability {
   if (options.agentAvailability) return options.agentAvailability();
   try {
     return {
-      claude: Bun.which("claude") !== null,
-      codex: Bun.which("codex") !== null,
-      hermes: Bun.which("hermes") !== null,
+      claude: findProgram("claude") !== null,
+      codex: findProgram("codex") !== null,
+      hermes: findProgram("hermes") !== null,
       // Gated on `gemini` (Gemini CLI), not an "antigravity" binary — Antigravity itself is a GUI
       // IDE with nothing on PATH to detect (LCLI-464); see the wizard-code comment for why this
       // still gates the option both tools share.
-      antigravity: Bun.which("gemini") !== null,
+      antigravity: findProgram("gemini") !== null,
     };
   } catch {
     return { claude: false, codex: false, hermes: false, antigravity: false };

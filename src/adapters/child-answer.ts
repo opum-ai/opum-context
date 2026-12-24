@@ -22,6 +22,7 @@ import { closeSync, fstatSync, ftruncateSync, openSync, readSync, unlinkSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errnoCode, LoreError } from "../errors";
+import { planStart } from "./start-program";
 
 /** One synchronous child's answer: the exit code, signal, both streams as Buffers, and the child's pid. */
 export interface ChildAnswer {
@@ -197,9 +198,11 @@ export function childAnswer(command: string, args: readonly string[], options: C
     const stderrFd = (stderrHandle as unknown as TempHandle).fd;
 
     const stdin: "ignore" | number = inputReadFd ?? "ignore";
-    const result = spawnSync(command, [...args], {
+    const plan = planStart(command, args, options.env, { cwd: options.cwd });
+    const result = spawnSync(plan.argv[0] ?? "", [...plan.argv.slice(1)], {
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-      ...(options.env === undefined ? {} : { env: options.env }),
+      env: plan.env,
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: [stdin, stdoutFd, stderrFd],
     });
     if (result.error !== undefined) {

@@ -43,6 +43,7 @@ import {
   resolveQuestDataDirectory,
 } from "./quest-data-directory";
 import { compareSemver, parseSemver } from "./semver";
+import { planStart } from "./start-program";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
 export const QUEST_SCHEMA_VERSION = 1;
@@ -251,7 +252,7 @@ export interface QuestAdapterOptions {
   /**
    * The PATH probe used to pick the binary when {@link binary} is not given. Injectable so the
    * presence order can be tested on every platform without PATH stubs (a `.cmd` stub cannot
-   * shadow a `.exe` on Windows); production uses `Bun.which`.
+   * shadow a `.exe` on Windows); production uses `findProgram`.
    */
   readonly which?: (name: string) => string | null;
   readonly spawn?: QuestSpawn;
@@ -412,7 +413,14 @@ function preserveSourceIdsFlags(options: QuestBacklogMigrationOptions | undefine
 export function bunQuestSpawn(root: string, binary = "quest"): QuestSpawn {
   return async (args) => {
     const timeoutMs = timeout();
-    const child = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const plan = planStart(binary, args, undefined, { cwd: root });
+    const child = Bun.spawn([...plan.argv], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: plan.env,
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const timer = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {

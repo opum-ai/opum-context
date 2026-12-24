@@ -39,6 +39,7 @@ import {
   questWorkspaceMarker,
   resolveQuestDataDirectory,
 } from "./quest-data-directory";
+import { findProgram } from "./start-program";
 
 /** What is known about one backend's CLI and this repository's setup for it. */
 export interface TrackerEnvironmentEntry {
@@ -109,7 +110,7 @@ const BACKENDS = [
  */
 export function detectTrackerEnvironment(
   root: string,
-  which: (name: string) => string | null = (name) => Bun.which(name, { PATH: process.env.PATH ?? "" }),
+  which: (name: string) => string | null = (name) => findProgram(name),
 ): TrackerEnvironment {
   return BACKENDS.map((entry) => {
     const resolved = resolveTrackerBinary(which, entry.binaries);

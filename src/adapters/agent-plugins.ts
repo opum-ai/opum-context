@@ -31,6 +31,7 @@ import {
 } from "../core/agent-plugins";
 import { readModuleEnv } from "../core/env";
 import { stderrHint } from "../errors";
+import { planStart } from "./start-program";
 
 /** Listing is a local read (quest-cli measured 0.14s claude, 0.44s codex); a hung runtime must not hang init or --check. */
 const DEFAULT_LIST_TIMEOUT_MS = 15_000;
@@ -100,12 +101,14 @@ export const bunPluginCommandRunner: PluginCommandRunner = async (argv, timeoutM
   const posix = process.platform !== "win32";
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn([...argv], {
+    const plan = planStart(argv[0] ?? "", argv.slice(1), env);
+    child = Bun.spawn([...plan.argv], {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       ...(posix ? { detached: true } : {}),
-      ...(env ? { env } : {}),
+      env: plan.env,
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
   } catch (error) {
     const code = (error as { code?: unknown }).code;

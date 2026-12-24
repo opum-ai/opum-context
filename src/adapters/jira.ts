@@ -13,6 +13,7 @@ import type {
   ListTasksOptions,
 } from "./backlog";
 import { dataPath } from "./data-directory";
+import { planStart } from "./start-program";
 import type { TrackerAdapter, TrackerCapability } from "./tracker";
 
 const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init --yes` in the project root";
@@ -62,10 +63,13 @@ interface LoreJiraMetadata {
 /** Real Bun subprocess transport. The child inherits jira-cli's own credential environment. */
 export function bunJiraSpawn(root: string, binary = "jira"): JiraSpawn {
   return async (args) => {
-    const child = Bun.spawn([binary, ...args], {
+    const plan = planStart(binary, args, undefined, { cwd: root });
+    const child = Bun.spawn([...plan.argv], {
       cwd: root,
       stdout: "pipe",
       stderr: "pipe",
+      env: plan.env,
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(),
