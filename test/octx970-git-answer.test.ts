@@ -16,7 +16,6 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -30,11 +29,11 @@ import { join } from "node:path";
 import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
-import { GitAnswerError } from "../src/adapters/git-answer";
+import { GitAnswerError, judgeGitAnswer } from "../src/adapters/git-answer";
 import { runLockedCommand } from "../src/commands/advisory-run";
 import { runCheck } from "../src/commands/check";
 import { gitIgnoredEntries } from "../src/commands/discover";
-import { advisoryLockPath, advisoryResultPath } from "../src/core/advisory-lock";
+import { advisoryLockPath, advisoryResultPath, commandInputHash, realGitRunner } from "../src/core/advisory-lock";
 import { exitCodeFor, LoreError } from "../src/errors";
 import type { OutputContext } from "../src/output";
 import { capture } from "./helpers";
@@ -222,32 +221,33 @@ async function runCli(
 }
 
 describe("the judgement itself", () => {
+  const spec = {
+    command: "git rev-parse HEAD",
+    consequence: "could not resolve the repository's history",
+    hint: "check that this is a git repository",
+    emptyIsLegitimate: false,
+  };
+
   test("a killed answer and an impossible empty answer are drift errors, exit 6", () => {
-    const killed = caught(() => {
-      throw new GitAnswerError(
-        "git rev-parse HEAD",
-        { kind: "signal", signal: "SIGKILL" },
-        "could not resolve the repository's history",
-        "check that this is a git repository",
-      );
-    });
+    const killed = caught(() => judgeGitAnswer(killedAnswer(), spec));
     expect(killed).toBeInstanceOf(GitAnswerError);
     expect((killed as LoreError).type).toBe("drift");
     expect(exitCodeFor(killed)).toBe(6);
     expect((killed as Error).message).toBe(
       "`git rev-parse HEAD` was terminated by SIGKILL: could not resolve the repository's history",
     );
-    const empty = caught(() => {
-      throw new GitAnswerError(
-        "git rev-parse HEAD",
-        { kind: "empty" },
-        "could not resolve the repository's history",
-        "check that this is a git repository",
-      );
-    });
+    const empty = caught(() => judgeGitAnswer(emptyAnswer(), spec));
+    expect(empty).toBeInstanceOf(GitAnswerError);
     expect((empty as Error).message).toBe(
       "`git rev-parse HEAD` ended well but gave no answer: could not resolve the repository's history",
     );
+  });
+
+  test("a non-zero exit, a legitimate empty answer and a real answer pass through", () => {
+    const failed: ChildAnswer = { exitCode: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 };
+    expect(judgeGitAnswer(failed, spec)).toBe("");
+    expect(judgeGitAnswer(emptyAnswer(), { ...spec, emptyIsLegitimate: true })).toBe("");
+    expect(judgeGitAnswer(okAnswer("abc\n"), spec)).toBe("abc\n");
   });
 });
 
@@ -539,19 +539,152 @@ describe("the lock questions (advisory-lock.ts)", () => {
     expect(existsSync(resultPath(root))).toBe(false);
   });
 
-  test("a killed diff or untracked answer keeps today's no-reuse: the command still runs", async () => {
+  test("a killed diff or untracked answer is a drift error; the command never runs", async () => {
     for (const [slug, match] of [
       ["diff", (args: readonly string[]) => args[0] === "diff"],
-      ["untracked", (args: readonly string[]) => args[0] === "ls-files" && args[1] === "--others"],
+      ["untracked", (args: readonly string[]) => args[0] === "status"],
     ] as const) {
       const root = freshRoot(`l-${slug}-killed`);
       makeCheckRepo(root);
       const result = await lockedRun(root, (args) => (match(args) ? killedAnswer() : undefined));
-      expect(result.thrown).toBeNull();
-      expect(result.ran).toBe(true);
+      expect(result.thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(result.thrown)).toBe(6);
+      expect((result.thrown as Error).message).toContain("terminated by SIGKILL");
+      expect(result.ran).toBe(false);
+      expect(result.out.text()).toBe("");
+      expect(result.err.text()).toBe("");
       expect(existsSync(resultPath(root))).toBe(false);
       expect(existsSync(lockPath(root))).toBe(false);
     }
+  });
+
+  test("an empty exit-0 diff answer reads as 'no differences' even with a changed tracked file", async () => {
+    const root = freshRoot("l-diff-empty-ok");
+    makeCheckRepo(root);
+    writeFileSync(join(root, "docs", "reference", "page.md"), REF("Page", "Body changed."));
+    const result = await lockedRun(root, (args) => (args[0] === "diff" ? emptyAnswer() : undefined));
+    expect(result.thrown).toBeNull();
+    expect(result.ran).toBe(true);
+    expect(existsSync(resultPath(root))).toBe(true);
+  });
+
+  test("a diff that reports differences (exit 1) but gave no output is a drift error", async () => {
+    const root = freshRoot("l-diff-exit1-empty");
+    makeCheckRepo(root);
+    writeFileSync(join(root, "docs", "reference", "page.md"), REF("Page", "Body changed."));
+    const exitOneEmpty: ChildAnswer = {
+      exitCode: 1,
+      signal: null,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      pid: 1,
+    };
+    const result = await lockedRun(root, (args) => (args[0] === "diff" ? exitOneEmpty : undefined));
+    expect(result.thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(result.thrown)).toBe(6);
+    expect((result.thrown as Error).message).toContain("ended well but gave no answer");
+    expect(result.ran).toBe(false);
+    expect(existsSync(resultPath(root))).toBe(false);
+    expect(existsSync(lockPath(root))).toBe(false);
+  });
+
+  test("on the unborn branch a killed diff --cached is a drift error; an exit-0 empty one is the empty index", async () => {
+    const unborn = (slug: string): string => {
+      const root = freshRoot(slug);
+      write(root, ".opum/context/config.toml", 'root = "docs"\n');
+      write(root, "docs/index.md", "# Docs\n");
+      initRepo(root); // no commits: the hash asks for the index diff
+      return root;
+    };
+    const killedRoot = unborn("l-unborn-diff-killed");
+    const killed = await lockedRun(killedRoot, (args) => (args[0] === "diff" ? killedAnswer() : undefined));
+    expect(killed.thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(killed.thrown)).toBe(6);
+    expect((killed.thrown as Error).message).toContain("git diff --cached");
+    expect(killed.ran).toBe(false);
+
+    const emptyRoot = unborn("l-unborn-diff-empty");
+    const empty = await lockedRun(emptyRoot, (args) => (args[0] === "diff" ? emptyAnswer() : undefined));
+    expect(empty.thrown).toBeNull();
+    expect(empty.ran).toBe(true);
+  });
+
+  test("with an untracked file present, a killed, empty or headerless untracked answer is a drift error", async () => {
+    const untrackedRoot = (slug: string): string => {
+      const root = freshRoot(slug);
+      makeCheckRepo(root);
+      write(root, "docs/untracked.md", "# New\n");
+      return root;
+    };
+    const killedRoot = untrackedRoot("l-untracked-answers-killed");
+    const killed = await lockedRun(killedRoot, (args) => (args[0] === "status" ? killedAnswer() : undefined));
+    expect(killed.thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(killed.thrown)).toBe(6);
+    expect(killed.ran).toBe(false);
+
+    const emptyRoot = untrackedRoot("l-untracked-answers-empty");
+    const empty = await lockedRun(emptyRoot, (args) => (args[0] === "status" ? emptyAnswer() : undefined));
+    expect(empty.thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(empty.thrown)).toBe(6);
+    expect((empty.thrown as Error).message).toContain("ended well but gave no answer");
+    expect(empty.ran).toBe(false);
+
+    // An answer with entries but without the `# branch.…` header was lost, not "no untracked files".
+    const headerlessRoot = untrackedRoot("l-untracked-answers-headerless");
+    const headerless = await lockedRun(headerlessRoot, (args) =>
+      args[0] === "status" ? okAnswer("? docs/untracked.md\0") : undefined,
+    );
+    expect(headerless.thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(headerless.thrown)).toBe(6);
+    expect(headerless.ran).toBe(false);
+  });
+
+  test("a clean tree's valid empty diff still runs, publishes, and a concurrent waiter reuses it", async () => {
+    const root = freshRoot("l-clean-reuse");
+    makeCheckRepo(root);
+    let holderRan = false;
+    let waiterRan = false;
+    let holderComputing: () => void = () => {};
+    const computing = new Promise<void>((resolve) => {
+      holderComputing = resolve;
+    });
+    let releaseHolder: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    const options = {
+      root,
+      command: "check" as const,
+      args: [] as readonly string[],
+      output: PLAIN,
+      stdout: capture(),
+      stderr: capture(),
+      reusable: true,
+    };
+    const holder = runLockedCommand({
+      ...options,
+      run: async () => {
+        holderRan = true;
+        holderComputing();
+        await gate; // hold the lock while the waiter contends
+        return 0;
+      },
+    });
+    await computing; // the holder holds the lock and is computing
+    const waiter = runLockedCommand({
+      ...options,
+      run: () => {
+        waiterRan = true;
+        return 0;
+      },
+    });
+    await Bun.sleep(150); // let the waiter enter and poll
+    releaseHolder();
+    expect(await holder).toBe(0);
+    expect(await waiter).toBe(0);
+    expect(holderRan).toBe(true);
+    expect(waiterRan).toBe(false); // the waiter reused the holder's clean-tree result
+    expect(existsSync(resultPath(root))).toBe(true);
   });
 
   test("the unborn branch still hashes the index and runs (exactly as today)", async () => {
@@ -600,16 +733,19 @@ describe("the lock questions (advisory-lock.ts)", () => {
     expect(ran).toBe(true);
   });
 
-  test("a refused-ownership answer to the hash questions stays no-reuse, not an error", async () => {
+  test("a refused-ownership answer to a hash question stays no-reuse, not an error", async () => {
     // The judged questions only throw for a KILLED child or an exit-0 empty answer; a non-zero
     // exit (safe.directory refusal, permissions) keeps today's "cannot describe the tree" null.
     const root = freshRoot("l-refused");
     makeCheckRepo(root);
-    const refusing = (): { ok: boolean; stdout: string; stderr: string } => ({
-      ok: false,
-      stdout: "",
-      stderr: "fatal: detected dubious ownership in repository at '/x'",
-    });
+    // The common-folder question must answer, so the run really reaches the hash questions, and
+    // the top-folder question then refuses as a safe.directory refusal would.
+    const refusing = (cwd: string, args: readonly string[]): ReturnType<typeof realGitRunner> => {
+      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
+        return { ok: false, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/x'" };
+      }
+      return realGitRunner(cwd, args);
+    };
     let ran = false;
     const code = await runLockedCommand({
       root,
@@ -627,6 +763,84 @@ describe("the lock questions (advisory-lock.ts)", () => {
     });
     expect(code).toBe(0);
     expect(ran).toBe(true);
+  });
+});
+
+describe("the untracked paths and the hash they feed", () => {
+  /** The untracked paths of the new question: the `? ` records of the porcelain-v2 status list. */
+  function statusUntracked(root: string, configArgs: string[] = []): string[] {
+    return gitRun(root, [
+      ...configArgs,
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--untracked-files=all",
+      "--no-renames",
+      "-z",
+    ])
+      .split("\0")
+      .filter((record) => record.startsWith("? "))
+      .map((record) => record.slice(2));
+  }
+
+  /** The untracked paths of the old question: `git ls-files --others --exclude-standard -z`. */
+  function lsUntracked(root: string): string[] {
+    return gitRun(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+      .split("\0")
+      .filter((path) => path !== "");
+  }
+
+  const hashOf = (root: string): string =>
+    commandInputHash({
+      root,
+      command: "check",
+      args: [],
+      mode: "plain",
+      stdoutColor: false,
+      stderrColor: false,
+    }) as string;
+
+  test("the same paths, in the same order, for odd names, ignored folders and user settings", () => {
+    const root = freshRoot("paths-parity");
+    makeCheckRepo(root);
+    write(root, "space name.md", "s\n");
+    write(root, "line1\nline2.md", "l\n");
+    write(root, "äöü.md", "u\n");
+    write(root, "untracked-folder/one.md", "1\n");
+    write(root, "untracked-folder/two.md", "2\n");
+    write(root, "ignored/secret.md", "i\n");
+    write(root, ".gitignore", "ignored/\n");
+    const expected = lsUntracked(root);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(statusUntracked(root)).toEqual(expected);
+    expect(statusUntracked(root, ["-c", "status.showUntrackedFiles=no"])).toEqual(expected);
+    expect(statusUntracked(root, ["-c", "status.relativePaths=true"])).toEqual(expected);
+    expect(statusUntracked(root, ["-c", "status.relativePaths=false"])).toEqual(expected);
+    expect(statusUntracked(root, ["-c", "core.quotePath=true"])).toEqual(expected);
+    expect(statusUntracked(root, ["-c", "core.quotePath=false"])).toEqual(expected);
+  });
+
+  test("an unchanged tree hashes the same twice; one changed byte in a tracked or untracked file changes it", () => {
+    const root = freshRoot("hash-stable");
+    makeCheckRepo(root);
+    write(root, "docs/untracked.md", "# New\n");
+    const first = hashOf(root);
+    expect(
+      commandInputHash({ root, command: "check", args: [], mode: "plain", stdoutColor: false, stderrColor: false }),
+    ).toBe(first);
+
+    const page = join(root, "docs", "reference", "page.md");
+    const original = readFileSync(page, "utf8");
+    writeFileSync(page, original.replace("Body.", "Body changed."));
+    const edited = hashOf(root);
+    expect(edited).not.toBeNull();
+    expect(edited).not.toBe(first);
+
+    writeFileSync(page, original);
+    expect(hashOf(root)).toBe(first);
+
+    writeFileSync(join(root, "docs", "untracked.md"), "# Changed\n");
+    expect(hashOf(root)).not.toBe(first);
   });
 });
 
@@ -740,25 +954,50 @@ exec ${shQuote(REAL_GIT)} "$@"
     expect(snapshot(root)).toEqual(before);
   });
 
-  test("a killed diff or untracked answer still runs the command without a result slot", async () => {
-    for (const pattern of ["diff HEAD", "ls-files --others --exclude-standard -z"]) {
-      const caseRoot = freshRoot(`k-${pattern.replaceAll(" ", "-")}`);
-      const template = join(caseRoot, "template");
-      makeCheckRepo(template);
-      const root = join(caseRoot, "run");
-      const cleanRoot = join(caseRoot, "clean");
-      cpSync(template, root, { recursive: true });
-      cpSync(template, cleanRoot, { recursive: true });
-      const clean = await runCli(cleanRoot, ["check", "--json"], { PATH: `${bin}:${process.env.PATH ?? ""}` });
-      const before = snapshot(root);
-      const result = await runKillCli(root, ["check", "--json"], { pattern });
-      expect(result.code).toBe(0);
-      expect(result.stdout).toBe(clean.stdout);
-      expect(result.stderr).toBe(clean.stderr);
-      expect(existsSync(advisoryResultPath(join(root, ".git"), "check"))).toBe(false);
-      expect(existsSync(advisoryLockPath(join(root, ".git"), "check-sync"))).toBe(false);
-      expect(snapshot(root)).toEqual(before);
-    }
+  test("a killed diff HEAD with a changed tracked file exits 6 and writes nothing", async () => {
+    const root = freshRoot("k-diff-head");
+    makeCheckRepo(root);
+    write(root, "docs/reference/page.md", REF("Page", "Body changed."));
+    const before = snapshot(root);
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "diff HEAD" });
+    expect(result.code).toBe(6);
+    const error = errorEnvelope(result.stderr);
+    expect(error.error_type).toBe("drift");
+    expect(error.message).toBe(
+      "`git diff HEAD --binary --no-color --no-ext-diff --no-textconv --exit-code` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+    );
+    expect(existsSync(advisoryResultPath(join(root, ".git"), "check"))).toBe(false);
+    expect(existsSync(advisoryLockPath(join(root, ".git"), "check-sync"))).toBe(false);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  test("a killed diff --cached on the unborn branch exits 6 and writes nothing", async () => {
+    const root = freshRoot("k-diff-cached");
+    write(root, ".opum/context/config.toml", 'root = "docs"\n');
+    write(root, "docs/index.md", "# Docs\n");
+    initRepo(root); // no commits: the hash asks for the index diff
+    const before = snapshot(root);
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "diff --cached" });
+    expect(result.code).toBe(6);
+    expect(errorEnvelope(result.stderr).message).toBe(
+      "`git diff --cached --binary --no-color --no-ext-diff --no-textconv --exit-code` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+    );
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  test("a killed untracked answer with an untracked file exits 6 and writes nothing", async () => {
+    const root = freshRoot("k-untracked");
+    makeCheckRepo(root);
+    write(root, "docs/untracked.md", "# New\n");
+    const before = snapshot(root);
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "status --porcelain=v2" });
+    expect(result.code).toBe(6);
+    expect(errorEnvelope(result.stderr).message).toBe(
+      "`git status --porcelain=v2 --branch --untracked-files=all --no-renames -z` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+    );
+    expect(existsSync(advisoryResultPath(join(root, ".git"), "check"))).toBe(false);
+    expect(existsSync(advisoryLockPath(join(root, ".git"), "check-sync"))).toBe(false);
+    expect(snapshot(root)).toEqual(before);
   });
 
   test("a killed HEAD answer publishes nothing from export", async () => {
