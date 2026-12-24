@@ -21,8 +21,8 @@
  * code and `error_type` a real git failure would have given it.
  */
 
-import type { ChildAnswer } from "./child-answer";
 import { LoreError } from "../errors";
+import type { ChildAnswer } from "./child-answer";
 
 /**
  * The `drift` error a git answer that cannot be trusted raises: the same named error a failing git

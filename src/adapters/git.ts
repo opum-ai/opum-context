@@ -81,8 +81,8 @@ export function realGitAdapter(cwd: string): GitAdapter {
         literalPathspec(root),
       ];
       const proc = childAnswer("git", args, { cwd });
-      const hint = stderrHint(proc.stderr.toString("utf8")) ??
-        "check that this is a git repository and the given range is valid";
+      const hint =
+        stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid";
       // An empty `git log` with exit 0 is legitimate only for a range with no commits at all; the
       // `git rev-list --count` cross-check below catches every other lost answer (OCTX-970).
       const output = judgeGitAnswer(proc, {
@@ -93,12 +93,10 @@ export function realGitAdapter(cwd: string): GitAdapter {
         input: { range },
       });
       if (proc.exitCode !== 0) {
-        throw new LoreError(
-          "drift",
-          `\`git log\` exited ${proc.exitCode}: could not build log.md`,
-          hint,
-          { exitCode: proc.exitCode, range },
-        );
+        throw new LoreError("drift", `\`git log\` exited ${proc.exitCode}: could not build log.md`, hint, {
+          exitCode: proc.exitCode,
+          range,
+        });
       }
       const commits = parseHistory(output);
 
@@ -243,8 +241,8 @@ function countCommits(cwd: string, range: GitLogRange, root: string): number {
   const output = judgeGitAnswer(proc, {
     command: "git rev-list --count",
     consequence: "could not build log.md",
-    hint: stderrHint(proc.stderr.toString("utf8")) ??
-      "check that this is a git repository and the given range is valid",
+    hint:
+      stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid",
     emptyIsLegitimate: false,
     input: { range },
   });
@@ -252,8 +250,7 @@ function countCommits(cwd: string, range: GitLogRange, root: string): number {
     throw new LoreError(
       "drift",
       `\`git rev-list --count\` exited ${proc.exitCode}: could not build log.md`,
-      stderrHint(proc.stderr.toString("utf8")) ??
-        "check that this is a git repository and the given range is valid",
+      stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid",
       { exitCode: proc.exitCode, range },
     );
   }

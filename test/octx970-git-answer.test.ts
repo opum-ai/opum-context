@@ -14,11 +14,21 @@
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as childAnswerModule from "../src/adapters/child-answer";
 import type { ChildAnswer } from "../src/adapters/child-answer";
+import * as childAnswerModule from "../src/adapters/child-answer";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { GitAnswerError } from "../src/adapters/git-answer";
 import { runLockedCommand } from "../src/commands/advisory-run";
@@ -600,9 +610,8 @@ describe("the lock questions (advisory-lock.ts)", () => {
       stdout: "",
       stderr: "fatal: detected dubious ownership in repository at '/x'",
     });
-    let code: number | undefined;
     let ran = false;
-    code = await runLockedCommand({
+    const code = await runLockedCommand({
       root,
       command: "check",
       args: [],
