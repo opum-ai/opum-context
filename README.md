@@ -208,10 +208,10 @@ opum-context check
 opum-context query "archive" --type story
 opum-context pack stories/bulk-archive-completed-orders --max-tokens 4000
 ```
+<!-- quickstart:end -->
 
 Opum Context does not read `.env` or `bunfig.toml` from the current folder; set
 variables in your shell.
-<!-- quickstart:end -->
 
 `--plain` is stable, line-oriented text — ideal for pipes and grep:
 
