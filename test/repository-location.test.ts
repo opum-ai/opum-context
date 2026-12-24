@@ -226,6 +226,27 @@ describe("canonical npm package family", () => {
     }
   });
 
+  test("the six platform manifests describe themselves as Opum Context programs", () => {
+    const descriptions: Record<string, string> = {
+      "darwin-arm64":
+        "Opum Context program for macOS (Apple Silicon, arm64). Do not depend on this directly — install @opum-ai/context.",
+      "darwin-x64":
+        "Opum Context program for macOS (Intel, x64, baseline). Do not depend on this directly — install @opum-ai/context.",
+      "linux-arm64":
+        "Opum Context program for Linux (arm64). Do not depend on this directly — install @opum-ai/context.",
+      "linux-x64":
+        "Opum Context program for Linux (x64, baseline). Do not depend on this directly — install @opum-ai/context.",
+      "win32-arm64":
+        "Opum Context program for Windows (arm64). Do not depend on this directly — install @opum-ai/context.",
+      "win32-x64":
+        "Opum Context program for Windows (x64, baseline). Do not depend on this directly — install @opum-ai/context.",
+    };
+    for (const platform of PLATFORM_PACKAGES) {
+      const manifest = JSON.parse(text(`npm/${platform}/package.json`)) as { description?: string };
+      expect(`${platform}: ${manifest.description}`).toBe(`${platform}: ${descriptions[platform]}`);
+    }
+  });
+
   test("active package routing names the module or its alias, with no legacy @salient-data identity", () => {
     for (const path of PACKAGE_OPERATIONAL_FILES) {
       const body = text(path);

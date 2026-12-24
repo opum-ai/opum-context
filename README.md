@@ -26,7 +26,7 @@ the coupling contract; see `opum-context init --help` for the Opum Tasks and Jir
 Opum Context is **thin** and **zero-config** by design. It does not reimplement
 Backlog.md, Confluence, or the documentation consumers it scaffolds for. Its
 core is **deterministic with no LLM dependency** — every command is
-reproducible, idempotent, and CI/agent-safe (non-interactive by default, stable
+reproducible and CI/agent-safe (non-interactive by default, stable
 semantic exit codes, machine-readable `--json`).
 
 - Built on **Bun + TypeScript** with an exact-pinned **Commander** parser fed by
@@ -210,6 +210,9 @@ opum-context pack stories/bulk-archive-completed-orders --max-tokens 4000
 ```
 <!-- quickstart:end -->
 
+Opum Context does not read `.env` or `bunfig.toml` from the current folder; set
+variables in your shell.
+
 `--plain` is stable, line-oriented text — ideal for pipes and grep:
 
 <!-- quickstart:example -->
@@ -315,8 +318,8 @@ resolves identically on **GitHub**, in **Obsidian** (graph + backlinks), under
 **MkDocs**, and under **Docusaurus**. Opum Context's portability lint warns on
 non-portable syntax.
 
-`opum-context scaffold` writes consumer configs **additively**, outside the
-bundle's own pages:
+`opum-context scaffold` adds consumer configs and leaves your own pages as they
+are; for MkDocs it also adds the page `docs/tags.md`:
 
 ```bash
 opum-context scaffold mkdocs        # mkdocs.yml

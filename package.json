@@ -70,7 +70,7 @@
   },
   "scripts": {
     "lore": "bun run src/cli.ts",
-    "build": "bun build --compile src/compiled.ts --outfile dist/opum-context",
+    "build": "bun build --compile src/compiled.ts --outfile dist/opum-context --no-compile-autoload-bunfig --no-compile-autoload-dotenv",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit",
     "format": "biome format --write .",
     "lint": "biome check .",

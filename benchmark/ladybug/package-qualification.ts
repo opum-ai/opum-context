@@ -28,6 +28,7 @@ import {
   LADYBUG_CONTROL_FILENAME,
   readSourceInventory,
 } from "../../src/core/ladybug-source";
+import { verifyCurrentFolderConfiguration } from "./current-folder-configuration";
 import { generateLadybugBenchmarkFixture, loadLadybugBenchmarkFixtureSpec } from "./fixture";
 import {
   LADYBUG_NATIVE_PROBE_SCHEMA,
@@ -535,7 +536,8 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
     const installedPlatform = installedPackagePath(installRoot, platformPackageName);
     const launcher = join(installedRoot, "bin", "opum-context.cjs");
     assertRegularFile(launcher, "installed Node launcher");
-    assertRegularFile(join(installedPlatform, "bin", input.binary), "installed platform binary");
+    const installedProgram = join(installedPlatform, "bin", input.binary);
+    assertRegularFile(installedProgram, "installed platform binary");
     const installedCore = join(installRoot, "node_modules", "@ladybugdb", "core");
     if (existsSync(installedCore)) {
       throw new Error("the installed Lore launcher unexpectedly contains the build-only @ladybugdb/core package");
@@ -560,6 +562,7 @@ async function qualify(input: PackageQualificationInput): Promise<PackageQualifi
     const launcherSmoke = await smoke([node, launcher], fixtureRoot, expectedVersion, smokeEnvironment, launcherRunner);
     progress("smoking the relocated standalone Bun executable");
     const standaloneSmoke = await smoke([standaloneBinary], fixtureRoot, expectedVersion, smokeEnvironment);
+    await verifyCurrentFolderConfiguration(installedProgram, launcher, scratch, input.target);
 
     const cacheRoot = join(fixtureRoot, LADYBUG_CACHE_REL_ROOT);
     const embeddedNativeIndexVerified =
