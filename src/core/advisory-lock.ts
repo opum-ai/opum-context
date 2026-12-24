@@ -29,8 +29,11 @@
  *   different bundle),
  * - `HEAD`'s commit id and committer date (`check --external` aside, `stale_after` and `log.md` are
  *   derived from them),
- * - the working tree's difference from `HEAD` (`git diff HEAD --binary`),
- * - every untracked non-ignored file's path and bytes (`git ls-files --others --exclude-standard`),
+ * - the working tree's difference from `HEAD` (`git diff HEAD --binary --exit-code`; on an unborn
+ *   branch, the staged diff against the empty tree),
+ * - every untracked non-ignored file's path and bytes (the `? ` records of
+ *   `git status --porcelain=v2 --branch --untracked-files=all --no-renames -z`, the same set and
+ *   order `git ls-files --others --exclude-standard` named),
  * - the environment inputs that change a run but are not on disk — `OPUM_CONTEXT_QUEST_TIMEOUT_MS`,
  *   `OPUM_CONTEXT_QUEST_ACTOR`, `OPUM_CONTEXT_QUEST_ACTOR_KIND`, `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` and
  *   `OPUM_CONTEXT_BACKLOG_TIMEOUT_MS` — and lore's own version.
@@ -195,7 +198,7 @@ import { hostname as osHostname } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
-import { judgedGitOutput } from "../adapters/git-answer";
+import { GitAnswerError, judgedGitOutput } from "../adapters/git-answer";
 import { errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
 import { readModuleEnv } from "./env";
@@ -280,10 +283,9 @@ export interface GitResult {
    */
   readonly stderr?: string;
   /**
-   * The finished child answer, present only when the REAL transport produced one (OCTX-970).
-   * Callers judge it through {@link judgedGitOutput}, so a killed or impossible-empty answer ends
-   * the command with exit 6 instead of reading a lost answer as data; an injected test seam (no
-   * answer) passes through unchanged, keeping the seam's contract.
+   * The finished child answer, present only when the REAL transport produced one (OCTX-970);
+   * callers judge it through {@link judgedGitOutput}. An injected test seam (no answer) passes
+   * through unchanged, keeping the seam's contract.
    */
   readonly answer?: ChildAnswer;
 }
@@ -296,13 +298,12 @@ export type GitRunner = (root: string, args: readonly string[]) => GitResult;
  * `adapters/git.ts` use. Never throws for a missing `git` or a non-zero exit — that is
  * `{ ok: false }`, which callers treat as "cannot lock this run" / "cannot compute a tree hash",
  * never as a command error. A temp-folder failure is not swallowed. The finished child answer is
- * recorded so callers can judge it through {@link judgedGitOutput}: a killed child or an
- * impossible empty answer throws the `drift` error (exit 6) instead of silently running without
- * the lock or hashing wrong key data (OCTX-970).
+ * recorded so callers can judge it through {@link judgedGitOutput} (OCTX-970);
+ * `GIT_OPTIONAL_LOCKS=0` keeps a status question from refreshing the index.
  */
 export const realGitRunner: GitRunner = (root, args) => {
   try {
-    const proc = childAnswer("git", args, { cwd: root });
+    const proc = childAnswer("git", args, { cwd: root, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
     return {
       ok: (proc.exitCode ?? 1) === 0,
       stdout: proc.stdout.toString(),
@@ -431,12 +432,13 @@ export interface CommandInputOptions {
  * Returns `null` when git cannot describe the tree (not a repository, `git` unavailable), which
  * callers must treat as "do not reuse" rather than as "no changes".
  *
- * The questions whose answer goes INTO the key (top folder, `HEAD`, HEAD's date) are judged: a
- * real git child ended by a signal, or one that ended well but answered nothing, throws the
- * `drift` error (exit 6) instead of hashing wrong key data — an empty answer must never silently
- * key the run by the current folder or by the unborn-branch fallback (OCTX-970). The diff and the
- * untracked list stay as they were: an empty answer there IS a real answer (a clean tree), and a
- * failed one keeps its "do not reuse" `null`.
+ * Every question whose answer goes INTO the key is judged (OCTX-970): a killed child throws the
+ * `drift` error (exit 6), an exit-0 empty answer is legitimate only where it is a real answer,
+ * and an ordinary failure keeps "do not reuse" `null`. The diff question is asked with
+ * `--exit-code`: exit 0 makes the empty output the real answer "no differences", exit 1
+ * (differences) makes an empty output an error, any other exit keeps `null`. The untracked
+ * question is the porcelain-v2 status list, whose `# branch.…` header must be present; only its
+ * `? ` records name the untracked paths.
  */
 export function commandInputHash(options: CommandInputOptions): string | null {
   const git = options.git ?? realGitRunner;
@@ -444,10 +446,11 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   const root = canonicalPath(resolve(options.root));
 
   const hashHint = "check that git is healthy and rerun the command";
+  const consequence = "could not compute the tree hash for the check/sync lock";
   const top = git(root, ["rev-parse", "--show-toplevel"]);
   const topOutput = judgedGitOutput(top, {
     command: "git rev-parse --show-toplevel",
-    consequence: "could not compute the tree hash for the check/sync lock",
+    consequence,
     hint: hashHint,
     emptyIsLegitimate: false,
   });
@@ -458,7 +461,7 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   const head = git(toplevel, ["rev-parse", "HEAD"]);
   const headOutput = judgedGitOutput(head, {
     command: "git rev-parse HEAD",
-    consequence: "could not compute the tree hash for the check/sync lock",
+    consequence,
     hint: hashHint,
     emptyIsLegitimate: false,
   });
@@ -466,7 +469,7 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   const date = git(toplevel, ["show", "-s", "--format=%cI", "HEAD"]);
   const dateOutput = judgedGitOutput(date, {
     command: "git show -s --format=%cI HEAD",
-    consequence: "could not compute the tree hash for the check/sync lock",
+    consequence,
     hint: hashHint,
     emptyIsLegitimate: false,
   });
@@ -475,12 +478,46 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   // so treat "no HEAD" as "every tracked file is the tree" by hashing the index instead.
   const diffArgs =
     headSha === ""
-      ? ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"]
-      : ["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"];
+      ? ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"]
+      : ["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"];
+  const diffQuestion = `git ${diffArgs.join(" ")}`;
   const diff = git(toplevel, diffArgs);
-  if (!diff.ok) return null;
-  const untracked = git(toplevel, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  // A killed child throws here. Exit 0 with no output IS the answer ("no differences"), so the
+  // judge lets it pass and the exit code below decides what the output means.
+  const diffOutput = judgedGitOutput(diff, {
+    command: diffQuestion,
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: true,
+  });
+  const diffExit = diff.answer?.exitCode ?? (diff.ok ? 0 : null);
+  if (diffExit === null) return null; // an injected seam that carried a non-zero status without an answer
+  if (diffExit === 1 && diffOutput.trim() === "") {
+    // Differences (exit 1) with no output: the diff was lost, never "clean".
+    throw new GitAnswerError(diffQuestion, { kind: "empty" }, consequence, hashHint);
+  }
+  if (diffExit !== 0 && diffExit !== 1) return null; // a git error: cannot describe the tree
+  const untrackedQuestion = "git status --porcelain=v2 --branch --untracked-files=all --no-renames -z";
+  const untracked = git(toplevel, [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "--untracked-files=all",
+    "--no-renames",
+    "-z",
+  ]);
+  const untrackedOutput = judgedGitOutput(untracked, {
+    command: untrackedQuestion,
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: false, // the branch header is always part of the answer
+  });
   if (!untracked.ok) return null;
+  const untrackedRecords = untrackedOutput.split("\0").filter((record) => record !== "");
+  if (!untrackedRecords.some((record) => record.startsWith("#"))) {
+    // A status list always begins with `# branch.…` headers; without one the answer was lost.
+    throw new GitAnswerError(untrackedQuestion, { kind: "empty" }, consequence, hashHint);
+  }
 
   const hash = createHash("sha256");
   const field = (name: string, value: string): void => {
@@ -496,20 +533,23 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   field("root", relRoot);
   field("head", headSha);
   field("date", headDate);
-  field("diff", diff.stdout);
+  field("diff", diffOutput);
   for (const name of ADVISORY_ENV_INPUTS) {
     field(`env:${name}`, readModuleEnv(name, env) ?? "");
   }
-  for (const path of untrackedPaths(untracked.stdout)) {
+  for (const path of untrackedPaths(untrackedRecords)) {
     field("untracked-path", path);
     field("untracked-bytes", fileDigest(join(toplevel, path)));
   }
   return hash.digest("hex");
 }
 
-/** `git ls-files -z` output → the non-empty, NUL-separated repo-relative paths. */
-function untrackedPaths(stdout: string): string[] {
-  return stdout.split("\0").filter((path) => path !== "");
+/**
+ * The untracked paths in a `git status --porcelain=v2 -z` answer: the `? ` records, in git's
+ * order — the same set and order `git ls-files --others --exclude-standard -z` named.
+ */
+function untrackedPaths(records: readonly string[]): string[] {
+  return records.filter((record) => record.startsWith("? ")).map((record) => record.slice(2));
 }
 
 /** A file's content digest, or a stable marker when it is missing / not a regular file. */

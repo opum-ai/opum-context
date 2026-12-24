@@ -1,24 +1,18 @@
 /**
  * adapters/git-answer.ts — the ONE judgement of a finished git child's answer (OCTX-970).
  *
- * A git child that ended well (exit 0) but answered nothing, and a git child ended by a signal,
- * must never be read as an answer: "no commits", "not ignored", "a clean tree" and "no HEAD" are
- * real answers git gives, and a lost one silently turns each into a false success — an ignored
- * file walked into committed output, a run without its check/sync lock, a published history
- * pinned to an empty sha (OCTX-964 found the killed case; OCTX-965 the empty one). Every git
- * question touched by this change is judged HERE, once, so the two conditions cannot drift apart
- * between callers:
+ * A child ended by a signal, or one that ended well (exit 0) but answered nothing on a question
+ * where empty is not a real answer, must never be read as an answer: "no commits", "not ignored",
+ * "a clean tree" and "no HEAD" are real answers git gives, and a lost one silently turns each
+ * into a false success (OCTX-964 found the killed case; OCTX-965 the empty one). The judgement
+ * throws {@link GitAnswerError}, a `drift` error (exit 6), before the caller can read the lost
+ * answer as data. A non-zero exit is NOT judged here: the caller reads it exactly as it did
+ * before.
  *
- * - a child ended by a signal is never an answer, whatever the question asks;
- * - an empty answer with exit 0 is legitimate only where the question says so — an exit-code
- *   question (tracked? unborn?), or a question whose emptiness IS a real answer (the
- *   ignored-files list, a clean diff);
- * - a non-zero exit is NOT judged here: the caller reads it exactly as it did before ("not a
- *   repository", "untracked", the unborn-branch fallback).
- *
- * The judgement throws {@link GitAnswerError}, a `drift` error (exit 6), before the caller can
- * read the lost answer as data, so a command that was silently succeeding now stops with the same
- * code and `error_type` a real git failure would have given it.
+ * Two questions need more than this rule and judge their answers where they are asked, in
+ * `core/advisory-lock.ts`'s {@link commandInputHash}: the diff (its `--exit-code` exit code says
+ * whether an empty answer is "no differences" or a lost one) and the untracked list (its branch
+ * header must be present).
  */
 
 import { LoreError } from "../errors";
