@@ -210,8 +210,10 @@ opum-context pack stories/bulk-archive-completed-orders --max-tokens 4000
 ```
 <!-- quickstart:end -->
 
-Opum Context does not read `.env` or `bunfig.toml` from the current folder; set
-variables in your shell.
+Opum Context does not read `.env` or `bunfig.toml` from the current folder when
+Node starts it, which is what npm sets up; set variables in your shell. If Bun
+starts it (`bunx --bun`, or `bunx` without Node), Bun itself reads those files
+first.
 
 `--plain` is stable, line-oriented text — ideal for pipes and grep:
 
