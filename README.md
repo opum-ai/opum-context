@@ -16,8 +16,9 @@ Opum Context installed.
 <quest|backlog|jira|none>` selects it. `quest` is the setting's name for Opum
 Tasks. `quest` and `jira` are just as first-class as the original `backlog` integration below, each with its own
 adapter and coupling contract. `opum-context init`'s interactive wizard checks
-whichever binary is on `PATH` and offers to migrate an existing Backlog.md
-project into Opum Tasks (`--migrate-backlog`) when both are present. The rest of
+whichever binary is on `PATH`; in an existing Backlog.md project it can stop and
+print the commands that migrate it into Opum Tasks (`--migrate-backlog`). The
+wizard itself never migrates. The rest of
 this README documents the original, most-detailed integration —
 [Backlog.md](https://github.com/MrLesk/Backlog.md) — as a worked example of
 the coupling contract; see `opum-context init --help` for the Opum Tasks and Jira flags.
@@ -41,8 +42,11 @@ semantic exit codes, machine-readable `--json`).
 > and a clean-registry install agree on `1.0.0`.<!--lore-version:status:end-->
 
 Every package of 1.0.0 is built and staged by GitHub Actions with npm
-provenance; `npm audit signatures` checks it. Use it with Opum Tasks 1.0.0; the
-two are tested together.
+provenance. `npm audit signatures`, run in a project that has the package
+installed, verifies it. The command also passes when a package has no
+attestation, so check that this one is listed by
+`npm audit signatures --json --include-attestations`. Use it with Opum Tasks
+1.0.0; the two are tested together.
 
 ---
 
@@ -149,7 +153,7 @@ non-interactive by default — the one exception is `opum-context init`, which r
 guided wizard on a bare, interactive-terminal invocation (detecting and offering
 Claude Code and Codex agent bridges, downstream doc-site scaffolds, and a backlog
 capability check); it is strictly TTY-gated, so a non-TTY stdin or stderr,
-`--json`, or any of its own flags runs it fully non-interactively too — see
+`--json`, or any of its own flags except `--allow-no-git` runs it fully non-interactively too — see
 [ADR-0017](docs/adr/0017-interactive-init-wizard-tty-gated.md). Output has
 three modes with precedence `--json` > `--plain` > pretty:
 
@@ -157,7 +161,7 @@ three modes with precedence `--json` > `--plain` > pretty:
 - **`--plain`** — ANSI-free, stable text; the automatic mode when stdout is not
   a TTY (pipes, CI, agents).
 - **`--json`** — a `{schemaVersion, kind, data}` envelope on stdout; errors go to
-  stderr as `{error_type, message, hint, input}`.
+  stderr as `{error_type, message, hint, input, principal}`.
 
 <!-- quickstart:start -->
 ```bash
@@ -308,13 +312,13 @@ resolves identically on **GitHub**, in **Obsidian** (graph + backlinks), under
 **MkDocs**, and under **Docusaurus**. Opum Context's portability lint warns on
 non-portable syntax.
 
-`opum-context scaffold` writes consumer configs **additively, outside `docs/`** so the
-bundle stays clean:
+`opum-context scaffold` writes consumer configs **additively**, outside the
+bundle's own pages:
 
 ```bash
 opum-context scaffold mkdocs        # mkdocs.yml
 opum-context scaffold docusaurus    # docusaurus.config + markdown.format:'detect'
-opum-context scaffold obsidian      # .obsidian/ vault config
+opum-context scaffold obsidian      # docs/.obsidian/ vault config
 ```
 
 A **one-way Confluence publish** adapter (Cloud/ADF) is planned as an isolated
@@ -342,7 +346,7 @@ The full design lives in this repo's OKF bundle under [`docs/`](docs/index.md):
 
 ## Contributing
 
-This repository is public (`main` + `dev`; `dev` is the default branch). See
+[This repository](https://github.com/opum-ai/opum-context) is public (`main` + `dev`; `dev` is the default branch). See
 [CONTRIBUTING](CONTRIBUTING.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and
 [SECURITY](SECURITY.md).
 
