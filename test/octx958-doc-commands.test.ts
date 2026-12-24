@@ -21,7 +21,6 @@ const RECORDS: ReadonlyMap<string, string> = new Map([
   ["docs/reference/architecture.md", "the architecture reference, out of scope"],
   ["docs/reference/backlog-cli-contract.md", "a backlog-* contract record"],
   ["docs/reference/backlog-json-schema.md", "a backlog-* schema record"],
-  ["docs/reference/lore-cli-release-truth.md", "a release record"],
   ["docs/reference/mcp-tools.md", "the MCP tools reference, out of scope"],
   ["docs/runbooks/backlog-json-patch.md", "a backlog-* runbook record"],
   ["docs/specs/lore-design.md", "a spec"],
