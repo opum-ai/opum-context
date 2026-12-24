@@ -941,7 +941,7 @@ exit 2
   }
 
   /**
-   * The lock questions whose empty answer is judged a drift error (OCTX-970): a lost answer to any
+   * The git questions whose empty answer is judged a drift error (OCTX-970): a lost answer to any
    * of these must stop the command with exit 6 and change no file, never match the clean run. The
    * drop wrapper's stdout is empty and its exit code preserved (0), so each is the "ended well but
    * gave no answer" case. Keyed by command prefix, since the same question is asked once for the
@@ -956,6 +956,10 @@ exit 2
     "rev-parse HEAD",
     "show -s --format=%cI HEAD",
     "status --porcelain=v2 --branch --untracked-files=all --no-renames -z",
+    // OCTX-970 (discover.ts): the ignored-files question is a status list whose branch header is
+    // always part of the answer, and the bundle-prefix question always answers a newline.
+    "status --porcelain=v1 -z --branch --untracked-files=all --ignored=matching",
+    "rev-parse --show-prefix",
   ];
 
   interface SweepScenario {
@@ -1100,30 +1104,9 @@ exit 2
         gitRun(root, ["add", "-A"]);
         gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "c"]);
       },
-      known: {
-        // KNOWN ANSWER, not a failure: when git's ignored-files answer is dropped, git itself
-        // said nothing (exit 0, empty stdout), Context believes git, walks secret.md as a bundle
-        // page, and `check` over the ignored link ends with 0. This is the fault OCTX-965 is
-        // repairing being asserted as today's answer for this call, not as a pass condition.
-        "ls-files --others --ignored --exclude-standard --directory #1": (result, clean) => {
-          expect(result.code).toBe(0);
-          const report = JSON.parse(result.stdout).data as {
-            findings: unknown[];
-            errorCount: number;
-            warningCount: number;
-            fileCount: number;
-          };
-          expect(report).toMatchObject({
-            findings: [],
-            errorCount: 0,
-            warningCount: 0,
-            fileCount: 3,
-          });
-          expect(result.stderr).toBe(clean.stderr);
-          expect(result.files).toEqual(clean.files);
-          expect(result.index).toBe(clean.index);
-        },
-      },
+      // OCTX-970: the ignored-files question is the judged status list above, so a dropped answer
+      // is a drift error with the TEMPLATE's files and index — the old fault (a dropped
+      // `ls-files --others --ignored` answer walked secret.md and ended 0) is closed.
     },
     {
       slug: "migrate",
@@ -1131,6 +1114,16 @@ exit 2
       expectedCleanCode: 0,
       build: makeMigrateRepo,
       known: {
+        // OCTX-970: migrate's own `repositoryPrefix` question is not one of the judged questions
+        // (only the ignored-file questions are), and this fixture sits at the repository's top, so
+        // its empty answer IS the real answer "" and the dropped run matches the clean one.
+        "rev-parse --show-prefix #1": (result, clean) => {
+          expect(result.code).toBe(clean.code);
+          expect(result.stdout).toBe(clean.stdout);
+          expect(result.stderr).toBe(clean.stderr);
+          expect(result.files).toEqual(clean.files);
+          expect(result.index).toBe(clean.index);
+        },
         "rev-parse --is-inside-work-tree #1": (result, _clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");

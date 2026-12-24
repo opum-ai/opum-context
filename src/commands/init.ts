@@ -150,6 +150,7 @@ import {
   type TrackerSelection,
 } from "../tracker-selection";
 import { storeZipWriter } from "../zip-store";
+import { readAgentGovernance } from "./agent-governance";
 import { type AgentsResult, applyAgentsBridge, bridgeActionColor, renderTrailer } from "./agents";
 import { type AntigravityBridgeResult, applyAntigravityBridge } from "./antigravity-bridge";
 import { optionValues, parseCommandArgs, singleOptionValue, usage } from "./args";
@@ -561,6 +562,12 @@ export function runInit(options: InitOptions): number | Promise<number> {
   // already has one, opted out with `--allow-no-git`, or fails before writing a single byte.
   if (!parsed.allowNoGit && !git.isRepository()) {
     throw missingGitRepository();
+  }
+  // The agent bridges' document discovery asks git which files it ignores (OCTX-970): ask it now,
+  // before the scaffold is written, so a lost answer (a killed git, a damaged index) cannot leave a
+  // half-written bundle. `applyAgentsBridge` asks again for the block itself; this run is the gate.
+  if (parsed.agents || parsed.codex) {
+    readAgentGovernance(options.root);
   }
   const base = applyBaseScaffold(options, plan);
   const created = base.created;

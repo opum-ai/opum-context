@@ -33,11 +33,15 @@ import * as childAnswerModule from "../src/adapters/child-answer";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../src/adapters/git-answer";
 import { runLockedCommand } from "../src/commands/advisory-run";
+import { runAgents } from "../src/commands/agents";
 import { runCheck } from "../src/commands/check";
 import { gitIgnoredEntries } from "../src/commands/discover";
+import { runInit } from "../src/commands/init";
 import { advisoryLockPath, advisoryResultPath, commandInputHash, realGitRunner } from "../src/core/advisory-lock";
 import { exitCodeFor, LoreError } from "../src/errors";
 import type { OutputContext } from "../src/output";
+import { commitBacklogIfDirty, type GitSpawn, type GitSpawnResult } from "../src/state";
+import { preflightTrackerPersistence } from "../src/tracker-persistence";
 import { capture } from "./helpers";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
@@ -254,11 +258,11 @@ describe("the judgement itself", () => {
 });
 
 describe("the ignored-files question (discover.ts)", () => {
-  test("a killed answer is a drift error; an empty answer stays a real empty list", async () => {
+  test("a killed answer is a drift error naming the status question", async () => {
     const root = freshRoot("d-ignored");
     makeIgnoredLinkRepo(root);
     const docs = join(root, "docs");
-    // Control: the real answer names secret.md as ignored.
+    // Control: the real answer names secret.md as ignored, keyed relative to the bundle root.
     expect(gitIgnoredEntries(docs)?.has("reference/secret.md")).toBe(true);
 
     await withInjectedGitAnswer(
@@ -266,19 +270,83 @@ describe("the ignored-files question (discover.ts)", () => {
         const error = caught(() => gitIgnoredEntries(docs));
         expect(error).toBeInstanceOf(GitAnswerError);
         expect((error as Error).message).toBe(
-          "`git ls-files --others --ignored` was terminated by SIGKILL: could not tell which files git ignores",
+          "`git status --porcelain=v1 --branch --ignored=matching` was terminated by SIGKILL: could not tell which files git ignores",
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "ls-files" ? killedAnswer() : undefined),
+      (args) => (args[0] === "status" ? killedAnswer() : undefined),
     );
+  });
 
+  test("an empty answer is a drift error: the branch header is always part of the answer", async () => {
+    const root = freshRoot("d-empty");
+    makeIgnoredLinkRepo(root);
     await withInjectedGitAnswer(
       () => {
-        expect(gitIgnoredEntries(docs)).toEqual(new Set());
+        const error = caught(() => gitIgnoredEntries(join(root, "docs")));
+        expect(error).toBeInstanceOf(GitAnswerError);
+        expect((error as Error).message).toBe(
+          "`git status --porcelain=v1 --branch --ignored=matching` ended well but gave no answer: could not tell which files git ignores",
+        );
+        expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "ls-files" ? emptyAnswer() : undefined),
+      (args) => (args[0] === "status" ? emptyAnswer() : undefined),
     );
+  });
+
+  test("an answer without the branch header is a drift error, even when it lists entries", async () => {
+    const root = freshRoot("d-headerless");
+    makeIgnoredLinkRepo(root);
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => gitIgnoredEntries(join(root, "docs")));
+        expect(error).toBeInstanceOf(GitAnswerError);
+        expect(exitCodeFor(error)).toBe(6);
+      },
+      (args) => (args[0] === "status" ? okAnswer("!! reference/secret.md\0") : undefined),
+    );
+  });
+
+  test("an ordinary failure inside a repository is a drift error naming the command and the reason", async () => {
+    const root = freshRoot("d-error");
+    makeIgnoredLinkRepo(root);
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => gitIgnoredEntries(join(root, "docs")));
+        expect(error).toBeInstanceOf(LoreError);
+        expect((error as LoreError).type).toBe("drift");
+        expect((error as Error).message).toContain(
+          "`git status --porcelain=v1 --branch --ignored=matching` exited 128",
+        );
+        expect((error as Error).message).toContain("fatal: bad index file");
+        expect(exitCodeFor(error)).toBe(6);
+      },
+      (args) =>
+        args[0] === "status"
+          ? {
+              exitCode: 128,
+              signal: null,
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from("fatal: bad index file\n"),
+              pid: 1,
+            }
+          : undefined,
+    );
+  });
+
+  test("a nested bundle sees only the ignored files under itself, keyed bundle-relative", async () => {
+    // The question is scoped to the bundle root: a repo whose docs/ sits below the top level has an
+    // ignored file OUTSIDE the bundle too, and that one must never leak into the bundle's set.
+    const root = freshRoot("d-nested");
+    makeCheckRepo(root);
+    write(root, "docs/.gitignore", "secret.md\n");
+    write(root, "docs/reference/secret.md", REF("Secret", "Ignored."));
+    write(root, ".gitignore", "outside/\n");
+    write(root, "outside/secret.md", "outside\n");
+    const ignored = gitIgnoredEntries(join(root, "docs"));
+    expect(ignored?.has("reference/secret.md")).toBe(true);
+    expect(ignored?.has("outside/secret.md")).toBe(false);
+    expect(ignored?.has("../outside/secret.md")).toBe(false);
   });
 
   test("outside a repository and without git the answer stays null", async () => {
@@ -312,12 +380,293 @@ describe("the ignored-files question (discover.ts)", () => {
             thrown = error;
           }
         })(),
-      (args) => (args[0] === "ls-files" && args[1] === "--others" ? killedAnswer() : undefined),
+      (args) => (args[0] === "status" && args[1] === "--porcelain=v1" ? killedAnswer() : undefined),
     );
     expect(thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(thrown)).toBe(6);
     expect(snapshot(root)).toEqual(before);
   });
+});
+
+describe("agents and init --agents/--codex: no write on a lost ignored-files answer", () => {
+  const CONSTITUTION = `---
+type: Constitution
+title: Project constitution
+summary: The principles this project holds.
+version: 1.2.0
+---
+
+# Project constitution
+
+## Principles
+
+### P1. Deterministic output
+
+Lore MUST produce identical output for identical input.
+`;
+
+  /** A bundle whose Constitution is gitignored: only a lost ignored-files answer renders it into a bridge file. */
+  function makeIgnoredConstitutionRepo(root: string): void {
+    write(root, ".opum/context/config.toml", 'root = "docs"\n');
+    write(root, "docs/index.md", "# Docs\n");
+    write(root, "docs/.gitignore", "constitution.md\n");
+    write(root, "docs/constitution.md", CONSTITUTION);
+    initRepo(root);
+    commitAll(root);
+  }
+
+  const agents = (root: string): number | Promise<number> =>
+    runAgents({ root, output: { mode: "json", color: false }, args: [], stdout: capture() });
+
+  test("a killed or empty ignored-files answer ends agents with 6 and writes nothing", async () => {
+    for (const [slug, answer] of [
+      ["killed", killedAnswer],
+      ["empty", emptyAnswer],
+    ] as const) {
+      const root = freshRoot(`ag-${slug}`);
+      makeIgnoredConstitutionRepo(root);
+      const before = snapshot(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () => {
+          try {
+            agents(root);
+          } catch (error) {
+            thrown = error;
+          }
+        },
+        (args) => (args[0] === "status" && args[1] === "--porcelain=v1" ? answer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect(snapshot(root)).toEqual(before);
+    }
+  });
+
+  test("an ordinary git failure and a damaged index end agents with 6 and write nothing", async () => {
+    const broken = freshRoot("ag-error");
+    makeIgnoredConstitutionRepo(broken);
+    const before = snapshot(broken);
+    let thrown: unknown = null;
+    await withInjectedGitAnswer(
+      () => {
+        try {
+          agents(broken);
+        } catch (error) {
+          thrown = error;
+        }
+      },
+      (args) =>
+        args[0] === "status" && args[1] === "--porcelain=v1"
+          ? {
+              exitCode: 128,
+              signal: null,
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from("fatal: bad index file\n"),
+              pid: 1,
+            }
+          : undefined,
+    );
+    expect(thrown).toBeInstanceOf(LoreError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect((thrown as Error).message).toContain("git status --porcelain=v1");
+    expect((thrown as Error).message).toContain("fatal: bad index file");
+    expect(snapshot(broken)).toEqual(before);
+
+    // The published-1.0.0 worst case: a DAMAGED index makes the old `ls-files` question answer
+    // "nothing ignored" with exit 0, and the ignored draft reaches CLAUDE.md. The new question
+    // fails loud instead.
+    const damaged = freshRoot("ag-damaged");
+    makeIgnoredConstitutionRepo(damaged);
+    writeFileSync(join(damaged, ".git", "index"), "this is not a git index\n");
+    const beforeDamage = snapshot(damaged);
+    thrown = null;
+    try {
+      agents(damaged);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(LoreError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect(snapshot(damaged)).toEqual(beforeDamage);
+  });
+
+  test("without a repository and without git, agents writes as before, unfiltered", async () => {
+    const plain = freshRoot("ag-plain");
+    write(plain, ".opum/context/config.toml", 'root = "docs"\n');
+    write(plain, "docs/index.md", "# Docs\n");
+    write(plain, "docs/constitution.md", CONSTITUTION);
+    expect(await agents(plain)).toBe(0);
+    expect(readFileSync(join(plain, "CLAUDE.md"), "utf8")).toContain("P1. Deterministic output");
+
+    const noGit = freshRoot("ag-nogit");
+    makeIgnoredConstitutionRepo(noGit);
+    let code: number | Promise<number> = 0;
+    await withMissingGit(() => {
+      code = agents(noGit);
+    });
+    expect(await code).toBe(0);
+    expect(readFileSync(join(noGit, "CLAUDE.md"), "utf8")).toContain("P1. Deterministic output");
+  });
+
+  test("init --agents and init --codex ask before the scaffold is written", async () => {
+    for (const args of [["--agents"], ["--codex"]] as const) {
+      const root = freshRoot(`in-${args[0].slice(2)}`);
+      makeIgnoredConstitutionRepo(root);
+      const before = snapshot(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await runInit({
+                root,
+                output: { mode: "json", color: false },
+                args: [...args, "--no-tracker"],
+                stdout: capture(),
+                stderr: capture(),
+              });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (initArgs) => (initArgs[0] === "status" && initArgs[1] === "--porcelain=v1" ? killedAnswer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect(snapshot(root)).toEqual(before);
+
+      // Control: the real answer keeps the ignored draft out of the written block.
+      const clean = freshRoot(`in-${args[0].slice(2)}-clean`);
+      makeIgnoredConstitutionRepo(clean);
+      const code = await runInit({
+        root: clean,
+        output: { mode: "json", color: false },
+        args: [...args, "--no-tracker"],
+        stdout: capture(),
+        stderr: capture(),
+      });
+      expect(code).toBe(0);
+      const written = readFileSync(join(clean, args[0] === "--codex" ? "AGENTS.md" : "CLAUDE.md"), "utf8");
+      expect(written).not.toContain("P1. Deterministic output");
+    }
+  });
+});
+
+describe("the backlog/ commit questions (state.ts and tracker-persistence.ts)", () => {
+  /** A scripted fake {@link GitSpawn}: each call consumes the next canned result in order. */
+  function scriptedSpawn(results: readonly GitSpawnResult[]): GitSpawn & { calls: string[][] } {
+    const calls: string[][] = [];
+    let i = 0;
+    const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
+      calls.push([...args]);
+      const result = results[i++];
+      if (result === undefined) throw new Error(`scriptedSpawn: no result queued for call ${i} (${args.join(" ")})`);
+      return result;
+    }) as GitSpawn & { calls: string[][] };
+    spawn.calls = calls;
+    return spawn;
+  }
+
+  test("the branch header of the status answer is not read as a path", async () => {
+    const spawn = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" }, // show-prefix: top level
+      { exitCode: 0, stdout: "## main\0 M backlog/tasks/x.md\0", stderr: "" },
+      { exitCode: 0, stdout: "", stderr: "" }, // add
+      { exitCode: 0, stdout: "", stderr: "" }, // commit
+    ]);
+    const result = await commitBacklogIfDirty(spawn, "chore(backlog): sync task changes");
+    expect(result.committed).toBe(true);
+    expect(result.files).toEqual(["backlog/tasks/x.md"]);
+    expect(spawn.calls[1]).toEqual([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--branch",
+      "--no-ahead-behind",
+      "--untracked-files=all",
+      "--",
+      ":(literal)backlog/",
+    ]);
+  });
+
+  test("an empty status answer is a drift error, never a clean tree", async () => {
+    const spawn = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" },
+      { exitCode: 0, stdout: "", stderr: "" },
+    ]);
+    const error = await commitBacklogIfDirty(spawn).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(error)).toBe(6);
+    expect((error as Error).message).toContain("git status");
+    expect(spawn.calls).toHaveLength(2); // never reached add/commit
+  });
+
+  test("a status answer with entries but no branch header is a drift error too", async () => {
+    const spawn = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" },
+      { exitCode: 0, stdout: " M backlog/tasks/x.md\0", stderr: "" },
+    ]);
+    const error = await commitBacklogIfDirty(spawn).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(error)).toBe(6);
+    expect(spawn.calls).toHaveLength(2);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a killed or empty work-tree answer is judged by the real transport",
+    async () => {
+      const bin = join(BASE, "state-bin");
+      mkdirSync(bin, { recursive: true });
+      const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh
+if [ -n "$OCTX970_STATE_MODE" ] && [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then
+  if [ "$OCTX970_STATE_MODE" = "kill" ]; then kill -INT $$; fi
+  if [ "$OCTX970_STATE_MODE" = "empty" ]; then exit 0; fi
+fi
+exec ${shQuote(REAL_GIT)} "$@"
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const withPath = async (mode: string | undefined, work: () => Promise<unknown>): Promise<unknown> => {
+        const original = process.env.PATH;
+        const originalMode = process.env.OCTX970_STATE_MODE;
+        process.env.PATH = `${bin}:${original ?? ""}`;
+        process.env.OCTX970_STATE_MODE = mode;
+        try {
+          return await work();
+        } finally {
+          process.env.PATH = original;
+          if (originalMode === undefined) delete process.env.OCTX970_STATE_MODE;
+          else process.env.OCTX970_STATE_MODE = originalMode;
+        }
+      };
+
+      const root = freshRoot("state-real");
+      makeCheckRepo(root);
+
+      // Control: the real answer still parses into the ticket.
+      const ticket = await preflightTrackerPersistence("backlog", { root });
+      expect(ticket.gitPrefix).toBe("");
+      expect(ticket.gitPorcelain?.addPaths).toEqual([]);
+
+      const killed = await withPath("kill", () =>
+        preflightTrackerPersistence("backlog", { root }).catch((thrown: unknown) => thrown),
+      );
+      expect(killed).toBeInstanceOf(GitAnswerError);
+      expect((killed as Error).message).toBe(
+        "`git rev-parse --is-inside-work-tree --show-prefix` was terminated by SIGINT: lore could not commit backlog/ changes",
+      );
+
+      const empty = await withPath("empty", () =>
+        preflightTrackerPersistence("backlog", { root }).catch((thrown: unknown) => thrown),
+      );
+      expect(empty).toBeInstanceOf(GitAnswerError);
+      expect((empty as Error).message).toContain("ended well but gave no answer");
+    },
+  );
 });
 
 describe("the history questions (git.ts)", () => {
@@ -954,12 +1303,12 @@ exec ${shQuote(REAL_GIT)} "$@"
     const root = freshRoot("k-ignored");
     makeIgnoredLinkRepo(root);
     const before = snapshot(root);
-    const result = await runKillCli(root, ["check", "--json"], { pattern: "ls-files --others --ignored" });
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "status --porcelain=v1" });
     expect(result.code).toBe(6);
     const error = errorEnvelope(result.stderr);
     expect(error.error_type).toBe("drift");
     expect(error.message).toBe(
-      "`git ls-files --others --ignored` was terminated by SIGKILL: could not tell which files git ignores",
+      "`git status --porcelain=v1 --branch --ignored=matching` was terminated by SIGKILL: could not tell which files git ignores",
     );
     expect(snapshot(root)).toEqual(before);
   });
@@ -1074,6 +1423,26 @@ exec ${shQuote(REAL_GIT)} "$@"
     expect(result.stdout).toBe("");
     expect(errorEnvelope(result.stderr).message).toBe(
       "`git rev-parse HEAD` was terminated by SIGKILL: could not resolve the repository's history",
+    );
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  test("a killed ignored-files answer through agents writes no bridge file and exits 6", async () => {
+    const root = freshRoot("k-agents");
+    makeIgnoredLinkRepo(root);
+    write(
+      root,
+      "docs/constitution.md",
+      "---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1\n\n- rule: MUST do right\n",
+    );
+    write(root, "docs/.gitignore", "secret.md\nconstitution.md\n");
+    gitRun(root, ["add", "-A"]);
+    gitRun(root, ["commit", "-qm", "constitution ignored"]);
+    const before = snapshot(root);
+    const result = await runKillCli(root, ["agents", "--json"], { pattern: "status --porcelain=v1" });
+    expect(result.code).toBe(6);
+    expect(errorEnvelope(result.stderr).message).toContain(
+      "`git status --porcelain=v1 --branch --ignored=matching` was terminated by SIGKILL",
     );
     expect(snapshot(root)).toEqual(before);
   });

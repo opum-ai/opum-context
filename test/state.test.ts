@@ -49,9 +49,13 @@ function fail(exitCode: number, stderr: string): GitSpawnResult {
   return { exitCode, stdout: "", stderr };
 }
 
-/** Build `-z` (NUL-delimited) porcelain stdout from `XY path` entries (each becomes one NUL-terminated field). */
+/**
+ * Build `-z` (NUL-delimited) porcelain stdout from `XY path` entries (each becomes one NUL-terminated
+ * field), prefixed with the `## <branch>` header the question's `--branch` flag always prints
+ * (OCTX-970): an answer without it is a lost one, never a clean tree.
+ */
 function porcelainZ(...entries: string[]): string {
-  return entries.length === 0 ? "" : `${entries.join("\0")}\0`;
+  return `${["## main", ...entries].join("\0")}\0`;
 }
 
 /** One `XY path` entry for {@link porcelainZ}. */
@@ -76,8 +80,8 @@ function notNestedSpawn(...results: readonly GitSpawnResult[]): GitSpawn & { cal
 }
 
 describe("commitBacklogIfDirty — fake GitSpawn", () => {
-  test("clean backlog/ (empty porcelain output) is a no-op: no add, no commit", async () => {
-    const spawn = notNestedSpawn(ok(""));
+  test("clean backlog/ (the header alone) is a no-op: no add, no commit", async () => {
+    const spawn = notNestedSpawn(ok(porcelainZ()));
     const result = await commitBacklogIfDirty(spawn);
     expect(result).toEqual({ committed: false, files: [] });
     expect(spawn.calls).toHaveLength(2); // show-prefix + status only
@@ -85,10 +89,21 @@ describe("commitBacklogIfDirty — fake GitSpawn", () => {
       "status",
       "--porcelain=v1",
       "-z",
+      "--branch",
+      "--no-ahead-behind",
       "--untracked-files=all",
       "--",
       ":(literal)backlog/",
     ]);
+  });
+
+  test("an empty status answer is a drift error, never a clean tree (OCTX-970)", async () => {
+    const spawn = notNestedSpawn(ok(""));
+    const err = await commitBacklogIfDirty(spawn).catch((thrown: unknown) => thrown);
+    expect(err).toBeInstanceOf(LoreError);
+    expect((err as LoreError).type).toBe("drift");
+    expect(exitCodeFor(err)).toBe(6);
+    expect(spawn.calls).toHaveLength(2); // never reached add/commit
   });
 
   test("dirty backlog/ stages exactly the reported paths and commits them, scoped to those paths", async () => {
@@ -386,6 +401,8 @@ describe("commitBacklogFiles — capture + scope guard (fake GitSpawn)", () => {
       "status",
       "--porcelain=v1",
       "-z",
+      "--branch",
+      "--no-ahead-behind",
       "--untracked-files=all",
       "--",
       ":(literal)backlog/tasks/lore-1 - x.md",

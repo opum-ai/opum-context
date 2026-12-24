@@ -27,6 +27,8 @@
  */
 
 import { posix } from "node:path";
+import type { ChildAnswer } from "./adapters/child-answer";
+import { GitAnswerError, judgedGitOutput } from "./adapters/git-answer";
 import { planStart } from "./adapters/start-program";
 import { escapesRoot } from "./core/rewrite";
 import { LoreError, stderrHint } from "./errors";
@@ -39,6 +41,12 @@ export interface GitSpawnResult {
   readonly stdout: string;
   /** Everything the process wrote to stderr (human diagnostics; never parsed as data). */
   readonly stderr: string;
+  /**
+   * The finished child answer the real transport records, so callers can judge it through
+   * {@link judgedGitOutput} (OCTX-970); absent on an injected test seam, whose canned result passes
+   * through unchanged.
+   */
+  readonly answer?: ChildAnswer;
 }
 
 /**
@@ -65,7 +73,20 @@ export function bunGitSpawn(cwd: string): GitSpawn {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { exitCode, stdout, stderr };
+    return {
+      exitCode: exitCode ?? 1,
+      stdout,
+      stderr,
+      // The judgement needs the finished child, not only its text: a child ended by a signal has no
+      // exit code, and its empty output must never read as "a clean tree" (OCTX-970).
+      answer: {
+        exitCode,
+        signal: (proc.signalCode ?? (exitCode === null ? "a signal" : null)) as NodeJS.Signals | null,
+        stdout: Buffer.from(stdout),
+        stderr: Buffer.from(stderr),
+        pid: proc.pid,
+      },
+    };
   };
 }
 
@@ -314,6 +335,10 @@ export interface PorcelainPaths {
  * through as ordinary single-field entries either way, so this needs no special casing (and both
  * belong in `addPaths` too, since neither is already-staged).
  *
+ * The status is asked with `--branch --no-ahead-behind`, whose `## <branch>` header is ALWAYS part
+ * of the answer (OCTX-970): a lost answer — a killed child, or an exit-0 empty one — can no longer
+ * read as "a clean tree, nothing to commit". The header record is skipped, never parsed as a path.
+ *
  * Unlike `adapters/git.ts`'s `git log --relative` fix for the identical concern, `git status` has
  * **no** `--relative` flag at all — it always reports paths relative to the repository's top level,
  * never `cwd`. Since `git add`/`git commit` (the very next calls, run in the same `cwd`) resolve
@@ -346,15 +371,34 @@ async function porcelainPaths(
   // so, unlike a bare repo-wide `-uall`, this never walks more of the tree than lore is committing.
   const result = await run(
     spawn,
-    ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...pathspecs.map(literalPathspec)],
+    [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--branch",
+      "--no-ahead-behind",
+      "--untracked-files=all",
+      "--",
+      ...pathspecs.map(literalPathspec),
+    ],
     "git status",
   );
   const tokens = result.stdout.split("\0");
+  if (!tokens.some((token) => token.startsWith("## "))) {
+    // A status list always begins with the `## <branch>` header; without one the answer was lost —
+    // an empty answer must never read as "a clean tree, nothing to commit" (OCTX-970).
+    throw new GitAnswerError(
+      "git status",
+      { kind: "empty" },
+      "lore could not commit backlog/ changes",
+      "check that git is healthy and rerun the command",
+    );
+  }
   const addPaths: string[] = [];
   const allPaths: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const entry = tokens[i];
-    if (entry === undefined || entry === "") {
+    if (entry === undefined || entry === "" || entry.startsWith("## ")) {
       continue;
     }
     const status = entry.slice(0, 2);
@@ -397,9 +441,26 @@ export async function backlogPorcelainPaths(spawn: GitSpawn, knownPrefix?: strin
   return porcelainPaths(spawn, [BACKLOG_DIR], knownPrefix);
 }
 
-/** Run one `git` invocation through {@link GitSpawn}, mapping a non-zero exit to a `drift` {@link LoreError}. */
+/**
+ * Run one `git` invocation through {@link GitSpawn}, judging the finished answer (OCTX-970) and
+ * mapping a non-zero exit to a `drift` {@link LoreError}. Every question except `git add`/`git
+ * commit` must answer something: the status list always carries its `## <branch>` header, and
+ * `rev-parse --show-prefix` always prints a newline — an exit-0 empty answer is a lost one, never
+ * "a clean tree" or "the top level". `git add`/`git commit` answer nothing by design, so only a
+ * child ended by a signal is judged there.
+ */
 async function run(spawn: GitSpawn, args: readonly string[], label: string): Promise<GitSpawnResult> {
   const result = await spawn(args);
+  const stdout = judgedGitOutput(result, {
+    command: label,
+    consequence: "lore could not commit backlog/ changes",
+    hint:
+      stderrHint(result.stderr) ?? "check the repository's git state (a dirty index, a rejected pre-commit hook, …)",
+    emptyIsLegitimate: label !== "git status" && label !== "git rev-parse --show-prefix",
+    // `--show-prefix` always answers a newline; a lone "\n" IS "the top level", so only zero bytes
+    // are a lost answer (OCTX-970).
+    emptyIsBytes: label === "git rev-parse --show-prefix",
+  });
   if (result.exitCode !== 0) {
     throw new LoreError(
       "drift",
@@ -408,5 +469,5 @@ async function run(spawn: GitSpawn, args: readonly string[], label: string): Pro
       { exitCode: result.exitCode },
     );
   }
-  return result;
+  return { ...result, stdout };
 }

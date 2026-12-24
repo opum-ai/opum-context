@@ -17,6 +17,7 @@
  * there is no fallback, no dual write, no ambiguous backend (LCLI-333.1 AC#5).
  */
 
+import { judgedGitOutput } from "./adapters/git-answer";
 import { startRefusal } from "./adapters/start-program";
 import type { TrackerBackend } from "./config";
 import { deriveMessage, LoreError, stderrHint } from "./errors";
@@ -139,6 +140,15 @@ export async function preflightTrackerPersistence(
     if (cause instanceof LoreError) throw cause;
     throw missingGit(cause);
   }
+  // The question always answers two lines, so an exit-0 empty answer is a lost one, never "the top
+  // level" or "not a work tree" (OCTX-970); a child ended by a signal is never an answer at all.
+  const stdout = judgedGitOutput(result, {
+    command: "git rev-parse --is-inside-work-tree --show-prefix",
+    consequence: "lore could not commit backlog/ changes",
+    hint:
+      stderrHint(result.stderr) ?? "check the repository's git state (a dirty index, a rejected pre-commit hook, …)",
+    emptyIsLegitimate: false,
+  });
   if (result.exitCode !== 0) {
     if (/not a git repository/i.test(result.stderr)) {
       throw notAWorkTree(opts.root);
@@ -150,7 +160,7 @@ export async function preflightTrackerPersistence(
       { exitCode: result.exitCode },
     );
   }
-  const out = result.stdout.replace(/\r?\n$/, "");
+  const out = stdout.replace(/\r?\n$/, "");
   const newline = out.indexOf("\n");
   const workTree = (newline === -1 ? out : out.slice(0, newline)).replace(/\r$/, "");
   const gitPrefix = newline === -1 ? "" : out.slice(newline + 1);
