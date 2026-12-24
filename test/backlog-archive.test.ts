@@ -403,9 +403,7 @@ describe("backlogRemovalReadiness — git must prove the deletion is recoverable
             },
       );
       expect(readiness.ready).toBe(false);
-      expect(readiness.ready === false && readiness.reason).toContain(
-        "`git status` was terminated by SIGKILL",
-      );
+      expect(readiness.ready === false && readiness.reason).toContain("`git status` was terminated by SIGKILL");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -56,7 +56,16 @@ describe("the measured shapes of the judged questions", () => {
     // From a nested bundle the record is repository-top-relative, and the `-- .` scope keeps
     // ignored paths OUTSIDE the bundle out of the answer.
     const docs = join(root, "docs");
-    const nested = gitRun(docs, ["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all", "--ignored=matching", "--", "."]);
+    const nested = gitRun(docs, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--branch",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--",
+      ".",
+    ]);
     expect(nested.code).toBe(0);
     expect(nested.out).toContain("!! docs/reference/secret.md\0");
     expect(nested.out).not.toContain("outside/");
@@ -75,7 +84,11 @@ describe("the measured shapes of the judged questions", () => {
     gitRun(root, ["add", "-A"]);
     gitRun(root, ["commit", "-qm", "c"]);
 
-    const mixed = gitRun(root, ["check-ignore", "-v", "-n", "-z", "--stdin"], "docs/secret.md\0docs/index.md\0docs/missing.md\0");
+    const mixed = gitRun(
+      root,
+      ["check-ignore", "-v", "-n", "-z", "--stdin"],
+      "docs/secret.md\0docs/index.md\0docs/missing.md\0",
+    );
     expect(mixed.code).toBe(0); // at least one path matched
     const fields = mixed.out.split("\0").slice(0, -1); // one trailing NUL
     expect(fields).toEqual([

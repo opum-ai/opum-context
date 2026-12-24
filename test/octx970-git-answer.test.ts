@@ -5,9 +5,18 @@
  * disambiguator, HEAD's date, tracked-state, the ignored-files list, and the lock's common-folder,
  * top-folder, HEAD, date, diff and untracked-list questions — a killed answer and an impossible
  * empty answer end the command with the `drift` error (exit 6) before anything is written, while
- * an empty answer that IS a real answer (the ignored-files list, an exit-0 diff), a correct
- * answer, and the four unchanged conditions (no git installed, not a repository, the unborn
- * branch, refused ownership) behave exactly as before.
+ * an empty answer that IS a real answer (an exit-0 diff, a clean backlog/, nothing ignored where
+ * the question answers by exit code), a correct answer, and the unchanged conditions (no git
+ * installed, not a repository, the unborn branch, refused ownership) behave exactly as before.
+ *
+ * Part 2 extends the same judgement to every other caller: the init preflight (never `git init`
+ * on a lost answer), the agents/init bridge discovery (nothing written on a lost ignored-files
+ * answer, including a damaged index), the backlog commit questions and the archive-readiness
+ * status, the workspace member branch question (never skipped), the cross-ref view's reads and
+ * the forge origin read (unreadable refs naming the killed git, in the --json coverage too), the
+ * decision-id origin question (the same usage refusal, exit 2), and the indexed-retrieval
+ * fallback warning, which names the killed git while exit 0 stays for a complete reference
+ * answer. Migrate's ignored-file questions live in test/octx970-migrate.test.ts.
  *
  * Two transports: the POSIX-only tests run the real CLI with a shell-script git stand-in that
  * kills itself; the childAnswer-injection tests run in-process on every platform, including
