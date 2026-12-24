@@ -7,14 +7,14 @@
  */
 
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 
 /** The environment a lookup reads and a start receives. */
 export type StartEnvironment = Record<string, string | undefined>;
 
 /** How one program is started: the full argv, the environment, and the cmd.exe flag when used. */
 export interface StartPlan {
-  readonly argv: readonly string[];
+  readonly argv: string[];
   readonly env: StartEnvironment;
   readonly windowsVerbatimArguments?: boolean;
 }
@@ -27,7 +27,10 @@ export interface StartOptions {
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
-const CMD_SAFE_ARGUMENT = /^[A-Za-z0-9@._/=:+-]+$/;
+/** The only characters an argument may have when cmd.exe has to run a command file. */
+const CMD_SAFE_ARGUMENT = /^[A-Za-z0-9 ._\-/\\:=,@]*$/;
+/** Yarn's global command file names a second command file; more steps than this are not followed. */
+const MAX_COMMAND_FILE_STEPS = 3;
 
 const PROGRAM_CACHE = new Map<string, string>();
 const MAX_CACHE_ENTRIES = 64;
@@ -153,6 +156,12 @@ function executableNotFound(command: string): NodeJS.ErrnoException {
   return error;
 }
 
+function startRefused(message: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  error.code = "START_REFUSED";
+  return error;
+}
+
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile();
@@ -161,40 +170,58 @@ function isFile(path: string): boolean {
   }
 }
 
-/** The entry a command file names, relative to the file's folder, or null. */
-function shimEntryReference(body: string): string | null {
-  if (!/\bnode(?:\.exe)?\b/i.test(body)) return null;
-  const match = /"%(?:~dp0|dp0%)\\?((?:[^"\r\n%]*\\)?(?:[^"\r\n%\\]+\.(?:c?js|mjs)|[^"\r\n%\\.]+))"[ \t]+%\*/i.exec(
-    body,
-  );
+/** The quoted file that `body` starts with all its arguments, relative to the command file's folder. */
+function namedFile(body: string, extension: string): string | null {
+  const match = new RegExp(`"%(?:~dp0|dp0%)\\\\?([^"\\r\\n%]*${extension})"[ \\t]+%\\*`, "i").exec(body);
   return match?.[1] ?? null;
 }
 
-/** The Node program a command file wraps, or null when it names none or the entry is outside it. */
-function resolveShimEntry(commandPath: string): string | null {
-  const shimDir = dirname(commandPath);
-  const npmTool = /^(npm|npx)\.cmd$/i.exec(basename(commandPath))?.[1];
-  if (npmTool !== undefined) {
-    const cli = join(shimDir, "node_modules", "npm", "bin", `${npmTool.toLowerCase()}-cli.js`);
-    if (isFile(cli)) return cli;
-  }
-  let reference: string | null;
-  try {
-    reference = shimEntryReference(readFileSync(commandPath, "utf8"));
-  } catch {
-    return null;
-  }
-  if (reference === null) return null;
-  const entry = join(shimDir, ...reference.split("\\"));
-  const below = relative(dirname(shimDir), entry);
-  if (below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below)) return null;
-  return isFile(entry) ? entry : null;
+const NODE_ENTRY = '(?:\\.(?:c?js|mjs)|(?:^|\\\\)[^"\\r\\n%\\\\.]+)';
+
+/** The Node program that a command file starts, and the command file that names it. */
+interface NodeEntry {
+  readonly entry: string;
+  readonly commandFile: string;
 }
 
-function nodeForShim(commandPath: string, env: StartEnvironment): string | null {
-  const beside = join(dirname(commandPath), "node.exe");
-  if (isExecutableFile(beside, true)) return beside;
-  return findProgram("node", env, "win32");
+/**
+ * Read which Node program a command file starts. npm, pnpm and yarn name it relative to the command
+ * file's own folder, and it is resolved from there, never from the current folder. Null when the
+ * file names none or the named file does not exist.
+ */
+function resolveNodeEntry(commandPath: string): NodeEntry | null {
+  let commandFile = commandPath;
+  for (let step = 0; step < MAX_COMMAND_FILE_STEPS; step += 1) {
+    const folder = dirname(commandFile);
+    const npmTool = /^(npm|npx)\.cmd$/i.exec(basename(commandFile))?.[1];
+    if (npmTool !== undefined) {
+      const cli = join(folder, "node_modules", "npm", "bin", `${npmTool.toLowerCase()}-cli.js`);
+      if (isFile(cli)) return { entry: cli, commandFile };
+    }
+    let body: string;
+    try {
+      body = readFileSync(commandFile, "utf8");
+    } catch {
+      return null;
+    }
+    if (/\bnode(?:\.exe)?\b/i.test(body)) {
+      const named = namedFile(body, NODE_ENTRY);
+      if (named !== null) {
+        const entry = join(folder, ...named.split("\\"));
+        return isFile(entry) ? { entry, commandFile } : null;
+      }
+    }
+    const next = namedFile(body, "\\.(?:cmd|bat)");
+    if (next === null) return null;
+    commandFile = join(folder, ...next.split("\\"));
+  }
+  return null;
+}
+
+/** `node.exe` beside the command file, as npm's own file does it, else the one on PATH. */
+function nodeForEntry(commandFile: string, env: StartEnvironment): string | null {
+  const beside = join(dirname(commandFile), "node.exe");
+  return isFile(beside) ? beside : findProgram("node.exe", env, "win32");
 }
 
 function resolveComspec(env: StartEnvironment): string {
@@ -248,7 +275,11 @@ export function planStart(
   const platform = options.platform ?? process.platform;
   const windows = platform === "win32";
   const baseEnv = env ?? process.env;
-  const startEnv: StartEnvironment = { ...baseEnv, NoDefaultCurrentDirectoryInExePath: "1" };
+  const startEnv: StartEnvironment = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toLowerCase() !== "nodefaultcurrentdirectoryinexepath") startEnv[key] = value;
+  }
+  startEnv.NoDefaultCurrentDirectoryInExePath = "1";
   let commandPath: string;
   if (command.includes("/") || command.includes("\\")) {
     commandPath = absoluteCommandPath(command, options.cwd ?? process.cwd());
@@ -260,21 +291,19 @@ export function planStart(
   if (!windows || !/\.(?:cmd|bat)$/i.test(commandPath)) {
     return { argv: [commandPath, ...args], env: startEnv };
   }
-  const entry = resolveShimEntry(commandPath);
-  if (entry !== null) {
-    const node = nodeForShim(commandPath, baseEnv);
+  const named = resolveNodeEntry(commandPath);
+  if (named !== null) {
+    const node = nodeForEntry(named.commandFile, baseEnv);
     if (node === null) {
-      const error = new Error(
-        `cannot start ${commandPath}: its Node program was not found beside the command file or on PATH. Nothing was started.`,
-      ) as NodeJS.ErrnoException;
-      error.code = "ENOENT";
-      throw error;
+      throw startRefused(
+        `cannot start ${commandPath}: it needs Node, and node.exe is neither beside it nor on PATH. Nothing was started. Install Node or put its folder on PATH.`,
+      );
     }
-    return { argv: [node, entry, ...args], env: startEnv };
+    return { argv: [node, named.entry, ...args], env: startEnv };
   }
   if (!args.every((arg) => CMD_SAFE_ARGUMENT.test(arg))) {
-    throw new Error(
-      `cannot start ${commandPath} with these arguments: no Node program was found in the command file, so the arguments would not arrive whole. Nothing was started.`,
+    throw startRefused(
+      `cannot start ${commandPath}: it names no Node program, and an argument has a character that would not arrive whole. Nothing was started. Install ${basename(commandPath).replace(/\.(?:cmd|bat)$/i, "")} with npm, pnpm, yarn or bun, or put its .exe on PATH.`,
     );
   }
   const comspec = resolveComspec(baseEnv);

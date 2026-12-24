@@ -198,7 +198,7 @@ describe("planStart: Windows command files", () => {
     mkdirSync(nodeDir);
     const entry = join(pkgDir, "cli.js");
     writeFileSync(entry, "// cli\n");
-    const node = join(nodeDir, "node.EXE");
+    const node = join(nodeDir, "node.exe");
     writeFileSync(node, "");
     const shim = join(shimDir, "tool.cmd");
     writeFileSync(shim, oldShimBody);
@@ -240,7 +240,22 @@ describe("planStart: Windows command files", () => {
     const root = tempRoot("start-program-refuse-");
     const shim = join(root, "plain.cmd");
     writeFileSync(shim, "@echo off\r\necho plain\r\n");
-    for (const arg of ["a b", 'a"b', "a&b", "a%b", "a^b", "a|b", "", "a\nb"]) {
+    for (const arg of [
+      'a"b',
+      "a&b",
+      "a%b",
+      "a^b",
+      "a|b",
+      "a\nb",
+      "a!b",
+      "a(b",
+      "a<b",
+      "a>b",
+      "a;b",
+      "a'b",
+      "a*b",
+      "ä",
+    ]) {
       let thrown: unknown;
       try {
         planStart(shim, [arg], {}, { platform: "win32" });
@@ -248,8 +263,71 @@ describe("planStart: Windows command files", () => {
         thrown = error;
       }
       expect(thrown).toBeInstanceOf(Error);
-      expect((thrown as Error).message).toContain("Nothing was started");
+      expect((thrown as Error).message).toContain("Nothing was started. Install plain with npm");
+      expect((thrown as { code?: string }).code).toBe("START_REFUSED");
     }
+  });
+
+  test("follows yarn's global command file to the one that names the Node program", () => {
+    const root = tempRoot("start-program-yarn-");
+    const bin = join(root, "bin");
+    const inner = join(root, "Data", "global", "node_modules", ".bin");
+    const pkg = join(root, "Data", "global", "node_modules", "pkg");
+    for (const dir of [bin, inner, pkg]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(pkg, "cli.js"), "// cli\n");
+    writeFileSync(join(inner, "tool.cmd"), oldShimBody);
+    writeFileSync(join(inner, "node.exe"), "");
+    writeFileSync(join(bin, "tool.cmd"), '@"%~dp0\\..\\Data\\global\\node_modules\\.bin\\tool.cmd"   %*\r\n');
+    const plan = planStart("tool", ['a" & b'], windowsEnv([bin]), { platform: "win32" });
+    expect(plan.argv).toEqual([join(inner, "node.exe"), join(pkg, "cli.js"), 'a" & b']);
+  });
+
+  test("a command file that names itself is not followed for ever", () => {
+    const root = tempRoot("start-program-self-");
+    writeFileSync(join(root, "tool.cmd"), '@"%~dp0\\tool.cmd" %*\r\n');
+    expect(() => planStart("tool", ["a&b"], windowsEnv([root]), { platform: "win32" })).toThrow("Nothing was started");
+  });
+
+  test("finds the Node program that pnpm's command file names several folders up", () => {
+    const root = tempRoot("start-program-pnpm-");
+    const bin = join(root, "global", "v11", "x", "node_modules", ".bin");
+    const pkg = join(root, "store", "links", "pkg", "bin");
+    const nodeDir = join(root, "node");
+    for (const dir of [bin, pkg, nodeDir]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(pkg, "tool.cjs"), "// cli\n");
+    writeFileSync(join(nodeDir, "node.exe"), "");
+    const target = "%~dp0\\..\\..\\..\\..\\..\\store\\links\\pkg\\bin\\tool.cjs";
+    writeFileSync(
+      join(bin, "tool.CMD"),
+      [
+        "@SETLOCAL",
+        "@IF NOT DEFINED NODE_PATH (",
+        '  @SET "NODE_PATH=D:\\g\\store\\links\\pkg\\node_modules"',
+        ") ELSE (",
+        '  @SET "NODE_PATH=D:\\g\\store\\links\\pkg\\node_modules;%NODE_PATH%"',
+        ")",
+        '@IF EXIST "%~dp0\\node.exe" (',
+        `  "%~dp0\\node.exe"  "${target}" %*`,
+        ") ELSE (",
+        "  @SET PATHEXT=%PATHEXT:;.JS;=;%",
+        `  node  "${target}" %*`,
+        ")",
+        "",
+      ].join("\r\n"),
+    );
+    const plan = planStart(join(bin, "tool.CMD"), ["a&b"], windowsEnv([nodeDir]), { platform: "win32" });
+    expect(plan.argv).toEqual([join(nodeDir, "node.exe"), join(pkg, "tool.cjs"), "a&b"]);
+  });
+
+  test("Node is an .exe, never another command file", () => {
+    const root = tempRoot("start-program-node-");
+    const bin = join(root, "bin");
+    mkdirSync(join(root, "pkg"), { recursive: true });
+    mkdirSync(bin);
+    writeFileSync(join(root, "pkg", "cli.js"), "// cli\n");
+    writeFileSync(join(bin, "tool.cmd"), oldShimBody);
+    writeFileSync(join(bin, "node.cmd"), "@echo off\r\n");
+    expect(() => planStart("tool", ["a"], windowsEnv([bin]), { platform: "win32" })).toThrow("it needs Node");
   });
 
   test("plans a command file without a Node program through an absolute cmd.exe when arguments are plain", () => {
@@ -314,6 +392,23 @@ describe("planStart: Windows command files", () => {
   );
 
   test.skipIf(process.platform !== "win32")(
+    "a command file without a Node program gets every plain argument whole",
+    () => {
+      const root = tempRoot("start-program-win-plain-");
+      writeFileSync(join(root, "print.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+      writeFileSync(join(root, "tool.cmd"), '@"%PRINT_WITH%" "%~dp0print.js" %*\r\n');
+      const args = ["a b", "", "a,b", "a=b", "C:\\one two\\", "a\\", "x@1.0:y/z_-", "end"];
+      const env = { ...process.env, PRINT_WITH: findProgram("node.exe") ?? "" };
+      const plan = planStart(join(root, "tool.cmd"), args, env);
+      expect(plan.windowsVerbatimArguments).toBe(true);
+      const result = Bun.spawnSync([...plan.argv], { env: plan.env, cwd: root, windowsVerbatimArguments: true });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toEqual(args);
+    },
+    30_000,
+  );
+
+  test.skipIf(process.platform !== "win32")(
     "a program in the current folder is not started by name",
     async () => {
       const node = findProgram("node");
@@ -346,29 +441,19 @@ describe("planStart: Windows command files", () => {
 });
 
 /**
- * Every start in src/ must be planned by planStart. This scan parses each source file and reports
- * a direct process start whose arguments do not come from a planStart result.
+ * Every start in src/ comes from planStart. The scan parses each source file and reports a direct
+ * start whose arguments do not come from a planStart result, and every other use of a function that
+ * starts or looks up a program.
  */
 describe("start-program source scan", () => {
   const SRC = join(import.meta.dir, "..", "src");
-  const NEW_FILE = resolve(SRC, "adapters", "start-program.ts");
-  const SPAWN_IDENTIFIERS = new Set(["spawn", "spawnSync", "exec", "execFile"]);
+  const START_FILE = resolve(SRC, "adapters", "start-program.ts");
   const BUN_MEMBERS = new Set(["spawn", "spawnSync", "which", "$"]);
+  const CHILD_PROCESS = /^(?:node:)?child_process$/;
 
-  interface Violation {
-    readonly file: string;
-    readonly line: number;
-    readonly call: string;
-  }
-
-  function sourceFiles(directory: string): string[] {
-    const files: string[] = [];
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) files.push(...sourceFiles(path));
-      else if (entry.isFile() && path.endsWith(".ts")) files.push(path);
-    }
-    return files;
+  interface Found {
+    readonly planned: string[];
+    readonly other: string[];
   }
 
   function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
@@ -376,97 +461,91 @@ describe("start-program source scan", () => {
     node.forEachChild((child) => walk(child, visit));
   }
 
-  function bindingNames(name: ts.BindingName, into: Set<string>): void {
-    if (ts.isIdentifier(name)) {
-      into.add(name.text);
-      return;
-    }
-    for (const element of name.elements) {
-      if (ts.isBindingElement(element)) bindingNames(element.name, into);
-    }
-  }
-
-  function callsPlanStart(node: ts.Node): boolean {
-    let found = false;
-    walk(node, (child) => {
-      if (!ts.isCallExpression(child)) return;
-      const callee = child.expression;
-      if (ts.isIdentifier(callee) && callee.text === "planStart") found = true;
-      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "planStart") found = true;
-    });
-    return found;
-  }
-
-  function referencesAny(node: ts.Node, names: ReadonlySet<string>): boolean {
-    let found = false;
-    walk(node, (child) => {
-      if (ts.isIdentifier(child) && names.has(child.text)) found = true;
-    });
-    return found;
-  }
-
-  function scanFile(path: string): Violation[] {
-    if (resolve(path) === NEW_FILE) return [];
-    const text = readFileSync(path, "utf8");
-    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-    const localBindings = new Set<string>();
-    const declarations: ts.VariableDeclaration[] = [];
-    walk(source, (node) => {
-      if (ts.isVariableDeclaration(node)) {
-        declarations.push(node);
-        bindingNames(node.name, localBindings);
-      } else if (ts.isParameter(node)) {
-        bindingNames(node.name, localBindings);
-      } else if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
-        localBindings.add(node.name.text);
-      } else if (ts.isClassDeclaration(node) && node.name !== undefined) {
-        localBindings.add(node.name.text);
-      }
-    });
-    const planned = new Set<string>();
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const declaration of declarations) {
-        if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) continue;
-        const name = declaration.name.text;
-        if (planned.has(name)) continue;
-        if (callsPlanStart(declaration.initializer) || referencesAny(declaration.initializer, planned)) {
-          planned.add(name);
-          changed = true;
-        }
-      }
-    }
-    const violations: Violation[] = [];
-    walk(source, (node) => {
-      if (!ts.isCallExpression(node)) return;
-      const callee = node.expression;
-      let label: string | null = null;
-      if (ts.isPropertyAccessExpression(callee)) {
-        if (
-          ts.isIdentifier(callee.expression) &&
-          callee.expression.text === "Bun" &&
-          BUN_MEMBERS.has(callee.name.text)
-        ) {
-          label = `Bun.${callee.name.text}`;
-        }
-      } else if (ts.isIdentifier(callee) && SPAWN_IDENTIFIERS.has(callee.text) && !localBindings.has(callee.text)) {
-        label = callee.text;
-      }
-      if (label === null) return;
-      const isPlanned = node.arguments.some((argument) => callsPlanStart(argument) || referencesAny(argument, planned));
-      if (isPlanned) return;
-      violations.push({
-        file: path.slice(SRC.length + 1),
-        line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-        call: label,
+  function scan(name: string, text: string): Found {
+    const source = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+    const imported = new Set<string>();
+    const namespaces = new Set<string>();
+    const plans = new Set<string>();
+    const comesFromPlan = (node: ts.Node): boolean => {
+      let found = false;
+      walk(node, (child) => {
+        if (ts.isIdentifier(child) && (child.text === "planStart" || plans.has(child.text))) found = true;
       });
+      return found;
+    };
+    const found: Found = { planned: [], other: [] };
+    const at = (node: ts.Node): string =>
+      `${name}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
+    walk(source, (node) => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        if (!CHILD_PROCESS.test(node.moduleSpecifier.text) || node.importClause?.isTypeOnly) return;
+        if (node.importClause?.name) namespaces.add(node.importClause.name.text);
+        const bindings = node.importClause?.namedBindings;
+        if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const element of bindings.elements) if (!element.isTypeOnly) imported.add(element.name.text);
+        }
+      } else if (ts.isStringLiteral(node) && CHILD_PROCESS.test(node.text)) {
+        if (!ts.isImportDeclaration(node.parent)) found.other.push(at(node));
+      }
     });
-    return violations;
+    for (let before = -1; before !== plans.size; ) {
+      before = plans.size;
+      walk(source, (node) => {
+        const target = ts.isVariableDeclaration(node)
+          ? node.name
+          : ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+            ? node.left
+            : undefined;
+        const value = ts.isVariableDeclaration(node)
+          ? node.initializer
+          : ts.isBinaryExpression(node)
+            ? node.right
+            : undefined;
+        if (!target || !value || !ts.isIdentifier(target)) return;
+        if (ts.isCallExpression(value) && value.expression.getText(source) === "planStart") plans.add(target.text);
+      });
+    }
+    walk(source, (node) => {
+      let starts = false;
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+        starts =
+          (node.expression.text === "Bun" && BUN_MEMBERS.has(node.name.text)) || namespaces.has(node.expression.text);
+      } else if (ts.isIdentifier(node) && imported.has(node.text)) {
+        starts = !ts.isImportSpecifier(node.parent) && !ts.isTypeQueryNode(node.parent);
+      } else if (ts.isVariableDeclaration(node) && node.initializer?.getText(source) === "Bun") {
+        starts = true;
+      }
+      if (!starts) return;
+      const call = node.parent;
+      const first = ts.isCallExpression(call) && call.expression === node ? call.arguments[0] : undefined;
+      (first !== undefined && comesFromPlan(first) ? found.planned : found.other).push(at(node));
+    });
+    return found;
   }
 
-  test("no file other than start-program.ts starts a program without planStart", () => {
-    const violations = sourceFiles(SRC).flatMap(scanFile);
-    expect(violations).toEqual([]);
+  test("the scan sees every way to start a program", () => {
+    const other = (text: string): number => scan("x.ts", text).other.length;
+    expect(other('Bun.spawn(["git"]);')).toBe(1);
+    expect(other('Bun.which("git");')).toBe(1);
+    expect(other("await Bun.$`git`;")).toBe(1);
+    expect(other("const run = Bun.spawnSync;")).toBe(1);
+    expect(other("const { spawn } = Bun;")).toBe(1);
+    expect(other('import { execFileSync as go } from "node:child_process"; go("git");')).toBe(1);
+    expect(other('import * as cp from "child_process"; cp.execSync("git");')).toBe(1);
+    expect(other('const cp = require("child_process");')).toBe(1);
+    expect(other('const cp = await import("node:child_process");')).toBe(1);
+    expect(other('const plan = planStart("git", []); Bun.spawn(["git"], { env: plan.env });')).toBe(1);
+    const good = scan("x.ts", 'const plan = planStart("git", []); Bun.spawn([...plan.argv], {});');
+    expect(good).toEqual({ planned: ["x.ts:1"], other: [] });
+  });
+
+  test("no file other than the start file starts a program without planStart", () => {
+    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts"));
+    const scanned = files.filter((file) => resolve(SRC, file) !== START_FILE);
+    expect(scanned.length).toBe(files.length - 1);
+    const results = scanned.map((file) => scan(file, readFileSync(join(SRC, file), "utf8")));
+    expect(results.flatMap((result) => result.other)).toEqual([]);
+    expect(results.flatMap((result) => result.planned).length).toBeGreaterThanOrEqual(7);
   });
 });
