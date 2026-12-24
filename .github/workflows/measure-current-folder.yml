@@ -1,0 +1,41 @@
+name: Current folder measurement (never merges)
+on:
+  push:
+    branches: [measure/OCTX-968-current-folder]
+permissions: { actions: read, contents: read }
+env:
+  CONTEXT_RUN: "51493980717"
+  CONTEXT_SHA: "579cb1234f8f3733b40037a8086221a0e00cf0d3"
+  TASKS_RUN: "51495790693"
+  TASKS_SHA: "d471ab63034d908cd5d544422fa534ae8c037171"
+  CORE_RUN: "51476923806"
+jobs:
+  measure:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest, windows-11-arm]
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: 22 }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with: { bun-version: 1.4.2 }
+      - name: candidates and sources
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          gh run download "$CONTEXT_RUN" -R opum-ai/opum-context -n candidate-tarballs -D dl/context
+          gh run download "$TASKS_RUN" -R opum-ai/opum-tasks -n candidate-tarballs -D dl/tasks
+          gh run download "$CORE_RUN" -R opum-ai/opum-core -n candidate-tarballs -D dl/core
+          mkdir t; find dl -name '*.tgz' -exec cp {} t/ \;
+          for p in "context $CONTEXT_SHA" "tasks $TASKS_SHA"; do set -- $p
+            git init -q "src-$1"; git -C "src-$1" fetch -q --depth 1 "https://github.com/opum-ai/opum-$1" "$2"; git -C "src-$1" checkout -q FETCH_HEAD
+            (cd "src-$1" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+          done
+      - run: node measure/current-folder.mjs t src-context src-tasks "$(node -p "process.platform==='win32'?require('child_process').execSync('where bun').toString().split(/\r?\n/)[0]:require('child_process').execSync('which bun').toString().trim()")"
