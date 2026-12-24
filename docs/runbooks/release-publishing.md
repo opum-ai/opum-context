@@ -64,7 +64,7 @@ following exactly: a later item depends on the earlier ones.
    that refuses a credentialed job against an unprotected environment is filed
    as OCTX-853.
 3. **The stage-only token.** Create an npm token that can stage but not publish
-   plainly (Bypass 2FA off), and store it as **`NPM_STAGE_TOKEN`, an
+   plainly (Bypass 2FA on, DEC-331 (a10)), and store it as **`NPM_STAGE_TOKEN`, an
    environment secret on `npm-release`** — never a repository or organisation
    secret, or every workflow in the repository could read it.
 4. **G1**, the first real stage, and its measurements (below).
