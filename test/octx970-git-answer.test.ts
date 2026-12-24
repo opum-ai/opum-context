@@ -32,6 +32,7 @@ import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../src/adapters/git-answer";
+import { realGitPreflight } from "../src/adapters/git-preflight";
 import { runLockedCommand } from "../src/commands/advisory-run";
 import { runAgents } from "../src/commands/agents";
 import { runCheck } from "../src/commands/check";
@@ -667,6 +668,80 @@ exec ${shQuote(REAL_GIT)} "$@"
       expect((empty as Error).message).toContain("ended well but gave no answer");
     },
   );
+});
+
+describe("the init preflight questions (git-preflight.ts)", () => {
+  test("an empty work-tree answer is a drift error, never 'no repository'", () => {
+    const root = freshRoot("pf-empty");
+    makeCheckRepo(root);
+    const preflight = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: emptyAnswer() }));
+    const error = caught(() => preflight.isRepository());
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect((error as Error).message).toBe(
+      "`git rev-parse --is-inside-work-tree` ended well but gave no answer: could not tell whether this directory is a git work tree",
+    );
+    expect(exitCodeFor(error)).toBe(6);
+  });
+
+  test("a killed work-tree answer is a drift error naming the signal", () => {
+    const root = freshRoot("pf-killed");
+    makeCheckRepo(root);
+    const preflight = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: killedAnswer() }));
+    const error = caught(() => preflight.isRepository());
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect((error as Error).message).toContain("`git rev-parse --is-inside-work-tree` was terminated by SIGKILL");
+    expect(exitCodeFor(error)).toBe(6);
+  });
+
+  test("a killed git init is a drift error naming the signal; an exit-0 empty one still succeeds (its output is not read)", () => {
+    const root = freshRoot("pf-init-killed");
+    const killed = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: killedAnswer() }));
+    const error = caught(() => killed.initialize());
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect((error as Error).message).toContain("`git init` was terminated by SIGKILL");
+
+    const empty = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: emptyAnswer() }));
+    expect(() => empty.initialize()).not.toThrow();
+  });
+
+  test("the real preflight still answers a repository, a plain directory, and a refusal as before", () => {
+    const root = freshRoot("pf-real");
+    makeCheckRepo(root);
+    expect(realGitPreflight(root).isRepository()).toBe(true);
+    const plain = freshRoot("pf-plain");
+    expect(realGitPreflight(plain).isRepository()).toBe(false);
+    const refusing = realGitPreflight(root, () => ({
+      exitCode: 128,
+      stdout: "",
+      stderr: "fatal: detected dubious ownership in repository at '/x'\n",
+    }));
+    const error = caught(() => refusing.isRepository());
+    expect(error).toBeInstanceOf(LoreError);
+    expect((error as LoreError).type).toBe("validation");
+  });
+
+  test.skipIf(process.platform === "win32")("init with an empty work-tree answer exits 6, writes nothing, and never offers git init", async () => {
+    const bin = join(BASE, "pf-bin");
+    mkdirSync(bin, { recursive: true });
+    const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh
+if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then exit 0; fi
+exec ${shQuote(REAL_GIT)} "$@"
+`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const plain = freshRoot("pf-cli-empty");
+    const result = await runCli(plain, ["init", "--no-tracker", "--json"], {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+    });
+    expect(result.code).toBe(6);
+    expect(result.stderr).toContain("`git rev-parse --is-inside-work-tree` ended well but gave no answer");
+    expect(result.stderr).not.toContain("not a git worktree");
+    expect(result.stderr).not.toContain("`git init`");
+    expect(snapshot(plain)).toEqual({});
+  });
 });
 
 describe("the history questions (git.ts)", () => {
