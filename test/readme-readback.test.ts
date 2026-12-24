@@ -277,7 +277,7 @@ describeOnPosix("A4 registry read-back", () => {
   // Review item 3: the late "assertions hold, not byte-equal" arm. X's own README with its generated
   // regions intact and only its title changed: different bytes, every assertion still holds.
   test("empty across the window, then X's README retitled on the packument read: PASSED, not byte-equal", () => {
-    const retitled = readmeFor("9.9.9").replace(/^# lore$/m, "# lore, retitled after publish");
+    const retitled = readmeFor("9.9.9").replace(/^# Opum Context$/m, "# Opum Context, retitled after publish");
     expect(retitled).not.toBe(readmeFor("9.9.9"));
     const r = late(retitled, ["9.9.8", "9.9.9"]);
     expect(r.code).toBe(0);
