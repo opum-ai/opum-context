@@ -172,7 +172,9 @@ export function changelogSection(changelog, version) {
  * @param {string} version @param {string} [heading]
  */
 export function releaseTitle(version, heading = "") {
-  return /never published/i.test(heading) ? `Lore CLI ${version} (tagged, never published)` : `Lore CLI ${version}`;
+  // The product is Opum Context from 1.0.0 on; the 0.x releases keep the name they were cut with.
+  const name = version.startsWith("0.") ? "Lore CLI" : "Opum Context";
+  return /never published/i.test(heading) ? `${name} ${version} (tagged, never published)` : `${name} ${version}`;
 }
 
 /** Notes compared as GitHub may store them: CRLF line ends, outer whitespace. @param {string} text */

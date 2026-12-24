@@ -63,8 +63,12 @@ following exactly: a later item depends on the earlier ones.
    Measured 2026-12-09: this repository has **zero** environments. A preflight
    that refuses a credentialed job against an unprotected environment is filed
    as OCTX-853.
-3. **The stage-only token.** Create an npm token that can stage but not publish
-   plainly (Bypass 2FA off), and store it as **`NPM_STAGE_TOKEN`, an
+3. **The stage-only token.** Create a granular npm token with the permission
+   "Read and write (stage only)" and Bypass 2FA **on** (DEC-331 (a10)). The
+   stage-only permission is what refuses a direct publish, bypass or not; every
+   staged version still needs the operator's approval. The bypass lets CI move
+   dist-tags: without it npm answers EOTP. So the token can point `latest` at a
+   version that exists. Store it as **`NPM_STAGE_TOKEN`, an
    environment secret on `npm-release`** — never a repository or organisation
    secret, or every workflow in the repository could read it.
 4. **G1**, the first real stage, and its measurements (below).
@@ -542,8 +546,11 @@ not move `latest`.
 
 - **Reject** instead if the build is wrong. A rejected launcher version is
   re-staged by dispatching `release.yml` again with the next `launcher_rc`
-  (X-rc.N+1); a rejected platform package needs a new X, because every rc pins
-  its platforms at X.
+  (X-rc.N+1). A rejected platform package can be staged again at the same X,
+  says npm's documentation; we have not measured it yet.
+- If the upload stopped before all packages were staged, approve **none** of
+  them: an approved package uses up X for its name. Reject every staged package
+  of this version, then start the workflow again.
 - A staged, unapproved version is **not** live and is not visible to
   `npm view`.
 
@@ -726,9 +733,12 @@ manual promotion procedure here.
 
 ## Failure and recovery
 
-- **A staging run failed partway.** Prefer **Re-run failed jobs**, not
+- **A staging run failed partway.** Approve nothing: an approved package uses
+  up its version. First reject every package that this run already staged
+  (`npm stage reject`), or the next start stops at the first of them. Then
+  prefer **Re-run failed jobs**, not
   **Re-run all jobs**, on the same run: the failed-jobs re-run reuses that run's
-  `npm-packages` artifact, so the packages already staged are this run's bytes.
+  `npm-packages` artifact, so it stages the same bytes.
   "Re-run all jobs" re-runs `package` and overwrites the artifact with a
   rebuild. A fresh dispatch is also possible at the same version; the stage
   checks refuse anything already staged or published, so nothing is stitched
@@ -737,8 +747,10 @@ manual promotion procedure here.
   `npm-packages` with `retention-days: 30`. Past that the artifact is gone, and
   no re-run recovers it: reject the staged versions and re-dispatch the release
   with the next `launcher_rc`.
-- **A version is already staged.** Staging it again is not a resume. Approve or
-  reject it on npmjs.com; if it was rejected, use the next `launcher_rc`.
+- **A version is already staged.** Staging it again is not a resume. Approve it
+  on npmjs.com only when every package of the release is staged and checked;
+  otherwise reject every staged package of this version and start again. The
+  launcher then takes the next `launcher_rc`; a platform package keeps X.
 - **A version is already on the registry with the same bytes.** That is a
   resume only as those bytes; the staging checks compare `dist.integrity` and
   skip only an exact match.

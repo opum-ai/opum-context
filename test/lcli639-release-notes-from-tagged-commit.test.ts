@@ -560,7 +560,7 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
       // The two sources must actually disagree, or this proves nothing: the counts differ.
       expect(Buffer.byteLength(committedNotes())).not.toBe(Buffer.byteLength(workingTreeNotes()));
       expect(r.text).toContain(
-        `would create release v${V} "Lore CLI ${V}" (${Buffer.byteLength(committedNotes())} bytes of notes), marked latest`,
+        `would create release v${V} "Opum Context ${V}" (${Buffer.byteLength(committedNotes())} bytes of notes), marked latest`,
       );
       expect(r.text).not.toContain(workingTreeNotes());
       expect(contentsReads(w)).toEqual([CONTENTS_ARGV]);
@@ -652,7 +652,7 @@ describe("LCLI-639: the promote path reads the notes at the tagged commit, never
       const dry = await promote(c.dir, ["--dry-run"], w, { recordPath: record(c.dir) });
       expect(dry.code).toBe(0);
       expect(dry.text).toContain(
-        `would create release v${V} "Lore CLI ${V}" (${Buffer.byteLength(workingTreeNotes())} bytes of notes), marked latest`,
+        `would create release v${V} "Opum Context ${V}" (${Buffer.byteLength(workingTreeNotes())} bytes of notes), marked latest`,
       );
       const cut = await promote(c.dir, ["--promote"], w, { recordPath: record(c.dir) });
       expect(cut.code).toBe(0);

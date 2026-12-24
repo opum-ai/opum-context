@@ -26,12 +26,22 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, posix } from "node:path";
 import * as yaml from "js-yaml";
 
 import { PUBLISH_IF } from "./candidate-workflow-scan";
-import { PRELUDE } from "./release-credential-scan";
+import { NPM_ALWAYS_AUTH_WARNING, PRELUDE } from "./release-credential-scan";
 
 const WORKFLOW_PATH = join(import.meta.dir, "..", ".github", "workflows", "release.yml");
 /** DEC-331's post-approval half: no credential, no environment, every consumer-side read. */
@@ -93,6 +103,8 @@ const loadVerifyWorkflow = () => loadWorkflow(VERIFY_WORKFLOW_PATH);
  */
 const stagingStep = (doc: WorkflowDoc = loadWorkflow()) =>
   doc.jobs.publish?.steps?.find((s) => s.run?.includes('npm stage publish "$tgz"'));
+
+const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 
 /** An inline quest install, flagged or not: DEC-240 added --ignore-scripts, which the old literal pin no longer matched. */
 const INLINE_QUEST_INSTALL = /npm install(\s+-\S+)*\s+"?@opum-ai\/quest@/;
@@ -383,7 +395,10 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
     expect(script).toContain(".id // .stageId");
     // A match -> refuse with the operator's remedy, and never re-stage.
     expect(script).toContain("is ALREADY STAGED");
-    expect(script).toContain("approve or reject it there, do not re-stage it");
+    expect(script).toContain("approve none of them: reject every staged package of this version");
+    expect(script).toContain("npm stage reject");
+    expect(script).not.toContain("needs a new X");
+    expect(script).not.toContain("do not re-stage it");
     // Unreadable -> fail closed (a guess of "nothing staged" is the one that re-stages).
     expect(script).toContain("is not a JSON list of objects each carrying a string version");
     expect(script).toContain("'npm stage list ${name} --json' exited ${staged_rc}");
@@ -427,6 +442,179 @@ describe("release.yml stages with `npm stage publish` (DEC-331)", () => {
     // It is the LAST step of the job: nothing runs after a staging run that could be mistaken for
     // a post-stage check.
     expect(steps.at(-1)).toBe(notice);
+  });
+});
+
+/**
+ * Every command substitution that captures an npm answer while merging stderr into it with
+ * `2>&1` (OCTX-966). The value read as data must be pure stdout: npm 12.2.3 writes its
+ * `always-auth` warning, and every error, to stderr.
+ */
+function npmMergedErrorCaptures(text: string): Array<{ line: number; text: string }> {
+  const found: Array<{ line: number; text: string }> = [];
+  const lines = text.split(/\r?\n/);
+  lines.forEach((line, index) => {
+    if (/^\s*#/.test(line)) return;
+    for (let at = line.indexOf("$("); at !== -1; at = line.indexOf("$(", at + 1)) {
+      const rest = line.slice(at + 2);
+      if (!/^\s*(?:npm\b|"\$npm_bin"|"\$\{npm_bin\}"|\$npm_bin\b)/.test(rest)) continue;
+      let depth = 0;
+      let quote: string | null = null;
+      let end = line.length;
+      for (let i = at + 1; i < line.length; i++) {
+        const char = line[i]!;
+        if (quote !== null) {
+          if (char === quote && line[i - 1] !== "\\") quote = null;
+          continue;
+        }
+        if (char === '"' || char === "'") {
+          quote = char;
+          continue;
+        }
+        if (char === "(") depth++;
+        else if (char === ")") {
+          depth--;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+      const capture = line.slice(at, end);
+      if (capture.includes("2>&1")) found.push({ line: index + 1, text: line.trim() });
+    }
+  });
+  return found;
+}
+
+describe("workflow npm captures keep stderr out of the answer (OCTX-966)", () => {
+  const WORKFLOWS_DIR = join(import.meta.dir, "..", ".github", "workflows");
+
+  test("no file in .github/workflows captures an npm answer with 2>&1", () => {
+    const files = readdirSync(WORKFLOWS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name)
+      .sort();
+    expect(files.length).toBeGreaterThan(0);
+    const problems: string[] = [];
+    for (const file of files) {
+      const text = readFileSync(join(WORKFLOWS_DIR, file), "utf8");
+      for (const capture of npmMergedErrorCaptures(text)) {
+        problems.push(`${file}:${capture.line}: ${capture.text}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("the scanner finds the old staged-list lines and the $npm_bin form", () => {
+    const oldPublishLine =
+      'staged_json="$(npm stage list "$name" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ 2>&1)" || staged_rc=$?';
+    const oldVerifyLine = 'staged_json="$(npm stage list "@opum-ai/lore" --json 2>&1)" || staged_rc=$?';
+    expect(npmMergedErrorCaptures(oldPublishLine)).toEqual([{ line: 1, text: oldPublishLine }]);
+    expect(npmMergedErrorCaptures(oldVerifyLine)).toEqual([{ line: 1, text: oldVerifyLine }]);
+    expect(
+      npmMergedErrorCaptures('probe="$("$npm_bin" view "@opum-ai/lore@1.0.0" version 2>&1)" || probe_rc=$?'),
+    ).toHaveLength(1);
+    expect(npmMergedErrorCaptures('probe="$(npm view x version 2> "$probe_err")" || probe_rc=$?')).toEqual([]);
+  });
+});
+
+describeOnPosix("release.yml's stage-candidate published probe keeps stderr apart (OCTX-966)", () => {
+  const stageCandidateProbeStep = () => {
+    const steps = loadWorkflow().jobs["stage-candidate"]?.steps ?? [];
+    const matches = steps.filter((step) => (step.name ?? "").includes("already-published X"));
+    expect(matches).toHaveLength(1);
+    return matches[0]!;
+  };
+
+  function runProbe(options: { stdout?: string; stderr?: string; code?: number; runText?: string } = {}) {
+    const root = mkdtempSync(join(tmpdir(), "octx966-stage-candidate-probe-"));
+    const bin = join(root, "bin");
+    const temp = join(root, "runner-temp");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(temp, { recursive: true });
+    writeFileSync(
+      join(bin, "npm"),
+      `#!/usr/bin/env bash\nprintf '%s\\n' '${NPM_ALWAYS_AUTH_WARNING}' >&2\nprintf '%s' "$NPM_OUT"\nprintf '%s' "$NPM_ERR" >&2\nexit "$NPM_RC"\n`,
+    );
+    chmodSync(join(bin, "npm"), 0o755);
+    const result = Bun.spawnSync({
+      cmd: ["bash", "-e", "-c", options.runText ?? stageCandidateProbeStep().run ?? ""],
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        RUNNER_TEMP: temp,
+        PLATFORM_NAMES_SPACE: "linux-x64",
+        VERSION: "1.2.3",
+        NPM_OUT: options.stdout ?? "",
+        NPM_ERR: options.stderr ?? "",
+        NPM_RC: String(options.code ?? 0),
+      },
+    });
+    return {
+      code: result.exitCode,
+      out: result.stdout.toString() + result.stderr.toString(),
+      cleanup: () => rmSync(root, { recursive: true, force: true }),
+    };
+  }
+
+  test("an E404 on stderr with the npm warning proceeds, and the warning stays out of the answer", () => {
+    const ws = runProbe({ stderr: "npm error code E404\nnpm error 404 No match found for version", code: 1 });
+    try {
+      expect(ws.code, ws.out).toBe(0);
+      expect(ws.out).toContain("not published (npm view: npm's E404): @opum-ai/context-linux-x64@1.2.3");
+      expect(ws.out).not.toContain("already on the registry");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("exit 0 with empty stdout proceeds even with the npm warning on stderr", () => {
+    const ws = runProbe();
+    try {
+      expect(ws.code, ws.out).toBe(0);
+      expect(ws.out).toContain("not published (npm view: exit 0 with empty output): @opum-ai/context-linux-x64@1.2.3");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("a published answer refuses", () => {
+    const ws = runProbe({ stdout: "1.2.3\n" });
+    try {
+      expect(ws.code, ws.out).toBe(1);
+      expect(ws.out).toContain("@opum-ai/context-linux-x64@1.2.3 is already on the registry");
+      expect(ws.out).toContain("DEC-317 (a17) (iv)");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("a non-404 npm error refuses and prints its stderr", () => {
+    const ws = runProbe({ stderr: "npm error code ETIMEDOUT", code: 1 });
+    try {
+      expect(ws.code, ws.out).toBe(1);
+      expect(ws.out).toContain("could not tell whether @opum-ai/context-linux-x64@1.2.3");
+      expect(ws.out).toContain("npm error code ETIMEDOUT");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  test("MUTATION: joining stderr with 2>&1 turns the npm warning into an already-published refusal", () => {
+    const step = stageCandidateProbeStep();
+    const runText = String(step.run)
+      .replace('probe_err="$RUNNER_TEMP/stage-candidate-published-probe.err"', 'probe_err="/dev/null"')
+      .replace('2> "$probe_err"', "2>&1");
+    expect(runText).not.toBe(step.run);
+    const ws = runProbe({ runText });
+    try {
+      expect(ws.code, ws.out).toBe(1);
+      expect(ws.out).toContain("@opum-ai/context-linux-x64@1.2.3 is already on the registry");
+    } finally {
+      ws.cleanup();
+    }
   });
 });
 
