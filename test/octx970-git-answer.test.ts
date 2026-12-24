@@ -16,6 +16,7 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -30,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
+import { createBacklogAdapter } from "../src/adapters/backlog";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../src/adapters/git-answer";
 import { realGitPreflight } from "../src/adapters/git-preflight";
@@ -39,6 +41,7 @@ import { runCheck } from "../src/commands/check";
 import { gitIgnoredEntries } from "../src/commands/discover";
 import { runInit } from "../src/commands/init";
 import { advisoryLockPath, advisoryResultPath, commandInputHash, realGitRunner } from "../src/core/advisory-lock";
+import { resolveDecisionQualifier } from "../src/core/decision-ref";
 import { exitCodeFor, LoreError } from "../src/errors";
 import type { OutputContext } from "../src/output";
 import { commitBacklogIfDirty, type GitSpawn, type GitSpawnResult } from "../src/state";
@@ -741,6 +744,91 @@ exec ${shQuote(REAL_GIT)} "$@"
     expect(result.stderr).not.toContain("not a git worktree");
     expect(result.stderr).not.toContain("`git init`");
     expect(snapshot(plain)).toEqual({});
+  });
+});
+
+describe("the status-before-write question (backlog.ts)", () => {
+  test("a killed status answer is a drift error naming the signal; an exit-0 empty one is the real 'clean'", async () => {
+    const root = freshRoot("bl-status");
+    makeCheckRepo(root);
+    const adapter = createBacklogAdapter(() => {
+      throw new Error("the backlog binary is never reached");
+    }, root);
+
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => adapter.assertWriteReady());
+        expect(error).toBeInstanceOf(GitAnswerError);
+        expect((error as Error).message).toBe(
+          "`git status` was terminated by SIGKILL: lore could not commit backlog/ changes",
+        );
+        expect(exitCodeFor(error)).toBe(6);
+      },
+      (args) => (args[0] === "status" ? killedAnswer() : undefined),
+    );
+
+    await withInjectedGitAnswer(
+      () => {
+        // The output is not read and the exit code decides: an exit-0 empty answer IS "clean".
+        expect(() => adapter.assertWriteReady()).not.toThrow();
+      },
+      (args) => (args[0] === "status" ? emptyAnswer() : undefined),
+    );
+  });
+});
+
+describe("the origin question (decision-ref.ts)", () => {
+  /** A repo whose `origin` remote is written straight into `.git/config` (the fixture ruling: never `git remote add`). */
+  function repoWithOrigin(slug: string): string {
+    const root = freshRoot(slug);
+    makeCheckRepo(root);
+    appendFileSync(
+      join(root, ".git", "config"),
+      "[remote \"origin\"]\n\turl = git@github.com:opum-ai/lore-cli.git\n",
+    );
+    return root;
+  }
+
+  test("a killed origin answer is the usage error naming the killed git, still exit 2", async () => {
+    const root = repoWithOrigin("dr-killed");
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => resolveDecisionQualifier({ root }));
+        expect(error).toBeInstanceOf(LoreError);
+        expect((error as LoreError).type).toBe("usage");
+        expect(exitCodeFor(error)).toBe(2);
+        expect((error as Error).message).toBe(
+          "cannot qualify a decision id: `git remote get-url origin` was terminated by SIGKILL: could not read the repository's `origin` remote",
+        );
+      },
+      (args) => (args[0] === "remote" ? killedAnswer() : undefined),
+    );
+  });
+
+  test("an empty origin answer is the same usage error, still exit 2", async () => {
+    const root = repoWithOrigin("dr-empty");
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => resolveDecisionQualifier({ root }));
+        expect(error).toBeInstanceOf(LoreError);
+        expect((error as LoreError).type).toBe("usage");
+        expect(exitCodeFor(error)).toBe(2);
+        expect((error as Error).message).toContain(
+          "cannot qualify a decision id: `git remote get-url origin` ended well but gave no answer",
+        );
+      },
+      (args) => (args[0] === "remote" ? emptyAnswer() : undefined),
+    );
+  });
+
+  test("a readable origin and a missing one still behave as before", () => {
+    expect(resolveDecisionQualifier({ root: repoWithOrigin("dr-ok") })).toBe("lore-cli");
+    const without = freshRoot("dr-none");
+    makeCheckRepo(without);
+    const error = caught(() => resolveDecisionQualifier({ root: without }));
+    expect(error).toBeInstanceOf(LoreError);
+    expect((error as LoreError).type).toBe("usage");
+    expect((error as Error).message).toContain("no readable `origin` remote");
   });
 });
 

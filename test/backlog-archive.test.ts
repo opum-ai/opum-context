@@ -349,9 +349,11 @@ describe("backlogRemovalReadiness — git must prove the deletion is recoverable
   function git(answers: { tracked?: string; status?: string; exitCode?: number; throws?: boolean }): GitPreflightSpawn {
     return (args) => {
       if (answers.throws === true) throw new Error("spawn ENOENT");
+      // The status question is asked with --branch, whose header is always part of the answer
+      // (OCTX-970): the canned clean answer carries it, and a canned answer without it is a lost one.
       const stdout = args.includes("ls-files")
         ? (answers.tracked ?? "backlog/config.yml\nbacklog/tasks/a.md\n")
-        : (answers.status ?? "");
+        : (answers.status ?? "## main\n");
       return { exitCode: answers.exitCode ?? 0, stdout, stderr: "" };
     };
   }
@@ -379,9 +381,66 @@ describe("backlogRemovalReadiness — git must prove the deletion is recoverable
   test("a DIRTY backlog/ is refused: `git checkout --` would restore committed bytes over an edit", () => {
     const root = fixture();
     try {
-      const readiness = backlogRemovalReadiness(root, git({ status: " M backlog/config.yml\n" }));
+      const readiness = backlogRemovalReadiness(root, git({ status: "## main\n M backlog/config.yml\n" }));
       expect(readiness.ready).toBe(false);
       expect(readiness.ready === false && readiness.reason).toContain("uncommitted changes");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a killed status answer is refused naming the signal, never read as clean (OCTX-970)", () => {
+    const root = fixture();
+    try {
+      const readiness = backlogRemovalReadiness(root, (args) =>
+        args.includes("ls-files")
+          ? { exitCode: 0, stdout: "backlog/config.yml\nbacklog/tasks/a.md\n", stderr: "" }
+          : {
+              exitCode: 1,
+              stdout: "",
+              stderr: "",
+              answer: { exitCode: null, signal: "SIGKILL", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 },
+            },
+      );
+      expect(readiness.ready).toBe(false);
+      expect(readiness.ready === false && readiness.reason).toContain(
+        "`git status` was terminated by SIGKILL",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an exit-0 empty status answer is refused: the branch header is always part of the answer (OCTX-970)", () => {
+    const root = fixture();
+    try {
+      const readiness = backlogRemovalReadiness(root, git({ status: "" }));
+      expect(readiness.ready).toBe(false);
+      expect(readiness.ready === false && readiness.reason).toContain("ended well but gave no answer");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a killed tracked answer is refused naming the signal; an empty one stays the real 'not tracked' (OCTX-970)", () => {
+    const root = fixture();
+    try {
+      const killed = backlogRemovalReadiness(root, (args) =>
+        args.includes("ls-files")
+          ? {
+              exitCode: 1,
+              stdout: "",
+              stderr: "",
+              answer: { exitCode: null, signal: "SIGKILL", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 },
+            }
+          : { exitCode: 0, stdout: "## main\n", stderr: "" },
+      );
+      expect(killed.ready).toBe(false);
+      expect(killed.ready === false && killed.reason).toContain("`git ls-files` was terminated by SIGKILL");
+
+      const empty = backlogRemovalReadiness(root, git({ tracked: "" }));
+      expect(empty.ready).toBe(false);
+      expect(empty.ready === false && empty.reason).toContain("not tracked by git");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -40,7 +40,8 @@ import {
 } from "node:fs";
 import { join, posix } from "node:path";
 import { dataPath } from "./adapters/data-directory";
-import { bunGitPreflightSpawn, type GitPreflightSpawn } from "./adapters/git-preflight";
+import { GitAnswerError, judgedGitOutput } from "./adapters/git-answer";
+import { bunGitPreflightSpawn, type GitPreflightSpawn, type GitPreflightSpawnResult } from "./adapters/git-preflight";
 import { ensureDir } from "./commands/fswrite";
 import { LoreError } from "./errors";
 
@@ -489,8 +490,10 @@ export function backlogRemovalReadiness(
   dir = "backlog",
 ): BacklogRemovalReadiness {
   if (!existsSync(join(root, dir))) return { ready: false, reason: `${dir}/ does not exist` };
-  let tracked: { exitCode: number; stdout: string };
-  let status: { exitCode: number; stdout: string };
+  let tracked: GitPreflightSpawnResult;
+  let status: GitPreflightSpawnResult;
+  let trackedOutput: string;
+  let statusOutput: string;
   try {
     // `-c core.quotePath=false` is a global option (must precede the subcommand): without it, git's
     // default C-style quoting renders any non-ASCII byte in an `ls-files` path as an escaped octal
@@ -506,8 +509,28 @@ export function backlogRemovalReadiness(
     // this directory is tracked" and delete the untracked one, which is exactly the case the doc
     // comment above says it refuses. Passing the option explicitly overrides the config, so the
     // answer this function needs is the answer it demands rather than the one it happens to get.
-    status = spawn(["status", "--porcelain", "--untracked-files=all", "--", dir]);
+    //
+    // The status is asked with `--branch --no-ahead-behind`, whose `## <branch>` header is ALWAYS
+    // part of the answer (OCTX-970): a lost answer — a killed child, or an exit-0 empty one — can
+    // no longer read as "clean, nothing to restore". An empty tracked list stays a REAL answer:
+    // `backlog/` is simply not tracked, and recovery is refused for it.
+    status = spawn(["status", "--porcelain=v1", "--branch", "--no-ahead-behind", "--untracked-files=all", "--", dir]);
+    trackedOutput = judgedGitOutput(tracked, {
+      command: "git ls-files",
+      consequence: `could not tell whether ${dir}/ is tracked`,
+      hint: "check that git is healthy and rerun the command",
+      emptyIsLegitimate: true,
+    });
+    statusOutput = judgedGitOutput(status, {
+      command: "git status",
+      consequence: `could not tell whether ${dir}/ is clean`,
+      hint: "check that git is healthy and rerun the command",
+      emptyIsLegitimate: false, // the branch header is always part of the answer
+    });
   } catch (cause) {
+    if (cause instanceof GitAnswerError) {
+      return { ready: false, reason: cause.message };
+    }
     if (cause instanceof LoreError) throw cause;
     return { ready: false, reason: `git could not be run (${describeCause(cause)}), so recovery cannot be proven` };
   }
@@ -516,9 +539,23 @@ export function backlogRemovalReadiness(
       ready: false,
       reason: `git could not report on ${dir}/ (is this a git worktree?), so recovery cannot be proven`,
     };
-  if (tracked.stdout.trim() === "")
+  if (trackedOutput.trim() === "")
     return { ready: false, reason: `${dir}/ is not tracked by git, so deleting it would not be recoverable` };
-  if (status.stdout.trim() !== "")
+  const statusLines = statusOutput.split("\n").filter((line) => line !== "");
+  if (!statusLines.some((line) => line.startsWith("## "))) {
+    // A status list always begins with the `## <branch>` header; without one the answer was lost —
+    // an empty answer must never read as "clean, nothing to restore" (OCTX-970).
+    return {
+      ready: false,
+      reason: new GitAnswerError(
+        "git status",
+        { kind: "empty" },
+        `could not tell whether ${dir}/ is clean`,
+        "check that git is healthy and rerun the command",
+      ).message,
+    };
+  }
+  if (statusLines.some((line) => !line.startsWith("## ")))
     return { ready: false, reason: `${dir}/ has uncommitted changes, which git could not restore after a deletion` };
 
   // Both git questions read clean, but git only ever reports on paths it already knows about.
@@ -539,7 +576,7 @@ export function backlogRemovalReadiness(
     return { ready: false, reason };
   }
   const trackedPaths = new Set(
-    tracked.stdout
+    trackedOutput
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0),
