@@ -945,13 +945,17 @@ exit 2
    * of these must stop the command with exit 6 and change no file, never match the clean run. The
    * drop wrapper's stdout is empty and its exit code preserved (0), so each is the "ended well but
    * gave no answer" case. Keyed by command prefix, since the same question is asked once for the
-   * entry hash and once for the rehash.
+   * entry hash and once for the rehash. The diff question is not listed: every scenario's tracked
+   * tree is clean when it is asked, so a dropped diff (exit 0, empty) IS the real answer "no
+   * differences" and matches the clean run byte for byte; the changed-tree case where exit 1 makes
+   * a lost output a drift error is covered by the injected answers in octx970-git-answer.test.ts.
    */
   const JUDGED_LOCK_CALLS: readonly string[] = [
     "rev-parse --git-common-dir",
     "rev-parse --show-toplevel",
     "rev-parse HEAD",
     "show -s --format=%cI HEAD",
+    "status --porcelain=v2 --branch --untracked-files=all --no-renames -z",
   ];
 
   interface SweepScenario {
