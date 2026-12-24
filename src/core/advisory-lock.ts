@@ -194,7 +194,8 @@ import {
 import { hostname as osHostname } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { childAnswer } from "../adapters/child-answer";
+import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
+import { judgedGitOutput } from "../adapters/git-answer";
 import { errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
 import { readModuleEnv } from "./env";
@@ -278,6 +279,13 @@ export interface GitResult {
    * reads it, to tell "not a repository" (silent) from a failure inside one (the (a8) line).
    */
   readonly stderr?: string;
+  /**
+   * The finished child answer, present only when the REAL transport produced one (OCTX-970).
+   * Callers judge it through {@link judgedGitOutput}, so a killed or impossible-empty answer ends
+   * the command with exit 6 instead of reading a lost answer as data; an injected test seam (no
+   * answer) passes through unchanged, keeping the seam's contract.
+   */
+  readonly answer?: ChildAnswer;
 }
 
 /** The injectable `git` seam: run `args` with `cwd` set to `root`. */
@@ -287,12 +295,20 @@ export type GitRunner = (root: string, args: readonly string[]) => GitResult;
  * The real transport: the synchronous child seam, the same sync shell `core/cross-ref.ts` and
  * `adapters/git.ts` use. Never throws for a missing `git` or a non-zero exit — that is
  * `{ ok: false }`, which callers treat as "cannot lock this run" / "cannot compute a tree hash",
- * never as a command error. A temp-folder failure is not swallowed.
+ * never as a command error. A temp-folder failure is not swallowed. The finished child answer is
+ * recorded so callers can judge it through {@link judgedGitOutput}: a killed child or an
+ * impossible empty answer throws the `drift` error (exit 6) instead of silently running without
+ * the lock or hashing wrong key data (OCTX-970).
  */
 export const realGitRunner: GitRunner = (root, args) => {
   try {
     const proc = childAnswer("git", args, { cwd: root });
-    return { ok: (proc.exitCode ?? 1) === 0, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    return {
+      ok: (proc.exitCode ?? 1) === 0,
+      stdout: proc.stdout.toString(),
+      stderr: proc.stderr.toString(),
+      answer: proc,
+    };
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     return { ok: false, stdout: "" };
@@ -324,15 +340,25 @@ export type CommonDirResolution =
  * otherwise run silently unlocked, against (a8)'s "a run that cannot coordinate says so" (round-2
  * finding 4). "Not a git repository" stays silent. A transport that captured no stderr (git missing,
  * or a test seam) cannot prove it was inside a repository, so it stays silent too.
+ *
+ * A real git child ended by a signal, or one that ended well but answered nothing, throws the
+ * `drift` error (exit 6): the run must never go on without its lock (OCTX-970), so the command
+ * stops before anything is written.
  */
 export function resolveGitCommonDirChecked(root: string, git: GitRunner = realGitRunner): CommonDirResolution {
   const result = git(root, ["rev-parse", "--git-common-dir"]);
+  const stdout = judgedGitOutput(result, {
+    command: "git rev-parse --git-common-dir",
+    consequence: "could not find the repository's common directory to take the check/sync lock",
+    hint: "check that git is healthy and rerun the command",
+    emptyIsLegitimate: false,
+  });
   if (!result.ok) {
     const stderr = (result.stderr ?? "").trim();
     if (stderr === "" || /not a git repository/i.test(stderr)) return { kind: "none" };
     return { kind: "error", detail: stderr.split("\n")[0] ?? stderr };
   }
-  const dir = result.stdout.trim();
+  const dir = stdout.trim();
   if (dir === "") return { kind: "none" };
   // Canonicalize: git reports a worktree's common dir as an absolute real path while a plain
   // checkout gets `.git` relative to the (possibly symlinked) root. Realpath makes every worktree
@@ -404,22 +430,47 @@ export interface CommandInputOptions {
  * The tree hash of everything that decides a `check`/`sync` result (see the module header).
  * Returns `null` when git cannot describe the tree (not a repository, `git` unavailable), which
  * callers must treat as "do not reuse" rather than as "no changes".
+ *
+ * The questions whose answer goes INTO the key (top folder, `HEAD`, HEAD's date) are judged: a
+ * real git child ended by a signal, or one that ended well but answered nothing, throws the
+ * `drift` error (exit 6) instead of hashing wrong key data — an empty answer must never silently
+ * key the run by the current folder or by the unborn-branch fallback (OCTX-970). The diff and the
+ * untracked list stay as they were: an empty answer there IS a real answer (a clean tree), and a
+ * failed one keeps its "do not reuse" `null`.
  */
 export function commandInputHash(options: CommandInputOptions): string | null {
   const git = options.git ?? realGitRunner;
   const env = options.env ?? process.env;
   const root = canonicalPath(resolve(options.root));
 
+  const hashHint = "check that git is healthy and rerun the command";
   const top = git(root, ["rev-parse", "--show-toplevel"]);
+  const topOutput = judgedGitOutput(top, {
+    command: "git rev-parse --show-toplevel",
+    consequence: "could not compute the tree hash for the check/sync lock",
+    hint: hashHint,
+    emptyIsLegitimate: false,
+  });
   if (!top.ok) return null;
-  const toplevel = canonicalPath(resolve(top.stdout.trim()));
-  if (toplevel === "") return null;
+  const toplevel = canonicalPath(resolve(topOutput.trim()));
   const relRoot = relative(toplevel, root).split("\\").join("/");
 
   const head = git(toplevel, ["rev-parse", "HEAD"]);
-  const headSha = head.ok ? head.stdout.trim() : "";
+  const headOutput = judgedGitOutput(head, {
+    command: "git rev-parse HEAD",
+    consequence: "could not compute the tree hash for the check/sync lock",
+    hint: hashHint,
+    emptyIsLegitimate: false,
+  });
+  const headSha = head.ok ? headOutput.trim() : "";
   const date = git(toplevel, ["show", "-s", "--format=%cI", "HEAD"]);
-  const headDate = date.ok ? date.stdout.trim() : "";
+  const dateOutput = judgedGitOutput(date, {
+    command: "git show -s --format=%cI HEAD",
+    consequence: "could not compute the tree hash for the check/sync lock",
+    hint: hashHint,
+    emptyIsLegitimate: false,
+  });
+  const headDate = date.ok ? dateOutput.trim() : "";
   // `HEAD` absent on an unborn branch: diff against the empty tree is what `git diff HEAD` refuses,
   // so treat "no HEAD" as "every tracked file is the tree" by hashing the index instead.
   const diffArgs =
