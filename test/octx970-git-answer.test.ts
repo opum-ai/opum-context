@@ -3,10 +3,11 @@
  *
  * For every git question this change touches — history, the commit count, HEAD, the unborn-branch
  * disambiguator, HEAD's date, tracked-state, the ignored-files list, and the lock's common-folder,
- * top-folder, HEAD and date questions — a killed answer and an impossible empty answer end the
- * command with the `drift` error (exit 6) before anything is written, while an empty answer that
- * IS a real answer, a correct answer, and the four unchanged conditions (no git installed, not a
- * repository, the unborn branch, refused ownership) behave exactly as before.
+ * top-folder, HEAD, date, diff and untracked-list questions — a killed answer and an impossible
+ * empty answer end the command with the `drift` error (exit 6) before anything is written, while
+ * an empty answer that IS a real answer (the ignored-files list, an exit-0 diff), a correct
+ * answer, and the four unchanged conditions (no git installed, not a repository, the unborn
+ * branch, refused ownership) behave exactly as before.
  *
  * Two transports: the POSIX-only tests run the real CLI with a shell-script git stand-in that
  * kills itself; the childAnswer-injection tests run in-process on every platform, including
