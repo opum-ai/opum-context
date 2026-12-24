@@ -614,7 +614,7 @@ function writeKillingGit(dir: string, kill: "rev-parse HEAD" | "ls-files"): stri
   const match =
     kill === "rev-parse HEAD"
       ? 'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then kill -INT $$; fi'
-      : 'if [ "$1" = "ls-files" ]; then kill -INT $$; fi';
+      : 'if [ "$1" = "ls-files" ] && [ "$2" = "--error-unmatch" ]; then kill -INT $$; fi';
   const script = join(bin, "git");
   writeFileSync(script, `#!/bin/sh\n${match}\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`);
   chmodSync(script, 0o755);
