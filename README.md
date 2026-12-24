@@ -1,7 +1,7 @@
 # Opum Context
 
 > A thin, OKF-native documentation CLI that couples repo-resident docs to
-> Backlog.md, Quest, or Jira tasks and serves them to coding agents and
+> Backlog.md, Opum Tasks, or Jira tasks and serves them to coding agents and
 > humans — CLI-first.
 
 Opum Context makes your repository's `docs/` tree a first-class, agent-readable
@@ -13,14 +13,14 @@ GitHub, in Obsidian, and under MkDocs/Docusaurus, with or without
 Opum Context installed.
 
 **Tracker backend is a choice, not a dependency.** `opum-context init --tracker
-<quest|backlog|jira|none>` selects it; `quest` and `jira` are just as
-first-class as the original `backlog` integration below, each with its own
+<quest|backlog|jira|none>` selects it. `quest` is the setting's name for Opum
+Tasks. `quest` and `jira` are just as first-class as the original `backlog` integration below, each with its own
 adapter and coupling contract. `opum-context init`'s interactive wizard checks
 whichever binary is on `PATH` and offers to migrate an existing Backlog.md
-project into Quest (`--migrate-backlog`) when both are present. The rest of
+project into Opum Tasks (`--migrate-backlog`) when both are present. The rest of
 this README documents the original, most-detailed integration —
 [Backlog.md](https://github.com/MrLesk/Backlog.md) — as a worked example of
-the coupling contract; see `opum-context init --help` for the Quest and Jira flags.
+the coupling contract; see `opum-context init --help` for the Opum Tasks and Jira flags.
 
 Opum Context is **thin** and **zero-config** by design. It does not reimplement
 Backlog.md, Confluence, or the documentation consumers it scaffolds for. Its
@@ -169,9 +169,9 @@ git init
 # 1. Initialize the tracker Opum Context couples to, BEFORE `opum-context init`: this
 #    quickstart assumes Opum Tasks, which `opum-context init` selects by default
 #    (`[tracker] backend = "quest"` in .opum/context/config.toml; Backlog.md and Jira
-#    are the alternatives), and the interactive wizard refuses a Quest backend
-#    whose workspace is not initialized yet. Quest writes, including the ones
-#    Context makes for you, need an explicit actor.
+#    are the alternatives), and the interactive wizard refuses an Opum Tasks backend
+#    whose workspace is not initialized yet. Writes to Opum Tasks, including the
+#    ones Context makes for you, need an explicit actor.
 opum-tasks init --name "Orders" --task-id-prefix task --skill-source none
 export OPUM_CONTEXT_QUEST_ACTOR=jdoe OPUM_CONTEXT_QUEST_ACTOR_KIND=human
 opum-tasks task create "Bulk archive" --actor jdoe --actor-kind human   # -> task-1
