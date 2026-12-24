@@ -278,14 +278,16 @@ describe("planStart: Windows command files", () => {
     writeFileSync(join(inner, "tool.cmd"), oldShimBody);
     writeFileSync(join(inner, "node.exe"), "");
     writeFileSync(join(bin, "tool.cmd"), '@"%~dp0\\..\\Data\\global\\node_modules\\.bin\\tool.cmd"   %*\r\n');
-    const plan = planStart("tool", ['a" & b'], windowsEnv([bin]), { platform: "win32" });
+    const plan = planStart(join(bin, "tool.cmd"), ['a" & b'], windowsEnv([bin]), { platform: "win32" });
     expect(plan.argv).toEqual([join(inner, "node.exe"), join(pkg, "cli.js"), 'a" & b']);
   });
 
   test("a command file that names itself is not followed for ever", () => {
     const root = tempRoot("start-program-self-");
     writeFileSync(join(root, "tool.cmd"), '@"%~dp0\\tool.cmd" %*\r\n');
-    expect(() => planStart("tool", ["a&b"], windowsEnv([root]), { platform: "win32" })).toThrow("Nothing was started");
+    expect(() => planStart(join(root, "tool.cmd"), ["a&b"], windowsEnv([root]), { platform: "win32" })).toThrow(
+      "Nothing was started",
+    );
   });
 
   test("finds the Node program that pnpm's command file names several folders up", () => {
@@ -327,7 +329,9 @@ describe("planStart: Windows command files", () => {
     writeFileSync(join(root, "pkg", "cli.js"), "// cli\n");
     writeFileSync(join(bin, "tool.cmd"), oldShimBody);
     writeFileSync(join(bin, "node.cmd"), "@echo off\r\n");
-    expect(() => planStart("tool", ["a"], windowsEnv([bin]), { platform: "win32" })).toThrow("it needs Node");
+    expect(() => planStart(join(bin, "tool.cmd"), ["a"], windowsEnv([bin]), { platform: "win32" })).toThrow(
+      "it needs Node",
+    );
   });
 
   test("plans a command file without a Node program through an absolute cmd.exe when arguments are plain", () => {
