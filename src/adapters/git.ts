@@ -23,6 +23,7 @@ import type { GitAdapter, GitCommit, GitLogRange } from "../core/log";
 import { DOCS_DIR } from "../core/scaffold";
 import { LoreError, stderrHint } from "../errors";
 import { type ChildAnswer, childAnswer } from "./child-answer";
+import { judgeGitAnswer } from "./git-answer";
 
 /**
  * A control-character line prefixing every commit's formatted header — practically never a
@@ -45,33 +46,6 @@ const PRETTY_FORMAT = `${SENTINEL}%n%H%n%cI%n%s`;
  */
 function literalPathspec(path: string): string {
   return `:(literal)${path}`;
-}
-
-/**
- * The signal that ended a `git` child (`exitCode` is `null` when it was killed), or `null` when the
- * child exited on its own. A killed child's empty stdout is NOT an answer: it must never be read as
- * "no commits", "untracked", or an empty list (OCTX-964).
- */
-function signalThatEnded(proc: ChildAnswer): string | null {
-  if (proc.signal !== null) return proc.signal;
-  return proc.exitCode === null ? "a signal" : null;
-}
-
-/**
- * The `drift` error a signal-killed `git` child raises: the same named error a failing git gives,
- * never a silent default answer (OCTX-964).
- */
-function signalKilledError(
-  command: string,
-  signal: string,
-  consequence: string,
-  hint: string,
-  input: Record<string, unknown>,
-): LoreError {
-  return new LoreError("drift", `\`${command}\` was terminated by ${signal}: ${consequence}`, hint, {
-    ...input,
-    signal,
-  });
 }
 
 /** Build the real {@link GitAdapter}, shelling `git` in `cwd` (the repo root). */
@@ -107,27 +81,24 @@ export function realGitAdapter(cwd: string): GitAdapter {
         literalPathspec(root),
       ];
       const proc = childAnswer("git", args, { cwd });
-      const signal = signalThatEnded(proc);
-      if (signal !== null) {
-        throw signalKilledError(
-          "git log",
-          signal,
-          "could not build log.md",
-          stderrHint(proc.stderr.toString("utf8")) ??
-            "check that this is a git repository and the given range is valid",
-          { range },
-        );
-      }
+      const hint =
+        stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid";
+      // An empty `git log` with exit 0 is legitimate only for a range with no commits at all; the
+      // `git rev-list --count` cross-check below catches every other lost answer (OCTX-970).
+      const output = judgeGitAnswer(proc, {
+        command: "git log",
+        consequence: "could not build log.md",
+        hint,
+        emptyIsLegitimate: true,
+        input: { range },
+      });
       if (proc.exitCode !== 0) {
-        throw new LoreError(
-          "drift",
-          `\`git log\` exited ${proc.exitCode}: could not build log.md`,
-          stderrHint(proc.stderr.toString("utf8")) ??
-            "check that this is a git repository and the given range is valid",
-          { exitCode: proc.exitCode, range },
-        );
+        throw new LoreError("drift", `\`git log\` exited ${proc.exitCode}: could not build log.md`, hint, {
+          exitCode: proc.exitCode,
+          range,
+        });
       }
-      const commits = parseHistory(proc.stdout.toString("utf8"));
+      const commits = parseHistory(output);
 
       // Guard against SENTINEL-collision corruption (see parseHistory's own doc comment): a commit
       // subject, body, or touched file path that happens to literally contain the SENTINEL byte
@@ -173,34 +144,30 @@ export function realGitAdapter(cwd: string): GitAdapter {
  * that corruption as the benign unborn-branch case.
  *
  * @throws LoreError `drift` (exit 6) when `HEAD` fails to resolve for any reason OTHER than the
- *   repository being real but commit-less, or when either git child is ended by a signal (OCTX-964).
+ *   repository being real but commit-less, when either git child is ended by a signal (OCTX-964),
+ *   or when `git rev-parse HEAD` ends well but answers nothing (OCTX-970: an empty answer is NOT
+ *   the unborn-branch `null` and must never be published as an empty sha).
  */
 export function resolveHeadSha(cwd: string): string | null {
   const head = childAnswer("git", ["rev-parse", "HEAD"], { cwd });
-  const headSignal = signalThatEnded(head);
-  if (headSignal !== null) {
-    throw signalKilledError(
-      "git rev-parse HEAD",
-      headSignal,
-      "could not resolve the repository's history",
-      stderrHint(head.stderr.toString("utf8")) ?? "check that this is a git repository",
-      {},
-    );
-  }
+  const headOutput = judgeGitAnswer(head, {
+    command: "git rev-parse HEAD",
+    consequence: "could not resolve the repository's history",
+    hint: stderrHint(head.stderr.toString("utf8")) ?? "check that this is a git repository",
+    emptyIsLegitimate: false,
+  });
   if (head.exitCode === 0) {
-    return head.stdout.toString("utf8").trim();
+    return headOutput.trim();
   }
   const symbolicRef = childAnswer("git", ["symbolic-ref", "-q", "HEAD"], { cwd });
-  const symbolicSignal = signalThatEnded(symbolicRef);
-  if (symbolicSignal !== null) {
-    throw signalKilledError(
-      "git symbolic-ref -q HEAD",
-      symbolicSignal,
-      "could not tell an unborn branch from a broken repository",
-      stderrHint(symbolicRef.stderr.toString("utf8")) ?? "check that this is a git repository",
-      {},
-    );
-  }
+  // The exit code decides, the output is never read: an empty answer with exit 0 still answers
+  // "a real repository whose HEAD is a well-formed symbolic ref with no commits yet" (OCTX-970).
+  judgeGitAnswer(symbolicRef, {
+    command: "git symbolic-ref -q HEAD",
+    consequence: "could not tell an unborn branch from a broken repository",
+    hint: stderrHint(symbolicRef.stderr.toString("utf8")) ?? "check that this is a git repository",
+    emptyIsLegitimate: true,
+  });
   if (symbolicRef.exitCode === 0) {
     return null; // a real repository whose HEAD is a well-formed symbolic ref with no commits yet
   }
@@ -227,16 +194,12 @@ export function resolveHeadCommitDate(cwd: string): string | null {
     return null;
   }
   const proc = childAnswer("git", ["show", "-s", "--format=%cI", headSha], { cwd });
-  const signal = signalThatEnded(proc);
-  if (signal !== null) {
-    throw signalKilledError(
-      "git show -s --format=%cI <HEAD>",
-      signal,
-      "could not resolve HEAD's commit date",
-      stderrHint(proc.stderr.toString("utf8")) ?? "check that HEAD names a readable commit",
-      {},
-    );
-  }
+  const output = judgeGitAnswer(proc, {
+    command: "git show -s --format=%cI <HEAD>",
+    consequence: "could not resolve HEAD's commit date",
+    hint: stderrHint(proc.stderr.toString("utf8")) ?? "check that HEAD names a readable commit",
+    emptyIsLegitimate: false,
+  });
   if (proc.exitCode !== 0) {
     throw new LoreError(
       "drift",
@@ -245,7 +208,7 @@ export function resolveHeadCommitDate(cwd: string): string | null {
       { exitCode: proc.exitCode },
     );
   }
-  const timestamp = proc.stdout.toString("utf8").trim();
+  const timestamp = output.trim();
   const date = /^(\d{4}-\d{2}-\d{2})T/.exec(timestamp)?.[1];
   if (date === undefined) {
     throw new LoreError(
@@ -275,16 +238,14 @@ function countCommits(cwd: string, range: GitLogRange, root: string): number {
   const proc = childAnswer("git", ["rev-list", "--count", ...rangeArgs(range), "--", literalPathspec(root)], {
     cwd,
   });
-  const signal = signalThatEnded(proc);
-  if (signal !== null) {
-    throw signalKilledError(
-      "git rev-list --count",
-      signal,
-      "could not build log.md",
+  const output = judgeGitAnswer(proc, {
+    command: "git rev-list --count",
+    consequence: "could not build log.md",
+    hint:
       stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid",
-      { range },
-    );
-  }
+    emptyIsLegitimate: false,
+    input: { range },
+  });
   if (proc.exitCode !== 0) {
     throw new LoreError(
       "drift",
@@ -293,7 +254,7 @@ function countCommits(cwd: string, range: GitLogRange, root: string): number {
       { exitCode: proc.exitCode, range },
     );
   }
-  return Number.parseInt(proc.stdout.toString("utf8").trim(), 10);
+  return Number.parseInt(output.trim(), 10);
 }
 
 /**
@@ -339,7 +300,8 @@ export type GitTrackedState = "tracked" | "untracked" | "no-repository";
  * (LCLI-596) so a `source_of_truth` is read only when a fresh clone would have it too, keeping a
  * local run and a CI run in agreement (ADR-0007). Never throws for a failing git, but a git child
  * ended by a signal throws the `drift` LoreError a failing git gives (OCTX-964): a killed child is
- * not an answer, and its empty output must never read as `untracked`.
+ * not an answer, and its empty output must never read as `untracked`. An empty answer with exit 0
+ * still answers "tracked", because the exit code decides and the output is never read (OCTX-970).
  */
 export function gitTrackedState(cwd: string, path: string): GitTrackedState {
   let proc: ChildAnswer;
@@ -349,16 +311,15 @@ export function gitTrackedState(cwd: string, path: string): GitTrackedState {
     if (cause instanceof LoreError) throw cause;
     return "no-repository";
   }
-  const signal = signalThatEnded(proc);
-  if (signal !== null) {
-    throw signalKilledError(
-      "git ls-files --error-unmatch",
-      signal,
-      `could not tell whether ${path} is tracked`,
-      "check that git is healthy and rerun the command",
-      { path },
-    );
-  }
+  // The exit code decides, the output is never read: an empty answer with exit 0 still answers
+  // "tracked" (OCTX-970).
+  judgeGitAnswer(proc, {
+    command: "git ls-files --error-unmatch",
+    consequence: `could not tell whether ${path} is tracked`,
+    hint: "check that git is healthy and rerun the command",
+    emptyIsLegitimate: true,
+    input: { path },
+  });
   if (proc.exitCode === 0) {
     return "tracked";
   }

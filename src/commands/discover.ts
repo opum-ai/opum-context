@@ -13,10 +13,11 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
+import { judgeGitAnswer } from "../adapters/git-answer";
 import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
 import type { OkfVersion } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
-import { ioError, LoreError } from "../errors";
+import { ioError, LoreError, stderrHint } from "../errors";
 
 /** Read one file as UTF-8, mapping an I/O failure to a classified {@link LoreError} via the shared {@link ioError} policy. */
 export function readSource(abs: string, display: string): string {
@@ -59,7 +60,9 @@ export function walkUnignoredMarkdown(absRoot: string): string[] {
  * file inside an otherwise-tracked directory as its bare relative path (this repo's own
  * `docs/.obsidian/*.json`). `null` when `root` is not inside a git repository or `git` itself is
  * unavailable: gitignore-awareness is advisory, never a hard requirement, so callers fall back to an
- * unfiltered walk rather than failing outside a git repository.
+ * unfiltered walk rather than failing outside a git repository. A git child ended by a signal is
+ * NOT the same condition: it throws the `drift` error (exit 6) rather than scanning files git may
+ * ignore (OCTX-970). An empty answer with exit 0 stays a real answer — nothing is ignored.
  *
  * The ONE copy (LCLI-610): `lore check`'s `expandRoot` and {@link walkUnignoredMarkdown} (`lore
  * agents` discovery, LCLI-597) both use it, so the two can never disagree about which files exist.
@@ -74,12 +77,17 @@ export function gitIgnoredEntries(root: string): ReadonlySet<string> | null {
     if (cause instanceof LoreError) throw cause;
     return null;
   }
+  const output = judgeGitAnswer(proc, {
+    command: "git ls-files --others --ignored",
+    consequence: "could not tell which files git ignores",
+    hint: stderrHint(proc.stderr.toString("utf8")) ?? "check that git is healthy and rerun the command",
+    emptyIsLegitimate: true,
+  });
   if (proc.exitCode !== 0) {
     return null;
   }
   return new Set(
-    (proc.stdout ?? "")
-      .toString()
+    output
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0),

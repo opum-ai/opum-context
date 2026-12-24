@@ -940,6 +940,24 @@ exit 2
     return Object.fromEntries(Object.entries(files).filter(([path]) => !path.startsWith(".opum/context/cache/")));
   }
 
+  /**
+   * The lock questions whose empty answer is judged a drift error (OCTX-970): a lost answer to any
+   * of these must stop the command with exit 6 and change no file, never match the clean run. The
+   * drop wrapper's stdout is empty and its exit code preserved (0), so each is the "ended well but
+   * gave no answer" case. Keyed by command prefix, since the same question is asked once for the
+   * entry hash and once for the rehash. The diff question is not listed: every scenario's tracked
+   * tree is clean when it is asked, so a dropped diff (exit 0, empty) IS the real answer "no
+   * differences" and matches the clean run byte for byte; the changed-tree case where exit 1 makes
+   * a lost output a drift error is covered by the injected answers in octx970-git-answer.test.ts.
+   */
+  const JUDGED_LOCK_CALLS: readonly string[] = [
+    "rev-parse --git-common-dir",
+    "rev-parse --show-toplevel",
+    "rev-parse HEAD",
+    "show -s --format=%cI HEAD",
+    "status --porcelain=v2 --branch --untracked-files=all --no-renames -z",
+  ];
+
   interface SweepScenario {
     readonly slug: string;
     readonly args: readonly string[];
@@ -1046,17 +1064,24 @@ exit 2
         commitAll(root);
       },
       known: {
+        // OCTX-970: the empty answer is judged at `git rev-parse HEAD` itself, before the lost sha
+        // could flow into `git show` (which is what failed under OCTX-965).
         "rev-parse HEAD #3": (result, clean) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
-          expect(result.stderr).toContain("`git show -s --format=%cI <HEAD>` exited 128");
+          expect(result.stderr).toContain(
+            "`git rev-parse HEAD` ended well but gave no answer: could not resolve the repository's history",
+          );
           expect(result.files).toEqual(clean.files);
           expect(result.index).toBe(clean.index);
         },
+        // OCTX-970: the empty answer is judged before the malformed-date parse could see it.
         "show -s --format=%cI <sha> #1": (result, clean) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
-          expect(result.stderr).toContain("git returned a malformed HEAD committer date");
+          expect(result.stderr).toContain(
+            "`git show -s --format=%cI <HEAD>` ended well but gave no answer: could not resolve HEAD's commit date",
+          );
           expect(result.files).toEqual(clean.files);
           expect(result.index).toBe(clean.index);
         },
@@ -1155,11 +1180,14 @@ exit 2
         commitAll(root);
       },
       known: {
+        // OCTX-970: the empty answer is judged at `git rev-parse HEAD` itself, before the lost sha
+        // could flow into `git log` (which is what failed under OCTX-965).
         "rev-parse HEAD #3": (result, clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
-          expect(result.stderr).toContain("`git log` exited 128");
-          expect(result.stderr).toContain("bad revision ''");
+          expect(result.stderr).toContain(
+            "`git rev-parse HEAD` ended well but gave no answer: could not resolve the repository's history",
+          );
           expect(withoutTaskCache(result.files)).toEqual(template.files);
           expect(result.files[".opum/context/cache/quest/task-list.json"]).toBe(
             clean.files[".opum/context/cache/quest/task-list.json"],
@@ -1179,7 +1207,10 @@ exit 2
         "rev-list --count <sha> #1": (result, clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
-          expect(result.stderr).toContain("`git rev-list --count` reports NaN");
+          // OCTX-970: the empty answer is judged at the count itself, no longer a parsed NaN.
+          expect(result.stderr).toContain(
+            "`git rev-list --count` ended well but gave no answer: could not build log.md",
+          );
           expect(withoutTaskCache(result.files)).toEqual(template.files);
           expect(result.files[".opum/context/cache/quest/task-list.json"]).toBe(
             clean.files[".opum/context/cache/quest/task-list.json"],
@@ -1372,6 +1403,15 @@ exit 2
             if (known !== undefined) {
               met.push(command);
               known(result, clean, templateSnapshot);
+            } else if (JUDGED_LOCK_CALLS.some((prefix) => command.startsWith(`${prefix} #`))) {
+              // OCTX-970: a lost answer to an impossible-empty lock question is a drift judgement,
+              // never the clean result — the run stops with exit 6 before anything is written, so
+              // its files and index are the TEMPLATE's (the clean run of a writing command differs).
+              expect(result.code).toBe(6);
+              expect(result.stdout).toBe("");
+              expect(result.stderr).toContain("ended well but gave no answer");
+              expect(result.files).toEqual(templateSnapshot.files);
+              expect(result.index).toBe(templateSnapshot.index);
             } else {
               expect(result.code).toBe(clean.code);
               expect(result.stdout).toBe(clean.stdout);
