@@ -13,7 +13,7 @@ import type {
   ListTasksOptions,
 } from "./backlog";
 import { dataPath } from "./data-directory";
-import { planStart } from "./start-program";
+import { planStart, startRefusal } from "./start-program";
 import type { TrackerAdapter, TrackerCapability } from "./tracker";
 
 const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init --yes` in the project root";
@@ -109,6 +109,8 @@ export function createJiraAdapter(
           binary: options.binary ?? "jira",
         });
       }
+      const refusal = startRefusal(cause);
+      if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: options.binary ?? "jira" });
       throw new LoreError(
         "conflict",
         `the \`jira\` CLI could not be started${cause instanceof Error ? `: ${cause.message}` : ""}`,

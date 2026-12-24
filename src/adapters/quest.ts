@@ -43,7 +43,7 @@ import {
   resolveQuestDataDirectory,
 } from "./quest-data-directory";
 import { compareSemver, parseSemver } from "./semver";
-import { planStart } from "./start-program";
+import { planStart, startRefusal } from "./start-program";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
 export const QUEST_SCHEMA_VERSION = 1;
@@ -599,6 +599,8 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
       if (cause instanceof LoreError) throw cause;
       const code = errnoCode(cause);
       if (code === "ENOENT") throw trackerUnavailable(binary);
+      const refusal = startRefusal(cause);
+      if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary });
       throw new LoreError(
         code === "EACCES" || code === "EPERM" ? "denied" : "validation",
         `could not start \`${binary}\`${cause instanceof Error ? `: ${cause.message}` : ""}`,
@@ -806,6 +808,8 @@ export function createQuestBacklogMigration(root: string, options: QuestAdapterO
       if (cause instanceof LoreError) throw cause;
       const code = errnoCode(cause);
       if (code === "ENOENT") throw trackerUnavailable(binary);
+      const refusal = startRefusal(cause);
+      if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary });
       throw new LoreError(
         code === "EACCES" || code === "EPERM" ? "denied" : "validation",
         `could not start \`${binary}\`${cause instanceof Error ? `: ${cause.message}` : ""}`,

@@ -39,7 +39,7 @@ import { childAnswer } from "./child-answer";
 import { dataPath } from "./data-directory";
 import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
-import { planStart } from "./start-program";
+import { planStart, startRefusal } from "./start-program";
 import type { TrackerAdapter } from "./tracker";
 
 /**
@@ -209,6 +209,8 @@ async function spawnOrThrow(spawn: BacklogSpawn, args: readonly string[]): Promi
     if (code === "ENOENT") {
       throw new LoreError("not_found", "`backlog` was not found on PATH.", RUNBOOK_HINT, { binary: BACKLOG_BINARY });
     }
+    const refusal = startRefusal(cause);
+    if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: BACKLOG_BINARY });
     if (code === "EACCES" || code === "EPERM") {
       throw new LoreError(
         "denied",

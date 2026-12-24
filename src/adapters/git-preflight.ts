@@ -27,6 +27,7 @@
 import { inStartedName } from "../core/command-name";
 import { LoreError, stderrHint } from "../errors";
 import { childAnswer } from "./child-answer";
+import { startRefusal } from "./start-program";
 
 /**
  * git's own stable wording when the path simply has no repository — the ONE non-zero exit that is a
@@ -39,7 +40,7 @@ const NO_REPOSITORY = /not a git repository/i;
 function missingGit(cause: unknown, acceptsAllowNoGit: boolean): LoreError {
   return new LoreError(
     "not_found",
-    "could not run `git`: the binary is not installed or not on PATH",
+    startRefusal(cause) ?? "could not run `git`: the binary is not installed or not on PATH",
     acceptsAllowNoGit
       ? "install `git` and put it on PATH, then rerun the command, or rerun with `--allow-no-git` for a docs-only bundle"
       : "install `git` and put it on PATH, then rerun the command",

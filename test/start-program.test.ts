@@ -358,6 +358,18 @@ describe("planStart: Windows command files", () => {
     expect(defaultPlan.env.PATH).toBe(process.env.PATH);
   });
 
+  test("the cmd.exe line keeps backslashes before the closing quote and an equals sign in the folder", () => {
+    const root = tempRoot("start-program-line-");
+    const folder = join(root, "a=b");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "plain.cmd"), "@echo off\r\n");
+    const line = (arg: string): string =>
+      planStart(join(folder, "plain.cmd"), [arg], {}, { platform: "win32" }).argv.at(-1) ?? "";
+    expect(line("x\\")).toContain(' ^^^"x\\\\^^^""');
+    expect(line("x\\\\")).toContain(' ^^^"x\\\\\\\\^^^""');
+    expect(line("x")).toContain("a^=b");
+  });
+
   test.skipIf(process.platform !== "win32")(
     "a cmd-shim on PATH starts its Node program and every argument arrives whole",
     async () => {
@@ -394,10 +406,11 @@ describe("planStart: Windows command files", () => {
   test.skipIf(process.platform !== "win32")(
     "a command file without a Node program gets every plain argument whole",
     () => {
-      const root = tempRoot("start-program-win-plain-");
+      const root = join(tempRoot("start-program-win-plain-"), "a=b c,d;e %PATH% f^g(h)&i");
+      mkdirSync(root);
       writeFileSync(join(root, "print.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
       writeFileSync(join(root, "tool.cmd"), '@"%PRINT_WITH%" "%~dp0print.js" %*\r\n');
-      const args = ["a b", "", "a,b", "a=b", "C:\\one two\\", "a\\", "x@1.0:y/z_-", "end"];
+      const args = ["a b", "", "a,b", "a=b", "C:\\one two\\", "a\\", "b\\\\", "c\\\\\\", "x@1.0:y/z_-", "end"];
       const env = { ...process.env, PRINT_WITH: findProgram("node.exe") ?? "" };
       const plan = planStart(join(root, "tool.cmd"), args, env);
       expect(plan.windowsVerbatimArguments).toBe(true);
@@ -466,12 +479,10 @@ describe("start-program source scan", () => {
     const imported = new Set<string>();
     const namespaces = new Set<string>();
     const plans = new Set<string>();
+    /** Exactly `plan.argv`, `[...plan.argv]` or `plan.argv[0] ?? ""`, so no other word can join it. */
     const comesFromPlan = (node: ts.Node): boolean => {
-      let found = false;
-      walk(node, (child) => {
-        if (ts.isIdentifier(child) && (child.text === "planStart" || plans.has(child.text))) found = true;
-      });
-      return found;
+      const form = /^(?:\[\.\.\.(\w+)\.argv\]|(\w+)\.argv|(\w+)\.argv\[0\] \?\? "")$/.exec(node.getText(source));
+      return form !== null && plans.has(form[1] ?? form[2] ?? form[3] ?? "");
     };
     const found: Found = { planned: [], other: [] };
     const at = (node: ts.Node): string =>
@@ -485,8 +496,14 @@ describe("start-program source scan", () => {
         if (bindings && ts.isNamedImports(bindings)) {
           for (const element of bindings.elements) if (!element.isTypeOnly) imported.add(element.name.text);
         }
-      } else if (ts.isStringLiteral(node) && CHILD_PROCESS.test(node.text)) {
-        if (!ts.isImportDeclaration(node.parent)) found.other.push(at(node));
+        return;
+      }
+      if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+        if (ts.isImportDeclaration(node.parent)) {
+          if (node.text === "bun") found.other.push(at(node));
+        } else if (/child_process|\bBun\b\s*(?:\.\s*(?:spawn|which|\$)|\[)/.test(node.text)) {
+          found.other.push(at(node));
+        }
       }
     });
     for (let before = -1; before !== plans.size; ) {
@@ -513,8 +530,11 @@ describe("start-program source scan", () => {
           (node.expression.text === "Bun" && BUN_MEMBERS.has(node.name.text)) || namespaces.has(node.expression.text);
       } else if (ts.isIdentifier(node) && imported.has(node.text)) {
         starts = !ts.isImportSpecifier(node.parent) && !ts.isTypeQueryNode(node.parent);
-      } else if (ts.isVariableDeclaration(node) && node.initializer?.getText(source) === "Bun") {
-        starts = true;
+      } else if (ts.isIdentifier(node) && node.text === "Bun") {
+        // Any use of Bun but `Bun.member` could reach its start functions unseen.
+        starts =
+          !(ts.isQualifiedName(node.parent) || ts.isPropertyAccessExpression(node.parent)) ||
+          node.parent.getText(source).endsWith(".Bun");
       }
       if (!starts) return;
       const call = node.parent;
@@ -535,7 +555,14 @@ describe("start-program source scan", () => {
     expect(other('import * as cp from "child_process"; cp.execSync("git");')).toBe(1);
     expect(other('const cp = require("child_process");')).toBe(1);
     expect(other('const cp = await import("node:child_process");')).toBe(1);
-    expect(other('const plan = planStart("git", []); Bun.spawn(["git"], { env: plan.env });')).toBe(1);
+    expect(other('import { spawn } from "bun"; spawn(["git"]);')).toBe(1);
+    expect(other('Bun["spawn"](["git"]);')).toBe(1);
+    expect(other('globalThis.Bun.spawn(["git"]);')).toBe(1);
+    expect(other("const source = `import cp from 'node:child_process'`;")).toBe(1);
+    const planned = 'const plan = planStart("git", []); ';
+    expect(other(`${planned}Bun.spawn(["git"], { env: plan.env });`)).toBe(1);
+    expect(other(`${planned}Bun.spawn(["git", ...plan.argv.slice(1)]);`)).toBe(1);
+    expect(other('const plan = { argv: ["git"] }; Bun.spawn(plan.argv);')).toBe(1);
     const good = scan("x.ts", 'const plan = planStart("git", []); Bun.spawn([...plan.argv], {});');
     expect(good).toEqual({ planned: ["x.ts:1"], other: [] });
   });
@@ -544,8 +571,11 @@ describe("start-program source scan", () => {
     const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts"));
     const scanned = files.filter((file) => resolve(SRC, file) !== START_FILE);
     expect(scanned.length).toBe(files.length - 1);
-    const results = scanned.map((file) => scan(file, readFileSync(join(SRC, file), "utf8")));
-    expect(results.flatMap((result) => result.other)).toEqual([]);
+    const results = scanned.map((file) => scan(file.replaceAll("\\", "/"), readFileSync(join(SRC, file), "utf8")));
+    // The one text is the watcher of core/lifeline.ts, which starts `ps` by a full path.
+    expect(results.flatMap((result) => result.other).map((place) => place.replace(/:\d+$/, ""))).toEqual([
+      "core/lifeline.ts",
+    ]);
     expect(results.flatMap((result) => result.planned).length).toBeGreaterThanOrEqual(7);
   });
 });

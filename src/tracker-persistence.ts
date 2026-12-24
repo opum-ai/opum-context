@@ -17,6 +17,7 @@
  * there is no fallback, no dual write, no ambiguous backend (LCLI-333.1 AC#5).
  */
 
+import { startRefusal } from "./adapters/start-program";
 import type { TrackerBackend } from "./config";
 import { deriveMessage, LoreError, stderrHint } from "./errors";
 import {
@@ -101,7 +102,7 @@ function notAWorkTree(root: string): LoreError {
 function missingGit(cause: unknown): LoreError {
   return new LoreError(
     "not_found",
-    "could not run `git`: the binary is not installed or not on PATH",
+    startRefusal(cause) ?? "could not run `git`: the binary is not installed or not on PATH",
     "install git and rerun the command",
     { cause: deriveMessage(cause) },
   );

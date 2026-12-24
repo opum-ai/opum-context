@@ -31,7 +31,7 @@ import {
 } from "../core/agent-plugins";
 import { readModuleEnv } from "../core/env";
 import { stderrHint } from "../errors";
-import { planStart } from "./start-program";
+import { planStart, startRefusal } from "./start-program";
 
 /** Listing is a local read (quest-cli measured 0.14s claude, 0.44s codex); a hung runtime must not hang init or --check. */
 const DEFAULT_LIST_TIMEOUT_MS = 15_000;
@@ -114,9 +114,10 @@ export const bunPluginCommandRunner: PluginCommandRunner = async (argv, timeoutM
     const code = (error as { code?: unknown }).code;
     return {
       failure:
-        code === "ENOENT"
+        startRefusal(error) ??
+        (code === "ENOENT"
           ? `${argv[0]} was not found on PATH.`
-          : `${argv[0]} could not be started (${String(code ?? error)}).`,
+          : `${argv[0]} could not be started (${String(code ?? error)}).`),
     };
   }
   if (!(child.stdout instanceof ReadableStream) || !(child.stderr instanceof ReadableStream)) {
