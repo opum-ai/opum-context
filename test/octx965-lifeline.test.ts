@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const LIFELINE = join(import.meta.dir, "..", "src", "core", "lifeline.ts");
+const START_PROGRAM = join(import.meta.dir, "..", "src", "adapters", "start-program.ts");
 const posix = process.platform !== "win32";
 
 type Change = readonly [from: string, to: string];
@@ -23,6 +24,8 @@ function lifelineCopy(dir: string, changes: readonly Change[]): string {
     if (text.split(from).length !== 2) throw new Error(`not found exactly once in lifeline.ts: ${from}`);
     text = text.replace(from, () => to);
   }
+  text = text.replace('from "../adapters/start-program"', 'from "./start-program"');
+  writeFileSync(join(dir, "start-program.ts"), readFileSync(START_PROGRAM, "utf8"));
   const path = join(dir, "lifeline.ts");
   writeFileSync(path, text);
   return path;
@@ -61,7 +64,7 @@ exit 0
   );
   chmodSync(ps, 0o755);
   const module = lifelineCopy(dir, [
-    ['const command = process.platform === "darwin" ? "/bin/ps" : "ps";', `const command = ${JSON.stringify(ps)};`],
+    ["const command = __PS_COMMAND__;", `const command = ${JSON.stringify(ps)};`],
     ['if (process.platform === "linux") {', "if (false) {"],
   ]);
   const ready = join(dir, "ready");
@@ -164,7 +167,7 @@ async function cleanUpWithFullStderr(): Promise<void> {
   writeFileSync(ps, "#!/bin/sh\nexit 0\n");
   chmodSync(ps, 0o755);
   const module = lifelineCopy(dir, [
-    ['const command = process.platform === "darwin" ? "/bin/ps" : "ps";', `const command = ${JSON.stringify(ps)};`],
+    ["const command = __PS_COMMAND__;", `const command = ${JSON.stringify(ps)};`],
     ['if (process.platform === "linux") {', "if (false) {"],
   ]);
   // A named pipe opened for reading and writing: a writer blocks once it is full, as nobody reads.

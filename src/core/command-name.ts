@@ -16,6 +16,7 @@
  * their names; callers must not rely on it for concurrent invocations.
  */
 
+import { findProgram } from "../adapters/start-program";
 import { VERSION } from "../meta";
 
 /** The names this CLI can be started under. */
@@ -49,11 +50,10 @@ export const TRACKER_BINARY_NAMES = ["opum-tasks", "quest"] as const;
 /**
  * The first of {@link TRACKER_BINARY_NAMES} present on PATH, or `undefined` when none is. A broken
  * PATH reads as "not installed" rather than throwing, the same way `detectTrackerEnvironment` does.
- * The default probe reads `process.env.PATH` explicitly so a PATH override is honoured without
- * starting any process.
+ * The default probe is {@link findProgram}, which reads PATH without starting any process.
  */
 export function resolveTrackerBinary(
-  which: (name: string) => string | null = (name) => Bun.which(name, { PATH: process.env.PATH ?? "" }),
+  which: (name: string) => string | null = (name) => findProgram(name),
   names: readonly string[] = TRACKER_BINARY_NAMES,
 ): string | undefined {
   for (const name of names) {

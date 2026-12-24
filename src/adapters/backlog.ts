@@ -39,6 +39,7 @@ import { childAnswer } from "./child-answer";
 import { dataPath } from "./data-directory";
 import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
+import { planStart, startRefusal } from "./start-program";
 import type { TrackerAdapter } from "./tracker";
 
 /**
@@ -208,6 +209,8 @@ async function spawnOrThrow(spawn: BacklogSpawn, args: readonly string[]): Promi
     if (code === "ENOENT") {
       throw new LoreError("not_found", "`backlog` was not found on PATH.", RUNBOOK_HINT, { binary: BACKLOG_BINARY });
     }
+    const refusal = startRefusal(cause);
+    if (refusal !== null) throw new LoreError("not_found", refusal, undefined, { binary: BACKLOG_BINARY, code });
     if (code === "EACCES" || code === "EPERM") {
       throw new LoreError(
         "denied",
@@ -382,11 +385,18 @@ export function bunBacklogSpawn(binary: string = BACKLOG_BINARY, cwd?: string): 
     // and is removed after this one dependency invocation. Backlog receives only the logical root.
     const isolationCwd = mkdtempSync(join(tmpdir(), "lore-backlog-"));
     try {
-      const proc = Bun.spawn([binary, ...args], {
+      const plan = planStart(
+        binary,
+        args,
+        { ...process.env, [BACKLOG_PROJECT_ROOT_ENV_VAR]: projectRoot },
+        { cwd: isolationCwd },
+      );
+      const proc = Bun.spawn([...plan.argv], {
         stdout: "pipe",
         stderr: "pipe",
         cwd: isolationCwd,
-        env: { ...process.env, [BACKLOG_PROJECT_ROOT_ENV_VAR]: projectRoot },
+        env: plan.env,
+        ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       let timedOut = false;
       const timer = setTimeout(() => {

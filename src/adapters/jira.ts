@@ -2,7 +2,7 @@
 
 import { CONFIG_REL_PATH, type JiraTrackerConfig } from "../config";
 import { jiraStatusFlowHints } from "../core/reconcile";
-import { errnoCode, LoreError } from "../errors";
+import { errnoCode, isRefusedStart, LoreError } from "../errors";
 import type {
   BacklogComment,
   BacklogCriterion,
@@ -13,6 +13,7 @@ import type {
   ListTasksOptions,
 } from "./backlog";
 import { dataPath } from "./data-directory";
+import { planStart, startRefusal } from "./start-program";
 import type { TrackerAdapter, TrackerCapability } from "./tracker";
 
 const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init --yes` in the project root";
@@ -62,10 +63,13 @@ interface LoreJiraMetadata {
 /** Real Bun subprocess transport. The child inherits jira-cli's own credential environment. */
 export function bunJiraSpawn(root: string, binary = "jira"): JiraSpawn {
   return async (args) => {
-    const child = Bun.spawn([binary, ...args], {
+    const plan = planStart(binary, args, undefined, { cwd: root });
+    const child = Bun.spawn([...plan.argv], {
       cwd: root,
       stdout: "pipe",
       stderr: "pipe",
+      env: plan.env,
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(),
@@ -105,6 +109,9 @@ export function createJiraAdapter(
           binary: options.binary ?? "jira",
         });
       }
+      const refusal = startRefusal(cause);
+      if (refusal !== null)
+        throw new LoreError("not_found", refusal, undefined, { binary: options.binary ?? "jira", code });
       throw new LoreError(
         "conflict",
         `the \`jira\` CLI could not be started${cause instanceof Error ? `: ${cause.message}` : ""}`,
@@ -206,7 +213,7 @@ export function createJiraAdapter(
       const data = await invokeJson(["issue", "get", id], "issue get");
       return recordAt(data, "issue", "jira issue get");
     } catch (error) {
-      if (error instanceof LoreError && error.type === "not_found") return null;
+      if (error instanceof LoreError && error.type === "not_found" && !isRefusedStart(error)) return null;
       throw error;
     }
   }

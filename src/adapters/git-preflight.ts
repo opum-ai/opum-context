@@ -27,6 +27,7 @@
 import { inStartedName } from "../core/command-name";
 import { LoreError, stderrHint } from "../errors";
 import { childAnswer } from "./child-answer";
+import { startRefusal } from "./start-program";
 
 /**
  * git's own stable wording when the path simply has no repository — the ONE non-zero exit that is a
@@ -37,6 +38,8 @@ const NO_REPOSITORY = /not a git repository/i;
 
 /** A `git` binary that could not be started at all, reported as such rather than as "no repository". */
 function missingGit(cause: unknown, acceptsAllowNoGit: boolean): LoreError {
+  const refusal = startRefusal(cause);
+  if (refusal !== null) return new LoreError("not_found", refusal);
   return new LoreError(
     "not_found",
     "could not run `git`: the binary is not installed or not on PATH",

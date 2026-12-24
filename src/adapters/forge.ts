@@ -27,6 +27,7 @@
 
 import { LoreError, singleLine } from "../errors";
 import { type ChildAnswer, childAnswer } from "./child-answer";
+import { planStart, startRefusal } from "./start-program";
 
 /** One open pull request into the base branch, as the forge reports it. */
 export interface ForgePullRequest {
@@ -110,8 +111,8 @@ export function realForgeAdapter(options: { readonly spawn?: ForgeSpawn } = {}):
           ],
           cwd,
         );
-      } catch {
-        return { ok: false, reason: "the `gh` CLI is not installed or not on PATH" };
+      } catch (error) {
+        return { ok: false, reason: startRefusal(error) ?? "the `gh` CLI is not installed or not on PATH" };
       }
       const { stdout, stderr, exitCode } = raw;
       if (exitCode !== 0) {
@@ -167,7 +168,14 @@ async function spawnGh(
   args: readonly string[],
   cwd: string,
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
-  const proc = Bun.spawn(["gh", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const plan = planStart("gh", args, undefined, { cwd });
+  const proc = Bun.spawn([...plan.argv], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: plan.env,
+    ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),

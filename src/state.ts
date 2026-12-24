@@ -27,6 +27,7 @@
  */
 
 import { posix } from "node:path";
+import { planStart } from "./adapters/start-program";
 import { escapesRoot } from "./core/rewrite";
 import { LoreError, stderrHint } from "./errors";
 
@@ -51,7 +52,14 @@ export type GitSpawn = (args: readonly string[]) => Promise<GitSpawnResult>;
 /** The real {@link GitSpawn}: shells `git` via `Bun.spawn`, scoped to `cwd`. */
 export function bunGitSpawn(cwd: string): GitSpawn {
   return async (args: readonly string[]): Promise<GitSpawnResult> => {
-    const proc = Bun.spawn(["git", ...args], { stdout: "pipe", stderr: "pipe", cwd });
+    const plan = planStart("git", args, undefined, { cwd });
+    const proc = Bun.spawn([...plan.argv], {
+      stdout: "pipe",
+      stderr: "pipe",
+      cwd,
+      env: plan.env,
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),

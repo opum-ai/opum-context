@@ -17,6 +17,7 @@
  * there is no fallback, no dual write, no ambiguous backend (LCLI-333.1 AC#5).
  */
 
+import { startRefusal } from "./adapters/start-program";
 import type { TrackerBackend } from "./config";
 import { deriveMessage, LoreError, stderrHint } from "./errors";
 import {
@@ -99,6 +100,8 @@ function notAWorkTree(root: string): LoreError {
 
 /** The missing-git refusal shared by the preflight's rev-parse and status spawns. */
 function missingGit(cause: unknown): LoreError {
+  const refusal = startRefusal(cause);
+  if (refusal !== null) return new LoreError("not_found", refusal);
   return new LoreError(
     "not_found",
     "could not run `git`: the binary is not installed or not on PATH",

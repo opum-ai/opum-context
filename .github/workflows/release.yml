@@ -810,6 +810,10 @@ jobs:
       - uses: ./.github/actions/setup-bun
         with:
           ignore-scripts: ${{ matrix.name == 'win32-arm64' }}
+      - name: start-program tests (Windows)
+        if: ${{ matrix.os == 'win32' }}
+        shell: bash
+        run: bun test ./test/start-program.test.ts
       - name: Build, pack, install, smoke, uninstall, and audit ${{ matrix.name }}
         shell: bash
         # DEC-240 item 4: the matrix is produced by needs.setup.outputs.matrix, so its values reach the

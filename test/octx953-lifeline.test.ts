@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const LIFELINE = join(import.meta.dir, "..", "src", "core", "lifeline.ts");
+const START_PROGRAM = join(import.meta.dir, "..", "src", "adapters", "start-program.ts");
 const posix = process.platform !== "win32";
 const WALK_MS = 20;
 
@@ -36,6 +37,8 @@ function lifelineCopy(dir: string, changes: readonly Change[]): string {
     if (text.split(from).length !== 2) throw new Error(`not found exactly once in lifeline.ts: ${from}`);
     text = text.replace(from, () => to);
   }
+  text = text.replace('from "../adapters/start-program"', 'from "./start-program"');
+  writeFileSync(join(dir, "start-program.ts"), readFileSync(START_PROGRAM, "utf8"));
   const path = join(dir, "lifeline.ts");
   writeFileSync(path, text);
   return path;
