@@ -23,7 +23,7 @@
 // a name (core.quotePath, on by default) for another file, so it read the Constitution. The
 // scratch directory holds two repositories, one with `docs/uber.md` and one with `docs/über.md`.
 // The plain ASCII one is the control for the control: BOTH binaries must accept it.
-// The expected line is derived from the 1.0.0 sources, not captured from the published program.
+// The expected line was captured from the published 1.0.0 program on darwin-arm64 on 2026-12-25.
 //
 // THE NEGATIVE CONTROL ASSERTS A SIGNATURE, NOT MERELY A NONZERO EXIT. Any crash satisfies
 // "nonzero"; only output carrying the EXACT line shows the PREVIOUS release failed for the reason
@@ -94,7 +94,7 @@ const PROBE = { dir: "non-ascii", name: "\u00fcber.md" };
 
 /**
  * The EXACT line 1.0.0 prints when it reads the ignored Constitution: `out-of-date CLAUDE.md`
- * (from its sources). Matched as a WHOLE LINE (output split on LF or CRLF, each line trimmed), never as a substring and
+ * (captured from the published 1.0.0 program on darwin-arm64 on 2026-12-25). Matched as a WHOLE LINE (output split on LF or CRLF, each line trimmed), never as a substring and
  * never as a regular expression built from a variable — a pattern can silently widen, and this
  * string cannot. If the previous release starts saying something else, the absence arm goes
  * red for the operator to look at, which is the self-obsolescence this gate is meant to
@@ -436,7 +436,7 @@ function messageOf(error) {
 
 /**
  * Parse the CLI. Returns resolved absolute paths. Throws a usage error on any problem; `absent`
- * needs --fresh-binary because the previous release is checked against a bridge THIS release wrote.
+ * needs --fresh-binary because the previous release is checked against files THIS release wrote.
  */
 export function parseArgs(argv) {
   /** @type {{ binary: string | null; expect: string | null; freshBinary: string | null }} */
@@ -508,7 +508,13 @@ function writeRepository(root, name) {
   );
 }
 
-/** A result that stops the probe before (or instead of) a verdict on the signature. */
+/**
+ * A result that stops the probe before (or instead of) a verdict on the signature.
+ *
+ * @param {import("./release-gate-probe.d.mts").ProbeResult["kind"]} kind
+ * @param {{ exitCode?: number | null, output?: string, detail?: string }} [fields]
+ * @returns {import("./release-gate-probe.d.mts").ProbeResult}
+ */
 function stopped(kind, { exitCode = null, output = "", ...rest } = {}) {
   return { ok: false, kind, exitCode, signature: false, output, ...rest };
 }
@@ -538,6 +544,7 @@ export function runProbe({
   try {
     const gitConfig = join(dir, "gitconfig");
     writeFileSync(gitConfig, "");
+    /** @type {any} set by the first pass of the loop, which always has two repositories */
     let checked;
     for (const repository of [CONTROL, PROBE]) {
       const root = join(dir, repository.dir);
@@ -598,6 +605,7 @@ function describeExit(exitCode) {
  *   out?: (line: string) => void,
  *   err?: (line: string) => void,
  *   spawn?: any,
+ *   git?: any,
  *   makeDir?: () => string,
  *   removeDir?: (dir: string) => void,
  *   read?: (path: string) => string,

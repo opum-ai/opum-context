@@ -25,9 +25,9 @@ context_bin=$(cd "$(dirname "${1:-$repo/dist/opum-context}")" && pwd)/$(basename
 if command -v opum-tasks >/dev/null; then
   tasks_bin=$(command -v opum-tasks)
 elif command -v quest >/dev/null; then
-  echo "readme-quickstart: opum-tasks is not on PATH (found only quest, which is not a fallback). Install Opum Tasks with: npm install -g @opum-ai/tasks@1.0.0" >&2; exit 2
+  echo "readme-quickstart: opum-tasks is not on PATH (found only quest, which is not a fallback). Install Opum Tasks with: npm install -g @opum-ai/tasks@1.0.1" >&2; exit 2
 else
-  echo "readme-quickstart: opum-tasks is not on PATH. Install Opum Tasks with: npm install -g @opum-ai/tasks@1.0.0" >&2; exit 2
+  echo "readme-quickstart: opum-tasks is not on PATH. Install Opum Tasks with: npm install -g @opum-ai/tasks@1.0.1" >&2; exit 2
 fi
 command -v jq >/dev/null || { echo "readme-quickstart: jq is not on PATH" >&2; exit 2; }
 

@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/context-linux-arm64",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Opum Context program for Linux (arm64). Do not depend on this directly — install @opum-ai/context.",
   "publishConfig": {
     "access": "public"

@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/context-darwin-x64",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Opum Context program for macOS (Intel, x64, baseline). Do not depend on this directly — install @opum-ai/context.",
   "publishConfig": {
     "access": "public"

@@ -12,17 +12,19 @@ We will acknowledge your report and work with you on a fix and coordinated discl
 
 ## Secrets & tokens
 
-lore never stores credentials in the repository.
-
-- The Confluence publish adapter reads its token **only** from the environment, never from a
-  file: `OPUM_CONTEXT_CONFLUENCE_TOKEN`, with the legacy `LORE_CONFLUENCE_TOKEN` honoured until at
+- Opum Context reads the Confluence token **only** from the environment, never from its configuration file:
+  `OPUM_CONTEXT_CONFLUENCE_TOKEN`, with the legacy `LORE_CONFLUENCE_TOKEN` honoured until at
   least 2027-04-01. When both are set the new name wins; using only the legacy name prints a
-  one-line notice on stderr, never stdout. Do not commit tokens or place them in `.lore/config.toml`.
-- `.lore/config.toml` and `.lore/sync-state.json` are committed and must contain **no
-  secrets** — only non-sensitive configuration and publish bookkeeping.
+  one-line notice on stderr, never stdout. Publishing to Confluence is not available yet. Do not
+  commit tokens or place them in `.opum/context/config.toml` (`.lore/config.toml` in an older
+  repository).
+- `.opum/context/config.toml` (`.lore/config.toml` in an older repository) is meant to be
+  committed and must contain **no secrets** — only non-sensitive configuration.
 
 ## Scope & supported versions
 
-lore is pre-1.0; security fixes target the latest release on `main`. As lore shells out to
-the `backlog` binary, keep Backlog.md updated to a supported version as well (lore enforces a
-minimum version at startup).
+Security fixes go into the latest release. For task tracking, Opum Context starts the program of
+the tracker you select: `opum-tasks` (or `quest`, the command of the older package), `backlog`
+(Backlog.md) or `jira` (jira-cli). Keep the one you use up to date as well. Opum Context does
+not use an Opum Tasks of a different version than its own, or a Backlog.md older than
+1.49.0.

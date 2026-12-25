@@ -6,8 +6,8 @@
  * whose name has a non-ASCII letter, and the SAME outcome on a plain ASCII name. Every arm runs
  * through the injected `spawn` seam; one test runs this checkout's CLI for real.
  *
- * PREVIOUS_OUTPUT is derived from the 1.0.0 SOURCES (`plainActionLabel` in commands/agents.ts),
- * not captured from the published program.
+ * The `out-of-date CLAUDE.md` line in PREVIOUS_OUTPUT was captured from the published 1.0.0
+ * program on darwin-arm64 on 2026-12-25.
  */
 
 import { describe, expect, test } from "bun:test";
