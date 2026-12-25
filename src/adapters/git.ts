@@ -33,6 +33,25 @@ import { judgeGitAnswer } from "./git-answer";
  */
 const SENTINEL = "\x01lore:log-entry\x01";
 
+/**
+ * The environment for a READ-ONLY git question whose answer is read (OCTX-970 part 2) — the ONE
+ * shared way every seam asks such questions, so the two protections cannot drift apart:
+ *
+ * - `GIT_OPTIONAL_LOCKS=0`: a `git status` (and any other question git may answer by refreshing
+ *   the index) must not take the index lock or rewrite the index. Without it, a `check` could
+ *   steal the lock from a concurrent `git commit`, and a status killed while holding the lock
+ *   would leave `.git/index.lock` behind.
+ * - `LC_ALL=C`: git translates its messages (`not a git repository`, `detected dubious ownership`,
+ *   the fetch/archive classifications), and no decision may depend on a translated wording. The
+ *   caller's environment is otherwise kept byte-for-byte.
+ *
+ * Callers that write the index (`git add`, `git commit`, `git update-index`) may use it too:
+ * `GIT_OPTIONAL_LOCKS` gates only OPTIONAL locks, never the required ones a write takes.
+ */
+export function gitQuestionEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+}
+
 /** `git log --pretty=format:` string: one sentinel line, then hash/committer-date/subject each on their own line. */
 const PRETTY_FORMAT = `${SENTINEL}%n%H%n%cI%n%s`;
 
@@ -306,7 +325,10 @@ export type GitTrackedState = "tracked" | "untracked" | "no-repository";
 export function gitTrackedState(cwd: string, path: string): GitTrackedState {
   let proc: ChildAnswer;
   try {
-    proc = childAnswer("git", ["ls-files", "--error-unmatch", "--", literalPathspec(path)], { cwd });
+    proc = childAnswer("git", ["ls-files", "--error-unmatch", "--", literalPathspec(path)], {
+      cwd,
+      env: gitQuestionEnv(),
+    });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     return "no-repository";

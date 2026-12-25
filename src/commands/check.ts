@@ -379,9 +379,13 @@ function checkAfterSchemaPass(
     };
   }
   const advisories = new WarningCollector();
+  // One ignored-files answer PER RUN, keyed by canonical root (OCTX-970 part 2): `check` asks the
+  // question several times per bundle (the walk, the 0.3 directory pass, the bundle-of-target
+  // probe), and a fresh map here means the memo never survives to a later run's write.
+  const ignoredCache = new Map<string, ReadonlySet<string> | null>();
   let bundles: Bundle[];
   try {
-    bundles = collectBundles(options.root, parsed.paths, advisories);
+    bundles = collectBundles(options.root, parsed.paths, advisories, ignoredCache);
   } finally {
     // Every discovery-time advisory that COULD be collected by now already is — `collectBundles`'s
     // own walk is the only source that ever feeds `advisories` (nothing past this point adds to
@@ -1639,7 +1643,12 @@ function reportedFiles(bundle: Bundle): CheckInputFile[] {
  * once and narrowed to the folder by {@link Bundle.folders}, so its report is the whole report's
  * part about that folder.
  */
-function collectBundles(root: string, paths: readonly string[], warnings: WarningCollector): Bundle[] {
+function collectBundles(
+  root: string,
+  paths: readonly string[],
+  warnings: WarningCollector,
+  ignoredCache: Map<string, ReadonlySet<string> | null>,
+): Bundle[] {
   const roots = paths.length > 0 ? paths : [DOCS_DIR];
   const bundles: Bundle[] = [];
   const seenRoots = new Set<string>();
@@ -1652,20 +1661,20 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
       continue; // the same physical root named twice (directly, via symlink, or case) is one bundle
     }
     seenRoots.add(identity);
-    const allFiles = expandRoot(absRoot, bundleRoot, warnings);
+    const allFiles = expandRoot(absRoot, bundleRoot, warnings, ignoredCache);
     const { dir: enclosing, folder } = bundleOfTarget(identity, root);
     if (folder === "") {
       const index = loaded.get(identity);
       if (index === undefined) {
         loaded.set(identity, bundles.length);
-        bundles.push(readBundle(absRoot, bundleRoot, allFiles));
+        bundles.push(readBundle(absRoot, bundleRoot, allFiles, ignoredCache));
       } else {
         // Folders of this bundle were named before the bundle itself, which covers them.
         bundles[index] = { ...(bundles[index] as Bundle), folders: undefined };
       }
       continue;
     }
-    if (ignoredByGit(enclosing, folder)) {
+    if (ignoredByGit(enclosing, folder, ignoredCache)) {
       warnings.add(`${bundleRoot} is git-ignored, so ${inStartedName("opum-context")} checked 0 files in it`);
     }
     const index = loaded.get(enclosing);
@@ -1678,9 +1687,9 @@ function collectBundles(root: string, paths: readonly string[], warnings: Warnin
     }
     const label = bundleLabelFor(root, enclosing);
     // The folder's own walk above gave the advisories the user should see, so this walk's are dropped.
-    const bundleFiles = expandRoot(enclosing, label, new WarningCollector());
+    const bundleFiles = expandRoot(enclosing, label, new WarningCollector(), ignoredCache);
     loaded.set(enclosing, bundles.length);
-    bundles.push({ ...readBundle(enclosing, label, bundleFiles), folders: [folder] });
+    bundles.push({ ...readBundle(enclosing, label, bundleFiles, ignoredCache), folders: [folder] });
   }
   return bundles;
 }
@@ -1695,8 +1704,12 @@ function bundleLabelFor(root: string, bundleRoot: string): string {
 }
 
 /** Whether git ignores `folder`, a bundle-relative folder inside `bundleRoot`. */
-function ignoredByGit(bundleRoot: string, folder: string): boolean {
-  const ignored = gitIgnoredEntries(bundleRoot);
+function ignoredByGit(
+  bundleRoot: string,
+  folder: string,
+  ignoredCache: Map<string, ReadonlySet<string> | null>,
+): boolean {
+  const ignored = gitIgnoredEntries(bundleRoot, ignoredCache);
   if (ignored === null) {
     return false;
   }
@@ -1712,7 +1725,12 @@ function ignoredByGit(bundleRoot: string, folder: string): boolean {
 }
 
 /** Read one bundle root, whose files {@link expandRoot} has listed, into a {@link Bundle}. */
-function readBundle(absRoot: string, label: string, allFiles: readonly string[]): Bundle {
+function readBundle(
+  absRoot: string,
+  label: string,
+  allFiles: readonly string[],
+  ignoredCache: Map<string, ReadonlySet<string> | null>,
+): Bundle {
   const docFiles = allFiles.filter(isDocName);
   const unreadable = new Map<string, unknown>();
   const files = docFiles.filter(isMarkdownPath).map((rel): CheckInputFile => {
@@ -1735,7 +1753,7 @@ function readBundle(absRoot: string, label: string, allFiles: readonly string[])
     label,
     files: visibleFiles,
     // Folders and links count as targets for the 0.3 path rules only; older checks know files alone.
-    availablePaths: new Set([...allFiles, ...(okfPaths ? collectBundleDirectories(absRoot) : [])]),
+    availablePaths: new Set([...allFiles, ...(okfPaths ? collectBundleDirectories(absRoot, ignoredCache) : [])]),
     filenameFindings: visibleDocFiles.flatMap(filenameHazards),
     state: version.state,
     versionIssues: version.issues,
@@ -1849,8 +1867,8 @@ function filenameHazards(rel: string): CheckFinding[] {
  * every symbolic link whose target exists inside the bundle. A link is only noted, never followed
  * into. The file walk's git-ignore pruning applies.
  */
-function collectBundleDirectories(absRoot: string): string[] {
-  const ignored = gitIgnoredEntries(absRoot);
+function collectBundleDirectories(absRoot: string, ignoredCache: Map<string, ReadonlySet<string> | null>): string[] {
+  const ignored = gitIgnoredEntries(absRoot, ignoredCache);
   const realRoot = canonicalIdentity(absRoot);
   const directories: string[] = [];
   const visit = (relDir: string): void => {
@@ -1890,7 +1908,12 @@ function collectBundleDirectories(absRoot: string): string[] {
  * whole-bundle gate — cross-link and anchor resolution only mean something across a bundle's
  * files — so a single-file path is a `usage` error pointing at the bundle directory instead.
  */
-function expandRoot(absRoot: string, given: string, warnings: WarningCollector): string[] {
+function expandRoot(
+  absRoot: string,
+  given: string,
+  warnings: WarningCollector,
+  ignoredCache: Map<string, ReadonlySet<string> | null>,
+): string[] {
   let stat: ReturnType<typeof statSync>;
   try {
     stat = statSync(absRoot);
@@ -1908,7 +1931,7 @@ function expandRoot(absRoot: string, given: string, warnings: WarningCollector):
       "pass a bundle directory (e.g. docs/); `check` validates the whole bundle",
     );
   }
-  const ignored = gitIgnoredEntries(absRoot);
+  const ignored = gitIgnoredEntries(absRoot, ignoredCache);
   if (ignored === null) {
     return walkFiles(absRoot, warnings, () => true);
   }

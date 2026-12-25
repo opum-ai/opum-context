@@ -28,6 +28,7 @@
 
 import { posix } from "node:path";
 import type { ChildAnswer } from "./adapters/child-answer";
+import { gitQuestionEnv } from "./adapters/git";
 import { GitAnswerError, judgedGitOutput } from "./adapters/git-answer";
 import { planStart } from "./adapters/start-program";
 import { escapesRoot } from "./core/rewrite";
@@ -60,7 +61,10 @@ export type GitSpawn = (args: readonly string[]) => Promise<GitSpawnResult>;
 /** The real {@link GitSpawn}: shells `git` via `Bun.spawn`, scoped to `cwd`. */
 export function bunGitSpawn(cwd: string): GitSpawn {
   return async (args: readonly string[]): Promise<GitSpawnResult> => {
-    const plan = planStart("git", args, undefined, { cwd });
+    // The shared question environment (OCTX-970 part 2): the `status`/`rev-parse` reads must not
+    // take the index's optional lock and must not depend on a translated message; the `add`/`commit`
+    // writes take their REQUIRED locks either way.
+    const plan = planStart("git", args, gitQuestionEnv(), { cwd });
     const proc = Bun.spawn([...plan.argv], {
       stdout: "pipe",
       stderr: "pipe",
