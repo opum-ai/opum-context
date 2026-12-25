@@ -93,7 +93,8 @@ describe.skipIf(!supportsLadybugNative())("workspace retrieval names the lost gi
     const root = fixture();
     for (const member of ["alpha", "beta"]) {
       const at = join(root, "members", member);
-      write(at, ".opum/context/config.toml", 'root = "docs"\n');
+      // No tracker: the test is about git, and must not start a tracker program.
+      write(at, ".opum/context/config.toml", 'root = "docs"\n\n[tracker]\nbackend = "none"\n');
       write(at, "docs/index.md", "# Docs\n");
       write(at, "docs/reference/page.md", "---\ntype: Reference\ntitle: Page\nsummary: A ref.\n---\n\nBody.\n");
       gitRun(at, ["init", "-q"]);
