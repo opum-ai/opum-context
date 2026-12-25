@@ -997,6 +997,8 @@ refs, which is why ordering never interleaves by score.
 
 **`coverage` is always reported**, as an envelope key after `data` (§2 of the
 [CLI contract](cli-contract.md)): `{complete, population, discoveredAt, refsRead[], refsUnreadable[]}`.
+When `refsUnreadable` is not empty, the envelope also carries `warnings`, one message per entry; the
+key is absent when nothing was unreadable.
 An empty listing therefore never claims "nothing documented" when a ref could not be read. Without
 `--allow-partial` an incomplete read is a `drift` error at exit `6`, naming the unreadable refs and
 carrying the coverage object in the error's `input`, with **nothing on stdout**; `--allow-partial`

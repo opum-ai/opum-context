@@ -20,7 +20,7 @@
  * - git translates its messages (LANG=de_DE.UTF-8: "Kein Git-Repository"), so every question whose
  *   stderr is compared must ask for English messages.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +31,7 @@ const REAL_GIT = Bun.which("git") as string;
 const BASE = mkdtempSync(join(tmpdir(), "octx970-shapes-"));
 const HOME = join(BASE, "home");
 mkdirSync(HOME, { recursive: true });
+afterAll(() => rmSync(BASE, { recursive: true, force: true }));
 const ENV = { ...process.env, HOME, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 
 function gitRun(root: string, args: readonly string[], input?: string): { code: number; out: string; err: string } {
@@ -464,10 +465,5 @@ describe("the measured shapes of the judged questions", () => {
     });
     expect(english.status).toBe(128);
     expect(english.stderr).toMatch(/not a git repository/i);
-  });
-
-  test("the temp base is removed", () => {
-    rmSync(BASE, { recursive: true, force: true });
-    expect(true).toBe(true);
   });
 });

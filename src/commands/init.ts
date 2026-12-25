@@ -86,6 +86,7 @@ import { isCancel as clackIsCancel, multiselect as clackMultiselect } from "@cla
 import { createAgentPluginPort } from "../adapters/agent-plugins";
 import { type BacklogAdapter, isBacklogVersionFloorFailure, MIN_BACKLOG_VERSION } from "../adapters/backlog";
 import { dataPath, resolveDataDirectorySync } from "../adapters/data-directory";
+import { GitAnswerError } from "../adapters/git-answer";
 import {
   bunGitPreflightSpawn,
   type GitPreflight,
@@ -1116,12 +1117,14 @@ function completeNonInteractive(
   // `existsSync` calls, no subprocess — so the pre-LORE-260 "a bare init spawns no tracker"
   // guarantee holds, and a `--json` consumer sees the same facts the wizard shows a human.
   const environment = (options.trackerEnvironment ?? (() => detectTrackerEnvironment(options.root)))();
-  const agents = parsed.agents
-    ? applyAgentsBridge({ root: options.root, force: false, check: false, knownIgnored })
-    : undefined;
-  const codex = parsed.codex
-    ? applyCodexBridge({ root: options.root, force: false, check: false, knownIgnored })
-    : undefined;
+  const { agents, codex } = afterMigration(parsed, migration !== undefined, () => ({
+    agents: parsed.agents
+      ? applyAgentsBridge({ root: options.root, force: false, check: false, knownIgnored })
+      : undefined,
+    codex: parsed.codex
+      ? applyCodexBridge({ root: options.root, force: false, check: false, knownIgnored })
+      : undefined,
+  }));
   const hermes = parsed.hermes ? applyHermesBridge({ root: options.root, force: false, check: false }) : undefined;
   const antigravity = parsed.antigravity
     ? applyAntigravityBridge({ root: options.root, force: false, check: false })
@@ -1190,6 +1193,27 @@ function completeNonInteractive(
     );
     return EXIT_OK;
   });
+}
+
+/**
+ * A git answer lost while the agent files are written after a migration (OCTX-970): the error also
+ * says that the migration is done, and which command creates the files.
+ */
+function afterMigration<T>(parsed: InitArgs, migrated: boolean, write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (!migrated || !(error instanceof GitAnswerError)) throw error;
+    const commands = pluginRuntimesFor(parsed.agents, parsed.codex)
+      .map((runtime) => `\`${startedName()} agents --target ${runtime}\``)
+      .join(" and ");
+    throw new LoreError(
+      "drift",
+      `${error.message}. The migration is complete; run ${commands} to create the missing agent files`,
+      error.hint,
+      error.input,
+    );
+  }
 }
 
 function runBacklogMigration(

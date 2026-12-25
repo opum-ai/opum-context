@@ -617,7 +617,10 @@ function indexBlobs(root: string, prefix: string, paths: readonly string[]): Map
   const blobs = new Map<string, Buffer>();
   const asked = paths.filter((path) => !path.includes("\n"));
   const input = (some: readonly string[]) => some.map((path) => `:${prefix}${path}\n`).join("");
+  if (asked.length === 0) return blobs;
   const sizes = git(root, ["cat-file", "--batch-check"], input(asked));
+  // One line per asked path: a lost answer must not read as "these files changed" (OCTX-970).
+  judgeAnswer(sizes, "git cat-file --batch-check", "for the indexed files");
   if (!gitSucceeded(sizes)) return blobs;
   const lines = sizes.stdout.split("\n");
   let portion: string[] = [];
@@ -659,6 +662,8 @@ function readPortion(
     if (error instanceof LoreError) throw error;
     return;
   }
+  const answered = { code: result.exitCode ?? 1, stdout: "", stderr: "", answer: result };
+  judgeAnswer(answered, "git cat-file --batch", "for the indexed files");
   if (result.exitCode !== 0) return;
   const bytes = result.stdout;
   let at = 0;
@@ -942,9 +947,12 @@ function sparseExclusion(root: string, prefix: string, old: ReadonlyMap<string, 
   const twins = [...old.keys()].map((path) => `${prefix}${movedPath(path)}`);
   // git 2.41 or newer; an older one cannot be asked, and is refused.
   const check = git(root, ["sparse-checkout", "check-rules", "-z"], `${twins.join("\0")}\0`);
+  // No paths is a real answer here, so only a killed git can be told apart.
+  judgeAnswer(check, "git sparse-checkout check-rules", "what the sparse checkout includes", true);
   if (gitSucceeded(check) && check.stdout.split("\0").filter((path) => path !== "").length === twins.length)
     return null;
   const top = git(root, ["rev-parse", "--show-toplevel"]);
+  judgeAnswer(top, "git rev-parse --show-toplevel", "where the repository's top is");
   if (!gitSucceeded(top)) throw unreadable("where the repository's top is", top);
   const folder = `${prefix}${NEW_DATA_DIRECTORY}`;
   const why = gitSucceeded(check)
@@ -1016,6 +1024,7 @@ async function wrongInIndex(
       ["-C", prefix.replace(/[^/]+\//gu, "../") || ".", "hash-object", "--stdin-paths"],
       filtered.map(({ path }) => `${stdinPath(`${prefix}${path}`)}\n`).join(""),
     );
+    judgeAnswer(result, "git hash-object --stdin-paths", "to hash the rewritten files");
     if (!gitSucceeded(result)) throw new Error(`git could not hash the rewritten files: ${gitFailureReason(result)}`);
     const ids = result.stdout.split("\n");
     wrong.push(...filtered.filter(({ id }, i) => ids[i] !== id).map(({ path }) => path));
@@ -1034,15 +1043,18 @@ async function completion(
   names: GitNames,
   old: ReadonlyMap<string, string>,
 ): Promise<{ readonly command: string; readonly notes: string }> {
-  const changed = [
-    ...new Set(
-      askList(
-        root,
-        ["diff", "--name-only", "-z", "--relative", "--", ...names.pathspecs([DOCS_DIR, ...INSTRUCTION_FILES])],
-        "which of the files migrate may rewrite differ from its index",
-      ),
-    ),
-  ].filter((path) => isInstructionFile(path) || (isUnder(DOCS_DIR, path) && REWRITABLE.test(path)));
+  // One status answer says which files differ from the index and which are new. It always starts
+  // with the branch header, so a lost answer is refused and no command is built on it (OCTX-970).
+  const status = statusEntries(
+    root,
+    prefix,
+    [...names.pathspecs([LEGACY_DATA_DIRECTORY, DOCS_DIR, ...INSTRUCTION_FILES]), NEW_DATA_DIRECTORY],
+    "which files are new or changed",
+    "could not tell what the command that records the move must name",
+  );
+  const changed = [...new Set(status.filter(({ xy }) => xy !== "??" && xy[1] !== " ").map(({ path }) => path))].filter(
+    (path) => isInstructionFile(path) || (isUnder(DOCS_DIR, path) && REWRITABLE.test(path)),
+  );
   const blobs = indexBlobs(root, prefix, [...changed, ...old.keys()]);
   const certain: string[] = [];
   const uncertain: string[] = [];
@@ -1055,6 +1067,12 @@ async function completion(
   const twins = [...old.keys()].map(movedPath);
   // After a staging step that recorded only part, the old folder may be out of the index already.
   const listed = legacyIndex(root, names);
+  // Status shows a deletion only for a path the index holds, so one missing here was lost.
+  if (status.some(({ xy, path }) => xy[1] === "D" && isUnder(LEGACY_DATA_DIRECTORY, path) && !listed.has(path))) {
+    throw new MigrationStagingFailure(
+      `Could not ask git whether ${LEGACY_DATA_DIRECTORY}/ is still in its index: \`git ls-files -s\` gave no answer for files it holds. Nothing was written.`,
+    );
+  }
   const edited: string[] = [];
   for (const [path, mode] of listed) {
     if (!mode.startsWith("100")) continue;
@@ -1066,11 +1084,9 @@ async function completion(
   let unignored: string[] = [];
   let ignored: string[] = [];
   if (old.size > 0) {
-    const others = askList(
-      root,
-      ["ls-files", "--others", "--exclude-standard", "-z", "--", NEW_DATA_DIRECTORY],
-      `which files under ${NEW_DATA_DIRECTORY}/ are new`,
-    );
+    const others = status
+      .filter(({ xy, path }) => xy === "??" && isUnder(NEW_DATA_DIRECTORY, path))
+      .map(({ path }) => path);
     excluded = withoutTwin(names, others, twins);
     const oldName = (path: string) => `${LEGACY_DATA_DIRECTORY}${path.slice(NEW_DATA_DIRECTORY.length)}`;
     const wasIgnored = ignoredAmong(root, others.map(oldName));
@@ -1160,6 +1176,8 @@ async function lockRemedy(root: string): Promise<string> {
 async function inGitWorktree(root: string): Promise<boolean> {
   if (!(await hasGitEntryAtOrAbove(root))) return false;
   const probe = git(root, ["rev-parse", "--is-inside-work-tree"]);
+  // A killed git is named with its signal; an empty answer is reported below (OCTX-970).
+  judgeAnswer(probe, "git rev-parse --is-inside-work-tree", "whether this workspace is a git worktree", true);
   if (!gitSucceeded(probe) || probe.stdout.trim() !== "true") {
     const why = gitSucceeded(probe) ? `git answered ${JSON.stringify(probe.stdout.trim())}` : gitFailureReason(probe);
     throw new MigrationStagingFailure(
@@ -1272,9 +1290,11 @@ export async function leftoverSkillPaths(
 function statusEntries(
   root: string,
   prefix: string,
-  names: GitNames,
+  specs: readonly string[],
+  question = "for status, so a clean tree cannot be confirmed",
+  consequence = "a clean tree could not be confirmed before migrating",
 ): { readonly xy: string; readonly path: string }[] {
-  // By these few names, never a list of files on the command line.
+  // By a few names, never a list of files on the command line.
   const result = git(root, [
     "status",
     "--porcelain=v1",
@@ -1283,34 +1303,32 @@ function statusEntries(
     "--no-ahead-behind",
     "--untracked-files=all",
     "--",
-    ...names.pathspecs([LEGACY_DATA_DIRECTORY, DOCS_DIR, ...INSTRUCTION_FILES]),
+    ...specs,
   ]);
   if (result.answer !== undefined) {
     try {
       judgeGitAnswer(result.answer, {
         command: "git status --porcelain=v1 --branch",
-        consequence: "a clean tree could not be confirmed before migrating",
+        consequence,
         hint: "check that git is healthy and rerun the command",
         emptyIsLegitimate: false, // the branch header is always part of the answer
       });
     } catch (error) {
-      if (error instanceof GitAnswerError)
-        throw unreadable("for status, so a clean tree cannot be confirmed", result, error);
+      if (error instanceof GitAnswerError) throw unreadable(question, result, error);
       throw error;
     }
   }
-  if (result.spawnError !== undefined || result.code !== 0)
-    throw unreadable("for status, so a clean tree cannot be confirmed", result);
+  if (result.spawnError !== undefined || result.code !== 0) throw unreadable(question, result);
   const fields = result.stdout.split("\0").filter((field) => field !== "");
   if (!fields.some((field) => field.startsWith("## "))) {
     // A status list always begins with the `## <branch>` header; without one the answer was lost.
     throw unreadable(
-      "for status, so a clean tree cannot be confirmed",
+      question,
       result,
       new GitAnswerError(
         "git status --porcelain=v1 --branch",
         { kind: "empty" },
-        "a clean tree could not be confirmed before migrating",
+        consequence,
         "check that git is healthy and rerun the command",
       ),
     );
@@ -1460,7 +1478,9 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
           .filter((path) => path !== "" && !path.split("/").includes(".."));
       })()
     : [];
-  const status = inWorktree ? statusEntries(root, prefix, names) : [];
+  const status = inWorktree
+    ? statusEntries(root, prefix, names.pathspecs([LEGACY_DATA_DIRECTORY, DOCS_DIR, ...INSTRUCTION_FILES]))
+    : [];
   // Files a killed run had already rewritten: unstaged, and exactly migrate's rewrite of the index.
   // They are staged with the rest, and never rewritten a second time. `mixed` are files outside the
   // data directory that need the rewrite in git but hold other changes.
