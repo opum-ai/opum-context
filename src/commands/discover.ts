@@ -34,15 +34,25 @@ export function readSource(abs: string, display: string): string {
 }
 
 /**
+ * One {@link gitIgnoredEntries} answer, asked once and passed on: `lore init` asks before its first
+ * write and renders from that answer, so no git question is left to fail after a write (OCTX-970).
+ */
+export interface KnownIgnored {
+  readonly ignored: ReadonlySet<string> | null;
+}
+
+/**
  * The bundle's markdown files as {@link walkMarkdown} finds them, minus every git-ignored file and
  * directory: the file set `lore check` judges (its `expandRoot`, LCLI-379), so a command that reads
  * the bundle for committed output never includes a local, ignored draft a clean clone does not have
  * (LCLI-597 review S2: an ignored `docs/a-drafts/constitution.md` was rendered into `CLAUDE.md`, and
  * CI's `lore agents --check` then failed on a clone without it). Outside a git repository, or
  * without `git`, nothing is ignored, exactly as in `expandRoot`.
+ *
+ * `known` is an answer the caller already has ({@link KnownIgnored}); git is then not asked again.
  */
-export function walkUnignoredMarkdown(absRoot: string): string[] {
-  const ignored = gitIgnoredEntries(absRoot);
+export function walkUnignoredMarkdown(absRoot: string, known?: KnownIgnored): string[] {
+  const ignored = known === undefined ? gitIgnoredEntries(absRoot) : known.ignored;
   if (ignored === null) {
     return walkMarkdown(absRoot, undefined);
   }
@@ -220,7 +230,7 @@ function bundleGitPrefix(root: string, hint: string, consequence: string): strin
  * A git stderr that means "there is nothing advisory to learn" rather than "the answer was lost":
  * no repository at all, or a valid checkout git refuses over `safe.directory` ownership — both keep
  * the unfiltered fallback exactly as the pre-OCTX-970 commands behaved (the ruling "refused
- * ownership is as before"). Under {@link gitQuestionEnv}'s `LC_ALL=C` the wording is pinned.
+ * ownership is as before"). {@link gitQuestionEnv}'s English messages pin the wording.
  */
 function isAdvisoryAbsent(stderr: string): boolean {
   return /not a git repository|detected dubious ownership/i.test(stderr);

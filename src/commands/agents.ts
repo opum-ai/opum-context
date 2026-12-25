@@ -52,6 +52,7 @@ import { ANSI, EXIT_CODES, EXIT_OK, paint, readBytesIfPresent, readFileIfPresent
 import { emit, type OutputContext, type Renderable } from "../output";
 import { readAgentGovernance } from "./agent-governance";
 import { parseCommandArgs, usage } from "./args";
+import type { KnownIgnored } from "./discover";
 import {
   type AtomicRollbackWrite,
   assertNoSymlinkInAnyPath,
@@ -151,6 +152,8 @@ export interface ApplyAgentsOptions {
    * still `lore agents` keeping a selected bridge current rather than `init` setting one up.
    */
   target?: AgentRuntime;
+  /** The ignored-files answer asked before the caller's first write (`lore init`, OCTX-970). */
+  knownIgnored?: KnownIgnored;
 }
 
 /**
@@ -211,7 +214,7 @@ export function applyAgentsBridge(options: ApplyAgentsOptions): AgentsResult {
   // blocks from the same read, so `lore init --claude`, `lore init --codex` and `lore agents` can
   // never write a block the others' `--check` calls drift. Read only when a bridge is planned: a run
   // that plans nothing has no block to render into.
-  const governance = claudeArmed || codexArmed ? readAgentGovernance(root) : [];
+  const governance = claudeArmed || codexArmed ? readAgentGovernance(root, options.knownIgnored) : [];
   const plan = claudeArmed
     ? planBridge({ skillOnDisk, claudeOnDisk, force, check, skillSource, governance })
     : { files: [] };
