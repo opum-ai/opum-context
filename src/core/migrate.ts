@@ -709,63 +709,70 @@ function ignoredAmong(root: string, paths: readonly string[]): Set<string> {
 }
 
 /**
- * `git check-ignore -v -n -z --stdin`, asked for EVERY `paths` at once (OCTX-970): with `-n`, git
- * answers one record per asked path — a path some rule ignores as
- * `source <NUL> line <NUL> pattern <NUL> path`, any other path as three EMPTY fields and the path
- * (measured; pinned in test/octx970-git-shapes.test.ts). The one-record-per-path shape is what tells a
- * lost answer — a killed child, an exit-0 empty answer, or an answer with fewer records than paths
- * — from the real answer "nothing is ignored", which `check-ignore` reports as exit 1. Returns the
- * ignored paths with the rule that matches each. `nothingWasWritten` picks the claim the refusal
- * carries: true before the move, false once the folder is moved.
- *
- * A path whose LAST matching rule is a negation is reported with a non-empty record whose PATTERN
- * field starts with `!` (measured), and such a path is NOT ignored — git's own doc. Only the
- * pattern field decides, never the non-empty source (the exit code still reads "matched"); a
- * pattern that begins with a literal `\!` is not a negation, and its path IS ignored.
+ * Which of `paths` git ignores, each with the rule that matches it where git names one (OCTX-970).
+ * GIT decides: the set is the answer of the plain `git check-ignore -z --stdin`, asked for EVERY
+ * `paths` at once — exit 0 with paths, or exit 1 with nothing for "none ignored"; an exit-0 empty
+ * answer, a signal or any other exit is a lost one and is refused. `-v -n` is asked only to name the
+ * rule and to prove by its record count that the answer is complete: one record per asked path,
+ * `source <NUL> line <NUL> pattern <NUL> path`, the first three EMPTY where no rule matches
+ * (measured; pinned in test/octx970-git-shapes.test.ts). It decides nothing: a path the plain answer
+ * names with no rule there, or with a `!` rule, maps to `undefined`. `nothingWasWritten` picks the
+ * claim a refusal carries: true before the move, false once the folder is moved.
  */
 function ignoredWithRules(
   root: string,
   paths: readonly string[],
   question: string,
   nothingWasWritten: boolean,
-): Map<string, string> {
+): Map<string, string | undefined> {
   if (paths.length === 0) return new Map();
-  const result = git(root, ["check-ignore", "-v", "-n", "-z", "--stdin"], `${paths.join("\0")}\0`);
-  if (result.answer !== undefined) {
-    try {
-      judgeGitAnswer(result.answer, {
-        command: "git check-ignore -v -n",
-        consequence: `could not ask ${question}`,
-        hint: "check that git is healthy and rerun the command",
-        emptyIsLegitimate: false, // every asked path answers one record
-      });
-    } catch (error) {
-      if (error instanceof GitAnswerError) throw refusedIgnored(question, result, nothingWasWritten, error);
-      throw error;
+  const input = `${paths.join("\0")}\0`;
+  const ask = (flags: readonly string[], command: string): GitResult => {
+    const result = git(root, ["check-ignore", ...flags, "-z", "--stdin"], input);
+    if (result.answer !== undefined) {
+      try {
+        judgeGitAnswer(result.answer, {
+          command,
+          consequence: `could not ask ${question}`,
+          hint: "check that git is healthy and rerun the command",
+          emptyIsLegitimate: false, // an exit 0 names at least one path
+        });
+      } catch (error) {
+        if (error instanceof GitAnswerError) throw refusedIgnored(question, result, nothingWasWritten, error);
+        throw error;
+      }
     }
-  }
-  if (result.spawnError !== undefined || result.code > 1) {
-    throw refusedIgnored(question, result, nothingWasWritten);
-  }
+    if (result.spawnError !== undefined || result.code > 1) {
+      throw refusedIgnored(question, result, nothingWasWritten);
+    }
+    return result;
+  };
+
+  const plain = ask([], "git check-ignore");
+  const named = plain.stdout.split("\0").filter((path) => path !== "");
+  // Exit 1 means "none ignored", so paths beside it are no answer git gives.
+  if (plain.code === 1 && named.length > 0) throw refusedIgnored(question, plain, nothingWasWritten);
+
+  const result = ask(["-v", "-n"], "git check-ignore -v -n");
   const fields = result.stdout.split("\0");
   if (fields.at(-1) === "") fields.pop();
   if (fields.length !== paths.length * 4) {
-    // Fewer records than asked paths: a lost answer, never "nothing is ignored". The count is the
-    // proof, so the message says exactly how much of the answer is missing.
+    // Fewer records than asked paths: a lost answer. The count is the proof, so the message says
+    // exactly how much of the answer is missing.
     const answered = Math.floor(fields.length / 4);
     throw new MigrationStagingFailure(
       `Could not ask git ${question}: it answered for ${answered} of ${paths.length} path(s).${nothingWasWritten ? " Nothing was written." : ""}`,
     );
   }
-  const ignored = new Map<string, string>();
+  const rules = new Map<string, string>();
   for (let i = 0; i < fields.length; i += 4) {
     const source = fields[i] as string;
     const pattern = fields[i + 2] as string;
     if (source !== "" && !pattern.startsWith("!")) {
-      ignored.set(fields[i + 3] as string, `${source}:${fields[i + 1]}:${pattern}`);
+      rules.set(fields[i + 3] as string, `${source}:${fields[i + 1]}:${pattern}`);
     }
   }
-  return ignored;
+  return new Map(named.map((path) => [path, rules.get(path)]));
 }
 
 /**
@@ -1028,11 +1035,12 @@ async function completion(
  */
 function ignoredNewFolder(root: string): string | null {
   const folder = `${NEW_DATA_DIRECTORY}/`;
-  // Asked in the one-record-per-path form (OCTX-970): a lost answer is refused, never read as
-  // "not ignored" — which would let migrate move into a folder no `git add` can ever record.
-  const rule = ignoredWithRules(root, [folder], `whether it ignores ${folder}`, true).get(folder);
-  if (rule === undefined) return null;
-  return `git ignores ${folder} (rule ${rule}), so it could not record the move. Change that rule first, then run migrate again. Nothing was written.`;
+  // A lost answer is refused (OCTX-970), never read as "not ignored" — which would let migrate
+  // move into a folder no `git add` can ever record.
+  const ignored = ignoredWithRules(root, [folder], `whether it ignores ${folder}`, true);
+  if (!ignored.has(folder)) return null;
+  const rule = ignored.get(folder);
+  return `git ignores ${folder}${rule === undefined ? "" : ` (rule ${rule})`}, so it could not record the move. Change that rule first, then run migrate again. Nothing was written.`;
 }
 
 /**
@@ -1447,8 +1455,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   // scoped to the files this run would actually rewrite — an ignored cache file with no modeline
   // does not stop a migration.
   if (inWorktree && edits.length > 0) {
-    // Asked in the one-record-per-path form (OCTX-970): a lost answer is refused BEFORE the move,
-    // never read as "not ignored" — which would rewrite files git can neither back up nor stage.
+    // A lost answer is refused BEFORE the move (OCTX-970), never read as "not ignored" — which would rewrite files git can neither back up nor stage.
     const byRule = ignoredWithRules(
       root,
       edits.map((edit) => edit.source),

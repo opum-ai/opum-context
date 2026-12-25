@@ -120,6 +120,31 @@ function emptyAnswer(): ChildAnswer {
 // migrate's transport prefixes every invocation with `-C <root>`.
 const isStatus = (args: readonly string[]): boolean => args[2] === "status" && args[3] === "--porcelain=v1";
 const isCheckIgnore = (args: readonly string[]): boolean => args[2] === "check-ignore" && args[3] === "-v";
+const isPlainCheckIgnore = (args: readonly string[]): boolean => args[2] === "check-ignore" && args[3] === "-z";
+
+/** A stand-in `-v -n` answer that gives every asked path the record `rule` (empty: no rule matches). */
+function ruleAnswer(input: string | Buffer | undefined, rule: readonly [string, string, string]): ChildAnswer {
+  const asked = (input ?? "")
+    .toString()
+    .split("\0")
+    .filter((path) => path !== "");
+  return {
+    exitCode: rule[0] === "" ? 1 : 0,
+    signal: null,
+    stdout: Buffer.from(asked.map((path) => `${[...rule, path].join("\0")}\0`).join("")),
+    stderr: Buffer.alloc(0),
+    pid: 1,
+  };
+}
+
+async function thrownBy(work: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await work();
+  } catch (error) {
+    return error;
+  }
+  return null;
+}
 
 describe("migrate — a lost ignored-file answer refuses before the first move", () => {
   const lost = [
@@ -139,6 +164,20 @@ describe("migrate — a lost ignored-file answer refuses before the first move",
     },
     { slug: "check-ignore-killed", answer: killedAnswer, match: isCheckIgnore, named: "was terminated by SIGKILL" },
     { slug: "check-ignore-empty", answer: emptyAnswer, match: isCheckIgnore, named: "ended well but gave no answer" },
+    { slug: "plain-check-ignore-killed", answer: killedAnswer, match: isPlainCheckIgnore, named: "SIGKILL" },
+    { slug: "plain-check-ignore-empty", answer: emptyAnswer, match: isPlainCheckIgnore, named: "gave no answer" },
+    {
+      slug: "plain-check-ignore-paths-with-exit-1",
+      answer: () => ({
+        exitCode: 1,
+        signal: null,
+        stdout: Buffer.from("docs/a.md\0"),
+        stderr: Buffer.alloc(0),
+        pid: 1,
+      }),
+      match: isPlainCheckIgnore,
+      named: "docs/a.md",
+    },
   ] as const;
 
   for (const entry of lost) {
@@ -197,7 +236,7 @@ describe("migrate — a lost ignored-file answer refuses before the first move",
   });
 
   test("an exit-1 answer that names every path is the real 'nothing ignored': the migrate succeeds", async () => {
-    // The control: every check-ignore question answers one ::-record per path with exit 1, the
+    // The control: every `-v -n` question answers one ::-record per path with exit 1, the
     // truthful "nothing is ignored" — a completed migration with the ignored file left unstaged.
     const root = makeRepo(fixture());
     let recorded: string[] | null = null;
@@ -234,8 +273,10 @@ describe("migrate — a lost ignored-file answer refuses before the first move",
 
 describe("migrate — a lost ignored-file answer after the move is the exit-6 refusal the ruling names", () => {
   const lost = [
-    { slug: "killed", answer: killedAnswer, named: "was terminated by SIGKILL" },
-    { slug: "empty", answer: emptyAnswer, named: "ended well but gave no answer" },
+    { slug: "killed", answer: killedAnswer, match: isCheckIgnore, named: "was terminated by SIGKILL" },
+    { slug: "empty", answer: emptyAnswer, match: isCheckIgnore, named: "ended well but gave no answer" },
+    { slug: "plain-killed", answer: killedAnswer, match: isPlainCheckIgnore, named: "was terminated by SIGKILL" },
+    { slug: "plain-empty", answer: emptyAnswer, match: isPlainCheckIgnore, named: "ended well but gave no answer" },
   ] as const;
 
   for (const entry of lost) {
@@ -253,7 +294,7 @@ describe("migrate — a lost ignored-file answer after the move is the exit-6 re
           })(),
         (args, options) => {
           // The LAST ignored question runs after the move: its stdin names the moved ignored file.
-          if (isCheckIgnore(args) && options?.input?.toString().includes("ignored.md")) {
+          if (entry.match(args) && options?.input?.toString().includes("ignored.md")) {
             return entry.answer();
           }
           return undefined;
@@ -337,6 +378,58 @@ describe("migrate — a negated ignore rule is never read as 'ignored' (real git
     expect((thrown as Error).message).toContain("gitignored");
     expect(state(root)).toEqual(before);
   });
+});
+
+describe("migrate — the plain check-ignore answer alone decides what is ignored", () => {
+  test("`-v -n` says 'ignored' for paths the plain answer does not name: nothing is ignored", async () => {
+    const root = makeRepo(fixture());
+    let message = "";
+    await withInjectedGitAnswer(
+      async () => {
+        message = (await migrateDataDirectory(root, { dryRun: false })).message;
+      },
+      (args, options) => (isCheckIgnore(args) ? ruleAnswer(options?.input, [".gitignore", "1", "*"]) : undefined),
+    );
+    expect(message).toContain("Moved .lore/ to .opum/context/");
+    expect(message).toContain("add them to .gitignore: .opum/context/ignored.md.");
+  });
+
+  test("the plain answer names a file that `-v -n` gives no rule: it is refused as ignored", async () => {
+    const root = makeRepo(fixture(), { ".gitignore": "docs/private.md\n.lore/ignored.md\n" });
+    write(root, "docs/private.md", modeline("../.lore/schemas/story.schema.json"));
+    const before = state(root);
+    let thrown: unknown = null;
+    await withInjectedGitAnswer(
+      async () => {
+        thrown = await thrownBy(() => migrateDataDirectory(root, { dryRun: false }));
+      },
+      (args, options) => (isCheckIgnore(args) ? ruleAnswer(options?.input, ["", "", ""]) : undefined),
+    );
+    expect(thrown).toBeInstanceOf(MigrationConflict);
+    expect((thrown as Error).message).toContain("gitignored");
+    expect((thrown as Error).message).toContain("docs/private.md");
+    expect(state(root)).toEqual(before);
+  });
+
+  for (const [slug, rule] of [
+    ["no rule", ["", "", ""]],
+    ["a `!` rule", [".gitignore", "2", "!.opum/"]],
+  ] as const) {
+    test(`an ignored new folder for which \`-v -n\` gives ${slug}: refused, with the rule left out`, async () => {
+      const root = makeRepo(fixture(), { ".gitignore": ".opum/\n.lore/ignored.md\n" });
+      const before = state(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        async () => {
+          thrown = await thrownBy(() => migrateDataDirectory(root, { dryRun: false }));
+        },
+        (args, options) => (isCheckIgnore(args) ? ruleAnswer(options?.input, rule) : undefined),
+      );
+      expect(thrown).toBeInstanceOf(MigrationStagingFailure);
+      expect((thrown as Error).message).toContain("git ignores .opum/context/, so it could not record the move.");
+      expect(state(root)).toEqual(before);
+    });
+  }
 });
 
 describe("migrate — a lost status or prefix answer refuses before the move", () => {
