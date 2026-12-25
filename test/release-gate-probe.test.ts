@@ -13,7 +13,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { SpawnLike, SpawnResult } from "../scripts/release-gate-probe.mjs";
 import {
   ABSENT_SIGNATURE,
@@ -165,7 +165,7 @@ describe("release gate probe: a build that reads the ignored file is refused", (
   ])("absent: a FRESH file that carries %s says the build is old (exit 2)", (_what, carried) => {
     const run = absent(REJECTED, { marker: ["non-ascii"], carried });
     expect(run.code).toBe(2);
-    expect(run.err.join("\n")).toContain(`/fresh/lore: ${OLD_BUILD}`);
+    expect(run.err.join("\n")).toContain(`${resolve("/fresh/lore")}: ${OLD_BUILD}`);
     expect(run.err).not.toContain(STALE_CONTROL_GUIDANCE);
   });
 });
