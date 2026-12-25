@@ -14,4 +14,7 @@ opum-tasks task create "First task" --actor t --actor-kind human > /dev/null
 opum-context init --yes > /dev/null; opum-context new Story "Demo story"
 opum-context link stories/demo-story DEM-1; opum-context sync; opum-context check
 opum-tasks task view DEM-1 --json | node -e 'const s=require("fs").readFileSync(0,"utf8"); if(!s.includes("First task")) process.exit(1)'
+G=$(npm root -g); found=$(cd "$G" && find . -type d \( -path '*@opum-ai/tasks-*' -o -path '*@opum-ai/context-*' \) -prune -print | sed 's|.*@opum-ai/||' | sort | tr '\n' ' ')
+echo "node arch: $(node -p 'process.platform+"-"+process.arch')"; echo "platform packages: $found"
+P=$(node -p 'process.platform+"-"+process.arch'); [ "$found" = "context-$P tasks-$P " ] || { echo "WRONG PLATFORM PACKAGES"; exit 1; }
 echo "PUBLISHED INSTALL PASS $V $(uname -sm)"
