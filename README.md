@@ -41,7 +41,7 @@ semantic exit codes, machine-readable `--json`).
 > all seven public `@opum-ai/context*` npm packages with `latest` moved on each,
 > and a clean-registry install agree on `1.0.1`.<!--lore-version:status:end-->
 
-Every package is built and staged by GitHub Actions with npm
+Every package of this release is built and staged by GitHub Actions with npm
 provenance. `npm audit signatures`, run in a project that has the package
 installed, verifies it. The command also passes when a package has no
 attestation, so check that this one and its platform package, which holds the

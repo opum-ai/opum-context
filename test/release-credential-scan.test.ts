@@ -492,8 +492,8 @@ describe("release.yml's credential job scans clean and every guard goes red", ()
       [
         "a workflow-level env key reaches the credential job",
         workflowText().replace(
-          "  QUEST_SOURCE_REF: a5cf58b24da1b69309d8a9a0666cc70cac075d15\n",
-          "  QUEST_SOURCE_REF: a5cf58b24da1b69309d8a9a0666cc70cac075d15\n  NODE_OPTIONS: --require /dev/null\n",
+          "  QUEST_SOURCE_REF: 999fc882c6038be01270723f8015212bbb5cff34\n",
+          "  QUEST_SOURCE_REF: 999fc882c6038be01270723f8015212bbb5cff34\n  NODE_OPTIONS: --require /dev/null\n",
         ),
         /workflow-level env is not exactly/,
       ],

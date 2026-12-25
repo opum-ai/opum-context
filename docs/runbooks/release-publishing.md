@@ -484,8 +484,7 @@ then dispatch the stage from `main` with M = S, and nothing else lands on
 `<S>` the full 40-hex candidate commit. That push is a fast-forward only while
 `origin/main` is an **ancestor** of S — S being contained in `dev` is not the
 condition — and if `main` is already past S git rejects it: **never force**;
-cut a new candidate from `dev` head instead (DEC-317 (a52): no 1.0.1 code
-lands on `dev` until 1.0.0 stages). Do **NOT** use `git push origin
+cut a new candidate from `dev` head instead. Do **NOT** use `git push origin
 origin/dev:main` once `dev` has moved past S: that overshoots S, so the stage
 then refuses the mismatch and the qualified candidate is lost. Confirm
 `origin/main` equals S before dispatching the stage (`release.yml` with
