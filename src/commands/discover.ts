@@ -15,6 +15,7 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
+import { composesNames, hasNonAscii, type IgnoredEntries, ignoredEntries } from "../adapters/git-names";
 import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
 import type { OkfVersion } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
@@ -38,7 +39,7 @@ export function readSource(abs: string, display: string): string {
  * write and renders from that answer, so no git question is left to fail after a write (OCTX-970).
  */
 export interface KnownIgnored {
-  readonly ignored: ReadonlySet<string> | null;
+  readonly ignored: IgnoredEntries | null;
 }
 
 /**
@@ -60,8 +61,8 @@ export function walkUnignoredMarkdown(absRoot: string, known?: KnownIgnored): st
     absRoot,
     undefined,
     (name) => /\.md$/.test(name),
-    (relDir) => ignored.has(`${relDir}/`),
-  ).filter((rel) => !ignored.has(rel));
+    (relDir) => ignored.ignoresFolder(relDir),
+  ).filter((rel) => !ignored.ignoresFile(rel));
 }
 
 /**
@@ -72,6 +73,10 @@ export function walkUnignoredMarkdown(absRoot: string, known?: KnownIgnored): st
  * `docs/.obsidian/*.json`). `null` when `root` is not inside a git repository or `git` itself is
  * unavailable: gitignore-awareness is advisory, never a hard requirement, so callers fall back to an
  * unfiltered walk rather than failing outside a git repository.
+ *
+ * Names are compared as git compares them (`adapters/git-names`): composed on macOS when
+ * `core.precomposeunicode` is true. That setting is asked here, with the list, and only when an
+ * ignored name has a character outside ASCII, so no later comparison has a question left to ask.
  *
  * The question is asked in the form that ALWAYS answers something, so a lost answer can never read
  * as "nothing is ignored" (OCTX-970): `git status --porcelain=v1 --branch --ignored=matching`
@@ -101,10 +106,7 @@ export function walkUnignoredMarkdown(absRoot: string, known?: KnownIgnored): st
  * The ONE copy (LCLI-610): `lore check`'s `expandRoot` and {@link walkUnignoredMarkdown} (`lore
  * agents` discovery, LCLI-597) both use it, so the two can never disagree about which files exist.
  */
-export function gitIgnoredEntries(
-  root: string,
-  cache?: Map<string, ReadonlySet<string> | null>,
-): ReadonlySet<string> | null {
+export function gitIgnoredEntries(root: string, cache?: Map<string, IgnoredEntries | null>): IgnoredEntries | null {
   const key = canonicalIdentity(root);
   if (cache?.has(key)) {
     return cache.get(key) ?? null;
@@ -115,7 +117,7 @@ export function gitIgnoredEntries(
 }
 
 /** The one uncached question; {@link gitIgnoredEntries} is the cached, shared entry point. */
-function askGitIgnoredEntries(root: string): ReadonlySet<string> | null {
+function askGitIgnoredEntries(root: string): IgnoredEntries | null {
   const command = "git status --porcelain=v1 --branch --ignored=matching";
   const consequence = "could not tell which files git ignores";
   let proc: ChildAnswer;
@@ -177,14 +179,36 @@ function askGitIgnoredEntries(root: string): ReadonlySet<string> | null {
     return null; // the repository vanished between the two questions: advisory is absent, as before
   }
   const escapes = (path: string): boolean => path.split("/").some((segment) => segment === "..");
-  return new Set(
-    records
-      .filter((record) => record.startsWith("!! "))
-      .map((record) => record.slice(3))
-      .filter((path) => (prefix === "" ? path !== "" : path.startsWith(prefix)) && !escapes(path))
-      .map((path) => (prefix === "" ? path : path.slice(prefix.length)))
-      .filter((path) => path !== ""),
-  );
+  const entries = records
+    .filter((record) => record.startsWith("!! "))
+    .map((record) => record.slice(3))
+    .filter((path) => (prefix === "" ? path !== "" : path.startsWith(prefix)) && !escapes(path))
+    .map((path) => (prefix === "" ? path : path.slice(prefix.length)))
+    .filter((path) => path !== "");
+  // Only a name outside ASCII can compare differently composed; other repositories are not asked.
+  const composes = entries.some(hasNonAscii) && composesNames((key) => askGitSetting(root, key, hint, consequence));
+  return ignoredEntries(entries, composes);
+}
+
+/**
+ * A boolean git setting. An unset one is exit 1 and reads false; a set one always prints `true` or
+ * `false`, so a killed or empty answer is a lost one and ends the command.
+ */
+function askGitSetting(root: string, key: string, hint: string, consequence: string): boolean {
+  let answer: ChildAnswer;
+  try {
+    answer = childAnswer("git", ["config", "--bool", key], { cwd: root, env: gitQuestionEnv() });
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    return false;
+  }
+  const output = judgeGitAnswer(answer, {
+    command: `git config --bool ${key}`,
+    consequence,
+    hint,
+    emptyIsLegitimate: false,
+  });
+  return output.trim() === "true";
 }
 
 /**

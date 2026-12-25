@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { type ChildAnswer, childAnswer, TempFolderError } from "../adapters/child-answer";
 import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
+import { composesNames, gitComposed } from "../adapters/git-names";
 import { LoreError } from "../errors";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
@@ -511,10 +512,9 @@ function judgeAnswer(result: GitResult, command: string, question: string, empty
 
 /** The rule for the repository at `root`; outside one (null) git is not asked and names stay as they are. */
 function gitNames(root: string | null): GitNames {
-  // Only git on macOS composes names; elsewhere it ignores the setting.
-  const compose = root !== null && process.platform === "darwin" && gitSetting(root, "core.precomposeunicode");
+  const compose = root !== null && composesNames((key) => gitSetting(root, key));
   const ignoreCase = root !== null && gitSetting(root, "core.ignorecase");
-  const composed = (path: string) => (compose ? path.normalize("NFC") : path);
+  const composed = (path: string) => gitComposed(path, compose);
   return {
     composed,
     // git folds ASCII letters only.

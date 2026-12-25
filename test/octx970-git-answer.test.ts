@@ -282,7 +282,7 @@ describe("the ignored-files question (discover.ts)", () => {
     makeIgnoredLinkRepo(root);
     const docs = join(root, "docs");
     // Control: the real answer names secret.md as ignored, keyed relative to the bundle root.
-    expect(gitIgnoredEntries(docs)?.has("reference/secret.md")).toBe(true);
+    expect(gitIgnoredEntries(docs)?.ignoresFile("reference/secret.md")).toBe(true);
 
     await withInjectedGitAnswer(
       () => {
@@ -363,9 +363,9 @@ describe("the ignored-files question (discover.ts)", () => {
     write(root, ".gitignore", "outside/\n");
     write(root, "outside/secret.md", "outside\n");
     const ignored = gitIgnoredEntries(join(root, "docs"));
-    expect(ignored?.has("reference/secret.md")).toBe(true);
-    expect(ignored?.has("outside/secret.md")).toBe(false);
-    expect(ignored?.has("../outside/secret.md")).toBe(false);
+    expect(ignored?.ignoresFile("reference/secret.md")).toBe(true);
+    expect(ignored?.ignoresFile("outside/secret.md")).toBe(false);
+    expect(ignored?.ignoresFile("../outside/secret.md")).toBe(false);
   });
 
   test("outside a repository and without git the answer stays null", async () => {

@@ -34,6 +34,7 @@
 
 import { statSync } from "node:fs";
 import { join, posix } from "node:path";
+import { ignoredEntries } from "../adapters/git-names";
 import { effectiveProfileFor } from "../core/bundle";
 import { bodyTextForState, isDotPath } from "../core/check";
 import { tryReadDeclaredFrontmatter, tryReadFrontmatter } from "../core/concept";
@@ -73,7 +74,7 @@ export function askIgnoredBeforeWriting(root: string): KnownIgnored {
     return { ignored: gitIgnoredEntries(docsRoot) };
   }
   gitIgnoredEntries(root);
-  return { ignored: new Set() };
+  return { ignored: ignoredEntries([], false) };
 }
 
 /**

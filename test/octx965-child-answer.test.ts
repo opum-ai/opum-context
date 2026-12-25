@@ -747,7 +747,7 @@ describe("an error of our own temp files reaches the user", () => {
         stderr: capture(),
       });
     // Control: with a working read every one of them answers.
-    expect(gitIgnoredEntries(join(root, "docs"))?.size).toBeGreaterThan(0);
+    expect(gitIgnoredEntries(join(root, "docs"))?.ignoresFile("reference/secret.md")).toBe(true);
     expect(gitTrackedState(root, "docs/index.md")).toBe("tracked");
     expect(realGitPreflight(root).isRepository()).toBe(true);
     expect(run()).toBe(6);

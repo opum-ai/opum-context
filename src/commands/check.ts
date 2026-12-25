@@ -42,6 +42,7 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { dataPath } from "../adapters/data-directory";
 import { gitTrackedState, resolveHeadCommitDate } from "../adapters/git";
+import type { IgnoredEntries } from "../adapters/git-names";
 import { measureAgentProfileCapacity } from "../core/agent-context";
 import {
   AGENT_PROFILES_DIR,
@@ -382,7 +383,7 @@ function checkAfterSchemaPass(
   // One ignored-files answer PER RUN, keyed by canonical root (OCTX-970 part 2): `check` asks the
   // question several times per bundle (the walk, the 0.3 directory pass, the bundle-of-target
   // probe), and a fresh map here means the memo never survives to a later run's write.
-  const ignoredCache = new Map<string, ReadonlySet<string> | null>();
+  const ignoredCache = new Map<string, IgnoredEntries | null>();
   let bundles: Bundle[];
   try {
     bundles = collectBundles(options.root, parsed.paths, advisories, ignoredCache);
@@ -1647,7 +1648,7 @@ function collectBundles(
   root: string,
   paths: readonly string[],
   warnings: WarningCollector,
-  ignoredCache: Map<string, ReadonlySet<string> | null>,
+  ignoredCache: Map<string, IgnoredEntries | null>,
 ): Bundle[] {
   const roots = paths.length > 0 ? paths : [DOCS_DIR];
   const bundles: Bundle[] = [];
@@ -1704,11 +1705,7 @@ function bundleLabelFor(root: string, bundleRoot: string): string {
 }
 
 /** Whether git ignores `folder`, a bundle-relative folder inside `bundleRoot`. */
-function ignoredByGit(
-  bundleRoot: string,
-  folder: string,
-  ignoredCache: Map<string, ReadonlySet<string> | null>,
-): boolean {
+function ignoredByGit(bundleRoot: string, folder: string, ignoredCache: Map<string, IgnoredEntries | null>): boolean {
   const ignored = gitIgnoredEntries(bundleRoot, ignoredCache);
   if (ignored === null) {
     return false;
@@ -1717,7 +1714,7 @@ function ignoredByGit(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix === "" ? part : `${prefix}/${part}`;
-    if (ignored.has(prefix) || ignored.has(`${prefix}/`)) {
+    if (ignored.ignoresFile(prefix) || ignored.ignoresFolder(prefix)) {
       return true;
     }
   }
@@ -1729,7 +1726,7 @@ function readBundle(
   absRoot: string,
   label: string,
   allFiles: readonly string[],
-  ignoredCache: Map<string, ReadonlySet<string> | null>,
+  ignoredCache: Map<string, IgnoredEntries | null>,
 ): Bundle {
   const docFiles = allFiles.filter(isDocName);
   const unreadable = new Map<string, unknown>();
@@ -1867,7 +1864,7 @@ function filenameHazards(rel: string): CheckFinding[] {
  * every symbolic link whose target exists inside the bundle. A link is only noted, never followed
  * into. The file walk's git-ignore pruning applies.
  */
-function collectBundleDirectories(absRoot: string, ignoredCache: Map<string, ReadonlySet<string> | null>): string[] {
+function collectBundleDirectories(absRoot: string, ignoredCache: Map<string, IgnoredEntries | null>): string[] {
   const ignored = gitIgnoredEntries(absRoot, ignoredCache);
   const realRoot = canonicalIdentity(absRoot);
   const directories: string[] = [];
@@ -1884,10 +1881,11 @@ function collectBundleDirectories(absRoot: string, ignoredCache: Map<string, Rea
       if (entry.isSymbolicLink()) {
         const abs = join(absRoot, rel);
         const target = canonicalIdentity(abs);
-        if (!ignored?.has(rel) && existsSync(abs) && target.startsWith(`${realRoot}${sep}`)) directories.push(rel);
+        if (!ignored?.ignoresFile(rel) && existsSync(abs) && target.startsWith(`${realRoot}${sep}`))
+          directories.push(rel);
         continue;
       }
-      if (!entry.isDirectory() || ignored?.has(`${rel}/`)) continue;
+      if (!entry.isDirectory() || ignored?.ignoresFolder(rel)) continue;
       directories.push(`${rel}/`);
       visit(rel);
     }
@@ -1912,7 +1910,7 @@ function expandRoot(
   absRoot: string,
   given: string,
   warnings: WarningCollector,
-  ignoredCache: Map<string, ReadonlySet<string> | null>,
+  ignoredCache: Map<string, IgnoredEntries | null>,
 ): string[] {
   let stat: ReturnType<typeof statSync>;
   try {
@@ -1939,9 +1937,9 @@ function expandRoot(
     absRoot,
     warnings,
     () => true,
-    (relDir) => ignored.has(`${relDir}/`),
+    (relDir) => ignored.ignoresFolder(relDir),
   );
-  return files.filter((rel) => !ignored.has(rel));
+  return files.filter((rel) => !ignored.ignoresFile(rel));
 }
 
 /** Whether a file name is a discoverable doc: a lowercase `.md` (content) or any-case `.mdx` (filename lint only). */
