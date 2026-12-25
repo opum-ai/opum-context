@@ -58,16 +58,29 @@ export function gitOk(stdout: string): GitSpawnResult {
 }
 
 /**
+ * Build a `git status --porcelain=v1 -z --branch --no-ahead-behind` answer the way real git prints
+ * it (OCTX-970): the `## <branch>` header record FIRST, NUL-terminated like every record, then one
+ * NUL-terminated record per entry. An answer without the header is a lost one — never "a clean
+ * tree, nothing to commit" — so every scripted status answer in the suite goes through this.
+ */
+export function porcelainStatusAnswer(entries: readonly string[] = [], branch = "main"): string {
+  return `${[`## ${branch}`, ...entries].join("\0")}\0`;
+}
+
+/**
  * A scripted {@link GitSpawn} reporting a **clean** `backlog/` — every call resolves exit-0 with
- * empty stdout, so `commitBacklogIfDirty` finds nothing dirty and never runs `add`/`commit`. Records
- * every call's args on `.calls` for assertions. Shared by `sync`/`link`/`rename` tests, all of which
- * inject a fake git seam rather than shelling a real subprocess.
+ * empty stdout, except `git status`, answered with the `## main` header record of a clean tree (an
+ * answer without it is a lost one, never "a clean tree", OCTX-970). `commitBacklogIfDirty` then
+ * finds nothing dirty and never runs `add`/`commit`. Records every call's args on `.calls` for
+ * assertions. Shared by `sync`/`link`/`rename` tests, all of which inject a fake git seam rather
+ * than shelling a real subprocess.
  */
 export function cleanGitSpawn(): GitSpawn & { calls: string[][] } {
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
     if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
+    if (args[0] === "status") return gitOk(porcelainStatusAnswer());
     return gitOk("");
   }) as GitSpawn & { calls: string[][] };
   spawn.calls = calls;
@@ -78,15 +91,16 @@ export function cleanGitSpawn(): GitSpawn & { calls: string[][] } {
  * A scripted {@link GitSpawn} reporting **one dirty** `backlog/` file, then succeeding `add`/`commit`.
  * Mirrors `commitBacklogIfDirty`'s call sequence: `git rev-parse --show-prefix` (answered `""` — not
  * a nested bundle; the combined work-tree probe is answered `true`), `git status` (identified by
- * inspecting `args[0]`, answered with the given `-z`/NUL-terminated porcelain entry regardless of
- * call position), then `add`/`commit` succeed. Records every call's args on `.calls`.
+ * inspecting `args[0]`, answered with the `## main` header record followed by the given `-z`/
+ * NUL-terminated porcelain entry, regardless of call position), then `add`/`commit` succeed.
+ * Records every call's args on `.calls`.
  */
 export function dirtyGitSpawn(porcelainEntry: string): GitSpawn & { calls: string[][] } {
   const calls: string[][] = [];
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
     if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
-    return args[0] === "status" ? gitOk(`${porcelainEntry}\0`) : gitOk("");
+    return args[0] === "status" ? gitOk(porcelainStatusAnswer([porcelainEntry])) : gitOk("");
   }) as GitSpawn & { calls: string[][] };
   spawn.calls = calls;
   return spawn;
@@ -103,7 +117,7 @@ export function failingCommitGitSpawn(porcelainEntry: string): GitSpawn & { call
   const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
     calls.push([...args]);
     if (args[0] === "rev-parse" && args.includes("--is-inside-work-tree")) return gitOk("true\n");
-    if (args[0] === "status") return gitOk(`${porcelainEntry}\0`);
+    if (args[0] === "status") return gitOk(porcelainStatusAnswer([porcelainEntry]));
     if (args[0] === "commit") return { exitCode: 1, stdout: "", stderr: "hook rejected" };
     return gitOk("");
   }) as GitSpawn & { calls: string[][] };

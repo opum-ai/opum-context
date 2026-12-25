@@ -1379,74 +1379,82 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   });
 });
 
-describe("the indexed fallback names the killed git (retrieval.ts)", () => {
-  test("query and graph answer with exit 0 and a warning naming the killed HEAD answer, also in --json", async () => {
-    const root = freshRoot("rt-fallback");
-    makeCheckRepo(root);
-    for (const mode of ["plain", "json"] as const) {
-      const out = capture();
-      const err = capture();
-      let code: number | Promise<number> = 0;
+// The indexed backend does not exist on Windows — the product answers "indexed retrieval is
+// unsupported on this platform" before it asks git, so the killed-answer fallback never runs there.
+// Gate like the other indexed suites do (indexed-retrieval/workspace-retrieval), naming the reason.
+const nativeDescribe = process.platform === "win32" ? describe.skip : describe;
+
+nativeDescribe(
+  "the indexed fallback names the killed git — where the native indexed backend exists (retrieval.ts)",
+  () => {
+    test("query and graph answer with exit 0 and a warning naming the killed HEAD answer, also in --json", async () => {
+      const root = freshRoot("rt-fallback");
+      makeCheckRepo(root);
+      for (const mode of ["plain", "json"] as const) {
+        const out = capture();
+        const err = capture();
+        let code: number | Promise<number> = 0;
+        await withInjectedGitAnswer(
+          () =>
+            (async () => {
+              code = runQuery({
+                root,
+                args: ["Body"],
+                output: { mode, color: false },
+                stdout: out,
+                stderr: err,
+                retrieval: loadRetrievalGraph,
+              });
+            })(),
+          (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+        );
+        expect(await code).toBe(0);
+        expect(out.text()).toContain("reference/page");
+        expect(err.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
+        expect(err.text()).toContain("using the in-memory reference backend");
+      }
+
+      const graphOut = capture();
+      const graphErr = capture();
+      let graphCode: number | Promise<number> = 0;
       await withInjectedGitAnswer(
         () =>
           (async () => {
-            code = runQuery({
+            graphCode = runGraph({
               root,
-              args: ["Body"],
-              output: { mode, color: false },
-              stdout: out,
-              stderr: err,
+              output: { mode: "plain", color: false },
+              args: [],
+              stdout: graphOut,
+              stderr: graphErr,
               retrieval: loadRetrievalGraph,
             });
           })(),
         (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
       );
-      expect(await code).toBe(0);
-      expect(out.text()).toContain("reference/page");
-      expect(err.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
-      expect(err.text()).toContain("using the in-memory reference backend");
-    }
+      expect(await graphCode).toBe(0);
+      expect(graphErr.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
+    });
 
-    const graphOut = capture();
-    const graphErr = capture();
-    let graphCode: number | Promise<number> = 0;
-    await withInjectedGitAnswer(
-      () =>
-        (async () => {
-          graphCode = runGraph({
-            root,
-            output: { mode: "plain", color: false },
-            args: [],
-            stdout: graphOut,
-            stderr: graphErr,
-            retrieval: loadRetrievalGraph,
-          });
-        })(),
-      (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
-    );
-    expect(await graphCode).toBe(0);
-    expect(graphErr.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
-  });
-
-  test("under the indexed policy the lost answer is the drift error, exit 6, nothing published", async () => {
-    const root = freshRoot("rt-indexed");
-    makeCheckRepo(root);
-    let thrown: unknown = null;
-    await withInjectedGitAnswer(
-      () =>
-        (async () => {
-          try {
-            await loadRetrievalGraph({ root, policy: "indexed" });
-          } catch (error) {
-            thrown = error;
-          }
-        })(),
-      (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
-    );
-    expect(thrown).toBeInstanceOf(GitAnswerError);
-    expect(exitCodeFor(thrown)).toBe(6);
-  });
-});
+    test("under the indexed policy the lost answer is the drift error, exit 6, nothing published", async () => {
+      const root = freshRoot("rt-indexed");
+      makeCheckRepo(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await loadRetrievalGraph({ root, policy: "indexed" });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+    });
+  },
+);
 
 describe("the status-before-write question (backlog.ts)", () => {
   test("a killed status answer is a drift error naming the signal; an exit-0 empty one is the real 'clean'", async () => {
