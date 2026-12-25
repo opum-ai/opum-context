@@ -18,13 +18,14 @@
  *   has a header to require; `--ignore-submodules=all --no-renames --no-ahead-behind` do not change
  *   the `!! ` records of the ignored-files question (measured against a submodule fixture).
  * - git translates its messages (LANG=de_DE.UTF-8: "Kein Git-Repository"), so every question whose
- *   stderr is compared must run under LC_ALL=C.
+ *   stderr is compared must ask for English messages.
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitQuestionEnv } from "../src/adapters/git";
 
 const REAL_GIT = Bun.which("git") as string;
 const BASE = mkdtempSync(join(tmpdir(), "octx970-shapes-"));
@@ -449,9 +450,9 @@ describe("the measured shapes of the judged questions", () => {
     ).toBe(true);
   });
 
-  test("LC_ALL=C pins the English wording decisions are compared against, whatever LANG says", () => {
+  test("the question environment pins the English wording decisions are compared against", () => {
     // git translates its messages (a German-locale build answers "Kein Git-Repository" for "not a
-    // git repository"), so every question whose stderr is compared must force the C locale. The
+    // git repository"), so every question whose stderr is compared must ask for English. The
     // translated half is exercised through the stand-in in octx970-git-env.test.ts, which does not
     // depend on the host's installed translations; this pins the C-locale half with real git.
     const missing = join(BASE, "no-repo");
@@ -459,7 +460,7 @@ describe("the measured shapes of the judged questions", () => {
     const english = spawnSync(REAL_GIT, ["status"], {
       cwd: missing,
       encoding: "utf8",
-      env: { ...ENV, LANG: "de_DE.UTF-8", LC_ALL: "C" },
+      env: gitQuestionEnv({ ...ENV, LANG: "de_DE.UTF-8", LANGUAGE: "de" }),
     });
     expect(english.status).toBe(128);
     expect(english.stderr).toMatch(/not a git repository/i);

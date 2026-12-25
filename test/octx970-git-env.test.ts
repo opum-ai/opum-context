@@ -6,9 +6,10 @@
  *   bytes), `check` and `migrate --dry-run` must leave `.git/index` byte-identical — a status
  *   question must not refresh (rewrite) the index, which is also what keeps it from stealing a
  *   concurrent `git commit`'s lock. A stand-in git records the environment every invocation gets.
- * - `LC_ALL=C`: git translates its messages, and no decision may depend on a translated wording.
- *   With `LANG=de_DE.UTF-8` and a stand-in that answers the German "Kein Git-Repository" unless
- *   `LC_ALL=C`, `check`, `agents` and `init --allow-no-git --agents` still answer as before.
+ * - `LC_MESSAGES=C`: git translates its messages, and no decision may depend on a translated
+ *   wording. With `LANG=de_DE.UTF-8` and a stand-in that answers the German "Kein Git-Repository"
+ *   unless the messages are pinned, `check`, `agents` and `init --allow-no-git --agents` still
+ *   answer as before.
  * - Refused ownership ("detected dubious ownership", exit 128) keeps the pre-OCTX-970 unfiltered
  *   scan and exit 0 for `check` and `agents`, through the whole command and the real exit code.
  * - `check` asks the ignored-files question ONCE per run (a fresh per-run memo), never carried
@@ -129,13 +130,13 @@ function makeCheckRepo(root: string, ignored = false): void {
 }
 
 describe.skipIf(process.platform === "win32")(
-  "the shared question environment (GIT_OPTIONAL_LOCKS=0, LC_ALL=C)",
+  "the shared question environment (GIT_OPTIONAL_LOCKS=0, LC_MESSAGES=C)",
   () => {
     test("check leaves a stale index byte-identical, and every git call got the shared environment", async () => {
       const bin = makeBin(
         "env-bin",
         `#!/bin/sh
-printf '%s\\n' "GIT_OPTIONAL_LOCKS=\${GIT_OPTIONAL_LOCKS-unset} LC_ALL=\${LC_ALL-unset} args=$*" >> "$OCTX970_ENV_RECORD"
+printf '%s\\n' "GIT_OPTIONAL_LOCKS=\${GIT_OPTIONAL_LOCKS-unset} LC_ALL=\${LC_ALL-unset} LC_MESSAGES=\${LC_MESSAGES-unset} args=$*" >> "$OCTX970_ENV_RECORD"
 exec ${shQuote(REAL_GIT)} "$@"
 `,
       );
@@ -166,14 +167,14 @@ exec ${shQuote(REAL_GIT)} "$@"
         .split("\n")
         .filter((line) => line !== "");
       expect(lines.length).toBeGreaterThan(0);
-      for (const line of lines) expect(line).toMatch(/^GIT_OPTIONAL_LOCKS=0 LC_ALL=C args=/);
+      for (const line of lines) expect(line).toMatch(/^GIT_OPTIONAL_LOCKS=0 LC_ALL=unset LC_MESSAGES=C args=/);
     });
 
     test("migrate --dry-run leaves a stale index byte-identical, and every git call got the shared environment", async () => {
       const bin = makeBin(
         "env-bin-migrate",
         `#!/bin/sh
-printf '%s\\n' "GIT_OPTIONAL_LOCKS=\${GIT_OPTIONAL_LOCKS-unset} LC_ALL=\${LC_ALL-unset}" >> "$OCTX970_ENV_RECORD"
+printf '%s\\n' "GIT_OPTIONAL_LOCKS=\${GIT_OPTIONAL_LOCKS-unset} LC_ALL=\${LC_ALL-unset} LC_MESSAGES=\${LC_MESSAGES-unset}" >> "$OCTX970_ENV_RECORD"
 exec ${shQuote(REAL_GIT)} "$@"
 `,
       );
@@ -200,7 +201,7 @@ exec ${shQuote(REAL_GIT)} "$@"
         .split("\n")
         .filter((line) => line !== "");
       expect(lines.length).toBeGreaterThan(0);
-      for (const line of lines) expect(line).toBe("GIT_OPTIONAL_LOCKS=0 LC_ALL=C");
+      for (const line of lines) expect(line).toBe("GIT_OPTIONAL_LOCKS=0 LC_ALL=unset LC_MESSAGES=C");
     });
   },
 );
@@ -243,12 +244,12 @@ exit 128
   },
 );
 
-describe.skipIf(process.platform === "win32")("no decision depends on a translated message (LC_ALL=C)", () => {
-  /** A git that answers the German no-repository message unless LC_ALL=C pins the English wording. */
+describe.skipIf(process.platform === "win32")("no decision depends on a translated message (LC_MESSAGES=C)", () => {
+  /** A git that answers the German no-repository message unless LC_MESSAGES=C pins the English wording. */
   const bin = makeBin(
     "de-bin",
     `#!/bin/sh
-if [ "$LC_ALL" = "C" ]; then
+if [ -z "$LC_ALL" ] && [ "$LC_MESSAGES" = "C" ]; then
   echo "fatal: not a git repository (or any of the parent directories): .git" >&2
 else
   echo "fatal: Kein Git-Repository (oder irgendein Elternverzeichnis): .git" >&2

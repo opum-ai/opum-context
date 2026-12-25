@@ -93,8 +93,8 @@ export type GitPreflightSpawn = (args: readonly string[]) => GitPreflightSpawnRe
 /** The real transport: the synchronous child seam scoped to `cwd`, mirroring `adapters/git.ts`'s own sync shell. */
 export function bunGitPreflightSpawn(cwd: string): GitPreflightSpawn {
   return (args) => {
-    // The "not a git repository" wording on stderr decides the answer (OCTX-970 part 2): the C
-    // locale pins it against translation, and no optional lock is taken.
+    // The "not a git repository" wording on stderr decides the answer (OCTX-970 part 2): the
+    // question environment pins it against translation, and no optional lock is taken.
     const result = childAnswer("git", args, { cwd, env: gitQuestionEnv() });
     return {
       exitCode: result.exitCode as number,

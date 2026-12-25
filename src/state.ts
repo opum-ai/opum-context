@@ -61,10 +61,11 @@ export type GitSpawn = (args: readonly string[]) => Promise<GitSpawnResult>;
 /** The real {@link GitSpawn}: shells `git` via `Bun.spawn`, scoped to `cwd`. */
 export function bunGitSpawn(cwd: string): GitSpawn {
   return async (args: readonly string[]): Promise<GitSpawnResult> => {
-    // The shared question environment (OCTX-970 part 2): the `status`/`rev-parse` reads must not
-    // take the index's optional lock and must not depend on a translated message; the `add`/`commit`
-    // writes take their REQUIRED locks either way.
-    const plan = planStart("git", args, gitQuestionEnv(), { cwd });
+    // `add` and `commit` run the user's hooks and filters, and nothing reads their messages, so they
+    // get the user's environment untouched; the `status`/`rev-parse` reads get the question
+    // environment (OCTX-970).
+    const writes = args[0] === "add" || args[0] === "commit";
+    const plan = planStart("git", args, writes ? process.env : gitQuestionEnv(), { cwd });
     const proc = Bun.spawn([...plan.argv], {
       stdout: "pipe",
       stderr: "pipe",

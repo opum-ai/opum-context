@@ -253,7 +253,9 @@ export async function loadCrossRef(options: LoadCrossRefOptions): Promise<CrossR
       // Through `cleanReason` like every other reason, even though today's forge reasons are
       // constants: the guarantee is a property of the SHAPE, and a constant is only constant until
       // someone adds a reason that quotes the thing it failed on.
-      refsUnreadable.push({ ref: null, pullRequest: null, reason: cleanReason(discovery.reason) });
+      const listing: UnreadableRef = { ref: null, pullRequest: null, reason: cleanReason(discovery.reason) };
+      refsUnreadable.push(listing);
+      warnings?.add(unreadableWarning(listing));
       plan = [{ kind: "dev", ref: "origin/dev", pullRequest: null, anchor: true }];
     } else {
       const pullRequests = [...discovery.pullRequests].sort((left, right) => left.number - right.number);
@@ -289,9 +291,7 @@ export async function loadCrossRef(options: LoadCrossRefOptions): Promise<CrossR
     const read = readOneRef(planned, options, git, warnings);
     if (!read.ok) {
       refsUnreadable.push(read.unreadable);
-      warnings?.add(
-        `cross-ref: could not read ${read.unreadable.ref ?? "the open-pull-request list"}: ${read.unreadable.reason}`,
-      );
+      warnings?.add(unreadableWarning(read.unreadable));
       continue;
     }
     refsRead.push(read.value.provenance);
@@ -362,6 +362,14 @@ export async function loadCrossRef(options: LoadCrossRefOptions): Promise<CrossR
     truncated: shown < rows.length,
     coverage,
   };
+}
+
+/**
+ * The warning for one unreadable entry, the same on stderr and in `--json` `warnings`: an answer
+ * that exits 0 with part of the view missing says what was lost and why (OCTX-970).
+ */
+export function unreadableWarning(entry: UnreadableRef): string {
+  return `cross-ref: could not read ${entry.ref ?? "the open-pull-request list"}: ${entry.reason}`;
 }
 
 /** Read one planned ref, classifying every failure into an {@link UnreadableRef} rather than throwing. */
@@ -736,7 +744,7 @@ function run(
   let proc: ChildAnswer;
   try {
     // The shared question environment (OCTX-970 part 2): the fetch/archive stderr classifications
-    // match English wordings, so the C locale is forced for every question whose text is read.
+    // match English wordings, so every question whose text is read asks for English messages.
     proc = childAnswer("git", args, { cwd, env: gitQuestionEnv() });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;

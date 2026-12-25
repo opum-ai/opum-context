@@ -989,6 +989,24 @@ exit 2
     >;
   }
 
+  /** The outcome for a boolean setting whose answer is lost: migrate refuses before the move. */
+  const refusedSetting = (key: string) => (result: SweepResult, _clean: SweepResult, template: SweepTemplate) => {
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(`\`git config --bool ${key}\` ended well but gave no answer`);
+    expect(result.files).toEqual(template.files);
+    expect(result.index).toBe(template.index);
+  };
+
+  /** The outcome for a lost list of flagged entries: a hidden flag cannot be ruled out. */
+  const refusedFlags = (result: SweepResult, _clean: SweepResult, template: SweepTemplate) => {
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("`git ls-files -v` gave no answer");
+    expect(result.files).toEqual(template.files);
+    expect(result.index).toBe(template.index);
+  };
+
   /**
    * One name per recorded git call: its arguments without the `-C <folder>` pair, without the paths
    * after `--` and with commit ids replaced, then `#n` for the n-th such call of the run.
@@ -1170,11 +1188,26 @@ exit 2
           expect(result.files).toEqual(template.files);
           expect(result.index).toBe(template.index);
         },
-        "ls-files -s -z #1": (result, clean) => {
-          expect(result.code).toBe(0);
-          expect(JSON.parse(result.stdout).data.staged).toBe(false);
-          expect(result.files).toEqual(clean.files);
-          expect(result.index).not.toBe(clean.index);
+        // OCTX-970: an empty list of tracked files is confirmed against HEAD and a second listing
+        // of the index, so the lost answer is refused before the move (it used to move the folder
+        // and report that git does not track it).
+        // OCTX-970: a set boolean always prints, so its lost answer is not "false". Git sets both
+        // only on macOS; where one is unset (exit 1) a dropped answer changes nothing.
+        ...(process.platform === "darwin"
+          ? {
+              "config --bool core.precomposeunicode #1": refusedSetting("core.precomposeunicode"),
+              "config --bool core.ignorecase #1": refusedSetting("core.ignorecase"),
+            }
+          : {}),
+        "ls-files -v -z #1": refusedFlags,
+        "ls-files -v -z #2": refusedFlags,
+        "ls-files -s -z #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git ls-files -s` gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
         },
         "ls-files -z #1": (result, _clean, template) => {
           expect(result.code).toBe(5);

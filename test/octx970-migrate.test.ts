@@ -7,7 +7,16 @@
  * never claims that nothing was written.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ChildAnswer } from "../src/adapters/child-answer";
@@ -312,6 +321,8 @@ describe("migrate — a lost ignored-file answer after the move is the exit-6 re
         "Run before you add anything to git: git status --porcelain --untracked-files=all -- .opum/context",
       );
       expect(message).not.toContain("Nothing was written.");
+      // The reason ends with one full stop, not two.
+      expect(message).not.toMatch(/\.\.(\s|$)/);
       // The move really happened and is staged.
       expect(read(root, ".opum/context/ignored.md")).toBe("# ignored\n");
       expect(read(root, ".opum/context/stories/one.md")).toContain("../schemas/story.schema.json");
@@ -430,6 +441,141 @@ describe("migrate — the plain check-ignore answer alone decides what is ignore
       expect(state(root)).toEqual(before);
     });
   }
+});
+
+/** Run a migration with git answers replaced, and give back the refusal, or the report. */
+async function migrateWith(
+  root: string,
+  answerFor: Parameters<typeof withInjectedGitAnswer>[1],
+): Promise<{ thrown: unknown; outcome?: string; message?: string }> {
+  let result: { thrown: unknown; outcome?: string; message?: string } = { thrown: null };
+  await withInjectedGitAnswer(async () => {
+    try {
+      const report = await migrateDataDirectory(root, { dryRun: false });
+      result = { thrown: null, outcome: report.outcome, message: report.message };
+    } catch (error) {
+      result = { thrown: error };
+    }
+  }, answerFor);
+  return result;
+}
+
+const isListStaged = (args: readonly string[]): boolean => args[2] === "ls-files" && args[3] === "-s";
+const isListNames = (args: readonly string[]): boolean => args[2] === "ls-files" && args[3] === "-z";
+const isListFlags = (args: readonly string[]): boolean => args[2] === "ls-files" && args[3] === "-v";
+const isIgnoreCase = (args: readonly string[]): boolean => args.includes("core.ignorecase");
+const isHead = (args: readonly string[]): boolean => args[2] === "rev-parse" && args.includes("HEAD");
+const isHeadTree = (args: readonly string[]): boolean => args[2] === "ls-tree";
+const isStagedDeletions = (args: readonly string[]): boolean => args[2] === "diff-index";
+
+const isLegacyListNames = (args: readonly string[]): boolean =>
+  isListNames(args) && args.some((arg) => arg.endsWith(".lore"));
+
+/** The two index listings both answer empty: only HEAD still says the folder is tracked. */
+const isAnyIndexListing = (args: readonly string[]): boolean =>
+  (isListStaged(args) || isListNames(args)) && args.some((arg) => arg.endsWith(".lore"));
+
+describe("migrate — a lost index, flag or setting answer refuses before the move", () => {
+  const refusals = [
+    { slug: "ls-files -s killed", answer: killedAnswer, match: isListStaged, named: "was terminated by SIGKILL" },
+    { slug: "ls-files -s empty", answer: emptyAnswer, match: isListStaged, named: "gave no answer" },
+    { slug: "both index listings empty", answer: emptyAnswer, match: isAnyIndexListing, named: "gave no answer" },
+    { slug: "ls-files -v killed", answer: killedAnswer, match: isListFlags, named: "was terminated by SIGKILL" },
+    { slug: "ls-files -v empty", answer: emptyAnswer, match: isListFlags, named: "gave no answer" },
+    { slug: "core.ignorecase killed", answer: killedAnswer, match: isIgnoreCase, named: "was terminated by SIGKILL" },
+    { slug: "core.ignorecase empty", answer: emptyAnswer, match: isIgnoreCase, named: "gave no answer" },
+  ] as const;
+
+  for (const entry of refusals) {
+    test(`${entry.slug}: exit 6 before the move, and NOTHING changed`, async () => {
+      const root = makeRepo(fixture());
+      const before = state(root);
+      const { thrown } = await migrateWith(root, (args) => (entry.match(args) ? entry.answer() : undefined));
+      expect(thrown).toBeInstanceOf(MigrationStagingFailure);
+      expect((thrown as Error).message).toContain("Could not ask git");
+      expect((thrown as Error).message).toContain(entry.named);
+      expect((thrown as Error).message).toContain("Nothing was written.");
+      expect(state(root)).toEqual(before);
+    });
+  }
+
+  // The questions that confirm an empty `ls-files -s`; they are asked only then.
+  const confirming = [
+    { slug: "ls-files -z killed", answer: killedAnswer, match: isLegacyListNames },
+    { slug: "rev-parse HEAD killed", answer: killedAnswer, match: isHead },
+    { slug: "rev-parse HEAD empty", answer: emptyAnswer, match: isHead },
+    { slug: "ls-tree killed", answer: killedAnswer, match: isHeadTree },
+  ] as const;
+
+  for (const entry of confirming) {
+    test(`${entry.slug} while confirming an untracked folder: exit 6, NOTHING changed`, async () => {
+      const root = untrackedRepo();
+      const before = state(root);
+      const { thrown } = await migrateWith(root, (args) => (entry.match(args) ? entry.answer() : undefined));
+      expect(thrown).toBeInstanceOf(MigrationStagingFailure);
+      expect((thrown as Error).message).toContain("Could not ask git");
+      expect(state(root)).toEqual(before);
+    });
+  }
+
+  /** A repository whose `.lore/` git really does not track: it is ignored. */
+  function untrackedRepo(): string {
+    const root = fixture();
+    write(root, ".gitignore", ".lore/\n");
+    write(root, "README.md", "# Readme\n");
+    write(root, "docs/index.md", "# Docs\n");
+    gitRun(root, ["init", "-q"]);
+    gitRun(root, [...identity, "add", "-A"]);
+    gitRun(root, [...identity, "commit", "-qm", "base"]);
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    return root;
+  }
+
+  test("an untracked .lore/ migrates as before, and so does one in a repository with no commit", async () => {
+    const unborn = fixture();
+    gitRun(unborn, ["init", "-q"]);
+    write(unborn, ".gitignore", ".lore/\n");
+    gitRun(unborn, ["add", ".gitignore"]);
+    write(unborn, ".lore/config.toml", 'root = "docs"\n');
+    for (const root of [untrackedRepo(), unborn]) {
+      const { thrown, outcome, message } = await migrateWith(root, () => undefined);
+      expect(thrown).toBeNull();
+      expect(outcome).toBe("migrated");
+      expect(message).toContain("git does not track .lore/");
+    }
+  });
+
+  test("after the move, an empty listing is refused until the deletions are staged, then 'already migrated'", async () => {
+    const root = makeRepo(fixture());
+    expect((await migrateWith(root, () => undefined)).outcome).toBe("migrated");
+    // The real second run: HEAD still holds .lore/, and every path of it is a staged deletion.
+    expect((await migrateWith(root, () => undefined)).outcome).toBe("already-migrated");
+    const lost = [
+      { answer: killedAnswer, match: isStagedDeletions },
+      { answer: emptyAnswer, match: isStagedDeletions },
+      { answer: emptyAnswer, match: isHeadTree },
+      { answer: killedAnswer, match: isHeadTree },
+    ];
+    const outcomes: boolean[] = [];
+    for (const entry of lost) {
+      const { thrown } = await migrateWith(root, (args) => (entry.match(args) ? entry.answer() : undefined));
+      outcomes.push(thrown instanceof MigrationStagingFailure);
+    }
+    // An empty `ls-tree` is a real answer ("HEAD holds nothing here"), so that run still succeeds.
+    expect(outcomes).toEqual([true, true, false, true]);
+  });
+
+  test("a second run with an empty listing while git still lists .lore/ is never 'already migrated'", async () => {
+    const root = makeRepo(fixture());
+    gitRun(root, ["config", "core.quotePath", "false"]);
+    mkdirSync(join(root, ".opum"), { recursive: true });
+    renameSync(join(root, ".lore"), join(root, ".opum/context"));
+    const before = state(root);
+    const { thrown } = await migrateWith(root, (args) => (isListStaged(args) ? emptyAnswer() : undefined));
+    expect(thrown).toBeInstanceOf(MigrationStagingFailure);
+    expect((thrown as Error).message).toContain("Could not ask git");
+    expect(state(root)).toEqual(before);
+  });
 });
 
 describe("migrate — a lost status or prefix answer refuses before the move", () => {

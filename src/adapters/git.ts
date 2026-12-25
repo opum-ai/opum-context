@@ -34,22 +34,39 @@ import { judgeGitAnswer } from "./git-answer";
 const SENTINEL = "\x01lore:log-entry\x01";
 
 /**
- * The environment for a READ-ONLY git question whose answer is read (OCTX-970 part 2) — the ONE
- * shared way every seam asks such questions, so the two protections cannot drift apart:
+ * The environment for a git question whose answer or message a decision reads (OCTX-970):
  *
  * - `GIT_OPTIONAL_LOCKS=0`: a `git status` (and any other question git may answer by refreshing
  *   the index) must not take the index lock or rewrite the index. Without it, a `check` could
  *   steal the lock from a concurrent `git commit`, and a status killed while holding the lock
  *   would leave `.git/index.lock` behind.
- * - `LC_ALL=C`: git translates its messages (`not a git repository`, `detected dubious ownership`,
- *   the fetch/archive classifications), and no decision may depend on a translated wording. The
- *   caller's environment is otherwise kept byte-for-byte.
+ * - English messages: git translates them (`not a git repository`, `detected dubious ownership`,
+ *   the fetch/archive classifications), and no decision may depend on a translated wording.
  *
- * Callers that write the index (`git add`, `git commit`, `git update-index`) may use it too:
- * `GIT_OPTIONAL_LOCKS` gates only OPTIONAL locks, never the required ones a write takes.
+ * The character set stays the user's. A question can still start the user's own programs (a clean
+ * filter on `status`, a credential helper on `fetch`), and `LC_ALL=C` would make them read UTF-8 as
+ * ASCII. So only the message language changes: `LC_MESSAGES=C` with `LANGUAGE` removed. `LC_ALL`
+ * would override that, so a set `LC_ALL` is carried over as `LANG` and `LC_CTYPE` instead, and the
+ * other `LC_*` variables it was hiding are removed.
+ *
+ * Git calls that write (`add`, `commit`, `update-index`) read no message and get the user's
+ * environment untouched.
  */
 export function gitQuestionEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+  const question: NodeJS.ProcessEnv = { ...env };
+  const all = question.LC_ALL;
+  if (all !== undefined && all !== "") {
+    for (const name of Object.keys(question)) {
+      if (name.startsWith("LC_")) delete question[name];
+    }
+    question.LANG = all;
+    question.LC_CTYPE = all;
+  }
+  delete question.LC_ALL;
+  delete question.LANGUAGE;
+  question.LC_MESSAGES = "C";
+  question.GIT_OPTIONAL_LOCKS = "0";
+  return question;
 }
 
 /** `git log --pretty=format:` string: one sentinel line, then hash/committer-date/subject each on their own line. */

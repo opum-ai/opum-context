@@ -194,7 +194,9 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { hostname as osHostname, tmpdir } from "node:os";
@@ -308,7 +310,7 @@ export type GitRunner = (root: string, args: readonly string[]) => GitResult;
 export const realGitRunner: GitRunner = (root, args) => {
   try {
     // The ONE shared question environment (OCTX-970 part 2): no optional locks for the status
-    // questions (a stale index must keep its bytes), and the C locale for the stderr that decides
+    // questions (a stale index must keep its bytes), and English for the stderr that decides
     // "not a git repository".
     const proc = childAnswer("git", args, { cwd: root, env: gitQuestionEnv() });
     return {
@@ -511,7 +513,7 @@ export function commandInputHash(options: CommandInputOptions): string | null {
       if (index !== null) {
         tempRoot = mkdtempSync(join(tmpdir(), "opum-context-diff-index-"));
         privateIndex = join(tempRoot, "index");
-        copyFileSync(index, privateIndex);
+        copyIndexKeepingAge(index, privateIndex);
       }
       const previous = process.env.GIT_INDEX_FILE;
       try {
@@ -595,6 +597,28 @@ export function commandInputHash(options: CommandInputOptions): string | null {
     field("untracked-bytes", fileDigest(join(toplevel, path)));
   }
   return hash.digest("hex");
+}
+
+/**
+ * Copy the index file so that the copy is never NEWER than the original. Git reads a tracked file
+ * again when the file's time is not older than the index's time (an edit of the same length within
+ * the same second looks unchanged to `stat`); a copy with a new time loses that protection, and the
+ * run would reuse a result computed before the edit (OCTX-970). The time is set to the microsecond
+ * below the original's, the finest `utimes` keeps; where the file system still reports a later time,
+ * to the whole second before. Throws when neither holds, and the caller then does not use the copy.
+ */
+function copyIndexKeepingAge(source: string, target: string): void {
+  // Read BEFORE the copy: an index replaced in between then gets an older time, never a newer one.
+  const original = statSync(source, { bigint: true });
+  copyFileSync(source, target);
+  const microseconds = original.mtimeNs / 1000n - 2n;
+  const atime = Number(original.atimeNs / 1_000_000_000n);
+  utimesSync(target, atime, Number(microseconds) / 1e6);
+  if (statSync(target, { bigint: true }).mtimeNs <= original.mtimeNs) return;
+  utimesSync(target, atime, Number(original.mtimeNs / 1_000_000_000n) - 1);
+  if (statSync(target, { bigint: true }).mtimeNs > original.mtimeNs) {
+    throw new Error("could not give the index copy the age of the index");
+  }
 }
 
 /**
