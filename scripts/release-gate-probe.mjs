@@ -9,19 +9,19 @@
 // the SAME command against two binaries and requires OPPOSITE outcomes:
 //
 //   FRESH    — the binary unpacked from this run's matching-host-qualified platform tarball,
-//              run with --expect present: it writes the Codex bridge into a scratch directory
-//              and `lore agents --check --target codex` there must exit 0.
+//              run with --expect present: it writes CLAUDE.md in a scratch repository, the file
+//              must not carry the marker rule, and `agents --check --target claude` must exit 0.
 //   PREVIOUS — the platform package at npm's `latest` (deliberately NOT the release-candidate
-//              dist-tag), run with --expect absent against a bridge the FRESH binary wrote
-//              (--fresh-binary): `lore agents --check --target codex` must exit NONZERO and
-//              carry a whole output line equal to `out-of-date .codex/skills/lore/SKILL.md`.
+//              dist-tag), run with --expect absent against files the FRESH binary wrote
+//              (--fresh-binary): the same check must exit NONZERO and carry a whole output line
+//              equal to `out-of-date CLAUDE.md`.
 //
-// THE PROBE FEATURE (LCLI-771, ODOC-556, re-based by LCLI-751) is where the Codex skill lives.
-// A binary from this tree writes it to `.agents/skills/lore/SKILL.md`, the repository skill path
-// Codex documents; lore <= 0.14.1 wrote and demanded `.codex/skills/lore/SKILL.md`. So a bridge
-// written by this tree is current to this tree and out of date to 0.14.1, which prints
-// `out-of-date .codex/skills/lore/SKILL.md` and exits 6 (measured against the v0.14.1 sources
-// on a bridge this tree wrote, 2026-10-31). This is the shipped behaviour itself, not a stand-in.
+// THE PROBE FEATURE (OCTX-990) is OCTX-970, new in 1.0.1: a Constitution that Git ignores is not
+// read by `agents` when its name has a non-ASCII letter. 1.0.0 took Git's quoted spelling of such
+// a name (core.quotePath, on by default) for another file, so it read the Constitution. The
+// scratch directory holds two repositories, one with `docs/uber.md` and one with `docs/über.md`.
+// The plain ASCII one is the control for the control: BOTH binaries must accept it.
+// The expected line is derived from the 1.0.0 sources, not captured from the published program.
 //
 // THE NEGATIVE CONTROL ASSERTS A SIGNATURE, NOT MERELY A NONZERO EXIT. Any crash satisfies
 // "nonzero"; only output carrying the EXACT line shows the PREVIOUS release failed for the reason
@@ -29,11 +29,9 @@
 // the gate rather than masquerading as the control — and so does a process killed by a signal,
 // which has no exit status to read.
 //
-// THE PROBE IS DELIBERATELY SELF-OBSOLESCING. When a later release's previous version already
-// writes `.agents/skills/lore/SKILL.md` (the release after the one that ships LCLI-771), the
-// control can no longer fail for the asserted reason: the gate goes red and the release author
-// must move the probe to a feature new in THAT release. The failure message says exactly that;
-// running without it would let the control quietly stop being a control.
+// THE PROBE IS DELIBERATELY SELF-OBSOLESCING. Once the previous release has the probed feature,
+// the control can no longer fail for the asserted reason: the gate goes red and the release
+// author must move the probe to a feature new in THAT release. The failure message says so.
 //
 // FIRST PUBLISH (DEC-317 (a23), DEC-317 (a36)(2) / OCTX-933). On the first @opum-ai/context
 // publish there is no previous release to be the negative control. `resolve-previous` decides,
@@ -66,31 +64,38 @@
 //
 // EXIT CODES
 //   0  the expectation held
-//   1  it did not: the fresh binary failed `agents --check`, the previous binary passed it, or
-//      the previous binary failed without the exact signature
-//   2  usage error, a binary could not be run at all, the fresh binary could not write the
-//      bridge or wrote it in the wrong layout (not `.agents/skills/lore/SKILL.md` alone), or a
-//      process ended without an exit status (killed by a signal) — nothing was measured, which
-//      is never a pass
+//   1  it did not: the fresh binary failed `agents --check` or wrote the marker rule, the
+//      previous binary passed the check, failed it without the exact signature, or failed on
+//      the plain ASCII name too
+//   2  usage error, a binary or `git init` could not be run, the fresh binary could not write
+//      CLAUDE.md (or, for `absent`, wrote the marker rule into it), or a process ended without
+//      an exit status (killed by a signal) — nothing was measured, which is never a pass
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMain } from "./is-main.mjs";
 
 /** The feature the probe measures, named in the operator-facing messages. */
-const PROBED_FEATURE = "the Codex skill at .agents/skills/lore/SKILL.md";
+const PROBED_FEATURE = "the recognition of ignored files with non-ASCII names";
+
+/** The rule in both scratch Constitutions; a CLAUDE.md that carries it read an ignored file. */
+export const MARKER_RULE = "zzreleaseprobemarker";
+
+/** The two repositories inside the scratch directory. The names are written by node, never a shell. */
+const CONTROL = { dir: "ascii", name: "uber.md" };
+const PROBE = { dir: "non-ascii", name: "\u00fcber.md" };
 
 /**
- * The EXACT line lore <= 0.14.1 prints for a Codex bridge this tree wrote:
- * `out-of-date .codex/skills/lore/SKILL.md`. Matched as a WHOLE LINE (output split on LF or CRLF, each line trimmed), never as a substring and
+ * The EXACT line 1.0.0 prints when it reads the ignored Constitution: `out-of-date CLAUDE.md`
+ * (from its sources). Matched as a WHOLE LINE (output split on LF or CRLF, each line trimmed), never as a substring and
  * never as a regular expression built from a variable — a pattern can silently widen, and this
  * string cannot. If the previous release starts saying something else, the absence arm goes
  * red for the operator to look at, which is the self-obsolescence this gate is meant to
  * surface rather than paper over.
  */
-export const ABSENT_SIGNATURE = "out-of-date .codex/skills/lore/SKILL.md";
+export const ABSENT_SIGNATURE = "out-of-date CLAUDE.md";
 
 /** Printed whenever a failed `absent` arm needs the release author to move the probe forward. */
 export const STALE_CONTROL_GUIDANCE =
@@ -467,97 +472,110 @@ export function hasLine(output, line) {
   return output.split(/\r?\n/).some((candidate) => candidate.trim() === line);
 }
 
-/** The argv every measured and generating call shares: no shell, plugin detection off. */
-const SPAWN_OPTIONS = (cwd) => ({
+/**
+ * The options every call shares: no shell, plugin detection off, and no Git settings from the
+ * runner. core.quotePath must stay at its default: its quoting of non-ASCII names is what 1.0.0
+ * trips over, so a runner that turned it off would make 1.0.0 pass.
+ */
+const spawnOptions = (cwd, gitConfig) => ({
   cwd,
   encoding: /** @type {"utf8"} */ ("utf8"),
   windowsHide: true,
-  env: { ...process.env, OPUM_CONTEXT_AGENT_PLUGINS: "off", LORE_AGENT_PLUGINS: "off" },
+  env: {
+    ...process.env,
+    OPUM_CONTEXT_AGENT_PLUGINS: "off",
+    LORE_AGENT_PLUGINS: "off",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: gitConfig,
+  },
 });
 
+/** A bundle whose one Constitution, `docs/<name>`, is ignored by its exact name. */
+function writeRepository(root, name) {
+  mkdirSync(join(root, ".opum", "context"), { recursive: true });
+  mkdirSync(join(root, "docs"), { recursive: true });
+  writeFileSync(join(root, ".opum", "context", "config.toml"), 'root = "docs"\n');
+  writeFileSync(join(root, ".gitignore"), `docs/${name}\n`);
+  writeFileSync(join(root, "docs", "index.md"), "# Docs\n");
+  writeFileSync(
+    join(root, "docs", name),
+    `---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1\n\n- rule: MUST ${MARKER_RULE}\n`,
+  );
+}
+
+/** A result that stops the probe before (or instead of) a verdict on the signature. */
+function stopped(kind, { exitCode = null, output = "", ...rest } = {}) {
+  return { ok: false, kind, exitCode, signature: false, output, ...rest };
+}
+
 /**
- * Write the Codex bridge with the FRESH binary into a scratch directory, then run
- * `<binary> agents --check --target codex` there and decide whether the expectation holds.
+ * In each of the two scratch repositories, write CLAUDE.md with the FRESH binary, then run
+ * `<binary> agents --check --target claude` and decide whether the expectation holds.
  *
- * The bridge is always written by the fresh binary (for `present` that is `binary` itself), so
- * both arms judge the SAME bytes. On a spawn error `kind` is "spawn-error"; when the fresh binary
- * cannot write the bridge, `kind` is "fixture-error"; a process terminated by a signal yields
- * `kind: "no-status"`. In all three nothing was measured, so neither arm may read them as a result.
+ * The files are always written by the fresh binary (for `present` that is `binary` itself), so
+ * both arms judge the SAME bytes. "spawn-error", "fixture-error" and "no-status" mean nothing was
+ * measured. "marker-read" is a `present` binary that read the ignored file; "control-failed" is a
+ * previous release that does not accept the plain ASCII repository either.
  *
- * `spawn` is the child_process.spawnSync seam, so every arm is testable on every platform and
- * the real previous release's captured output can stand in for a binary that is no longer built.
- * `makeDir`/`removeDir` are the scratch-directory seam; `exists` is the file-presence seam.
+ * `spawn` and `git` are child_process.spawnSync seams, so every arm is testable on every platform.
+ * `makeDir`/`removeDir` are the scratch-directory seam.
  */
 export function runProbe({
   binary,
   expect,
   freshBinary = binary,
   spawn = spawnSync,
+  git = spawnSync,
   makeDir = () => mkdtempSync(join(tmpdir(), "lore-release-gate-probe-")),
   removeDir = (dir) => rmSync(dir, { recursive: true, force: true }),
-  exists = (path) => existsSync(path),
 }) {
   const dir = makeDir();
   try {
-    const written = spawn(
-      expect === "present" ? binary : freshBinary,
-      ["agents", "--target", "codex"],
-      SPAWN_OPTIONS(dir),
-    );
-    if (written.error) {
-      return {
-        ok: false,
-        kind: "spawn-error",
-        exitCode: null,
-        signature: false,
-        output: "",
-        detail: messageOf(written.error),
-      };
+    const gitConfig = join(dir, "gitconfig");
+    writeFileSync(gitConfig, "");
+    let checked;
+    for (const repository of [CONTROL, PROBE]) {
+      const root = join(dir, repository.dir);
+      writeRepository(root, repository.name);
+      const options = spawnOptions(root, gitConfig);
+      const initialised = git("git", ["init", "-q"], options);
+      if (initialised.error) return stopped("spawn-error", { detail: messageOf(initialised.error) });
+      if (initialised.status !== 0) {
+        return stopped("fixture-error", { exitCode: initialised.status, output: streamsOf(initialised) });
+      }
+
+      const written = spawn(expect === "present" ? binary : freshBinary, ["agents", "--target", "claude"], options);
+      if (written.error) return stopped("spawn-error", { detail: messageOf(written.error) });
+      const file = join(root, "CLAUDE.md");
+      if (written.status !== 0 || !existsSync(file)) {
+        return stopped("fixture-error", {
+          exitCode: Number.isInteger(written.status) ? written.status : null,
+          output: streamsOf(written),
+        });
+      }
+      if (readFileSync(file, "utf8").includes(MARKER_RULE)) {
+        const output = `CLAUDE.md in the ${repository.dir} repository carries the rule of the ignored docs/${repository.name}`;
+        return stopped(expect === "present" ? "marker-read" : "fixture-error", { exitCode: 0, output });
+      }
+
+      const result = spawn(binary, ["agents", "--check", "--target", "claude"], options);
+      const output = streamsOf(result);
+      if (result.error) return stopped("spawn-error", { output, detail: messageOf(result.error) });
+      const exitCode = result.status;
+      const signature = hasLine(output, ABSENT_SIGNATURE);
+      if (!Number.isInteger(exitCode)) {
+        // Killed by a signal, or otherwise ended without a status. NOT a nonzero exit: the
+        // process may well have printed the signature before it died, and accepting that would
+        // let the negative control pass without ever having measured a rejection.
+        return { ok: false, kind: "no-status", exitCode: null, signal: result.signal ?? null, signature, output };
+      }
+      checked = { exitCode, signature, output };
+      if (repository === CONTROL && exitCode !== 0) {
+        return { ok: false, kind: expect === "present" ? "ran" : "control-failed", ...checked };
+      }
     }
-    if (written.status !== 0) {
-      return {
-        ok: false,
-        kind: "fixture-error",
-        exitCode: Number.isInteger(written.status) ? written.status : null,
-        signature: false,
-        output: streamsOf(written),
-      };
-    }
-    // Each arm proves itself: the fresh binary must have written the NEW path and not the old one,
-    // else the bridge is not the one this probe reasons about and nothing below means anything.
-    const wroteNew = exists(join(dir, ".agents", "skills", "lore", "SKILL.md"));
-    const wroteOld = exists(join(dir, ".codex", "skills", "lore", "SKILL.md"));
-    if (!wroteNew || wroteOld) {
-      return {
-        ok: false,
-        kind: "fixture-error",
-        exitCode: 0,
-        signature: false,
-        output: `the fresh binary's bridge layout is wrong: .agents/skills/lore/SKILL.md ${wroteNew ? "exists" : "is MISSING"}, .codex/skills/lore/SKILL.md ${wroteOld ? "EXISTS (must not)" : "is absent"}`,
-      };
-    }
-    const result = spawn(binary, ["agents", "--check", "--target", "codex"], SPAWN_OPTIONS(dir));
-    const output = streamsOf(result);
-    if (result.error) {
-      return {
-        ok: false,
-        kind: "spawn-error",
-        exitCode: null,
-        signature: false,
-        output,
-        detail: messageOf(result.error),
-      };
-    }
-    const exitCode = result.status;
-    const signature = hasLine(output, ABSENT_SIGNATURE);
-    if (!Number.isInteger(exitCode)) {
-      // Killed by a signal, or otherwise ended without a status. NOT a nonzero exit: the
-      // process may well have printed the signature before it died, and accepting that would
-      // let the negative control pass without ever having measured a rejection.
-      return { ok: false, kind: "no-status", exitCode: null, signal: result.signal ?? null, signature, output };
-    }
-    const ok = expect === "present" ? exitCode === 0 : exitCode !== 0 && signature;
-    return { ok, kind: "ran", exitCode, signature, output };
+    const ok = expect === "present" ? checked.exitCode === 0 : checked.exitCode !== 0 && checked.signature;
+    return { ok, kind: "ran", ...checked };
   } finally {
     removeDir(dir);
   }
@@ -609,14 +627,31 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
     return 2;
   }
 
-  const command = `${args.binary} agents --check --target codex`;
+  const command = `${args.binary} agents --check --target claude`;
 
   if (result.kind === "fixture-error") {
     err(
-      `::error::release gate probe: the fresh binary ${args.expect === "present" ? args.binary : args.freshBinary} could not write the Codex bridge it was asked to, or wrote it in the wrong layout (exit ${result.exitCode ?? "none"}). Nothing was measured — a probe without a bridge to check cannot satisfy either expectation, so this is never a pass.`,
+      `::error::release gate probe: the fresh binary ${args.expect === "present" ? args.binary : args.freshBinary} could not write the agent file it was asked to, or the scratch repository could not be made (exit ${result.exitCode ?? "none"}). Nothing was measured — a probe without a file to check cannot satisfy either expectation, so this is never a pass.`,
     );
     if (result.output !== "") err(result.output);
     return 2;
+  }
+
+  if (result.kind === "marker-read") {
+    err(
+      `::error::release gate probe: ${args.binary} read a Constitution that Git ignores, so --expect present fails (${PROBED_FEATURE}).`,
+    );
+    err(result.output);
+    return 1;
+  }
+
+  if (result.kind === "control-failed") {
+    err(
+      `::error::release gate probe: ${command} ${describeExit(result.exitCode)} on the repository with a plain ASCII name, where both releases must agree. A previous release that fails there too proves nothing about the probed feature.`,
+    );
+    if (result.output !== "") err(result.output);
+    err(STALE_CONTROL_GUIDANCE);
+    return 1;
   }
 
   if (result.kind === "no-status") {
@@ -633,7 +668,7 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
       return 0;
     }
     err(
-      `::error::release gate probe: ${command} ${describeExit(result.exitCode)}, but --expect present requires exit 0. The binary this release qualified must accept a bridge it wrote itself (${PROBED_FEATURE}); the release tree or its qualified artifact is not the code this gate was written against.`,
+      `::error::release gate probe: ${command} ${describeExit(result.exitCode)}, but --expect present requires exit 0. The binary this release qualified must accept a file it wrote itself (${PROBED_FEATURE}); the release tree or its qualified artifact is not the code this gate was written against.`,
     );
     if (result.output !== "") err(result.output);
     return 1;

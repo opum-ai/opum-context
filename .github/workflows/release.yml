@@ -19,7 +19,7 @@ name: Release
 # see docs/runbooks/release-publishing.md's First-release checklist for the full
 # mechanical sequence (version bump, the bin.lore flip, tag, dispatch).
 # Before TAGGING, re-base scripts/release-gate-probe.mjs onto the new binary behaviour of the
-# release being cut: the probe goes red BY DESIGN for the release after LCLI-771's (LCLI-751).
+# release being cut: the probe goes red BY DESIGN once the previous release has what it probes.
 #
 # OCTX-883 (DEC-317 Q11 and (a13)) adds the PACK-ONLY candidate mode. Dispatched with
 # `mode: candidate` from a NAMED BRANCH ref and no tag, it builds the EIGHT tarballs at the exact
@@ -1727,15 +1727,13 @@ jobs:
           retention-days: 45
 
   # LCLI-738, DEC-204 (b). Prove that the host binary this release QUALIFIED can do something the
-  # previous published release cannot, on every platform in the matrix. The probe feature is where
-  # the Codex skill lives (LCLI-771, re-based by LCLI-751): a bridge a binary from this tree writes
-  # (`lore agents --target codex`) puts it at `.agents/skills/lore/SKILL.md`, so
-  # `lore agents --check --target codex` exits 0 under that binary and under 0.14.1 exits 6 with
-  # the exact line `out-of-date .codex/skills/lore/SKILL.md`. The job NAME below still says
-  # `[targets]` because scripts/promote-latest.mjs and its tests match job names; it is a label,
-  # not the feature. scripts/release-gate-probe.mjs owns both expectations and the failure
-  # messages and writes the bridge into its own scratch directory; this job only supplies the two
-  # binaries.
+  # previous published release cannot, on every platform in the matrix. The probe feature is
+  # OCTX-970 (OCTX-990): `agents` does not read an ignored Constitution with a non-ASCII name;
+  # 1.0.0 does, so its `agents --check --target claude` rejects the fresh binary's CLAUDE.md. The
+  # job NAME below still says `[targets]` because scripts/promote-latest.mjs and its tests match
+  # job names; it is a label, not the feature. scripts/release-gate-probe.mjs owns both
+  # expectations, the failure messages and the scratch repositories (it needs `git` on PATH); this
+  # job only supplies the two binaries.
   #
   # THE FRESH BINARY IS THE QUALIFIED ARTIFACT, never a rebuild: it is unpacked from the matching
   # platform tarball that package-qualification produced for THIS run. The previous binary comes
@@ -1768,7 +1766,7 @@ jobs:
   # LCLI-751). The probe used to run `lore check`, which drives `quest` and exits 3 ("the `quest`
   # CLI is not installed or not on PATH") before the `[targets]` schema was reached; that is what
   # reddened all six jobs on the v0.14.0 dispatch (run 39347496150). It now runs
-  # `lore agents --check --target codex`, and `agents` imports no quest adapter and the CLI start-up
+  # `agents --check --target claude`, and `agents` imports no quest adapter and the CLI start-up
   # does not touch quest, so the step is probably dead weight here. It stays because
   # test/release-workflow.test.ts pins it and promote-latest.mjs's DEC-204 (a4) Windows excuse
   # keys on its residual refusal (DEC-317 (a36)(3)/(a43)). The step is the same composite action
@@ -1944,9 +1942,9 @@ jobs:
           # BOTH ARMS IN THE SAME JOB AND CHECKOUT (a previous release exists — with no release
           # tag the first-publish branch above exited after the present arm). `present` runs the
           # fresh, qualified binary; `absent` runs the previous release and requires a nonzero exit
-          # whose output carries the exact line `out-of-date .codex/skills/lore/SKILL.md`
+          # whose output carries the exact line `out-of-date CLAUDE.md`
           # (release-gate-probe.mjs ABSENT_SIGNATURE), so neither an unrelated breakage nor output
-          # that merely mentions the word can stand in for the control.
+          # that merely mentions the file can stand in for the control.
           node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
           node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent --fresh-binary "$fresh_binary"
       - name: "Win32 alias smoke: lore --version through the installed npm .cmd shim (DEC-317 (a5))"
