@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
-import { MigrationStagingFailure, migrateDataDirectory } from "../src/core/migrate";
+import { MigrationConflict, MigrationStagingFailure, migrateDataDirectory } from "../src/core/migrate";
 import { gitRun } from "./helpers";
 
 const roots: string[] = [];
@@ -232,31 +232,156 @@ describe("migrate — a lost ignored-file answer refuses before the first move",
   });
 });
 
-describe("migrate — a lost ignored-file answer after the move names what could not be asked", () => {
-  test("the report completes, treats the moved paths as still ignored, and never claims nothing was written", async () => {
-    const root = makeRepo(fixture());
-    let report: unknown = null;
-    await withInjectedGitAnswer(
-      () =>
-        (async () => {
-          report = await migrateDataDirectory(root, { dryRun: false });
-        })(),
-      (args, options) => {
-        // The LAST ignored question runs after the move: its stdin names the moved ignored file.
-        if (isCheckIgnore(args) && options?.input?.toString().includes("ignored.md")) {
-          return killedAnswer();
-        }
-        return undefined;
-      },
-    );
-    const message = (report as { message: string }).message;
-    expect(message).toContain("Moved .lore/ to .opum/context/");
-    expect(message).toContain("Could not check whether git still ignores what it ignored under .lore/");
-    expect(message).toContain("`git check-ignore -v -n` was terminated by SIGKILL");
-    expect(message).not.toContain("Nothing was written.");
-    // The move happened and is staged; the ignored file is not claimed to be unignored.
-    expect(message).not.toContain("no longer does under");
-    expect(read(root, ".opum/context/ignored.md")).toBe("# ignored\n");
-    expect(output(root, ["ls-files"])).toContain(".opum/context/stories/one.md");
+describe("migrate — a lost ignored-file answer after the move is the exit-6 refusal the ruling names", () => {
+  const lost = [
+    { slug: "killed", answer: killedAnswer, named: "was terminated by SIGKILL" },
+    { slug: "empty", answer: emptyAnswer, named: "ended well but gave no answer" },
+  ] as const;
+
+  for (const entry of lost) {
+    test(`a ${entry.slug} answer after the move ends with exit 6: the folder WAS moved, and the command that shows the files is named`, async () => {
+      const root = makeRepo(fixture());
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await migrateDataDirectory(root, { dryRun: false });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args, options) => {
+          // The LAST ignored question runs after the move: its stdin names the moved ignored file.
+          if (isCheckIgnore(args) && options?.input?.toString().includes("ignored.md")) {
+            return entry.answer();
+          }
+          return undefined;
+        },
+      );
+      expect(thrown).toBeInstanceOf(MigrationStagingFailure);
+      const message = (thrown as Error).message;
+      // The report says the folder WAS moved and staged, that migrate could not tell which files
+      // git no longer ignores, and names the command that shows them — before anything is added.
+      expect(message).toContain("Moved .lore/ to .opum/context/ and rewrote");
+      expect(message).toContain("staged with git, not committed");
+      expect(message).toContain("migrate could not tell which files git no longer ignores");
+      expect(message).toContain(entry.named);
+      expect(message).toContain(
+        "Run before you add anything to git: git status --porcelain --untracked-files=all -- .opum/context",
+      );
+      expect(message).not.toContain("Nothing was written.");
+      // The move really happened and is staged.
+      expect(read(root, ".opum/context/ignored.md")).toBe("# ignored\n");
+      expect(read(root, ".opum/context/stories/one.md")).toContain("../schemas/story.schema.json");
+      expect(output(root, ["ls-files"])).toContain(".opum/context/stories/one.md");
+      expect(output(root, ["ls-files"])).not.toContain(".lore/");
+
+      // A second run must still end well: the index holds the move, so migrate reports
+      // "already migrated" instead of refusing again.
+      const second = await migrateDataDirectory(root, { dryRun: false });
+      expect(second.outcome).toBe("already-migrated");
+      expect(second.message).toContain("Already migrated");
+    });
+  }
+});
+
+describe("migrate — a negated ignore rule is never read as 'ignored' (real git, real migrate)", () => {
+  test("the private file: a `!` rule as the last match means 'no longer ignored', and the report says so", async () => {
+    // `private.md` ignores the file by name; the negation re-includes ONLY the new path, so the
+    // moved file's deciding match is the `!` rule — migrate must not count it as still ignored.
+    const root = makeRepo(fixture(), {
+      ".gitignore": "private.md\n!.opum/context/private.md\n.lore/ignored.md\n",
+    });
+    write(root, ".lore/private.md", "# private\n");
+    const report = await migrateDataDirectory(root, { dryRun: false });
+    expect(report.outcome).toBe("migrated");
+    expect(report.staged).toBe(true);
+    // The private file's last matching rule under the NEW name is the negation: it is NOT ignored,
+    // and the report names it as no longer ignored — the next `git add -A` would commit it.
+    expect(report.message).toContain("no longer does under .opum/context/");
+    expect(report.message).toContain(".opum/context/private.md");
+    expect(output(root, ["ls-files", "--others", "--exclude-standard"])).toContain(".opum/context/private.md");
   });
+
+  test("the false refusal: `!.opum/**` as the last match does not stop the migration", async () => {
+    // `!.lore/` re-includes the legacy directory itself (a negation cannot re-include through an
+    // excluded parent), so migrate's rewrite questions read every file as un-ignored; the stray
+    // untracked `.lore/ignored.md` is ignored by its own later rule.
+    const root = makeRepo(fixture(), {
+      ".gitignore": ".*\n!.opum/\n!.opum/**\n!.lore/\n!.lore/**\n.lore/ignored.md\n",
+    });
+    const report = await migrateDataDirectory(root, { dryRun: false });
+    expect(report.outcome).toBe("migrated");
+    expect(report.staged).toBe(true);
+    expect(report.message).not.toContain("git ignores");
+    expect(read(root, ".opum/context/config.toml")).toContain('root = "docs"');
+    expect(output(root, ["ls-files"])).toContain(".opum/context/stories/one.md");
+    expect(output(root, ["ls-files"])).not.toContain(".lore/");
+  });
+
+  test("a literal `\\!` pattern is not a negation: the file it names is still refused as ignored", async () => {
+    const root = makeRepo(fixture(), { ".gitignore": "\\!private.md\n.lore/ignored.md\n" });
+    // The rule matches a file literally named `!private.md`; migrate rewrites the docs bundle, and
+    // a rewrite of that file must be refused (git cannot back it up or stage it).
+    write(root, "docs/!private.md", modeline("../.lore/schemas/story.schema.json"));
+    const before = state(root);
+    let thrown: unknown = null;
+    try {
+      await migrateDataDirectory(root, { dryRun: false });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(MigrationConflict);
+    expect((thrown as Error).message).toContain("docs/!private.md");
+    expect((thrown as Error).message).toContain("gitignored");
+    expect(state(root)).toEqual(before);
+  });
+});
+
+describe("migrate — a lost status or prefix answer refuses before the move", () => {
+  const isPlainStatus = (args: readonly string[]): boolean =>
+    args[2] === "status" && args[3] === "--porcelain=v1" && !args.includes("--ignored=matching");
+  const isPrefix = (args: readonly string[]): boolean => args[2] === "rev-parse" && args[3] === "--show-prefix";
+
+  const lost = [
+    { slug: "status-killed", answer: killedAnswer, match: isPlainStatus, named: "was terminated by SIGKILL" },
+    {
+      slug: "status-empty",
+      answer: emptyAnswer,
+      match: isPlainStatus,
+      named: "`git status --porcelain=v1 --branch` ended well but gave no answer",
+    },
+    { slug: "prefix-killed", answer: killedAnswer, match: isPrefix, named: "was terminated by SIGKILL" },
+    {
+      slug: "prefix-empty",
+      answer: emptyAnswer,
+      match: isPrefix,
+      named: "`git rev-parse --show-prefix` ended well but gave no answer",
+    },
+  ] as const;
+
+  for (const entry of lost) {
+    test(`a ${entry.slug} answer ends with exit 6 before the move, and NOTHING changed`, async () => {
+      const root = makeRepo(fixture());
+      const before = state(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await migrateDataDirectory(root, { dryRun: false });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args) => (entry.match(args) ? entry.answer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(MigrationStagingFailure);
+      expect((thrown as Error).message).toContain("Could not ask git");
+      expect((thrown as Error).message).toContain(entry.named);
+      expect((thrown as Error).message).toContain("Nothing was written.");
+      expect(state(root)).toEqual(before);
+    });
+  }
 });

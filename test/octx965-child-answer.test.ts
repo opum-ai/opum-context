@@ -964,9 +964,13 @@ exit 2
     "show -s --format=%cI HEAD",
     "status --porcelain=v2 --branch --untracked-files=all --no-renames -z",
     // OCTX-970 (discover.ts): the ignored-files question is a status list whose branch header is
-    // always part of the answer, and the bundle-prefix question always answers a newline.
-    "status --porcelain=v1 -z --branch --untracked-files=all --ignored=matching",
+    // always part of the answer, and the bundle-prefix question always answers a newline. The
+    // ignored question carries the part-2 flags (measured: the `!! ` records stay the same).
+    "status --porcelain=v1 -z --branch --untracked-files=all --ignored=matching --ignore-submodules=all --no-renames --no-ahead-behind",
     "rev-parse --show-prefix",
+    // OCTX-970 part 2: the index-path question names the index the diff's forced refresh is
+    // pointed away from.
+    "rev-parse --git-path index",
   ];
 
   interface SweepScenario {
@@ -1121,15 +1125,26 @@ exit 2
       expectedCleanCode: 0,
       build: makeMigrateRepo,
       known: {
-        // OCTX-970: migrate's own `repositoryPrefix` question is not one of the judged questions
-        // (only the ignored-file questions are), and this fixture sits at the repository's top, so
-        // its empty answer IS the real answer "" and the dropped run matches the clean one.
-        "rev-parse --show-prefix #1": (result, clean) => {
-          expect(result.code).toBe(clean.code);
-          expect(result.stdout).toBe(clean.stdout);
-          expect(result.stderr).toBe(clean.stderr);
-          expect(result.files).toEqual(clean.files);
-          expect(result.index).toBe(clean.index);
+        // OCTX-970 part 2: migrate's `repositoryPrefix` question IS judged — its real answer is a
+        // newline, so the dropped (zero-byte) answer is a lost one, refused with exit 6 before
+        // anything is written.
+        "rev-parse --show-prefix #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git rev-parse --show-prefix` ended well but gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        // OCTX-970 part 2: the clean-tree status question is asked with `--branch --no-ahead-behind`,
+        // whose header is always part of the answer — a dropped (empty) answer is a lost one.
+        "status --porcelain=v1 -z --branch --no-ahead-behind --untracked-files=all #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git status --porcelain=v1 --branch` ended well but gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
         },
         // OCTX-970: the ignored-file questions are asked in the one-record-per-path form; the drop
         // keeps the REAL exit code (1: nothing ignored in this fixture) while erasing every record,
