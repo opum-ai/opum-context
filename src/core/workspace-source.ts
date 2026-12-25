@@ -5,6 +5,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { childAnswer, TempFolderError } from "../adapters/child-answer";
 import { resolveHeadSha } from "../adapters/git";
+import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { LoreError, WarningCollector } from "../errors";
 import { EXPECTED_LADYBUG_STORAGE_VERSION, EXPECTED_LADYBUG_VERSION } from "./ladybug-native";
 import { type LadybugProjectionSource, loadLadybugProjectionSource } from "./ladybug-source";
@@ -71,7 +72,10 @@ export async function loadWorkspaceProjection(
       members.push(await loadOneWorkspaceMember(member, manifestPath, options));
     } catch (cause) {
       // A broken temp folder is this run's fault, not the member's: no member is skipped for it.
-      if (!options.tolerateMemberFailures || cause instanceof TempFolderError) throw cause;
+      // Neither is one whose git answer was lost (OCTX-970): a killed or empty branch answer must
+      // end the command, never silently drop the member from the printed result.
+      if (!options.tolerateMemberFailures || cause instanceof TempFolderError || cause instanceof GitAnswerError)
+        throw cause;
       const error = cause instanceof LoreError ? cause : memberValidationFailure(member.memberId, cause);
       options.warnings?.add(`[${member.memberId}] workspace member skipped: ${error.message}`);
       skippedMembers.push({ memberId: member.memberId, error });
@@ -235,6 +239,9 @@ function safeLstat(path: string, label: string): Stats {
 
 function memberValidationFailure(memberId: string, cause: unknown): LoreError {
   if (cause instanceof TempFolderError) return cause;
+  // A lost git answer is not a broken member (OCTX-970): it passes through unwrapped so the
+  // message names the question and the signal, and no caller may skip a member for it.
+  if (cause instanceof GitAnswerError) return cause;
   const type = cause instanceof LoreError ? cause.type : "validation";
   return new LoreError(
     type,
@@ -246,7 +253,15 @@ function memberValidationFailure(memberId: string, cause: unknown): LoreError {
 
 function resolveCurrentGitRef(root: string): string | null {
   const result = childAnswer("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root });
-  if (result.exitCode === 0) return result.stdout.toString("utf8").trim();
+  // A symbolic HEAD always prints its target on success, so an empty answer is a lost one, never
+  // "a detached HEAD" the caller may read as a wrong-checkout conflict (OCTX-970).
+  const output = judgeGitAnswer(result, {
+    command: "git symbolic-ref -q HEAD",
+    consequence: "could not tell which branch a workspace member is on",
+    hint: "check that git is healthy and rerun the command",
+    emptyIsLegitimate: false,
+  });
+  if (result.exitCode === 0) return output.trim();
   // Prove this is still a valid repository/detached HEAD rather than hiding a Git error.
   resolveHeadSha(root);
   return null;

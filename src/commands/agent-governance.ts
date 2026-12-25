@@ -34,6 +34,7 @@
 
 import { statSync } from "node:fs";
 import { join, posix } from "node:path";
+import { ignoredEntries } from "../adapters/git-names";
 import { effectiveProfileFor } from "../core/bundle";
 import { bodyTextForState, isDotPath } from "../core/check";
 import { tryReadDeclaredFrontmatter, tryReadFrontmatter } from "../core/concept";
@@ -43,7 +44,7 @@ import { DOCS_DIR } from "../core/scaffold";
 import { canonicalType, isGenericSpelling } from "../core/schema";
 import { type AgentBlockDoc, agentBlockLines, typeRuleFor } from "../core/type-rules";
 import { LoreError, readFileIfPresent } from "../errors";
-import { readSource, walkUnignoredMarkdown } from "./discover";
+import { gitIgnoredEntries, type KnownIgnored, readSource, walkUnignoredMarkdown } from "./discover";
 
 /** The bundle-root index in the walk's bundle-relative path space (see `effectiveProfileFor`). */
 const BUNDLE_ROOT_INDEX = "index.md";
@@ -56,8 +57,24 @@ const BUNDLE_ROOT_INDEX_DISPLAY = posix.join(DOCS_DIR, BUNDLE_ROOT_INDEX);
  * repository at `root`: empty when `docs/` does not exist or holds neither document, which leaves
  * the block byte-identical to what it was before R8.
  */
-export function readAgentGovernance(root: string): string[] {
-  return agentBlockLines(discoverAgentGovernanceDocs(root));
+export function readAgentGovernance(root: string, known?: KnownIgnored): string[] {
+  return agentBlockLines(discoverAgentGovernanceDocs(root, known));
+}
+
+/**
+ * Ask git which files it ignores BEFORE a command's first write, for a later
+ * {@link readAgentGovernance}: a git that cannot answer (killed, damaged index) then stops the run
+ * with nothing written (OCTX-970). Without a `docs/` folder yet, the question is asked of `root`, so
+ * it still refuses there; nothing the bundle scaffold creates afterwards is a governance document,
+ * so there is nothing to leave out.
+ */
+export function askIgnoredBeforeWriting(root: string): KnownIgnored {
+  const docsRoot = join(root, DOCS_DIR);
+  if (isDirectory(docsRoot)) {
+    return { ignored: gitIgnoredEntries(docsRoot) };
+  }
+  gitIgnoredEntries(root);
+  return { ignored: ignoredEntries([], false) };
 }
 
 /**
@@ -79,7 +96,7 @@ export function constitutionPathFor(root: string): string | undefined {
  * auto-pins from it (LCLI-609, OPAG-425 R8 as clarified by Amendment 4), so the two can never
  * disagree about which document governs, or about a profile-declared type (R12) being none.
  */
-export function discoverAgentGovernanceDocs(root: string): ReadonlyMap<string, AgentBlockDoc> {
+export function discoverAgentGovernanceDocs(root: string, known?: KnownIgnored): ReadonlyMap<string, AgentBlockDoc> {
   const docsRoot = join(root, DOCS_DIR);
   if (!isDirectory(docsRoot)) {
     return new Map();
@@ -88,7 +105,7 @@ export function discoverAgentGovernanceDocs(root: string): ReadonlyMap<string, A
   const bundleProfile = profileForBundle(loadProfile({ root }), state);
   const dotPathsAreBundle = okfCapabilities(state.okfVersion).dotPathsAreBundle;
   const docs = new Map<string, AgentBlockDoc>();
-  for (const rel of walkUnignoredMarkdown(docsRoot)) {
+  for (const rel of walkUnignoredMarkdown(docsRoot, known)) {
     if (!dotPathsAreBundle && isDotPath(rel)) continue;
     const display = posix.join(DOCS_DIR, rel);
     let frontmatter: Record<string, unknown> | null;

@@ -26,7 +26,9 @@
 
 import { inStartedName } from "../core/command-name";
 import { LoreError, stderrHint } from "../errors";
-import { childAnswer } from "./child-answer";
+import { type ChildAnswer, childAnswer } from "./child-answer";
+import { gitQuestionEnv } from "./git";
+import { judgedGitOutput } from "./git-answer";
 import { startRefusal } from "./start-program";
 
 /**
@@ -77,6 +79,12 @@ export interface GitPreflightSpawnResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  /**
+   * The finished child answer the real transport records, so the preflight can judge it through
+   * {@link judgedGitOutput} (OCTX-970); absent on an injected test seam, whose canned result passes
+   * through unchanged.
+   */
+  readonly answer?: ChildAnswer;
 }
 
 /** The synchronous `git` transport; `args` are the arguments after `git`. */
@@ -85,11 +93,14 @@ export type GitPreflightSpawn = (args: readonly string[]) => GitPreflightSpawnRe
 /** The real transport: the synchronous child seam scoped to `cwd`, mirroring `adapters/git.ts`'s own sync shell. */
 export function bunGitPreflightSpawn(cwd: string): GitPreflightSpawn {
   return (args) => {
-    const result = childAnswer("git", args, { cwd });
+    // The "not a git repository" wording on stderr decides the answer (OCTX-970 part 2): the
+    // question environment pins it against translation, and no optional lock is taken.
+    const result = childAnswer("git", args, { cwd, env: gitQuestionEnv() });
     return {
       exitCode: result.exitCode as number,
       stdout: result.stdout.toString("utf8"),
       stderr: result.stderr.toString("utf8"),
+      answer: result,
     };
   };
 }
@@ -117,50 +128,64 @@ export function realGitPreflight(
 ): GitPreflight {
   return {
     isRepository(): boolean {
-      let exitCode: number;
-      let stdout: string;
-      let stderr: string;
+      let result: GitPreflightSpawnResult;
       try {
-        ({ exitCode, stdout, stderr } = spawn(["rev-parse", "--is-inside-work-tree"]));
+        result = spawn(["rev-parse", "--is-inside-work-tree"]);
       } catch (cause) {
         if (cause instanceof LoreError) throw cause;
         throw missingGit(cause, acceptsAllowNoGit);
       }
-      if (exitCode === 0) {
+      // The question must answer: an exit-0 empty answer is a lost one, never "no repository"
+      // (which would offer `git init` over a real worktree), and a child ended by a signal is never
+      // an answer at all (OCTX-970).
+      const stdout = judgedGitOutput(result, {
+        command: "git rev-parse --is-inside-work-tree",
+        consequence: "could not tell whether this directory is a git work tree",
+        hint: "check that git is healthy and rerun the command",
+        emptyIsLegitimate: false,
+      });
+      if (result.exitCode === 0) {
         // git prints "true" for a worktree and "false" inside a bare repository's .git directory.
         // Only the first is somewhere lore can scaffold a bundle.
         return stdout.trim() === "true";
       }
-      if (NO_REPOSITORY.test(stderr)) {
+      if (NO_REPOSITORY.test(result.stderr)) {
         // The one non-zero exit that genuinely means "there is no repository here" — the answer the
         // caller offers to fix by running `git init`.
         return false;
       }
       throw new LoreError(
         "validation",
-        `\`git rev-parse --is-inside-work-tree\` exited ${exitCode}: git could not report whether ${cwd} is a repository`,
-        stderrHint(stderr) ??
+        `\`git rev-parse --is-inside-work-tree\` exited ${result.exitCode}: git could not report whether ${cwd} is a repository`,
+        stderrHint(result.stderr) ??
           inStartedName(
             "resolve the condition git reports, then rerun `opum-context init`; this is not evidence that the directory lacks a repository",
           ),
-        { exitCode },
+        { exitCode: result.exitCode },
       );
     },
     initialize(): void {
-      let exitCode: number;
-      let stderr: string;
+      let result: GitPreflightSpawnResult;
       try {
-        ({ exitCode, stderr } = spawn(["init"]));
+        result = spawn(["init"]);
       } catch (cause) {
         if (cause instanceof LoreError) throw cause;
         throw missingGit(cause, acceptsAllowNoGit);
       }
-      if (exitCode !== 0) {
+      // `git init`'s output is not read, so an exit-0 empty answer is fine; a child ended by a
+      // signal is still judged, so the error names the signal rather than "exited null" (OCTX-970).
+      judgedGitOutput(result, {
+        command: "git init",
+        consequence: "could not create a repository",
+        hint: "check filesystem permissions on the directory, or rerun with `--allow-no-git`",
+        emptyIsLegitimate: true,
+      });
+      if (result.exitCode !== 0) {
         throw new LoreError(
           "validation",
-          `\`git init\` exited ${exitCode}: could not create a repository at ${cwd}`,
-          stderrHint(stderr) ?? "check filesystem permissions on the directory, or rerun with `--allow-no-git`",
-          { exitCode },
+          `\`git init\` exited ${result.exitCode}: could not create a repository at ${cwd}`,
+          stderrHint(result.stderr) ?? "check filesystem permissions on the directory, or rerun with `--allow-no-git`",
+          { exitCode: result.exitCode },
         );
       }
     },

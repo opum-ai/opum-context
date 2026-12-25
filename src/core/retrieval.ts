@@ -9,6 +9,7 @@
 import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { TempFolderError } from "../adapters/child-answer";
+import { GitAnswerError } from "../adapters/git-answer";
 import { listTasksWithSource } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { type BundleGraph, loadBundle } from "./bundle";
@@ -378,14 +379,19 @@ const FALLBACK_CAUSES: Readonly<Record<ReferenceFallbackReason, string>> = Objec
   unexpected: "indexed retrieval failed for an unrecognised reason",
 });
 
-/** `cause` adds its message for a broken temp folder only, so that the folder is named. */
+/**
+ * `cause` adds its message for a broken temp folder (so the folder is named) and for a lost git
+ * answer (OCTX-970): the reference fallback answer is complete and true without the lost answer,
+ * so the run keeps exit 0 — and the warning names the killed git, in `--json` mode too.
+ */
 function warnReferenceFallback(
   warnings: WarningCollector | undefined,
   reason: ReferenceFallbackReason,
   cause?: unknown,
 ): void {
   const folder = cause instanceof TempFolderError ? ` (${cause.message})` : "";
-  warnings?.add(`${referenceFallbackMessage(reason)}${folder}`);
+  const git = cause instanceof GitAnswerError ? ` (${cause.message})` : "";
+  warnings?.add(`${referenceFallbackMessage(reason)}${folder}${git}`);
 }
 
 /**

@@ -21,6 +21,7 @@ import * as yaml from "js-yaml";
 import { type BacklogSpawn, createBacklogAdapter, type SpawnResult } from "../src/adapters/backlog";
 import { createQuestAdapter, type QuestSpawn, type QuestSpawnResult } from "../src/adapters/quest";
 import { commitBacklogFiles } from "../src/state";
+import { porcelainStatusAnswer } from "./helpers";
 
 const TASK_VIEW = readFileSync(join(import.meta.dir, "fixtures", "backlog-json", "task-view.json"), "utf8");
 const TASK_LIST = readFileSync(join(import.meta.dir, "fixtures", "backlog-json", "task-list.json"), "utf8");
@@ -363,7 +364,8 @@ describe("tracker persistence — backend-owned commit seam (LCLI-333.1)", () =>
     const spawn = (async (args: readonly string[]) => {
       calls.push([...args]);
       if (args[0] === "rev-parse") return { exitCode: 0, stdout: "\n", stderr: "" };
-      if (args[0] === "status") return { exitCode: 0, stdout: "?? backlog/tasks/lore-1 - title.md\u0000", stderr: "" };
+      if (args[0] === "status")
+        return { exitCode: 0, stdout: porcelainStatusAnswer(["?? backlog/tasks/lore-1 - title.md"]), stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
     }) as never;
     const result = await persistTrackerWrites(
@@ -409,6 +411,7 @@ describe("tracker persistence — backend-owned commit seam (LCLI-333.1)", () =>
     const spawn = (async (args: readonly string[]) => {
       calls.push([...args]);
       if (args[0] === "rev-parse") return { exitCode: 0, stdout: "\n", stderr: "" };
+      if (args[0] === "status") return { exitCode: 0, stdout: porcelainStatusAnswer(), stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
     }) as never;
     const swept = await sweepTrackerStorage("backlog", { root: "/repo", gitSpawn: spawn });

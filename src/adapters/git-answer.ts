@@ -64,6 +64,12 @@ export interface GitAnswerSpec {
   readonly hint: string;
   /** Whether an empty answer with exit 0 is a real answer for this question. */
   readonly emptyIsLegitimate: boolean;
+  /**
+   * Whether "empty" is judged by BYTES rather than by `trim()`: for `git rev-parse --show-prefix`
+   * the answer is always one newline, and a lone `"\n"` IS the answer "the top level" — only zero
+   * bytes are a lost answer. Defaults to the trim test every other question keeps.
+   */
+  readonly emptyIsBytes?: boolean;
   /** Structured context for the `--json` envelope. */
   readonly input?: Record<string, unknown>;
 }
@@ -86,7 +92,8 @@ export function judgeGitAnswer(proc: ChildAnswer, spec: GitAnswerSpec): string {
     throw new GitAnswerError(spec.command, { kind: "signal", signal }, spec.consequence, spec.hint, spec.input);
   }
   const output = proc.stdout.toString("utf8");
-  if (proc.exitCode === 0 && output.trim() === "" && !spec.emptyIsLegitimate) {
+  const blank = spec.emptyIsBytes === true ? output.length === 0 : output.trim() === "";
+  if (proc.exitCode === 0 && blank && !spec.emptyIsLegitimate) {
     throw new GitAnswerError(spec.command, { kind: "empty" }, spec.consequence, spec.hint, spec.input);
   }
   return output;

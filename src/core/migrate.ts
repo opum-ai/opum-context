@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { childAnswer, TempFolderError } from "../adapters/child-answer";
+import { type ChildAnswer, childAnswer, TempFolderError } from "../adapters/child-answer";
+import { gitQuestionEnv } from "../adapters/git";
+import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
+import { composesNames, gitComposed } from "../adapters/git-names";
 import { LoreError } from "../errors";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
@@ -388,6 +391,11 @@ interface GitResult {
   readonly stderr: string;
   /** Node's spawn error when `git` never started (not installed, not executable). */
   readonly spawnError?: string;
+  /**
+   * The finished child answer the real transport records, so the ignored-file questions can judge
+   * it (OCTX-970); absent when `git` never started.
+   */
+  readonly answer?: ChildAnswer;
 }
 
 /** A large index or docs bundle can list many paths; 64 MB fits them, and an overflow is an error. */
@@ -395,14 +403,19 @@ const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 function git(root: string, args: readonly string[], input?: string): GitResult {
   try {
+    // Questions get the question environment (OCTX-970): no optional locks (a stale index must stay
+    // byte-identical), and English for the stderr the refusals quote. `update-index` writes and runs
+    // the user's clean filters, so it gets the user's environment untouched.
     const result = childAnswer("git", ["-C", root, ...args], {
       maxBuffer: GIT_MAX_BUFFER,
+      env: args[0] === "update-index" ? process.env : gitQuestionEnv(),
       ...(input === undefined ? {} : { input }),
     });
     return {
       code: result.exitCode ?? 1,
       stdout: result.stdout.toString("utf8"),
       stderr: result.stderr.toString("utf8"),
+      answer: result,
     };
   } catch (error) {
     if (error instanceof LoreError) throw error;
@@ -430,15 +443,16 @@ function gitFailureReason(result: GitResult): string {
 }
 
 /** The refusal for a git that cannot be read: exit 6 with git's own reason, never a guess. */
-function unreadable(question: string, result: GitResult): MigrationStagingFailure {
-  return new MigrationStagingFailure(
-    `Could not ask git ${question}: ${gitFailureReason(result)}. Nothing was written.`,
-  );
+function unreadable(question: string, result: GitResult, lost?: GitAnswerError): MigrationStagingFailure {
+  const reason = lost === undefined ? gitFailureReason(result) : lost.message;
+  return new MigrationStagingFailure(`Could not ask git ${question}: ${reason}. Nothing was written.`);
 }
 
 /** The NUL-separated answer of a git call that must succeed, so no localized text is parsed. */
 function askList(root: string, args: readonly string[], question: string): string[] {
   const result = git(root, args);
+  // Empty is a real answer for a list; a killed child is named as what failed.
+  judgeAnswer(result, `git ${args[0]}`, question, true);
   if (!gitSucceeded(result)) throw unreadable(question, result);
   return result.stdout.split("\0").filter((entry) => entry.length > 0);
 }
@@ -469,16 +483,38 @@ interface GitNames {
   readonly pathspecs: (names: readonly string[]) => string[];
 }
 
+/**
+ * A boolean git setting. An unset one is exit 1 and reads false; a set one always prints `true` or
+ * `false`, so a killed or empty answer is a lost one and refused, never read as false (OCTX-970).
+ */
 function gitSetting(root: string, key: string): boolean {
-  return git(root, ["config", "--bool", key]).stdout.trim() === "true";
+  const question = `for its ${key} setting`;
+  const result = git(root, ["config", "--bool", key]);
+  judgeAnswer(result, `git config --bool ${key}`, question);
+  return result.stdout.trim() === "true";
+}
+
+/** Refuse a killed answer, or an empty one with exit 0, as the staging failure `question` names. */
+function judgeAnswer(result: GitResult, command: string, question: string, emptyIsLegitimate = false): void {
+  if (result.answer === undefined) return;
+  try {
+    judgeGitAnswer(result.answer, {
+      command,
+      consequence: `could not ask git ${question}`,
+      hint: "check that git is healthy and rerun the command",
+      emptyIsLegitimate,
+    });
+  } catch (error) {
+    if (error instanceof GitAnswerError) throw unreadable(question, result, error);
+    throw error;
+  }
 }
 
 /** The rule for the repository at `root`; outside one (null) git is not asked and names stay as they are. */
 function gitNames(root: string | null): GitNames {
-  // Only git on macOS composes names; elsewhere it ignores the setting.
-  const compose = root !== null && process.platform === "darwin" && gitSetting(root, "core.precomposeunicode");
+  const compose = root !== null && composesNames((key) => gitSetting(root, key));
   const ignoreCase = root !== null && gitSetting(root, "core.ignorecase");
-  const composed = (path: string) => (compose ? path.normalize("NFC") : path);
+  const composed = (path: string) => gitComposed(path, compose);
   return {
     composed,
     // git folds ASCII letters only.
@@ -512,9 +548,59 @@ function legacyIndex(root: string, names: GitNames): Map<string, string> {
   return new Map(lines.map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, 6)]));
 }
 
-/** The workspace root's own path inside the repository: "" at the top, else ending in `/`. */
+/**
+ * Refuses when git's empty list of tracked files under the legacy folder is not borne out, before
+ * anything is moved (OCTX-970). `ls-files -s` answers empty both for a folder git does not track and
+ * when its answer is lost, so two other questions must agree: a second listing of the index, and
+ * HEAD. A path HEAD holds that the index does not is real only as a staged deletion, which is what a
+ * finished, uncommitted migration leaves.
+ */
+function confirmUntracked(root: string, names: GitNames): void {
+  const question = `whether ${LEGACY_DATA_DIRECTORY}/ is tracked`;
+  const lost = () =>
+    new MigrationStagingFailure(
+      `Could not ask git ${question}: \`git ls-files -s\` gave no answer, although git holds files there. Nothing was written.`,
+    );
+  const listing = ["ls-files", "-z", "--", ...names.pathspecs([LEGACY_DATA_DIRECTORY])];
+  if (askList(root, listing, question).length > 0) throw lost();
+
+  const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  judgeAnswer(head, "git rev-parse --verify --quiet HEAD", question);
+  if (head.code === 1) return; // no commit yet
+  if (!gitSucceeded(head)) throw unreadable(question, head);
+
+  const folder = names.key(`${LEGACY_DATA_DIRECTORY}/`);
+  const under = (path: string) => names.key(path).startsWith(folder);
+  const committed = askList(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"], question).filter(under);
+  if (committed.length === 0) return;
+  const deletions = ["diff-index", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=D", "--relative"];
+  const removed = new Set(askList(root, [...deletions, "HEAD"], question));
+  if (committed.some((path) => !removed.has(path))) throw lost();
+}
+
+/**
+ * The workspace root's own path inside the repository: "" at the top, else ending in `/`.
+ *
+ * The question ALWAYS answers a newline — a lone `"\n"` IS the real answer "the top level" — so a
+ * zero-byte answer is a lost one, refused before the move exactly like a killed child (OCTX-970):
+ * a lost prefix would make the uncommitted-changes check look under the wrong paths, or skip it.
+ */
 function repositoryPrefix(root: string): string {
   const probe = git(root, ["rev-parse", "--show-prefix"]);
+  if (probe.answer !== undefined) {
+    try {
+      judgeGitAnswer(probe.answer, {
+        command: "git rev-parse --show-prefix",
+        consequence: "could not tell where this workspace is in the repository",
+        hint: "check that git is healthy and rerun the command",
+        emptyIsLegitimate: false,
+        emptyIsBytes: true, // only zero bytes are a lost answer; "\n" is "the top level"
+      });
+    } catch (error) {
+      if (error instanceof GitAnswerError) throw unreadable("where this workspace is in the repository", probe, error);
+      throw error;
+    }
+  }
   if (!gitSucceeded(probe)) throw unreadable("where this workspace is in the repository", probe);
   return probe.stdout.replace(/\r?\n$/u, "");
 }
@@ -531,7 +617,10 @@ function indexBlobs(root: string, prefix: string, paths: readonly string[]): Map
   const blobs = new Map<string, Buffer>();
   const asked = paths.filter((path) => !path.includes("\n"));
   const input = (some: readonly string[]) => some.map((path) => `:${prefix}${path}\n`).join("");
+  if (asked.length === 0) return blobs;
   const sizes = git(root, ["cat-file", "--batch-check"], input(asked));
+  // One line per asked path: a lost answer must not read as "these files changed" (OCTX-970).
+  judgeAnswer(sizes, "git cat-file --batch-check", "for the indexed files");
   if (!gitSucceeded(sizes)) return blobs;
   const lines = sizes.stdout.split("\n");
   let portion: string[] = [];
@@ -567,11 +656,14 @@ function readPortion(
     result = childAnswer("git", ["-C", root, "cat-file", "--batch"], {
       input,
       maxBuffer: total + asked.length * 128 + 1024,
+      env: gitQuestionEnv(),
     });
   } catch (error) {
     if (error instanceof LoreError) throw error;
     return;
   }
+  const answered = { code: result.exitCode ?? 1, stdout: "", stderr: "", answer: result };
+  judgeAnswer(answered, "git cat-file --batch", "for the indexed files");
   if (result.exitCode !== 0) return;
   const bytes = result.stdout;
   let at = 0;
@@ -673,9 +765,99 @@ function withoutTwin(names: GitNames, extra: readonly string[], twins: readonly 
 
 /** Which of `paths` git's ignore rules match. A tracked path is never reported. */
 function ignoredAmong(root: string, paths: readonly string[]): Set<string> {
-  if (paths.length === 0) return new Set();
-  const check = git(root, ["check-ignore", "--stdin", "-z"], paths.join("\0"));
-  return new Set(check.stdout.split("\0").filter((path) => path.length > 0));
+  return new Set(ignoredWithRules(root, paths, "which files it ignores", false).keys());
+}
+
+/**
+ * Which of `paths` git ignores, each with the rule that matches it where git names one (OCTX-970).
+ * GIT decides: the set is the answer of the plain `git check-ignore -z --stdin`, asked for EVERY
+ * `paths` at once — exit 0 with paths, or exit 1 with nothing for "none ignored"; an exit-0 empty
+ * answer, a signal or any other exit is a lost one and is refused. `-v -n` is asked only to name the
+ * rule and to prove by its record count that the answer is complete: one record per asked path,
+ * `source <NUL> line <NUL> pattern <NUL> path`, the first three EMPTY where no rule matches
+ * (measured; pinned in test/octx970-git-shapes.test.ts). It decides nothing: a path the plain answer
+ * names with no rule there, or with a `!` rule, maps to `undefined`. `nothingWasWritten` picks the
+ * claim a refusal carries: true before the move, false once the folder is moved.
+ */
+function ignoredWithRules(
+  root: string,
+  paths: readonly string[],
+  question: string,
+  nothingWasWritten: boolean,
+): Map<string, string | undefined> {
+  if (paths.length === 0) return new Map();
+  const input = `${paths.join("\0")}\0`;
+  const ask = (flags: readonly string[], command: string): GitResult => {
+    const result = git(root, ["check-ignore", ...flags, "-z", "--stdin"], input);
+    if (result.answer !== undefined) {
+      try {
+        judgeGitAnswer(result.answer, {
+          command,
+          consequence: `could not ask ${question}`,
+          hint: "check that git is healthy and rerun the command",
+          emptyIsLegitimate: false, // an exit 0 names at least one path
+        });
+      } catch (error) {
+        if (error instanceof GitAnswerError) throw refusedIgnored(question, result, nothingWasWritten, error);
+        throw error;
+      }
+    }
+    if (result.spawnError !== undefined || result.code > 1) {
+      throw refusedIgnored(question, result, nothingWasWritten);
+    }
+    return result;
+  };
+
+  const plain = ask([], "git check-ignore");
+  const named = plain.stdout.split("\0").filter((path) => path !== "");
+  // Exit 1 means "none ignored", so paths beside it are no answer git gives.
+  if (plain.code === 1 && named.length > 0) throw refusedIgnored(question, plain, nothingWasWritten);
+
+  const result = ask(["-v", "-n"], "git check-ignore -v -n");
+  const fields = result.stdout.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  if (fields.length !== paths.length * 4) {
+    // Fewer records than asked paths: a lost answer. The count is the proof, so the message says
+    // exactly how much of the answer is missing.
+    const answered = Math.floor(fields.length / 4);
+    throw new MigrationStagingFailure(
+      `Could not ask git ${question}: it answered for ${answered} of ${paths.length} path(s).${nothingWasWritten ? " Nothing was written." : ""}`,
+    );
+  }
+  const rules = new Map<string, string>();
+  for (let i = 0; i < fields.length; i += 4) {
+    const source = fields[i] as string;
+    const pattern = fields[i + 2] as string;
+    if (source !== "" && !pattern.startsWith("!")) {
+      rules.set(fields[i + 3] as string, `${source}:${fields[i + 1]}:${pattern}`);
+    }
+  }
+  return new Map(named.map((path) => [path, rules.get(path)]));
+}
+
+/**
+ * The refusal for a lost or failing ignored-file question. It NEVER carries a false "nothing was
+ * written" claim after the move: {@link ignoredAmong} asks again once the folder is moved, and
+ * then only the "could not ask" half is true (OCTX-970).
+ */
+function refusedIgnored(
+  question: string,
+  result: GitResult,
+  nothingWasWritten: boolean,
+  lost?: GitAnswerError,
+): MigrationStagingFailure {
+  const reason = lost === undefined ? gitFailureReason(result) : lost.message;
+  return new MigrationStagingFailure(
+    `Could not ask git ${question}: ${reason}.${nothingWasWritten ? " Nothing was written." : ""}`,
+  );
+}
+
+/**
+ * A reason as the middle of a longer sentence: without its full stop, and without "Nothing was
+ * written.", which is never true once the folder has moved (OCTX-970).
+ */
+function withoutClosing(reason: string): string {
+  return reason.replace(/(\. Nothing was written)?\.$/u, "");
 }
 
 /** The sentence for what git ignored under the old name and does not ignore under the new one. */
@@ -697,11 +879,24 @@ function flagRefusal(
   paths: ReadonlySet<string>,
   what: string,
   effect: string,
+  /** Those of the asked entries that git's index is already known to hold. */
+  indexed: readonly string[],
 ): string | null {
   if (paths.size === 0) return null;
-  const tagged = askList(root, ["ls-files", "-v", "-z", "--", ...asked], `which ${what} are flagged`)
-    .map((line) => ({ tag: line.slice(0, 1), path: line.slice(2) }))
-    .filter((entry) => paths.has(entry.path));
+  const question = `which ${what} are flagged`;
+  const listed = askList(root, ["ls-files", "-v", "-z", "--", ...asked], question).map((line) => ({
+    tag: line.slice(0, 1),
+    path: line.slice(2),
+  }));
+  // Every path the index holds is in this listing: one that is missing means the answer was lost,
+  // and a flag hidden with it must not read as "not flagged" (OCTX-970).
+  const answered = new Set(listed.map((entry) => entry.path));
+  if ([...indexed].some((path) => !answered.has(path))) {
+    throw new MigrationStagingFailure(
+      `Could not ask git ${question}: \`git ls-files -v\` gave no answer for files its index holds. Nothing was written.`,
+    );
+  }
+  const tagged = listed.filter((entry) => paths.has(entry.path));
   const flags = [
     { name: "assume-unchanged", has: (tag: string) => tag !== tag.toUpperCase() },
     { name: "skip-worktree", has: (tag: string) => tag.toUpperCase() === "S" },
@@ -733,6 +928,7 @@ async function unrecordableSetup(
     new Set(old.keys()),
     `entries under ${LEGACY_DATA_DIRECTORY}/`,
     "record the move",
+    [...old.keys()],
   );
   if (flagged !== null) return flagged;
   const submodules = [...old].filter(([, mode]) => mode === "160000").map(([path]) => path);
@@ -751,9 +947,12 @@ function sparseExclusion(root: string, prefix: string, old: ReadonlyMap<string, 
   const twins = [...old.keys()].map((path) => `${prefix}${movedPath(path)}`);
   // git 2.41 or newer; an older one cannot be asked, and is refused.
   const check = git(root, ["sparse-checkout", "check-rules", "-z"], `${twins.join("\0")}\0`);
+  // No paths is a real answer here, so only a killed git can be told apart.
+  judgeAnswer(check, "git sparse-checkout check-rules", "what the sparse checkout includes", true);
   if (gitSucceeded(check) && check.stdout.split("\0").filter((path) => path !== "").length === twins.length)
     return null;
   const top = git(root, ["rev-parse", "--show-toplevel"]);
+  judgeAnswer(top, "git rev-parse --show-toplevel", "where the repository's top is");
   if (!gitSucceeded(top)) throw unreadable("where the repository's top is", top);
   const folder = `${prefix}${NEW_DATA_DIRECTORY}`;
   const why = gitSucceeded(check)
@@ -825,6 +1024,7 @@ async function wrongInIndex(
       ["-C", prefix.replace(/[^/]+\//gu, "../") || ".", "hash-object", "--stdin-paths"],
       filtered.map(({ path }) => `${stdinPath(`${prefix}${path}`)}\n`).join(""),
     );
+    judgeAnswer(result, "git hash-object --stdin-paths", "to hash the rewritten files");
     if (!gitSucceeded(result)) throw new Error(`git could not hash the rewritten files: ${gitFailureReason(result)}`);
     const ids = result.stdout.split("\n");
     wrong.push(...filtered.filter(({ id }, i) => ids[i] !== id).map(({ path }) => path));
@@ -843,15 +1043,18 @@ async function completion(
   names: GitNames,
   old: ReadonlyMap<string, string>,
 ): Promise<{ readonly command: string; readonly notes: string }> {
-  const changed = [
-    ...new Set(
-      askList(
-        root,
-        ["diff", "--name-only", "-z", "--relative", "--", ...names.pathspecs([DOCS_DIR, ...INSTRUCTION_FILES])],
-        "which of the files migrate may rewrite differ from its index",
-      ),
-    ),
-  ].filter((path) => isInstructionFile(path) || (isUnder(DOCS_DIR, path) && REWRITABLE.test(path)));
+  // One status answer says which files differ from the index and which are new. It always starts
+  // with the branch header, so a lost answer is refused and no command is built on it (OCTX-970).
+  const status = statusEntries(
+    root,
+    prefix,
+    [...names.pathspecs([LEGACY_DATA_DIRECTORY, DOCS_DIR, ...INSTRUCTION_FILES]), NEW_DATA_DIRECTORY],
+    "which files are new or changed",
+    "could not tell what the command that records the move must name",
+  );
+  const changed = [...new Set(status.filter(({ xy }) => xy !== "??" && xy[1] !== " ").map(({ path }) => path))].filter(
+    (path) => isInstructionFile(path) || (isUnder(DOCS_DIR, path) && REWRITABLE.test(path)),
+  );
   const blobs = indexBlobs(root, prefix, [...changed, ...old.keys()]);
   const certain: string[] = [];
   const uncertain: string[] = [];
@@ -864,6 +1067,12 @@ async function completion(
   const twins = [...old.keys()].map(movedPath);
   // After a staging step that recorded only part, the old folder may be out of the index already.
   const listed = legacyIndex(root, names);
+  // Status shows a deletion only for a path the index holds, so one missing here was lost.
+  if (status.some(({ xy, path }) => xy[1] === "D" && isUnder(LEGACY_DATA_DIRECTORY, path) && !listed.has(path))) {
+    throw new MigrationStagingFailure(
+      `Could not ask git whether ${LEGACY_DATA_DIRECTORY}/ is still in its index: \`git ls-files -s\` gave no answer for files it holds. Nothing was written.`,
+    );
+  }
   const edited: string[] = [];
   for (const [path, mode] of listed) {
     if (!mode.startsWith("100")) continue;
@@ -875,11 +1084,9 @@ async function completion(
   let unignored: string[] = [];
   let ignored: string[] = [];
   if (old.size > 0) {
-    const others = askList(
-      root,
-      ["ls-files", "--others", "--exclude-standard", "-z", "--", NEW_DATA_DIRECTORY],
-      `which files under ${NEW_DATA_DIRECTORY}/ are new`,
-    );
+    const others = status
+      .filter(({ xy, path }) => xy === "??" && isUnder(NEW_DATA_DIRECTORY, path))
+      .map(({ path }) => path);
     excluded = withoutTwin(names, others, twins);
     const oldName = (path: string) => `${LEGACY_DATA_DIRECTORY}${path.slice(NEW_DATA_DIRECTORY.length)}`;
     const wasIgnored = ignoredAmong(root, others.map(oldName));
@@ -921,11 +1128,12 @@ async function completion(
  */
 function ignoredNewFolder(root: string): string | null {
   const folder = `${NEW_DATA_DIRECTORY}/`;
-  const probe = git(root, ["check-ignore", "-q", "--", folder]);
-  if (probe.spawnError !== undefined || probe.code > 1) throw unreadable(`whether it ignores ${folder}`, probe);
-  if (probe.code === 1) return null;
-  const rule = git(root, ["check-ignore", "-v", "--", folder]).stdout.split("\t")[0];
-  return `git ignores ${folder} (rule ${rule}), so it could not record the move. Change that rule first, then run migrate again. Nothing was written.`;
+  // A lost answer is refused (OCTX-970), never read as "not ignored" — which would let migrate
+  // move into a folder no `git add` can ever record.
+  const ignored = ignoredWithRules(root, [folder], `whether it ignores ${folder}`, true);
+  if (!ignored.has(folder)) return null;
+  const rule = ignored.get(folder);
+  return `git ignores ${folder}${rule === undefined ? "" : ` (rule ${rule})`}, so it could not record the move. Change that rule first, then run migrate again. Nothing was written.`;
 }
 
 /**
@@ -968,6 +1176,8 @@ async function lockRemedy(root: string): Promise<string> {
 async function inGitWorktree(root: string): Promise<boolean> {
   if (!(await hasGitEntryAtOrAbove(root))) return false;
   const probe = git(root, ["rev-parse", "--is-inside-work-tree"]);
+  // A killed git is named with its signal; an empty answer is reported below (OCTX-970).
+  judgeAnswer(probe, "git rev-parse --is-inside-work-tree", "whether this workspace is a git worktree", true);
   if (!gitSucceeded(probe) || probe.stdout.trim() !== "true") {
     const why = gitSucceeded(probe) ? `git answered ${JSON.stringify(probe.stdout.trim())}` : gitFailureReason(probe);
     throw new MigrationStagingFailure(
@@ -1069,28 +1279,64 @@ export async function leftoverSkillPaths(
   return found;
 }
 
-/** `git status` of the paths migrate may touch, as `XY` plus root-relative path. */
+/**
+ * `git status` of the paths migrate may touch, as `XY` plus root-relative path.
+ *
+ * Asked with `--branch --no-ahead-behind`, whose `## <branch>` header is ALWAYS part of the answer
+ * (measured): an exit-0 EMPTY answer is a lost one, never "a clean tree" — which would let
+ * migrate stage a user's uncommitted edit under the touched paths (OCTX-970). The header record
+ * is skipped, never parsed as a path.
+ */
 function statusEntries(
   root: string,
   prefix: string,
-  names: GitNames,
+  specs: readonly string[],
+  question = "for status, so a clean tree cannot be confirmed",
+  consequence = "a clean tree could not be confirmed before migrating",
 ): { readonly xy: string; readonly path: string }[] {
-  // By these few names, never a list of files on the command line.
-  const fields = askList(
-    root,
-    [
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "--untracked-files=all",
-      "--",
-      ...names.pathspecs([LEGACY_DATA_DIRECTORY, DOCS_DIR, ...INSTRUCTION_FILES]),
-    ],
-    "for status, so a clean tree cannot be confirmed",
-  );
+  // By a few names, never a list of files on the command line.
+  const result = git(root, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--branch",
+    "--no-ahead-behind",
+    "--untracked-files=all",
+    "--",
+    ...specs,
+  ]);
+  if (result.answer !== undefined) {
+    try {
+      judgeGitAnswer(result.answer, {
+        command: "git status --porcelain=v1 --branch",
+        consequence,
+        hint: "check that git is healthy and rerun the command",
+        emptyIsLegitimate: false, // the branch header is always part of the answer
+      });
+    } catch (error) {
+      if (error instanceof GitAnswerError) throw unreadable(question, result, error);
+      throw error;
+    }
+  }
+  if (result.spawnError !== undefined || result.code !== 0) throw unreadable(question, result);
+  const fields = result.stdout.split("\0").filter((field) => field !== "");
+  if (!fields.some((field) => field.startsWith("## "))) {
+    // A status list always begins with the `## <branch>` header; without one the answer was lost.
+    throw unreadable(
+      question,
+      result,
+      new GitAnswerError(
+        "git status --porcelain=v1 --branch",
+        { kind: "empty" },
+        consequence,
+        "check that git is healthy and rerun the command",
+      ),
+    );
+  }
   const entries: { xy: string; path: string }[] = [];
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i] as string;
+    if (field.startsWith("## ")) continue; // the branch header, never a path
     const xy = field.slice(0, 2);
     const path = field.slice(3);
     entries.push({ xy, path: path.startsWith(prefix) ? path.slice(prefix.length) : path });
@@ -1129,6 +1375,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     if (hasNew && (await hasGitEntryAtOrAbove(root))) {
       const names = gitNames(root);
       const old = legacyIndex(root, names);
+      if (old.size === 0) confirmUntracked(root, names);
       if (old.size > 0) {
         const prefix = repositoryPrefix(root);
         const refusal = ignoredNewFolder(root) ?? (await unrecordableSetup(root, prefix, names, old));
@@ -1173,6 +1420,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   const prefix = inWorktree ? repositoryPrefix(root) : "";
   const names = gitNames(inWorktree ? root : null);
   const old = inWorktree ? legacyIndex(root, names) : new Map<string, string>();
+  if (inWorktree && old.size === 0) confirmUntracked(root, names);
   const setup = await unrecordableSetup(root, prefix, names, old);
   if (setup !== null) throw new MigrationStagingFailure(setup);
   // Every file outside the data directory that migrate may rewrite and git tracks. From here on a
@@ -1183,25 +1431,56 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   );
   const entryOf = entryFinder(names, [...old.keys(), ...trackedOutside]);
   const gitName = (path: string) => entryOf(path) ?? names.composed(path);
-  // Asked while the old folder is still there.
+  // Asked while the old folder is still there, in the form that ALWAYS answers something
+  // (OCTX-970): the status list starts with the `## <branch>` header, so a lost answer — a killed
+  // child, an empty one, or an ordinary failure — is refused BEFORE the move, never read as
+  // "nothing is ignored" (the damaged-index case). The records are repository-top-relative, so the
+  // already-read prefix translates them back.
   const wasIgnored = inWorktree
-    ? askList(
-        root,
-        [
-          "ls-files",
-          "--others",
-          "--ignored",
-          "--exclude-standard",
-          "--directory",
-          "--no-empty-directory",
+    ? (() => {
+        const question = `which files under ${LEGACY_DATA_DIRECTORY}/ it ignores`;
+        const command = "git status --porcelain=v1 --branch --ignored=matching";
+        const consequence = `could not ask ${question}`;
+        const hint = "check that git is healthy and rerun the command";
+        const result = git(root, [
+          "status",
+          "--porcelain=v1",
           "-z",
+          "--branch",
+          "--untracked-files=all",
+          "--ignored=matching",
+          // The answer names ONLY ignored files (OCTX-970 part 2): a broken submodule checkout
+          // must not fail it, and the renames/ahead-behind work cannot appear in it (measured).
+          "--ignore-submodules=all",
+          "--no-renames",
+          "--no-ahead-behind",
           "--",
           ...names.pathspecs([LEGACY_DATA_DIRECTORY]),
-        ],
-        `which files under ${LEGACY_DATA_DIRECTORY}/ it ignores`,
-      )
+        ]);
+        if (result.answer !== undefined) {
+          try {
+            judgeGitAnswer(result.answer, { command, consequence, hint, emptyIsLegitimate: false });
+          } catch (error) {
+            if (error instanceof GitAnswerError) throw unreadable(question, result, error);
+            throw error;
+          }
+        }
+        if (result.spawnError !== undefined || result.code !== 0) throw unreadable(question, result);
+        const records = result.stdout.split("\0");
+        if (!records.some((record) => record.startsWith("## "))) {
+          // A status list always begins with the `## <branch>` header; without one the answer was lost.
+          throw unreadable(question, result, new GitAnswerError(command, { kind: "empty" }, consequence, hint));
+        }
+        return records
+          .filter((record) => record.startsWith("!! "))
+          .map((record) => record.slice(3))
+          .map((path) => (prefix !== "" && path.startsWith(prefix) ? path.slice(prefix.length) : path))
+          .filter((path) => path !== "" && !path.split("/").includes(".."));
+      })()
     : [];
-  const status = inWorktree ? statusEntries(root, prefix, names) : [];
+  const status = inWorktree
+    ? statusEntries(root, prefix, names.pathspecs([LEGACY_DATA_DIRECTORY, DOCS_DIR, ...INSTRUCTION_FILES]))
+    : [];
   // Files a killed run had already rewritten: unstaged, and exactly migrate's rewrite of the index.
   // They are staged with the rest, and never rewritten a second time. `mixed` are files outside the
   // data directory that need the rewrite in git but hold other changes.
@@ -1256,7 +1535,15 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   const touched = [LEGACY_DATA_DIRECTORY, ...outside];
   const toRewrite = new Set(outside);
   const hidden = inWorktree
-    ? flagRefusal(root, prefix, outsideSpecs, toRewrite, "files migrate would rewrite", "show or record the rewrite")
+    ? flagRefusal(
+        root,
+        prefix,
+        outsideSpecs,
+        toRewrite,
+        "files migrate would rewrite",
+        "show or record the rewrite",
+        outside.filter((path) => trackedOutside.has(path)),
+      )
     : null;
   if (hidden !== null) throw new MigrationStagingFailure(hidden);
   const dirty = status
@@ -1275,10 +1562,14 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   // scoped to the files this run would actually rewrite — an ignored cache file with no modeline
   // does not stop a migration.
   if (inWorktree && edits.length > 0) {
-    const check = git(root, ["check-ignore", "--stdin", "-z"], edits.map((edit) => edit.source).join("\0"));
-    if (check.spawnError !== undefined || check.code > 1)
-      throw unreadable("which of the files to rewrite it ignores", check);
-    ignored.push(...check.stdout.split("\0").filter((path) => path.length > 0));
+    // A lost answer is refused BEFORE the move (OCTX-970), never read as "not ignored" — which would rewrite files git can neither back up nor stage.
+    const byRule = ignoredWithRules(
+      root,
+      edits.map((edit) => edit.source),
+      "which of the files to rewrite it ignores",
+      true,
+    );
+    ignored.push(...byRule.keys());
   }
   // A file git neither tracks nor ignores is uncommitted, even where `git status` spells it in a
   // way this run did not match: it would be staged with whatever else it holds.
@@ -1418,27 +1709,44 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
         const why =
           error instanceof TempFolderError && !failure.includes(error.message)
             ? ` The command that records the move could not be prepared: ${error.message}.`
-            : "";
+            : error instanceof MigrationStagingFailure && !failure.includes(error.message)
+              ? // The move is done: a "Nothing was written." claim can never be true here (OCTX-970).
+                ` The command that records the move could not be prepared: ${withoutClosing(error.message)}.`
+              : "";
         remedy = `${why} Look at git status.`;
       }
       // Deliberately NOT rolled back: the workspace is migrated and correct on disk.
       throw new MigrationStagingFailure(
-        `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${failure}.${lock}${remedy}`,
+        `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${withoutClosing(failure)}.${lock}${remedy}`,
       );
     }
   }
   const moved = wasIgnored.map(movedPath);
+  const inGit = old.size > 0;
   let stillIgnored: Set<string>;
   let unchecked = "";
   try {
     stillIgnored = ignoredAmong(root, moved);
   } catch (error) {
-    // The move and its staging are done; a report helper's temp-folder error must not replace it.
-    if (!(error instanceof TempFolderError)) throw error;
-    stillIgnored = new Set(moved);
-    unchecked = ` Could not check whether git still ignores what it ignored under ${LEGACY_DATA_DIRECTORY}/: ${error.message}.`;
+    // The move and its staging are done; a report helper's temp-folder error must not replace it,
+    // and neither may a lost ignored-file answer be reported as a completed migration (OCTX-970
+    // part 2, the ruling on the note): a killed or empty answer to "what is no longer ignored"
+    // ends with exit 6, and the failure says the folder WAS moved, that migrate could not tell
+    // which files git no longer ignores, and names the command that shows them — to run before
+    // anything is added to git. A second run ends well: the index already holds the move, so it
+    // reports "already migrated". The conservative report stays for a temp-folder error alone.
+    if (error instanceof TempFolderError) {
+      stillIgnored = new Set(moved);
+      unchecked = ` Could not check whether git still ignores what it ignored under ${LEGACY_DATA_DIRECTORY}/: ${error.message}.`;
+    } else if (error instanceof MigrationStagingFailure) {
+      const reason = withoutClosing(error.message);
+      throw new MigrationStagingFailure(
+        `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s)${inGit ? "; staged with git, not committed" : ""}, but migrate could not tell which files git no longer ignores: ${reason}. Run before you add anything to git: git status --porcelain --untracked-files=all -- ${NEW_DATA_DIRECTORY}`,
+      );
+    } else {
+      throw error;
+    }
   }
-  const inGit = old.size > 0;
   let outcome = ".";
   if (inGit) outcome = "; staged with git, not committed.";
   else if (inWorktree) {

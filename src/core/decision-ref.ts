@@ -17,6 +17,7 @@
  * `--repo` overrides it.
  */
 
+import { GitAnswerError, judgedGitOutput } from "../adapters/git-answer";
 import { bunGitPreflightSpawn, type GitPreflightSpawn } from "../adapters/git-preflight";
 import { LoreError } from "../errors";
 
@@ -96,8 +97,17 @@ export function originRepositoryName(
   // include/rewrite rules and would silently disagree with git about a redirect.
   try {
     const result = spawn(["remote", "get-url", "origin"]);
+    // The question must answer: a URL is never empty, so a killed child or an exit-0 empty answer
+    // is a lost one, never "no remote to read" (OCTX-970). The {@link GitAnswerError} reaches the
+    // caller, which rewords it as its own usage refusal.
+    const stdout = judgedGitOutput(result, {
+      command: "git remote get-url origin",
+      consequence: "could not read the repository's `origin` remote",
+      hint: "check that git is healthy and rerun the command",
+      emptyIsLegitimate: false,
+    });
     if (result.exitCode !== 0) return undefined;
-    return repositoryNameFromRemoteUrl(result.stdout.trim());
+    return repositoryNameFromRemoteUrl(stdout.trim());
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     // The child seam THROWS when the binary cannot be started at all — no `git` on PATH. That is
@@ -171,7 +181,20 @@ export function resolveDecisionQualifier(options: { root: string; repoFlag?: str
     }
     return options.memberId;
   }
-  const fromRemote = originRepositoryName(options.root);
+  let fromRemote: string | undefined;
+  try {
+    fromRemote = originRepositoryName(options.root);
+  } catch (cause) {
+    // A lost git answer is not "no remote" (OCTX-970): the same usage refusal, but naming what
+    // really happened — `git remote get-url origin` was killed, or ended well and answered nothing.
+    if (cause instanceof GitAnswerError) {
+      throw new LoreError("usage", `cannot qualify a decision id: ${cause.message}`, cause.hint, {
+        root: options.root,
+        ...(cause.input ?? {}),
+      });
+    }
+    throw cause;
+  }
   if (fromRemote !== undefined) return fromRemote;
   throw new LoreError(
     "usage",

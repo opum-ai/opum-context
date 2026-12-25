@@ -217,7 +217,9 @@ see it when both payloads are empty. Exactly one result uses this today —
 `opum-context query --across-refs` emits `coverage`
 `{complete, population, discoveredAt, refsRead[], refsUnreadable[]}` there
 (LCLI-652), at the position agreed byte-for-byte with quest-cli so a consumer of
-both CLIs reads one convention. Additive under §7.1; the example above is a
+both CLIs reads one convention. When something could not be read, the same result
+also carries `warnings` after `coverage`: one string per unreadable entry, the
+text written to stderr (OCTX-970). Additive under §7.1; the example above is a
 result that adds none, and one that adds none is byte-identical to the pre-§2
 envelope.
 

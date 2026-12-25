@@ -1737,6 +1737,8 @@ describe("lore rename — backlog/ commit (LORE-49)", () => {
       "status",
       "--porcelain=v1",
       "-z",
+      "--branch",
+      "--no-ahead-behind",
       "--untracked-files=all",
       "--",
       `:(literal)${DIRTY_PATH}`,

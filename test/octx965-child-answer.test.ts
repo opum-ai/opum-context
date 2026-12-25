@@ -612,12 +612,19 @@ describe.skipIf(process.platform === "win32" || IS_ROOT)("temp folder trouble af
   const realGit = shQuote(REAL_GIT);
 
   test("temp folder unusable just before the move still says the workspace was moved", async () => {
+    // OCTX-970: the ignored-file questions are asked in the one-record-per-path form
+    // (`check-ignore -v -n -z --stdin`), and the SECOND such call is the last git question before
+    // the move — break the temp folder there, as the old `check-ignore --stdin` wrapper did.
     const wrapper = `case "$*" in
-  *"check-ignore --stdin"*)
-    ${realGit} "$@"
-    status=$?
-    /bin/chmod 500 "$OCTX965_TMP_BREAK"
-    exit $status
+  *"check-ignore -v -n -z --stdin"*)
+    printf 'x\\n' >> "$OCTX965_WRAPPER_STATE"
+    n=$(wc -l < "$OCTX965_WRAPPER_STATE" | tr -d ' ')
+    if [ "$n" = "2" ]; then
+      ${realGit} "$@"
+      status=$?
+      /bin/chmod 500 "$OCTX965_TMP_BREAK"
+      exit $status
+    fi
     ;;
 esac
 exec ${realGit} "$@"`;
@@ -740,7 +747,7 @@ describe("an error of our own temp files reaches the user", () => {
         stderr: capture(),
       });
     // Control: with a working read every one of them answers.
-    expect(gitIgnoredEntries(join(root, "docs"))?.size).toBeGreaterThan(0);
+    expect(gitIgnoredEntries(join(root, "docs"))?.ignoresFile("reference/secret.md")).toBe(true);
     expect(gitTrackedState(root, "docs/index.md")).toBe("tracked");
     expect(realGitPreflight(root).isRepository()).toBe(true);
     expect(run()).toBe(6);
@@ -941,7 +948,7 @@ exit 2
   }
 
   /**
-   * The lock questions whose empty answer is judged a drift error (OCTX-970): a lost answer to any
+   * The git questions whose empty answer is judged a drift error (OCTX-970): a lost answer to any
    * of these must stop the command with exit 6 and change no file, never match the clean run. The
    * drop wrapper's stdout is empty and its exit code preserved (0), so each is the "ended well but
    * gave no answer" case. Keyed by command prefix, since the same question is asked once for the
@@ -956,6 +963,14 @@ exit 2
     "rev-parse HEAD",
     "show -s --format=%cI HEAD",
     "status --porcelain=v2 --branch --untracked-files=all --no-renames -z",
+    // OCTX-970 (discover.ts): the ignored-files question is a status list whose branch header is
+    // always part of the answer, and the bundle-prefix question always answers a newline. The
+    // ignored question carries the part-2 flags (measured: the `!! ` records stay the same).
+    "status --porcelain=v1 -z --branch --untracked-files=all --ignored=matching --ignore-submodules=all --no-renames --no-ahead-behind",
+    "rev-parse --show-prefix",
+    // OCTX-970 part 2: the index-path question names the index the diff's forced refresh is
+    // pointed away from.
+    "rev-parse --git-path index",
   ];
 
   interface SweepScenario {
@@ -973,6 +988,24 @@ exit 2
       Record<string, (result: SweepResult, clean: SweepResult, template: SweepTemplate) => void>
     >;
   }
+
+  /** The outcome for a boolean setting whose answer is lost: migrate refuses before the move. */
+  const refusedSetting = (key: string) => (result: SweepResult, _clean: SweepResult, template: SweepTemplate) => {
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(`\`git config --bool ${key}\` ended well but gave no answer`);
+    expect(result.files).toEqual(template.files);
+    expect(result.index).toBe(template.index);
+  };
+
+  /** The outcome for a lost list of flagged entries: a hidden flag cannot be ruled out. */
+  const refusedFlags = (result: SweepResult, _clean: SweepResult, template: SweepTemplate) => {
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("`git ls-files -v` gave no answer");
+    expect(result.files).toEqual(template.files);
+    expect(result.index).toBe(template.index);
+  };
 
   /**
    * One name per recorded git call: its arguments without the `-C <folder>` pair, without the paths
@@ -1100,30 +1133,9 @@ exit 2
         gitRun(root, ["add", "-A"]);
         gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "c"]);
       },
-      known: {
-        // KNOWN ANSWER, not a failure: when git's ignored-files answer is dropped, git itself
-        // said nothing (exit 0, empty stdout), Context believes git, walks secret.md as a bundle
-        // page, and `check` over the ignored link ends with 0. This is the fault OCTX-965 is
-        // repairing being asserted as today's answer for this call, not as a pass condition.
-        "ls-files --others --ignored --exclude-standard --directory #1": (result, clean) => {
-          expect(result.code).toBe(0);
-          const report = JSON.parse(result.stdout).data as {
-            findings: unknown[];
-            errorCount: number;
-            warningCount: number;
-            fileCount: number;
-          };
-          expect(report).toMatchObject({
-            findings: [],
-            errorCount: 0,
-            warningCount: 0,
-            fileCount: 3,
-          });
-          expect(result.stderr).toBe(clean.stderr);
-          expect(result.files).toEqual(clean.files);
-          expect(result.index).toBe(clean.index);
-        },
-      },
+      // OCTX-970: the ignored-files question is the judged status list above, so a dropped answer
+      // is a drift error with the TEMPLATE's files and index — the old fault (a dropped
+      // `ls-files --others --ignored` answer walked secret.md and ended 0) is closed.
     },
     {
       slug: "migrate",
@@ -1131,6 +1143,44 @@ exit 2
       expectedCleanCode: 0,
       build: makeMigrateRepo,
       known: {
+        // OCTX-970 part 2: migrate's `repositoryPrefix` question IS judged — its real answer is a
+        // newline, so the dropped (zero-byte) answer is a lost one, refused with exit 6 before
+        // anything is written.
+        "rev-parse --show-prefix #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git rev-parse --show-prefix` ended well but gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        // OCTX-970 part 2: the clean-tree status question is asked with `--branch --no-ahead-behind`,
+        // whose header is always part of the answer — a dropped (empty) answer is a lost one.
+        "status --porcelain=v1 -z --branch --no-ahead-behind --untracked-files=all #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git status --porcelain=v1 --branch` ended well but gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        // OCTX-970: the ignored-file questions are asked in the one-record-per-path form; the drop
+        // keeps the REAL exit code (1: nothing ignored in this fixture) while erasing every record,
+        // so the count proof refuses before the first move.
+        "check-ignore -v -n -z --stdin #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("answered for 0 of");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        "check-ignore -v -n -z --stdin #2": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("answered for 0 of");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
         "rev-parse --is-inside-work-tree #1": (result, _clean, template) => {
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
@@ -1138,11 +1188,26 @@ exit 2
           expect(result.files).toEqual(template.files);
           expect(result.index).toBe(template.index);
         },
-        "ls-files -s -z #1": (result, clean) => {
-          expect(result.code).toBe(0);
-          expect(JSON.parse(result.stdout).data.staged).toBe(false);
-          expect(result.files).toEqual(clean.files);
-          expect(result.index).not.toBe(clean.index);
+        // OCTX-970: an empty list of tracked files is confirmed against HEAD and a second listing
+        // of the index, so the lost answer is refused before the move (it used to move the folder
+        // and report that git does not track it).
+        // OCTX-970: a set boolean always prints, so its lost answer is not "false". Git sets both
+        // only on macOS; where one is unset (exit 1) a dropped answer changes nothing.
+        ...(process.platform === "darwin"
+          ? {
+              "config --bool core.precomposeunicode #1": refusedSetting("core.precomposeunicode"),
+              "config --bool core.ignorecase #1": refusedSetting("core.ignorecase"),
+            }
+          : {}),
+        "ls-files -v -z #1": refusedFlags,
+        "ls-files -v -z #2": refusedFlags,
+        "ls-files -s -z #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git ls-files -s` gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
         },
         "ls-files -z #1": (result, _clean, template) => {
           expect(result.code).toBe(5);

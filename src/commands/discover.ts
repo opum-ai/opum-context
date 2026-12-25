@@ -13,7 +13,9 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
-import { judgeGitAnswer } from "../adapters/git-answer";
+import { gitQuestionEnv } from "../adapters/git";
+import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
+import { composesNames, hasNonAscii, type IgnoredEntries, ignoredEntries } from "../adapters/git-names";
 import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
 import type { OkfVersion } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
@@ -33,15 +35,25 @@ export function readSource(abs: string, display: string): string {
 }
 
 /**
+ * One {@link gitIgnoredEntries} answer, asked once and passed on: `lore init` asks before its first
+ * write and renders from that answer, so no git question is left to fail after a write (OCTX-970).
+ */
+export interface KnownIgnored {
+  readonly ignored: IgnoredEntries | null;
+}
+
+/**
  * The bundle's markdown files as {@link walkMarkdown} finds them, minus every git-ignored file and
  * directory: the file set `lore check` judges (its `expandRoot`, LCLI-379), so a command that reads
  * the bundle for committed output never includes a local, ignored draft a clean clone does not have
  * (LCLI-597 review S2: an ignored `docs/a-drafts/constitution.md` was rendered into `CLAUDE.md`, and
  * CI's `lore agents --check` then failed on a clone without it). Outside a git repository, or
  * without `git`, nothing is ignored, exactly as in `expandRoot`.
+ *
+ * `known` is an answer the caller already has ({@link KnownIgnored}); git is then not asked again.
  */
-export function walkUnignoredMarkdown(absRoot: string): string[] {
-  const ignored = gitIgnoredEntries(absRoot);
+export function walkUnignoredMarkdown(absRoot: string, known?: KnownIgnored): string[] {
+  const ignored = known === undefined ? gitIgnoredEntries(absRoot) : known.ignored;
   if (ignored === null) {
     return walkMarkdown(absRoot, undefined);
   }
@@ -49,8 +61,8 @@ export function walkUnignoredMarkdown(absRoot: string): string[] {
     absRoot,
     undefined,
     (name) => /\.md$/.test(name),
-    (relDir) => ignored.has(`${relDir}/`),
-  ).filter((rel) => !ignored.has(rel));
+    (relDir) => ignored.ignoresFolder(relDir),
+  ).filter((rel) => !ignored.ignoresFile(rel));
 }
 
 /**
@@ -60,38 +72,192 @@ export function walkUnignoredMarkdown(absRoot: string): string[] {
  * file inside an otherwise-tracked directory as its bare relative path (this repo's own
  * `docs/.obsidian/*.json`). `null` when `root` is not inside a git repository or `git` itself is
  * unavailable: gitignore-awareness is advisory, never a hard requirement, so callers fall back to an
- * unfiltered walk rather than failing outside a git repository. A git child ended by a signal is
- * NOT the same condition: it throws the `drift` error (exit 6) rather than scanning files git may
- * ignore (OCTX-970). An empty answer with exit 0 stays a real answer — nothing is ignored.
+ * unfiltered walk rather than failing outside a git repository.
+ *
+ * Names are compared as git compares them (`adapters/git-names`): composed on macOS when
+ * `core.precomposeunicode` is true. That setting is asked here, with the list, and only when an
+ * ignored name has a character outside ASCII, so no later comparison has a question left to ask.
+ *
+ * The question is asked in the form that ALWAYS answers something, so a lost answer can never read
+ * as "nothing is ignored" (OCTX-970): `git status --porcelain=v1 --branch --ignored=matching`
+ * starts every answer with the `## <branch>` header, and the `!! ` records below it name the
+ * ignored entries. The old `ls-files --others --ignored` question answered empty with exit 0 both
+ * for "nothing is ignored" and — with a damaged index, the published-1.0.0 worst case, where
+ * `agents` wrote an ignored draft's rule into CLAUDE.md — for a lost answer. A child ended by a
+ * signal, an exit-0 answer without the header, and an ordinary failure inside a repository all
+ * throw the `drift` error (exit 6) naming the command and the reason; only "not a git repository",
+ * a refused-ownership checkout (the `safe.directory` answer, which keeps the "as before"
+ * unfiltered scan), and a missing git binary keep the `null` unfiltered fallback.
+ *
+ * The question carries `--ignore-submodules=all --no-renames --no-ahead-behind`: the answer names
+ * ONLY ignored files, and a broken submodule checkout must not fail it (measured:
+ * `--ignore-submodules=all` keeps the `!! ` records byte-identical beside a broken submodule,
+ * whose plain status exits 128), while `--no-renames`/`--no-ahead-behind` skip work the answer
+ * cannot use. The branch header still comes first (measured).
+ *
+ * Git reports status paths relative to the REPOSITORY's top even when asked from a nested bundle
+ * (measured), so a second, judged question — `git rev-parse --show-prefix`, which always answers a
+ * newline — translates each record back to a bundle-relative key.
+ *
+ * `cache`, when given, is one caller's PER-RUN memo (keyed by the canonical root): `check` asks
+ * the question several times per run and passes a fresh map each run, so the answer is computed
+ * once per run and never carried across a write.
  *
  * The ONE copy (LCLI-610): `lore check`'s `expandRoot` and {@link walkUnignoredMarkdown} (`lore
  * agents` discovery, LCLI-597) both use it, so the two can never disagree about which files exist.
  */
-export function gitIgnoredEntries(root: string): ReadonlySet<string> | null {
+export function gitIgnoredEntries(root: string, cache?: Map<string, IgnoredEntries | null>): IgnoredEntries | null {
+  const key = canonicalIdentity(root);
+  if (cache?.has(key)) {
+    return cache.get(key) ?? null;
+  }
+  const answer = askGitIgnoredEntries(root);
+  cache?.set(key, answer);
+  return answer;
+}
+
+/** The one uncached question; {@link gitIgnoredEntries} is the cached, shared entry point. */
+function askGitIgnoredEntries(root: string): IgnoredEntries | null {
+  const command = "git status --porcelain=v1 --branch --ignored=matching";
+  const consequence = "could not tell which files git ignores";
   let proc: ChildAnswer;
   try {
-    proc = childAnswer("git", ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], {
-      cwd: root,
-    });
+    // `--ignored=matching` with `--untracked-files=all` reports the same entries the old
+    // `ls-files --others --ignored --exclude-standard --directory` question named, a wholly-ignored
+    // directory collapsed to `<dir>/`; the explicit flag overrides a `status.showUntrackedFiles=no`
+    // config. The `-- .` pathspec scopes the answer to `root`, so a nested bundle never sees ignored
+    // paths outside itself.
+    proc = childAnswer(
+      "git",
+      [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--branch",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--ignore-submodules=all",
+        "--no-renames",
+        "--no-ahead-behind",
+        "--",
+        ".",
+      ],
+      { cwd: root, env: gitQuestionEnv() },
+    );
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     return null;
   }
+  const hint = stderrHint(proc.stderr.toString("utf8")) ?? "check that git is healthy and rerun the command";
   const output = judgeGitAnswer(proc, {
-    command: "git ls-files --others --ignored",
-    consequence: "could not tell which files git ignores",
-    hint: stderrHint(proc.stderr.toString("utf8")) ?? "check that git is healthy and rerun the command",
-    emptyIsLegitimate: true,
+    command,
+    consequence,
+    hint,
+    emptyIsLegitimate: false, // the branch header is always part of the answer
   });
   if (proc.exitCode !== 0) {
+    if (isAdvisoryAbsent(proc.stderr.toString("utf8"))) {
+      return null;
+    }
+    const reason = stderrHint(proc.stderr.toString("utf8"));
+    throw new LoreError(
+      "drift",
+      `\`${command}\` exited ${proc.exitCode}${reason === undefined ? "" : ` (${reason})`}: ${consequence}`,
+      hint,
+      { exitCode: proc.exitCode },
+    );
+  }
+  const records = output.split("\0");
+  if (!records.some((record) => record.startsWith("## "))) {
+    // A status list always begins with the `## <branch>` header; without one the answer was lost.
+    throw new GitAnswerError(command, { kind: "empty" }, consequence, hint);
+  }
+  // The bundle's path below the repository top, or "" when the bundle IS the repository: status
+  // answers top-relative, the walkers key bundle-relative (measured, git 2.55).
+  const prefix = bundleGitPrefix(root, hint, consequence);
+  if (prefix === null) {
+    return null; // the repository vanished between the two questions: advisory is absent, as before
+  }
+  const escapes = (path: string): boolean => path.split("/").some((segment) => segment === "..");
+  const entries = records
+    .filter((record) => record.startsWith("!! "))
+    .map((record) => record.slice(3))
+    .filter((path) => (prefix === "" ? path !== "" : path.startsWith(prefix)) && !escapes(path))
+    .map((path) => (prefix === "" ? path : path.slice(prefix.length)))
+    .filter((path) => path !== "");
+  // Only a name outside ASCII can compare differently composed; other repositories are not asked.
+  const composes = entries.some(hasNonAscii) && composesNames((key) => askGitSetting(root, key, hint, consequence));
+  return ignoredEntries(entries, composes);
+}
+
+/**
+ * A boolean git setting. An unset one is exit 1 and reads false; a set one always prints `true` or
+ * `false`, so a killed or empty answer is a lost one and ends the command.
+ */
+function askGitSetting(root: string, key: string, hint: string, consequence: string): boolean {
+  let answer: ChildAnswer;
+  try {
+    answer = childAnswer("git", ["config", "--bool", key], { cwd: root, env: gitQuestionEnv() });
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    return false;
+  }
+  const output = judgeGitAnswer(answer, {
+    command: `git config --bool ${key}`,
+    consequence,
+    hint,
+    emptyIsLegitimate: false,
+  });
+  return output.trim() === "true";
+}
+
+/**
+ * `git rev-parse --show-prefix` for the bundle at `root`: the path from the repository's top down
+ * to `root` ("" at the top), used to translate status's top-relative records back to
+ * bundle-relative keys. A newline always comes, so an empty answer is a lost one and is judged.
+ * `null` when the repository itself says it no longer has one (a vanishing-repo race) or refuses
+ * the question over ownership — gitignore-awareness is advisory, exactly as before.
+ */
+function bundleGitPrefix(root: string, hint: string, consequence: string): string | null {
+  let prefix: ChildAnswer;
+  try {
+    prefix = childAnswer("git", ["rev-parse", "--show-prefix"], { cwd: root, env: gitQuestionEnv() });
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
     return null;
   }
-  return new Set(
-    output
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0),
-  );
+  const output = judgeGitAnswer(prefix, {
+    command: "git rev-parse --show-prefix",
+    consequence,
+    hint,
+    emptyIsLegitimate: false,
+    // `--show-prefix` always answers a newline; a lone "\n" IS "the top level", so only zero bytes
+    // are a lost answer.
+    emptyIsBytes: true,
+  });
+  if (prefix.exitCode !== 0) {
+    if (isAdvisoryAbsent(prefix.stderr.toString("utf8"))) {
+      return null;
+    }
+    const reason = stderrHint(prefix.stderr.toString("utf8"));
+    throw new LoreError(
+      "drift",
+      `\`git rev-parse --show-prefix\` exited ${prefix.exitCode}${reason === undefined ? "" : ` (${reason})`}: ${consequence}`,
+      hint,
+      { exitCode: prefix.exitCode },
+    );
+  }
+  return output.replace(/\r?\n$/, "");
+}
+
+/**
+ * A git stderr that means "there is nothing advisory to learn" rather than "the answer was lost":
+ * no repository at all, or a valid checkout git refuses over `safe.directory` ownership — both keep
+ * the unfiltered fallback exactly as the pre-OCTX-970 commands behaved (the ruling "refused
+ * ownership is as before"). {@link gitQuestionEnv}'s English messages pin the wording.
+ */
+function isAdvisoryAbsent(stderr: string): boolean {
+  return /not a git repository|detected dubious ownership/i.test(stderr);
 }
 
 /** The reserved index file name (mirrors `core/indexes.ts`'s own private constant of the same name). */

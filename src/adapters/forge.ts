@@ -27,6 +27,8 @@
 
 import { LoreError, singleLine } from "../errors";
 import { type ChildAnswer, childAnswer } from "./child-answer";
+import { gitQuestionEnv } from "./git";
+import { GitAnswerError, judgeGitAnswer } from "./git-answer";
 import { planStart, startRefusal } from "./start-program";
 
 /** One open pull request into the base branch, as the forge reports it. */
@@ -83,10 +85,10 @@ export function realForgeAdapter(options: { readonly spawn?: ForgeSpawn } = {}):
   return {
     async listOpenPullRequests({ cwd, base }): Promise<ForgeDiscovery> {
       const remote = originUrl(cwd);
-      if (remote === null) {
-        return { ok: false, reason: "no `origin` remote is configured, so open pull requests cannot be discovered" };
+      if (!remote.ok) {
+        return { ok: false, reason: remote.reason };
       }
-      const slug = GITHUB_REMOTE.exec(remote)?.groups?.slug;
+      const slug = GITHUB_REMOTE.exec(remote.url)?.groups?.slug;
       if (slug === undefined) {
         return { ok: false, reason: "`origin` is not a GitHub remote, so open pull requests cannot be discovered" };
       }
@@ -185,24 +187,46 @@ async function spawnGh(
 }
 
 /**
- * `origin`'s URL, or `null` when there is no `origin` remote (or no repository). The URL is
- * checked against {@link GITHUB_REMOTE} by the caller and never echoed into a reason — a remote
- * URL can carry credentials in its userinfo, and the shared reason guarantee is that nothing
- * user-facing leaves this seam carrying them.
+ * `origin`'s URL. The URL is checked against {@link GITHUB_REMOTE} by the caller and never echoed
+ * into a reason — a remote URL can carry credentials in its userinfo, and the shared reason
+ * guarantee is that nothing user-facing leaves this seam carrying them.
+ *
+ * A lost answer is NOT "no `origin` remote" (OCTX-970): a killed child or an exit-0 empty answer
+ * (a configured remote always prints its URL) is the classified reason naming the question and the
+ * signal, so the discovery reports incomplete coverage instead of telling the operator to add a
+ * remote that exists. The seam still never throws — the reason is the classified outcome the
+ * caller's ruled behaviour turns into incomplete coverage at exit 6.
  */
-function originUrl(cwd: string): string | null {
+function originUrl(
+  cwd: string,
+): { readonly ok: true; readonly url: string } | { readonly ok: false; readonly reason: string } {
   let proc: ChildAnswer;
   try {
-    proc = childAnswer("git", ["remote", "get-url", "origin"], { cwd });
+    proc = childAnswer("git", ["remote", "get-url", "origin"], { cwd, env: gitQuestionEnv() });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
-    // The child seam throws when `git` itself cannot be started. Every caller here treats `null` as
+    // The child seam throws when `git` itself cannot be started. Every caller here treats that as
     // "no readable origin URL", which is the same incomplete-coverage outcome this seam promises;
     // the case is normally intercepted earlier by the guarded `hasRemote`, so this is belt and
     // braces rather than a path a run reaches first.
-    return null;
+    return { ok: false, reason: "no `origin` remote is configured, so open pull requests cannot be discovered" };
   }
-  if (proc.exitCode !== 0) return null;
+  try {
+    judgeGitAnswer(proc, {
+      command: "git remote get-url origin",
+      consequence: "open pull requests cannot be discovered",
+      hint: "check that git is healthy and rerun the command",
+      emptyIsLegitimate: false,
+    });
+  } catch (error) {
+    if (error instanceof GitAnswerError) return { ok: false, reason: error.message };
+    throw error;
+  }
+  if (proc.exitCode !== 0) {
+    return { ok: false, reason: "no `origin` remote is configured, so open pull requests cannot be discovered" };
+  }
   const url = singleLine(new TextDecoder().decode(proc.stdout).trim());
-  return url === "" ? null : url;
+  return url === ""
+    ? { ok: false, reason: "no `origin` remote is configured, so open pull requests cannot be discovered" }
+    : { ok: true, url };
 }

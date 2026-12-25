@@ -2,6 +2,7 @@
 
 import type { BacklogAdapter } from "../adapters/backlog";
 import { TempFolderError } from "../adapters/child-answer";
+import { GitAnswerError } from "../adapters/git-answer";
 import { LoreError, WarningCollector } from "../errors";
 import { reconcileLadybugProjection } from "./ladybug-lifecycle";
 import {
@@ -228,7 +229,8 @@ function warnReferenceFallback(
 ): void {
   const folder = cause instanceof TempFolderError ? ` (${cause.message})` : "";
   const message = referenceFallbackMessage(reason).replace("indexed retrieval", "indexed workspace retrieval");
-  warnings?.add(`${message}${folder}`);
+  const git = cause instanceof GitAnswerError ? ` (${cause.message})` : "";
+  warnings?.add(`${message}${folder}${git}`);
 }
 
 /**

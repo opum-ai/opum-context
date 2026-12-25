@@ -36,6 +36,7 @@ import {
   type CrossRefResult,
   type CrossRefSelection,
   loadCrossRef,
+  unreadableWarning,
 } from "../core/cross-ref";
 import { loadProfile, type Profile } from "../core/profile";
 import { type FieldFilter, type QueryHit, type QueryResult, query } from "../core/query";
@@ -356,7 +357,14 @@ function crossRefRenderable(result: CrossRefResult): Renderable<CrossRefQueryExp
   return {
     kind: "query.results",
     data,
-    envelopeExtensions: { coverage: result.coverage },
+    // `warnings` is there only when something could not be read, so a complete answer's envelope is
+    // byte-identical to what it was.
+    envelopeExtensions: {
+      coverage: result.coverage,
+      ...(result.coverage.refsUnreadable.length === 0
+        ? {}
+        : { warnings: result.coverage.refsUnreadable.map(unreadableWarning) }),
+    },
     pretty: render,
     plain: render,
   };

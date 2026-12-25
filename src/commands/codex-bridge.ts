@@ -8,6 +8,7 @@ import {
 } from "../core/codex-bridge";
 import { readFileIfPresent } from "../errors";
 import { readAgentGovernance } from "./agent-governance";
+import type { KnownIgnored } from "./discover";
 import { assertNoSymlinkInAnyPath, ensureDir, writeFileAtomic } from "./fswrite";
 
 export interface CodexBridgeResult {
@@ -15,7 +16,13 @@ export interface CodexBridgeResult {
   files: ReadonlyArray<{ path: string; action: BridgeAction }>;
 }
 
-export function applyCodexBridge(options: { root: string; force: boolean; check: boolean }): CodexBridgeResult {
+export function applyCodexBridge(options: {
+  root: string;
+  force: boolean;
+  check: boolean;
+  /** The ignored-files answer asked before the caller's first write (`lore init`, OCTX-970). */
+  knownIgnored?: KnownIgnored;
+}): CodexBridgeResult {
   const skillRaw = readFileIfPresent(join(options.root, CODEX_SKILL_REL_PATH), CODEX_SKILL_REL_PATH);
   const legacyRaw = readFileIfPresent(join(options.root, CODEX_LEGACY_SKILL_REL_PATH), CODEX_LEGACY_SKILL_REL_PATH);
   const agentsRaw = readFileIfPresent(join(options.root, AGENTS_MD_REL_PATH), AGENTS_MD_REL_PATH);
@@ -30,7 +37,7 @@ export function applyCodexBridge(options: { root: string; force: boolean; check:
     legacySkillOnDisk: normalize(legacyRaw),
     force: options.force,
     check: options.check,
-    governance: readAgentGovernance(options.root),
+    governance: readAgentGovernance(options.root, options.knownIgnored),
   });
 
   if (!options.check) {

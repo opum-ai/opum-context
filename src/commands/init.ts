@@ -86,6 +86,7 @@ import { isCancel as clackIsCancel, multiselect as clackMultiselect } from "@cla
 import { createAgentPluginPort } from "../adapters/agent-plugins";
 import { type BacklogAdapter, isBacklogVersionFloorFailure, MIN_BACKLOG_VERSION } from "../adapters/backlog";
 import { dataPath, resolveDataDirectorySync } from "../adapters/data-directory";
+import { GitAnswerError } from "../adapters/git-answer";
 import {
   bunGitPreflightSpawn,
   type GitPreflight,
@@ -150,10 +151,12 @@ import {
   type TrackerSelection,
 } from "../tracker-selection";
 import { storeZipWriter } from "../zip-store";
+import { askIgnoredBeforeWriting } from "./agent-governance";
 import { type AgentsResult, applyAgentsBridge, bridgeActionColor, renderTrailer } from "./agents";
 import { type AntigravityBridgeResult, applyAntigravityBridge } from "./antigravity-bridge";
 import { optionValues, parseCommandArgs, singleOptionValue, usage } from "./args";
 import { applyCodexBridge, type CodexBridgeResult } from "./codex-bridge";
+import type { KnownIgnored } from "./discover";
 import {
   assertNoSymlinkInPath,
   assertScaffoldPathsFree,
@@ -562,6 +565,11 @@ export function runInit(options: InitOptions): number | Promise<number> {
   if (!parsed.allowNoGit && !git.isRepository()) {
     throw missingGitRepository();
   }
+  // The agent bridges' document discovery asks git which files it ignores (OCTX-970): ask it now,
+  // before the scaffold is written, so a lost answer (a killed git, a damaged index) cannot leave a
+  // half-written bundle. The bridges render from this answer and do not ask again — except after a
+  // Backlog migration or adoption, which may add documents the answer has never seen.
+  const knownIgnored = parsed.agents || parsed.codex ? askIgnoredBeforeWriting(options.root) : undefined;
   const base = applyBaseScaffold(options, plan);
   const created = base.created;
 
@@ -578,7 +586,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
     // backlog/ is verified-archived-and-deleted. The migration-only path is unchanged.
     if (parsed.adoptManifest !== undefined) {
       return runCoordinatedCutover(options, parsed).then((migration) =>
-        finishNonInteractive(options, parsed, base, clock, priorSelection, migration),
+        finishNonInteractive(options, parsed, base, clock, priorSelection, { migration }),
       );
     }
     return runBacklogMigration(options, {
@@ -601,7 +609,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
       // resume it idempotently.
       const backlogRemoval = resolveScriptedBacklogRemoval(options, parsed, migration);
       clearPendingQuestMigration(options.root);
-      return finishNonInteractive(options, parsed, base, clock, priorSelection, migration, undefined, backlogRemoval);
+      return finishNonInteractive(options, parsed, base, clock, priorSelection, { migration, backlogRemoval });
     });
   }
   if (parsed.tracker !== undefined) {
@@ -626,7 +634,10 @@ export function runInit(options: InitOptions): number | Promise<number> {
       )
       .then(({ verified, jira }) => {
         persistTrackerBackend(options.root, parsed.tracker as TrackerBackend, jira);
-        return finishNonInteractive(options, parsed, base, clock, priorSelection, undefined, verified);
+        return finishNonInteractive(options, parsed, base, clock, priorSelection, {
+          verified,
+          knownIgnored,
+        });
       });
   }
   if (created.includes(dataPath(options.root, CONFIG_REL_PATH))) {
@@ -639,7 +650,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
     persistTrackerBackend(options.root, "quest");
   }
 
-  return finishNonInteractive(options, parsed, base, clock, priorSelection);
+  return finishNonInteractive(options, parsed, base, clock, priorSelection, { knownIgnored });
 }
 
 /** The backend an explicit selection's readiness gate applies to, or `undefined` when none does. */
@@ -1052,17 +1063,24 @@ function missingGitRepository(tasksBinary?: string | null): LoreError {
   );
 }
 
+/** What an earlier step of a non-interactive run already produced, for {@link finishNonInteractive}. */
+interface EarlierInitResults {
+  readonly migration?: TrackerMigrationResult;
+  /** A selection-time verification's result (LCLI-356), reused so the tracker is probed once per run. */
+  readonly verified?: InitTrackerCheck;
+  /** What a plain `--migrate-backlog` run did about `backlog/` (LCLI-467); absent when no migration ran. */
+  readonly backlogRemoval?: InitBacklogRemoval;
+  /** The ignored-files answer asked before the first write; absent after a migration (OCTX-970). */
+  readonly knownIgnored?: KnownIgnored;
+}
+
 function finishNonInteractive(
   options: InitOptions,
   parsed: InitArgs,
   base: { root: string; created: string[]; skipped: string[] },
   clock: () => Date,
   priorSelection: () => TrackerSelection,
-  migration?: TrackerMigrationResult,
-  /** A selection-time verification's result (LCLI-356), reused so the tracker is probed once per run. */
-  verified?: InitTrackerCheck,
-  /** What a plain `--migrate-backlog` run did about `backlog/` (LCLI-467); absent when no migration ran. */
-  backlogRemoval?: InitBacklogRemoval,
+  earlier: EarlierInitResults = {},
 ): number | Promise<number> {
   // LCLI-592 (ADR ruling (a), Amendments 1-4): with a Claude or Codex bridge selected, report whether
   // that runtime has the opum-lore plugin — after target selection, before any bridge write, and
@@ -1070,7 +1088,7 @@ function finishNonInteractive(
   // off keeps whatever sync/async shape it had before.
   const runtimes = pluginRuntimesFor(parsed.agents, parsed.codex);
   const complete = (plugins: AgentPluginChecks | undefined) =>
-    completeNonInteractive(options, parsed, base, clock, priorSelection, plugins, migration, verified, backlogRemoval);
+    completeNonInteractive(options, parsed, base, clock, priorSelection, plugins, earlier);
   if (runtimes.length === 0) return complete(undefined);
   return thenMaybe(detectLorePlugins(agentPluginPortFor(options), runtimes, options.root), complete);
 }
@@ -1092,17 +1110,21 @@ function completeNonInteractive(
   clock: () => Date,
   priorSelection: () => TrackerSelection,
   plugins: AgentPluginChecks | undefined,
-  migration?: TrackerMigrationResult,
-  verified?: InitTrackerCheck,
-  backlogRemoval?: InitBacklogRemoval,
+  { migration, verified, backlogRemoval, knownIgnored }: EarlierInitResults,
 ): number | Promise<number> {
   const scaffoldTargets = [...new Set(parsed.scaffolds)];
   // Detected on every run, not only the wizard's (LCLI-358.3): three PATH lookups and three
   // `existsSync` calls, no subprocess — so the pre-LORE-260 "a bare init spawns no tracker"
   // guarantee holds, and a `--json` consumer sees the same facts the wizard shows a human.
   const environment = (options.trackerEnvironment ?? (() => detectTrackerEnvironment(options.root)))();
-  const agents = parsed.agents ? applyAgentsBridge({ root: options.root, force: false, check: false }) : undefined;
-  const codex = parsed.codex ? applyCodexBridge({ root: options.root, force: false, check: false }) : undefined;
+  const { agents, codex } = afterMigration(parsed, migration !== undefined, () => ({
+    agents: parsed.agents
+      ? applyAgentsBridge({ root: options.root, force: false, check: false, knownIgnored })
+      : undefined,
+    codex: parsed.codex
+      ? applyCodexBridge({ root: options.root, force: false, check: false, knownIgnored })
+      : undefined,
+  }));
   const hermes = parsed.hermes ? applyHermesBridge({ root: options.root, force: false, check: false }) : undefined;
   const antigravity = parsed.antigravity
     ? applyAntigravityBridge({ root: options.root, force: false, check: false })
@@ -1171,6 +1193,27 @@ function completeNonInteractive(
     );
     return EXIT_OK;
   });
+}
+
+/**
+ * A git answer lost while the agent files are written after a migration (OCTX-970): the error also
+ * says that the migration is done, and which command creates the files.
+ */
+function afterMigration<T>(parsed: InitArgs, migrated: boolean, write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (!migrated || !(error instanceof GitAnswerError)) throw error;
+    const commands = pluginRuntimesFor(parsed.agents, parsed.codex)
+      .map((runtime) => `\`${startedName()} agents --target ${runtime}\``)
+      .join(" and ");
+    throw new LoreError(
+      "drift",
+      `${error.message}. The migration is complete; run ${commands} to create the missing agent files`,
+      error.hint,
+      error.input,
+    );
+  }
 }
 
 function runBacklogMigration(
@@ -1511,6 +1554,9 @@ async function runInteractiveWizard(
   if (initializeGit) {
     git.initialize();
   }
+  // The same gate as the scripted path (OCTX-970): asked once there is a repository to ask and
+  // before the first file is written, so a git that cannot answer leaves no half-written bundle.
+  const knownIgnored = wantAgents || wantCodex ? askIgnoredBeforeWriting(options.root) : undefined;
   const base = applyBaseScaffold(options, plan);
 
   // LCLI-356 AC#2, extended to the wizard (opag ruling, 2026-08-31): verified BEFORE persisting,
@@ -1525,8 +1571,12 @@ async function runInteractiveWizard(
   persistTrackerBackend(options.root, tracker, jira);
 
   const clock = options.clock ?? (() => new Date());
-  const agents = wantAgents ? applyAgentsBridge({ root: options.root, force: false, check: false }) : undefined;
-  const codex = wantCodex ? applyCodexBridge({ root: options.root, force: false, check: false }) : undefined;
+  const agents = wantAgents
+    ? applyAgentsBridge({ root: options.root, force: false, check: false, knownIgnored })
+    : undefined;
+  const codex = wantCodex
+    ? applyCodexBridge({ root: options.root, force: false, check: false, knownIgnored })
+    : undefined;
   const hermes = wantHermes ? applyHermesBridge({ root: options.root, force: false, check: false }) : undefined;
   const antigravity = wantAntigravity
     ? applyAntigravityBridge({ root: options.root, force: false, check: false })

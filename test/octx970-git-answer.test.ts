@@ -5,9 +5,18 @@
  * disambiguator, HEAD's date, tracked-state, the ignored-files list, and the lock's common-folder,
  * top-folder, HEAD, date, diff and untracked-list questions — a killed answer and an impossible
  * empty answer end the command with the `drift` error (exit 6) before anything is written, while
- * an empty answer that IS a real answer (the ignored-files list, an exit-0 diff), a correct
- * answer, and the four unchanged conditions (no git installed, not a repository, the unborn
- * branch, refused ownership) behave exactly as before.
+ * an empty answer that IS a real answer (an exit-0 diff, a clean backlog/, nothing ignored where
+ * the question answers by exit code), a correct answer, and the unchanged conditions (no git
+ * installed, not a repository, the unborn branch, refused ownership) behave exactly as before.
+ *
+ * Part 2 extends the same judgement to every other caller: the init preflight (never `git init`
+ * on a lost answer), the agents/init bridge discovery (nothing written on a lost ignored-files
+ * answer, including a damaged index), the backlog commit questions and the archive-readiness
+ * status, the workspace member branch question (never skipped), the cross-ref view's reads and
+ * the forge origin read (unreadable refs naming the killed git, in the --json coverage too), the
+ * decision-id origin question (the same usage refusal, exit 2), and the indexed-retrieval
+ * fallback warning, which names the killed git while exit 0 stays for a complete reference
+ * answer. Migrate's ignored-file questions live in test/octx970-migrate.test.ts.
  *
  * Two transports: the POSIX-only tests run the real CLI with a shell-script git stand-in that
  * kills itself; the childAnswer-injection tests run in-process on every platform, including
@@ -16,6 +25,7 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -27,17 +37,30 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { createBacklogAdapter } from "../src/adapters/backlog";
 import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
+import { realForgeAdapter } from "../src/adapters/forge";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../src/adapters/git-answer";
+import { realGitPreflight } from "../src/adapters/git-preflight";
 import { runLockedCommand } from "../src/commands/advisory-run";
+import { runAgents } from "../src/commands/agents";
 import { runCheck } from "../src/commands/check";
 import { gitIgnoredEntries } from "../src/commands/discover";
+import { runGraph } from "../src/commands/graph";
+import { runInit } from "../src/commands/init";
+import { runQuery } from "../src/commands/query";
 import { advisoryLockPath, advisoryResultPath, commandInputHash, realGitRunner } from "../src/core/advisory-lock";
-import { exitCodeFor, LoreError } from "../src/errors";
+import { loadCrossRef } from "../src/core/cross-ref";
+import { resolveDecisionQualifier } from "../src/core/decision-ref";
+import { loadRetrievalGraph } from "../src/core/retrieval";
+import { loadWorkspaceProjection } from "../src/core/workspace-source";
+import { exitCodeFor, LoreError, WarningCollector } from "../src/errors";
 import type { OutputContext } from "../src/output";
+import { commitBacklogIfDirty, type GitSpawn, type GitSpawnResult } from "../src/state";
+import { preflightTrackerPersistence } from "../src/tracker-persistence";
 import { capture } from "./helpers";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
@@ -75,12 +98,12 @@ function okAnswer(stdout: string): ChildAnswer {
  */
 async function withInjectedGitAnswer(
   work: () => unknown,
-  answerFor: (args: readonly string[]) => ChildAnswer | undefined,
+  answerFor: (args: readonly string[], options?: { readonly cwd?: string }) => ChildAnswer | undefined,
 ): Promise<void> {
   const real = childAnswerModule.childAnswer;
   const spy = spyOn(childAnswerModule, "childAnswer").mockImplementation((command, args, options) => {
     if (command === "git") {
-      const answer = answerFor(args);
+      const answer = answerFor(args, options);
       if (answer !== undefined) return answer;
     }
     return real(command, args, options);
@@ -254,31 +277,95 @@ describe("the judgement itself", () => {
 });
 
 describe("the ignored-files question (discover.ts)", () => {
-  test("a killed answer is a drift error; an empty answer stays a real empty list", async () => {
+  test("a killed answer is a drift error naming the status question", async () => {
     const root = freshRoot("d-ignored");
     makeIgnoredLinkRepo(root);
     const docs = join(root, "docs");
-    // Control: the real answer names secret.md as ignored.
-    expect(gitIgnoredEntries(docs)?.has("reference/secret.md")).toBe(true);
+    // Control: the real answer names secret.md as ignored, keyed relative to the bundle root.
+    expect(gitIgnoredEntries(docs)?.ignoresFile("reference/secret.md")).toBe(true);
 
     await withInjectedGitAnswer(
       () => {
         const error = caught(() => gitIgnoredEntries(docs));
         expect(error).toBeInstanceOf(GitAnswerError);
         expect((error as Error).message).toBe(
-          "`git ls-files --others --ignored` was terminated by SIGKILL: could not tell which files git ignores",
+          "`git status --porcelain=v1 --branch --ignored=matching` was terminated by SIGKILL: could not tell which files git ignores",
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "ls-files" ? killedAnswer() : undefined),
+      (args) => (args[0] === "status" ? killedAnswer() : undefined),
     );
+  });
 
+  test("an empty answer is a drift error: the branch header is always part of the answer", async () => {
+    const root = freshRoot("d-empty");
+    makeIgnoredLinkRepo(root);
     await withInjectedGitAnswer(
       () => {
-        expect(gitIgnoredEntries(docs)).toEqual(new Set());
+        const error = caught(() => gitIgnoredEntries(join(root, "docs")));
+        expect(error).toBeInstanceOf(GitAnswerError);
+        expect((error as Error).message).toBe(
+          "`git status --porcelain=v1 --branch --ignored=matching` ended well but gave no answer: could not tell which files git ignores",
+        );
+        expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "ls-files" ? emptyAnswer() : undefined),
+      (args) => (args[0] === "status" ? emptyAnswer() : undefined),
     );
+  });
+
+  test("an answer without the branch header is a drift error, even when it lists entries", async () => {
+    const root = freshRoot("d-headerless");
+    makeIgnoredLinkRepo(root);
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => gitIgnoredEntries(join(root, "docs")));
+        expect(error).toBeInstanceOf(GitAnswerError);
+        expect(exitCodeFor(error)).toBe(6);
+      },
+      (args) => (args[0] === "status" ? okAnswer("!! reference/secret.md\0") : undefined),
+    );
+  });
+
+  test("an ordinary failure inside a repository is a drift error naming the command and the reason", async () => {
+    const root = freshRoot("d-error");
+    makeIgnoredLinkRepo(root);
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => gitIgnoredEntries(join(root, "docs")));
+        expect(error).toBeInstanceOf(LoreError);
+        expect((error as LoreError).type).toBe("drift");
+        expect((error as Error).message).toContain(
+          "`git status --porcelain=v1 --branch --ignored=matching` exited 128",
+        );
+        expect((error as Error).message).toContain("fatal: bad index file");
+        expect(exitCodeFor(error)).toBe(6);
+      },
+      (args) =>
+        args[0] === "status"
+          ? {
+              exitCode: 128,
+              signal: null,
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from("fatal: bad index file\n"),
+              pid: 1,
+            }
+          : undefined,
+    );
+  });
+
+  test("a nested bundle sees only the ignored files under itself, keyed bundle-relative", async () => {
+    // The question is scoped to the bundle root: a repo whose docs/ sits below the top level has an
+    // ignored file OUTSIDE the bundle too, and that one must never leak into the bundle's set.
+    const root = freshRoot("d-nested");
+    makeCheckRepo(root);
+    write(root, "docs/.gitignore", "secret.md\n");
+    write(root, "docs/reference/secret.md", REF("Secret", "Ignored."));
+    write(root, ".gitignore", "outside/\n");
+    write(root, "outside/secret.md", "outside\n");
+    const ignored = gitIgnoredEntries(join(root, "docs"));
+    expect(ignored?.ignoresFile("reference/secret.md")).toBe(true);
+    expect(ignored?.ignoresFile("outside/secret.md")).toBe(false);
+    expect(ignored?.ignoresFile("../outside/secret.md")).toBe(false);
   });
 
   test("outside a repository and without git the answer stays null", async () => {
@@ -312,11 +399,1142 @@ describe("the ignored-files question (discover.ts)", () => {
             thrown = error;
           }
         })(),
-      (args) => (args[0] === "ls-files" && args[1] === "--others" ? killedAnswer() : undefined),
+      (args) => (args[0] === "status" && args[1] === "--porcelain=v1" ? killedAnswer() : undefined),
     );
     expect(thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(thrown)).toBe(6);
     expect(snapshot(root)).toEqual(before);
+  });
+});
+
+describe("agents and init --agents/--codex: no write on a lost ignored-files answer", () => {
+  const CONSTITUTION = `---
+type: Constitution
+title: Project constitution
+summary: The principles this project holds.
+version: 1.2.0
+---
+
+# Project constitution
+
+## Principles
+
+### P1. Deterministic output
+
+Lore MUST produce identical output for identical input.
+`;
+
+  /** A bundle whose Constitution is gitignored: only a lost ignored-files answer renders it into a bridge file. */
+  function makeIgnoredConstitutionRepo(root: string): void {
+    write(root, ".opum/context/config.toml", 'root = "docs"\n');
+    write(root, "docs/index.md", "# Docs\n");
+    write(root, "docs/.gitignore", "constitution.md\n");
+    write(root, "docs/constitution.md", CONSTITUTION);
+    initRepo(root);
+    commitAll(root);
+  }
+
+  const agents = (root: string): number | Promise<number> =>
+    runAgents({ root, output: { mode: "json", color: false }, args: [], stdout: capture() });
+
+  test("a killed or empty ignored-files answer ends agents with 6 and writes nothing", async () => {
+    for (const [slug, answer] of [
+      ["killed", killedAnswer],
+      ["empty", emptyAnswer],
+    ] as const) {
+      const root = freshRoot(`ag-${slug}`);
+      makeIgnoredConstitutionRepo(root);
+      const before = snapshot(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () => {
+          try {
+            agents(root);
+          } catch (error) {
+            thrown = error;
+          }
+        },
+        (args) => (args[0] === "status" && args[1] === "--porcelain=v1" ? answer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect(snapshot(root)).toEqual(before);
+    }
+  });
+
+  test("an ordinary git failure and a damaged index end agents with 6 and write nothing", async () => {
+    const broken = freshRoot("ag-error");
+    makeIgnoredConstitutionRepo(broken);
+    const before = snapshot(broken);
+    let thrown: unknown = null;
+    await withInjectedGitAnswer(
+      () => {
+        try {
+          agents(broken);
+        } catch (error) {
+          thrown = error;
+        }
+      },
+      (args) =>
+        args[0] === "status" && args[1] === "--porcelain=v1"
+          ? {
+              exitCode: 128,
+              signal: null,
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from("fatal: bad index file\n"),
+              pid: 1,
+            }
+          : undefined,
+    );
+    expect(thrown).toBeInstanceOf(LoreError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect((thrown as Error).message).toContain("git status --porcelain=v1");
+    expect((thrown as Error).message).toContain("fatal: bad index file");
+    expect(snapshot(broken)).toEqual(before);
+
+    // The published-1.0.0 worst case: a DAMAGED index makes the old `ls-files` question answer
+    // "nothing ignored" with exit 0, and the ignored draft reaches CLAUDE.md. The new question
+    // fails loud instead.
+    const damaged = freshRoot("ag-damaged");
+    makeIgnoredConstitutionRepo(damaged);
+    writeFileSync(join(damaged, ".git", "index"), "this is not a git index\n");
+    const beforeDamage = snapshot(damaged);
+    thrown = null;
+    try {
+      agents(damaged);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(LoreError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect(snapshot(damaged)).toEqual(beforeDamage);
+  });
+
+  test("without a repository and without git, agents writes as before, unfiltered", async () => {
+    const plain = freshRoot("ag-plain");
+    write(plain, ".opum/context/config.toml", 'root = "docs"\n');
+    write(plain, "docs/index.md", "# Docs\n");
+    write(plain, "docs/constitution.md", CONSTITUTION);
+    expect(await agents(plain)).toBe(0);
+    expect(readFileSync(join(plain, "CLAUDE.md"), "utf8")).toContain("P1. Deterministic output");
+
+    const noGit = freshRoot("ag-nogit");
+    makeIgnoredConstitutionRepo(noGit);
+    let code: number | Promise<number> = 0;
+    await withMissingGit(() => {
+      code = agents(noGit);
+    });
+    expect(await code).toBe(0);
+    expect(readFileSync(join(noGit, "CLAUDE.md"), "utf8")).toContain("P1. Deterministic output");
+  });
+
+  test("init --agents and init --codex ask before the scaffold is written", async () => {
+    for (const args of [["--agents"], ["--codex"]] as const) {
+      const root = freshRoot(`in-${args[0].slice(2)}`);
+      makeIgnoredConstitutionRepo(root);
+      const before = snapshot(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await runInit({
+                root,
+                output: { mode: "json", color: false },
+                args: [...args, "--no-tracker"],
+                stdout: capture(),
+                stderr: capture(),
+              });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (initArgs) => (initArgs[0] === "status" && initArgs[1] === "--porcelain=v1" ? killedAnswer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect(snapshot(root)).toEqual(before);
+
+      // Control: the real answer keeps the ignored draft out of the written block.
+      const clean = freshRoot(`in-${args[0].slice(2)}-clean`);
+      makeIgnoredConstitutionRepo(clean);
+      const code = await runInit({
+        root: clean,
+        output: { mode: "json", color: false },
+        args: [...args, "--no-tracker"],
+        stdout: capture(),
+        stderr: capture(),
+      });
+      expect(code).toBe(0);
+      const written = readFileSync(join(clean, args[0] === "--codex" ? "AGENTS.md" : "CLAUDE.md"), "utf8");
+      expect(written).not.toContain("P1. Deterministic output");
+    }
+  });
+});
+
+describe("the backlog/ commit questions (state.ts and tracker-persistence.ts)", () => {
+  /** A scripted fake {@link GitSpawn}: each call consumes the next canned result in order. */
+  function scriptedSpawn(results: readonly GitSpawnResult[]): GitSpawn & { calls: string[][] } {
+    const calls: string[][] = [];
+    let i = 0;
+    const spawn = (async (args: readonly string[]): Promise<GitSpawnResult> => {
+      calls.push([...args]);
+      const result = results[i++];
+      if (result === undefined) throw new Error(`scriptedSpawn: no result queued for call ${i} (${args.join(" ")})`);
+      return result;
+    }) as GitSpawn & { calls: string[][] };
+    spawn.calls = calls;
+    return spawn;
+  }
+
+  test("the branch header of the status answer is not read as a path", async () => {
+    const spawn = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" }, // show-prefix: top level
+      { exitCode: 0, stdout: "## main\0 M backlog/tasks/x.md\0", stderr: "" },
+      { exitCode: 0, stdout: "", stderr: "" }, // add
+      { exitCode: 0, stdout: "", stderr: "" }, // commit
+    ]);
+    const result = await commitBacklogIfDirty(spawn, "chore(backlog): sync task changes");
+    expect(result.committed).toBe(true);
+    expect(result.files).toEqual(["backlog/tasks/x.md"]);
+    expect(spawn.calls[1]).toEqual([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--branch",
+      "--no-ahead-behind",
+      "--untracked-files=all",
+      "--",
+      ":(literal)backlog/",
+    ]);
+  });
+
+  test("an empty status answer is a drift error, never a clean tree", async () => {
+    const spawn = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" },
+      { exitCode: 0, stdout: "", stderr: "" },
+    ]);
+    const error = await commitBacklogIfDirty(spawn).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(error)).toBe(6);
+    expect((error as Error).message).toContain("git status");
+    expect(spawn.calls).toHaveLength(2); // never reached add/commit
+  });
+
+  test("a status answer with entries but no branch header is a drift error too", async () => {
+    const spawn = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" },
+      { exitCode: 0, stdout: " M backlog/tasks/x.md\0", stderr: "" },
+    ]);
+    const error = await commitBacklogIfDirty(spawn).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(error)).toBe(6);
+    expect(spawn.calls).toHaveLength(2);
+  });
+
+  test("a killed show-prefix or status answer in the commit path is a drift error naming the signal", async () => {
+    const killed = (): GitSpawnResult => ({ exitCode: 0, stdout: "", stderr: "", answer: killedAnswer() });
+
+    const prefix = scriptedSpawn([killed()]);
+    const prefixError = await commitBacklogIfDirty(prefix).catch((thrown: unknown) => thrown);
+    expect(prefixError).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(prefixError)).toBe(6);
+    expect((prefixError as Error).message).toBe(
+      "`git rev-parse --show-prefix` was terminated by SIGKILL: lore could not commit backlog/ changes",
+    );
+    expect(prefix.calls).toHaveLength(1);
+
+    const status = scriptedSpawn([
+      { exitCode: 0, stdout: "", stderr: "" }, // show-prefix: top level
+      killed(), // status killed
+    ]);
+    const statusError = await commitBacklogIfDirty(status).catch((thrown: unknown) => thrown);
+    expect(statusError).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(statusError)).toBe(6);
+    expect((statusError as Error).message).toBe(
+      "`git status` was terminated by SIGKILL: lore could not commit backlog/ changes",
+    );
+    expect(status.calls).toHaveLength(2);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a killed or empty work-tree answer is judged by the real transport",
+    async () => {
+      const bin = join(BASE, "state-bin");
+      mkdirSync(bin, { recursive: true });
+      const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh
+if [ -n "$OCTX970_STATE_MODE" ] && [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then
+  if [ "$OCTX970_STATE_MODE" = "kill" ]; then kill -INT $$; fi
+  if [ "$OCTX970_STATE_MODE" = "empty" ]; then exit 0; fi
+fi
+exec ${shQuote(REAL_GIT)} "$@"
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const withPath = async (mode: string | undefined, work: () => Promise<unknown>): Promise<unknown> => {
+        const original = process.env.PATH;
+        const originalMode = process.env.OCTX970_STATE_MODE;
+        process.env.PATH = `${bin}:${original ?? ""}`;
+        process.env.OCTX970_STATE_MODE = mode;
+        try {
+          return await work();
+        } finally {
+          process.env.PATH = original;
+          if (originalMode === undefined) delete process.env.OCTX970_STATE_MODE;
+          else process.env.OCTX970_STATE_MODE = originalMode;
+        }
+      };
+
+      const root = freshRoot("state-real");
+      makeCheckRepo(root);
+
+      // Control: the real answer still parses into the ticket.
+      const ticket = await preflightTrackerPersistence("backlog", { root });
+      expect(ticket.gitPrefix).toBe("");
+      expect(ticket.gitPorcelain?.addPaths).toEqual([]);
+
+      const killed = await withPath("kill", () =>
+        preflightTrackerPersistence("backlog", { root }).catch((thrown: unknown) => thrown),
+      );
+      expect(killed).toBeInstanceOf(GitAnswerError);
+      expect((killed as Error).message).toBe(
+        "`git rev-parse --is-inside-work-tree --show-prefix` was terminated by SIGINT: lore could not commit backlog/ changes",
+      );
+
+      const empty = await withPath("empty", () =>
+        preflightTrackerPersistence("backlog", { root }).catch((thrown: unknown) => thrown),
+      );
+      expect(empty).toBeInstanceOf(GitAnswerError);
+      expect((empty as Error).message).toContain("ended well but gave no answer");
+    },
+  );
+});
+
+describe("the init preflight questions (git-preflight.ts)", () => {
+  test("an empty work-tree answer is a drift error, never 'no repository'", () => {
+    const root = freshRoot("pf-empty");
+    makeCheckRepo(root);
+    const preflight = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: emptyAnswer() }));
+    const error = caught(() => preflight.isRepository());
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect((error as Error).message).toBe(
+      "`git rev-parse --is-inside-work-tree` ended well but gave no answer: could not tell whether this directory is a git work tree",
+    );
+    expect(exitCodeFor(error)).toBe(6);
+  });
+
+  test("a killed work-tree answer is a drift error naming the signal", () => {
+    const root = freshRoot("pf-killed");
+    makeCheckRepo(root);
+    const preflight = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: killedAnswer() }));
+    const error = caught(() => preflight.isRepository());
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect((error as Error).message).toContain("`git rev-parse --is-inside-work-tree` was terminated by SIGKILL");
+    expect(exitCodeFor(error)).toBe(6);
+  });
+
+  test("a killed git init is a drift error naming the signal; an exit-0 empty one still succeeds (its output is not read)", () => {
+    const root = freshRoot("pf-init-killed");
+    const killed = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: killedAnswer() }));
+    const error = caught(() => killed.initialize());
+    expect(error).toBeInstanceOf(GitAnswerError);
+    expect((error as Error).message).toContain("`git init` was terminated by SIGKILL");
+
+    const empty = realGitPreflight(root, () => ({ exitCode: 0, stdout: "", stderr: "", answer: emptyAnswer() }));
+    expect(() => empty.initialize()).not.toThrow();
+  });
+
+  test("the real preflight still answers a repository, a plain directory, and a refusal as before", () => {
+    const root = freshRoot("pf-real");
+    makeCheckRepo(root);
+    expect(realGitPreflight(root).isRepository()).toBe(true);
+    const plain = freshRoot("pf-plain");
+    expect(realGitPreflight(plain).isRepository()).toBe(false);
+    const refusing = realGitPreflight(root, () => ({
+      exitCode: 128,
+      stdout: "",
+      stderr: "fatal: detected dubious ownership in repository at '/x'\n",
+    }));
+    const error = caught(() => refusing.isRepository());
+    expect(error).toBeInstanceOf(LoreError);
+    expect((error as LoreError).type).toBe("validation");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "init with an empty work-tree answer exits 6, writes nothing, and never offers git init",
+    async () => {
+      const bin = join(BASE, "pf-bin");
+      mkdirSync(bin, { recursive: true });
+      const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh
+if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then exit 0; fi
+exec ${shQuote(REAL_GIT)} "$@"
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const plain = freshRoot("pf-cli-empty");
+      const result = await runCli(plain, ["init", "--no-tracker", "--json"], {
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+      });
+      expect(result.code).toBe(6);
+      expect(result.stderr).toContain("`git rev-parse --is-inside-work-tree` ended well but gave no answer");
+      expect(result.stderr).not.toContain("not a git worktree");
+      expect(result.stderr).not.toContain("`git init`");
+      expect(snapshot(plain)).toEqual({});
+    },
+  );
+});
+
+describe("the workspace member branch question (workspace-source.ts)", () => {
+  /** A two-member workspace fixture: each member is a real repository, the manifest expects no ref. */
+  function makeWorkspace(slug: string): string {
+    const root = freshRoot(slug);
+    for (const member of ["alpha", "beta"]) {
+      makeCheckRepo(join(root, "members", member));
+    }
+    write(
+      root,
+      "workspace.json",
+      JSON.stringify({
+        schemaVersion: "lore-workspace-manifest/1",
+        workspaceId: slug,
+        members: ["alpha", "beta"].map((memberId) => ({
+          memberId,
+          locator: `members/${memberId}`,
+          displayName: memberId,
+          expectedRef: null,
+        })),
+        links: [],
+      }),
+    );
+    return root;
+  }
+
+  const load = (root: string, tolerate: boolean) =>
+    loadWorkspaceProjection({ root, manifestPath: "workspace.json", tolerateMemberFailures: tolerate });
+
+  test("a killed branch answer ends the load with 6, for the tolerant caller too: no member is skipped", async () => {
+    for (const tolerate of [false, true]) {
+      const root = makeWorkspace(`ws-killed-${tolerate}`);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await load(root, tolerate);
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args, options) =>
+          args[0] === "symbolic-ref" && options?.cwd !== undefined && basename(options.cwd) === "beta"
+            ? killedAnswer()
+            : undefined,
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect((thrown as Error).message).toBe(
+        "`git symbolic-ref -q HEAD` was terminated by SIGKILL: could not tell which branch a workspace member is on",
+      );
+    }
+  });
+
+  test("an empty branch answer is a drift error too: a symbolic HEAD always prints its target", async () => {
+    const root = makeWorkspace("ws-empty");
+    let thrown: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            await load(root, false);
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      (args) => (args[0] === "symbolic-ref" ? emptyAnswer() : undefined),
+    );
+    expect(thrown).toBeInstanceOf(GitAnswerError);
+    expect((thrown as Error).message).toContain("ended well but gave no answer");
+  });
+
+  test("an ordinary member failure is still skipped by the tolerant caller, and a member without git too", async () => {
+    // Control: the new refusal is only for a LOST answer — a broken member remains skippable.
+    const root = makeWorkspace("ws-ordinary");
+    const loaded = await loadWorkspaceProjection({
+      root,
+      manifestPath: "workspace.json",
+      tolerateMemberFailures: true,
+      resolveGitRef: (memberRoot) => {
+        if (basename(memberRoot) === "beta") throw new Error("broken member");
+        return "refs/heads/main";
+      },
+    });
+    expect(loaded.skippedMembers.map((skipped) => skipped.memberId)).toEqual(["beta"]);
+    expect(loaded.members.map((member) => member.memberId)).toEqual(["alpha"]);
+
+    // A member without git is the wrapped validation failure, skipped as before (OCTX-970 keeps it).
+    const noGit = makeWorkspace("ws-nogit");
+    let skipped: unknown = null;
+    await withMissingGit(async () => {
+      skipped = await load(noGit, true).catch((thrown: unknown) => thrown);
+    });
+    expect(skipped).not.toBeInstanceOf(GitAnswerError);
+  });
+});
+
+describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () => {
+  /** A repo with `origin` configured and `origin/dev` anchored, so the view's reads run for real. */
+  function crossRepo(slug: string): string {
+    const root = freshRoot(slug);
+    makeCheckRepo(root);
+    gitRun(root, ["branch", "-m", "dev"]);
+    appendFileSync(
+      join(root, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:opum-ai/lore-cli.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+    );
+    gitRun(root, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    return root;
+  }
+
+  /** The same fixture, but `origin` points at an OFFLINE bare repository the view can fetch dev from. */
+  function fetchableCrossRepo(slug: string): string {
+    const root = freshRoot(slug);
+    makeCheckRepo(root);
+    const bare = freshRoot(`${slug}-remote`);
+    gitRun(bare, ["init", "--bare", "-q"]);
+    gitRun(root, ["push", "-q", bare, "HEAD:refs/heads/dev"]);
+    appendFileSync(
+      join(root, ".git", "config"),
+      `[remote "origin"]\n\turl = "${bare.replaceAll("\\", "/")}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+    );
+    gitRun(root, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    return root;
+  }
+
+  async function view(root: string, answerFor: Parameters<typeof withInjectedGitAnswer>[1], allowPartial = true) {
+    const warnings = new WarningCollector();
+    let thrown: unknown = null;
+    let result: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            result = await loadCrossRef({
+              root,
+              selection: { mode: "explicit", refs: ["origin/dev", "refs/heads/dev"] },
+              query: { text: "Body" },
+              warnings,
+              allowPartial,
+            });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      answerFor,
+    );
+    return { thrown, result, warnings: warnings.list() };
+  }
+
+  /** The second ref's resolve answer is lost: the first ref is read, the view answers partially. */
+  test("a killed or empty resolve answer makes the ref unreadable naming the killed git", async () => {
+    let resolves = 0;
+    const killed = await view(crossRepo("cr-resolve-killed"), (args) => {
+      if (args[0] !== "rev-parse" || args[1] !== "--verify") return undefined;
+      resolves += 1;
+      return resolves === 2 ? killedAnswer() : undefined;
+    });
+    expect(killed.thrown).toBeNull();
+    expect(
+      killed.warnings.some((warning) => warning.includes("`git rev-parse --verify --quiet` was terminated by SIGKILL")),
+    ).toBe(true);
+    const coverage = (killed.result as { coverage: { refsUnreadable: { reason: string }[] } }).coverage;
+    expect(
+      coverage.refsUnreadable.some((ref) =>
+        ref.reason.includes("`git rev-parse --verify --quiet` was terminated by SIGKILL"),
+      ),
+    ).toBe(true);
+
+    let empties = 0;
+    const empty = await view(crossRepo("cr-resolve-empty"), (args) => {
+      if (args[0] !== "rev-parse" || args[1] !== "--verify") return undefined;
+      empties += 1;
+      return empties === 2 ? emptyAnswer() : undefined;
+    });
+    expect(empty.thrown).toBeNull();
+    expect(
+      empty.warnings.some((warning) =>
+        warning.includes("`git rev-parse --verify --quiet` ended well but gave no answer"),
+      ),
+    ).toBe(true);
+  });
+
+  test("a killed archive makes the ref unreadable naming the killed git", async () => {
+    // Only the FIRST ref's docs archive loses its answer; the second ref is still read.
+    let archives = 0;
+    const { thrown, warnings } = await view(crossRepo("cr-archive"), (args) => {
+      if (args[0] !== "archive") return undefined;
+      archives += 1;
+      return archives === 1 ? killedAnswer() : undefined;
+    });
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git archive` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("a killed PROFILE archive makes the ref unreadable too, never silently skipped", async () => {
+    // The docs archive answers first; the profile archive is the SECOND archive call.
+    let archives = 0;
+    const { thrown, warnings } = await view(crossRepo("cr-profile"), (args) => {
+      if (args[0] !== "archive") return undefined;
+      archives += 1;
+      return archives === 2 ? killedAnswer() : undefined;
+    });
+    expect(thrown).toBeNull();
+    expect(archives).toBeGreaterThanOrEqual(2);
+    expect(warnings.some((warning) => warning.includes("`git archive` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("a killed origin answer to the anchor check is the drift error naming it, never 'no origin'", async () => {
+    const { thrown } = await openPrs(
+      fetchableCrossRepo("cr-hasremote"),
+      (args) => (args[0] === "remote" ? killedAnswer() : undefined),
+      false,
+    );
+    expect(thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect((thrown as Error).message).toContain("`git remote get-url origin` was terminated by SIGKILL");
+  });
+
+  test("an empty origin answer to the anchor check is the drift error too: a configured remote always prints its URL", async () => {
+    const { thrown } = await openPrs(
+      fetchableCrossRepo("cr-hasremote-empty"),
+      (args) => (args[0] === "remote" ? emptyAnswer() : undefined),
+      false,
+    );
+    expect(thrown).toBeInstanceOf(GitAnswerError);
+    expect(exitCodeFor(thrown)).toBe(6);
+    expect((thrown as Error).message).toContain("`git remote get-url origin` ended well but gave no answer");
+  });
+
+  test("a killed or empty ANCHOR resolve is the drift error (exit 6), never 'does not resolve' (exit 3)", async () => {
+    for (const [slug, answer, named] of [
+      ["killed", killedAnswer, "was terminated by SIGKILL"],
+      ["empty", emptyAnswer, "ended well but gave no answer"],
+    ] as const) {
+      const { thrown } = await openPrs(
+        fetchableCrossRepo(`cr-anchor-${slug}`),
+        (args) => (args[0] === "rev-parse" && args[1] === "--verify" ? answer() : undefined),
+        false,
+      );
+      expect(thrown).toBeInstanceOf(LoreError);
+      expect((thrown as LoreError).type).toBe("drift");
+      expect(exitCodeFor(thrown)).toBe(6);
+      expect((thrown as Error).message).toContain("the cross-ref view could not resolve its anchor");
+      expect((thrown as Error).message).toContain(named);
+    }
+  });
+
+  test("an empty archive answer makes the ref unreadable naming the question", async () => {
+    let archives = 0;
+    const { thrown, warnings } = await view(crossRepo("cr-archive-empty"), (args) => {
+      if (args[0] !== "archive") return undefined;
+      archives += 1;
+      return archives === 1 ? emptyAnswer() : undefined;
+    });
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git archive` ended well but gave no answer"))).toBe(true);
+  });
+
+  /** The open-PR population over the fetchable fixture, with one PR whose head is the local commit. */
+  async function openPrs(root: string, answerFor: Parameters<typeof withInjectedGitAnswer>[1], allowPartial: boolean) {
+    const head = gitRun(root, ["rev-parse", "HEAD"]).trim();
+    const warnings = new WarningCollector();
+    let thrown: unknown = null;
+    let result: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            result = await loadCrossRef({
+              root,
+              selection: { mode: "open-prs", refs: [] },
+              query: { text: "Body" },
+              forge: {
+                listOpenPullRequests: async () => ({
+                  ok: true,
+                  repository: "opum-ai/lore-cli",
+                  pullRequests: [{ number: 1, headRefName: "feature-1", headRefOid: head }],
+                }),
+              },
+              warnings,
+              allowPartial,
+            });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      answerFor,
+    );
+    return { thrown, result, warnings: warnings.list() };
+  }
+
+  test("a killed has-object answer makes the pull-request ref unreadable naming the killed git", async () => {
+    const { thrown, warnings } = await openPrs(
+      fetchableCrossRepo("cr-has-object"),
+      (args) => (args[0] === "cat-file" ? killedAnswer() : undefined),
+      true,
+    );
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git cat-file -e` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("an empty has-object answer is the real answer 'local' (the exit code decides), and the view reads the ref", async () => {
+    // `cat-file -e` never prints; exit 0 IS "the object is local". An empty answer must not be
+    // judged — the view then reads the (local) ref successfully, never a false unreadable.
+    const { thrown, result, warnings } = await openPrs(
+      fetchableCrossRepo("cr-has-object-empty"),
+      (args) => (args[0] === "cat-file" ? emptyAnswer() : undefined),
+      true,
+    );
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("cat-file"))).toBe(false);
+    const coverage = (result as { coverage: { complete: boolean; refsRead: { ref: string }[] } }).coverage;
+    expect(coverage.complete).toBe(true);
+    expect(coverage.refsRead.map((ref) => ref.ref)).toEqual(["origin/dev", "refs/pull/1/head"]);
+  });
+
+  test("a killed fetch answer makes the ref unreadable naming the killed git", async () => {
+    const { thrown, warnings } = await openPrs(
+      fetchableCrossRepo("cr-fetch"),
+      (args) => (args[0] === "fetch" ? killedAnswer() : undefined),
+      true,
+    );
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("`git fetch` was terminated by SIGKILL"))).toBe(true);
+  });
+
+  test("an empty fetch answer is the real answer 'fetched' (--quiet prints nothing; the exit code decides)", async () => {
+    // The fetch's stdout is never read, so an empty exit-0 answer is legitimate: the view trusts
+    // the exit code and reads FETCH_HEAD (dev's real fetch wrote it). Only the PR's fetch — the
+    // second — gets the empty answer, so dev's real fetch still runs.
+    let fetches = 0;
+    const { thrown, result, warnings } = await openPrs(
+      fetchableCrossRepo("cr-fetch-empty"),
+      (args) => {
+        if (args[0] !== "fetch") return undefined;
+        fetches += 1;
+        return fetches === 2 ? emptyAnswer() : undefined;
+      },
+      true,
+    );
+    expect(thrown).toBeNull();
+    expect(warnings.some((warning) => warning.includes("git fetch"))).toBe(false);
+    const coverage = (result as { coverage: { complete: boolean; refsRead: { ref: string }[] } }).coverage;
+    expect(coverage.complete).toBe(true);
+    expect(coverage.refsRead.map((ref) => ref.ref)).toEqual(["origin/dev", "refs/pull/1/head"]);
+  });
+
+  /** A fetchable fixture whose pull-request head is NOT local, so the view must fetch it. */
+  function fetchedPrFixture(slug: string): { root: string; prSha: string } {
+    const root = fetchableCrossRepo(slug);
+    const bare = join(BASE, `${slug}-remote`);
+    const author = freshRoot(`${slug}-author`);
+    gitRun(BASE, ["clone", "-q", bare, author]);
+    gitRun(author, ["checkout", "-qb", "feature-1"]);
+    write(author, "docs/pr.md", REF("Pr", "The pull request's body."));
+    gitRun(author, ["-c", "user.email=pr@example.invalid", "-c", "user.name=pr", "add", "-A"]);
+    gitRun(author, ["-c", "user.email=pr@example.invalid", "-c", "user.name=pr", "commit", "-qm", "pr"]);
+    const prSha = gitRun(author, ["rev-parse", "HEAD"]).trim();
+    gitRun(author, ["push", "-q", bare, "HEAD:refs/pull/1/head"]);
+    return { root, prSha };
+  }
+
+  /** {@link openPrs}, with a forge head that is NOT local (so the view fetches it). */
+  async function openPrsHead(
+    root: string,
+    head: string,
+    answerFor: Parameters<typeof withInjectedGitAnswer>[1],
+    allowPartial: boolean,
+  ) {
+    const warnings = new WarningCollector();
+    let thrown: unknown = null;
+    let result: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            result = await loadCrossRef({
+              root,
+              selection: { mode: "open-prs", refs: [] },
+              query: { text: "Body" },
+              forge: {
+                listOpenPullRequests: async () => ({
+                  ok: true,
+                  repository: "opum-ai/lore-cli",
+                  pullRequests: [{ number: 1, headRefName: "feature-1", headRefOid: head }],
+                }),
+              },
+              warnings,
+              allowPartial,
+            });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      answerFor,
+    );
+    return { thrown, result, warnings: warnings.list() };
+  }
+
+  test("a killed or empty FETCH_HEAD answer names the killed git: a warning with --allow-partial, exit 6 without", async () => {
+    for (const [slug, answer, named] of [
+      ["killed", killedAnswer, "was terminated by SIGKILL"],
+      ["empty", emptyAnswer, "ended well but gave no answer"],
+    ] as const) {
+      const fixture = fetchedPrFixture(`cr-fetchhead-${slug}`);
+      // dev's own fetch read-back is the FIRST `rev-parse FETCH_HEAD`; only the pull request's
+      // (the second) loses its answer, so dev is still read and --allow-partial can answer.
+      let heads = 0;
+      const killSecondHead = (args: readonly string[]): ChildAnswer | undefined => {
+        if (args[0] !== "rev-parse" || args[1] !== "FETCH_HEAD") return undefined;
+        heads += 1;
+        return heads === 2 ? answer() : undefined;
+      };
+      const partial = await openPrsHead(fixture.root, fixture.prSha, killSecondHead, true);
+      expect(partial.thrown).toBeNull();
+      expect(
+        partial.warnings.some((warning) => warning.includes("`git rev-parse FETCH_HEAD`") && warning.includes(named)),
+      ).toBe(true);
+      const coverage = (partial.result as { coverage: { refsUnreadable: { reason: string }[] } }).coverage;
+      expect(
+        coverage.refsUnreadable.some(
+          (ref) => ref.reason.includes("`git rev-parse FETCH_HEAD`") && ref.reason.includes(named),
+        ),
+      ).toBe(true);
+
+      const refusedFixture = fetchedPrFixture(`cr-fetchhead-${slug}-refused`);
+      let refusedHeads = 0;
+      const refused = await openPrsHead(
+        refusedFixture.root,
+        refusedFixture.prSha,
+        (args) => {
+          if (args[0] !== "rev-parse" || args[1] !== "FETCH_HEAD") return undefined;
+          refusedHeads += 1;
+          return refusedHeads === 2 ? answer() : undefined;
+        },
+        false,
+      );
+      expect(refused.thrown).toBeInstanceOf(LoreError);
+      expect(exitCodeFor(refused.thrown)).toBe(6);
+      const input = (refused.thrown as LoreError).input as {
+        coverage: { refsUnreadable: { reason: string }[] };
+      };
+      expect(
+        input.coverage.refsUnreadable.some(
+          (ref) => ref.reason.includes("`git rev-parse FETCH_HEAD`") && ref.reason.includes(named),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("with --allow-partial a killed FETCH_HEAD answer is named in the warning and the coverage, also in --json", async () => {
+    const fixture = fetchedPrFixture("cr-fetchhead-json");
+    const stdout = capture();
+    const stderr = capture();
+    let code: number | Promise<number> = 0;
+    let heads = 0;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          code = runQuery({
+            root: fixture.root,
+            output: { mode: "json", color: false },
+            args: ["Body", "--across-refs", "--allow-partial"],
+            stdout,
+            stderr,
+            crossRef: {
+              forge: {
+                listOpenPullRequests: async () => ({
+                  ok: true,
+                  repository: "opum-ai/lore-cli",
+                  pullRequests: [{ number: 1, headRefName: "feature-1", headRefOid: fixture.prSha }],
+                }),
+              },
+            },
+          });
+        })(),
+      (args) => {
+        if (args[0] !== "rev-parse" || args[1] !== "FETCH_HEAD") return undefined;
+        heads += 1;
+        return heads === 2 ? killedAnswer() : undefined;
+      },
+    );
+    expect(await code).toBe(0);
+    const envelope = JSON.parse(stdout.text()) as {
+      coverage: { complete: boolean; refsUnreadable: { reason: string }[] };
+    };
+    expect(envelope.coverage.complete).toBe(false);
+    expect(
+      envelope.coverage.refsUnreadable.some((ref) =>
+        ref.reason.includes("`git rev-parse FETCH_HEAD` was terminated by SIGKILL"),
+      ),
+    ).toBe(true);
+    expect(stderr.text()).toContain("`git rev-parse FETCH_HEAD` was terminated by SIGKILL");
+  });
+
+  test("a killed origin answer inside the forge discovery is incomplete coverage naming the killed git", async () => {
+    // The open-PR population: hasRemote and resolve answer for real (anchor checks), then the
+    // forge's OWN origin read — the second `remote get-url origin` — loses its answer.
+    const run = async (root: string, allowPartial: boolean) => {
+      let remoteCalls = 0;
+      let thrown: unknown = null;
+      let result: unknown = null;
+      const warnings = new WarningCollector();
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              result = await loadCrossRef({
+                root,
+                selection: { mode: "open-prs", refs: [] },
+                query: { text: "Body" },
+                forge: realForgeAdapter(),
+                warnings,
+                allowPartial,
+              });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args) => {
+          if (args[0] !== "remote") return undefined;
+          remoteCalls += 1;
+          return remoteCalls === 2 ? killedAnswer() : undefined;
+        },
+      );
+      return { thrown, result, warnings: warnings.list(), remoteCalls };
+    };
+
+    const partial = await run(fetchableCrossRepo("cr-forge-partial"), true);
+    expect(partial.thrown).toBeNull();
+    expect(partial.remoteCalls).toBe(2);
+    // The discovery failure is carried by the coverage object (the --json vehicle), never as a
+    // claim that no origin remote is configured.
+    const coverage = (partial.result as { coverage: { refsUnreadable: { reason: string }[] } }).coverage;
+    expect(
+      coverage.refsUnreadable.some((ref) =>
+        ref.reason.includes("`git remote get-url origin` was terminated by SIGKILL"),
+      ),
+    ).toBe(true);
+    expect(coverage.refsUnreadable.some((ref) => ref.reason.includes("no `origin` remote is configured"))).toBe(false);
+
+    const refused = await run(fetchableCrossRepo("cr-forge-refused"), false);
+    expect(refused.thrown).toBeInstanceOf(LoreError);
+    expect(exitCodeFor(refused.thrown)).toBe(6);
+    expect((refused.thrown as Error).message).toContain("`git remote get-url origin` was terminated by SIGKILL");
+  });
+
+  test("an empty origin answer inside the forge discovery is incomplete coverage naming it too", async () => {
+    // A configured remote always prints its URL, so the forge's own origin read answers nothing
+    // only when the answer was lost: incomplete coverage, never "no origin configured".
+    let remoteCalls = 0;
+    const warnings = new WarningCollector();
+    let thrown: unknown = null;
+    let result: unknown = null;
+    await withInjectedGitAnswer(
+      () =>
+        (async () => {
+          try {
+            result = await loadCrossRef({
+              root: fetchableCrossRepo("cr-forge-empty"),
+              selection: { mode: "open-prs", refs: [] },
+              query: { text: "Body" },
+              forge: realForgeAdapter(),
+              warnings,
+              allowPartial: true,
+            });
+          } catch (error) {
+            thrown = error;
+          }
+        })(),
+      (args) => {
+        if (args[0] !== "remote") return undefined;
+        remoteCalls += 1;
+        return remoteCalls === 2 ? emptyAnswer() : undefined;
+      },
+    );
+    expect(thrown).toBeNull();
+    expect(remoteCalls).toBe(2);
+    const coverage = (result as { coverage: { refsUnreadable: { reason: string }[] } }).coverage;
+    expect(
+      coverage.refsUnreadable.some((ref) =>
+        ref.reason.includes("`git remote get-url origin` ended well but gave no answer"),
+      ),
+    ).toBe(true);
+    expect(coverage.refsUnreadable.some((ref) => ref.reason.includes("no `origin` remote is configured"))).toBe(false);
+  });
+});
+
+// The indexed backend does not exist on Windows — the product answers "indexed retrieval is
+// unsupported on this platform" before it asks git, so the killed-answer fallback never runs there.
+// Gate like the other indexed suites do (indexed-retrieval/workspace-retrieval), naming the reason.
+const nativeDescribe = process.platform === "win32" ? describe.skip : describe;
+
+nativeDescribe(
+  "the indexed fallback names the killed git — where the native indexed backend exists (retrieval.ts)",
+  () => {
+    test("query and graph answer with exit 0 and a warning naming the killed HEAD answer, also in --json", async () => {
+      const root = freshRoot("rt-fallback");
+      makeCheckRepo(root);
+      for (const mode of ["plain", "json"] as const) {
+        const out = capture();
+        const err = capture();
+        let code: number | Promise<number> = 0;
+        await withInjectedGitAnswer(
+          () =>
+            (async () => {
+              code = runQuery({
+                root,
+                args: ["Body"],
+                output: { mode, color: false },
+                stdout: out,
+                stderr: err,
+                retrieval: loadRetrievalGraph,
+              });
+            })(),
+          (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+        );
+        expect(await code).toBe(0);
+        expect(out.text()).toContain("reference/page");
+        expect(err.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
+        expect(err.text()).toContain("using the in-memory reference backend");
+      }
+
+      const graphOut = capture();
+      const graphErr = capture();
+      let graphCode: number | Promise<number> = 0;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            graphCode = runGraph({
+              root,
+              output: { mode: "plain", color: false },
+              args: [],
+              stdout: graphOut,
+              stderr: graphErr,
+              retrieval: loadRetrievalGraph,
+            });
+          })(),
+        (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+      );
+      expect(await graphCode).toBe(0);
+      expect(graphErr.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
+    });
+
+    test("under the indexed policy the lost answer is the drift error, exit 6, nothing published", async () => {
+      const root = freshRoot("rt-indexed");
+      makeCheckRepo(root);
+      let thrown: unknown = null;
+      await withInjectedGitAnswer(
+        () =>
+          (async () => {
+            try {
+              await loadRetrievalGraph({ root, policy: "indexed" });
+            } catch (error) {
+              thrown = error;
+            }
+          })(),
+        (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+      );
+      expect(thrown).toBeInstanceOf(GitAnswerError);
+      expect(exitCodeFor(thrown)).toBe(6);
+    });
+  },
+);
+
+describe("the status-before-write question (backlog.ts)", () => {
+  test("a killed status answer is a drift error naming the signal; an exit-0 empty one is the real 'clean'", async () => {
+    const root = freshRoot("bl-status");
+    makeCheckRepo(root);
+    const adapter = createBacklogAdapter(() => {
+      throw new Error("the backlog binary is never reached");
+    }, root);
+
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => adapter.assertWriteReady?.());
+        expect(error).toBeInstanceOf(GitAnswerError);
+        expect((error as Error).message).toBe(
+          "`git status` was terminated by SIGKILL: lore could not commit backlog/ changes",
+        );
+        expect(exitCodeFor(error)).toBe(6);
+      },
+      (args) => (args[0] === "status" ? killedAnswer() : undefined),
+    );
+
+    await withInjectedGitAnswer(
+      () => {
+        // The output is not read and the exit code decides: an exit-0 empty answer IS "clean".
+        expect(() => adapter.assertWriteReady?.()).not.toThrow();
+      },
+      (args) => (args[0] === "status" ? emptyAnswer() : undefined),
+    );
+  });
+});
+
+describe("the origin question (decision-ref.ts)", () => {
+  /** A repo whose `origin` remote is written straight into `.git/config` (the fixture ruling: never `git remote add`). */
+  function repoWithOrigin(slug: string): string {
+    const root = freshRoot(slug);
+    makeCheckRepo(root);
+    appendFileSync(join(root, ".git", "config"), '[remote "origin"]\n\turl = git@github.com:opum-ai/lore-cli.git\n');
+    return root;
+  }
+
+  test("a killed origin answer is the usage error naming the killed git, still exit 2", async () => {
+    const root = repoWithOrigin("dr-killed");
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => resolveDecisionQualifier({ root }));
+        expect(error).toBeInstanceOf(LoreError);
+        expect((error as LoreError).type).toBe("usage");
+        expect(exitCodeFor(error)).toBe(2);
+        expect((error as Error).message).toBe(
+          "cannot qualify a decision id: `git remote get-url origin` was terminated by SIGKILL: could not read the repository's `origin` remote",
+        );
+      },
+      (args) => (args[0] === "remote" ? killedAnswer() : undefined),
+    );
+  });
+
+  test("an empty origin answer is the same usage error, still exit 2", async () => {
+    const root = repoWithOrigin("dr-empty");
+    await withInjectedGitAnswer(
+      () => {
+        const error = caught(() => resolveDecisionQualifier({ root }));
+        expect(error).toBeInstanceOf(LoreError);
+        expect((error as LoreError).type).toBe("usage");
+        expect(exitCodeFor(error)).toBe(2);
+        expect((error as Error).message).toContain(
+          "cannot qualify a decision id: `git remote get-url origin` ended well but gave no answer",
+        );
+      },
+      (args) => (args[0] === "remote" ? emptyAnswer() : undefined),
+    );
+  });
+
+  test("a readable origin and a missing one still behave as before", () => {
+    expect(resolveDecisionQualifier({ root: repoWithOrigin("dr-ok") })).toBe("lore-cli");
+    const without = freshRoot("dr-none");
+    makeCheckRepo(without);
+    const error = caught(() => resolveDecisionQualifier({ root: without }));
+    expect(error).toBeInstanceOf(LoreError);
+    expect((error as LoreError).type).toBe("usage");
+    expect((error as Error).message).toContain("no readable `origin` remote");
   });
 });
 
@@ -493,6 +1711,14 @@ describe("the lock questions (advisory-lock.ts)", () => {
       match: (args: readonly string[]) => args[0] === "show" && args[1] === "-s" && args[3] === "HEAD",
       killedText:
         "`git show -s --format=%cI HEAD` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+    },
+    {
+      // OCTX-970 part 2: the index-path question that points the diff's forced refresh away from
+      // the real index is judged like every other question.
+      slug: "index-path",
+      match: (args: readonly string[]) => args[0] === "rev-parse" && args[1] === "--git-path",
+      killedText:
+        "`git rev-parse --git-path index` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     },
   ] as const;
 
@@ -954,12 +2180,12 @@ exec ${shQuote(REAL_GIT)} "$@"
     const root = freshRoot("k-ignored");
     makeIgnoredLinkRepo(root);
     const before = snapshot(root);
-    const result = await runKillCli(root, ["check", "--json"], { pattern: "ls-files --others --ignored" });
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "status --porcelain=v1" });
     expect(result.code).toBe(6);
     const error = errorEnvelope(result.stderr);
     expect(error.error_type).toBe("drift");
     expect(error.message).toBe(
-      "`git ls-files --others --ignored` was terminated by SIGKILL: could not tell which files git ignores",
+      "`git status --porcelain=v1 --branch --ignored=matching` was terminated by SIGKILL: could not tell which files git ignores",
     );
     expect(snapshot(root)).toEqual(before);
   });
@@ -1074,6 +2300,26 @@ exec ${shQuote(REAL_GIT)} "$@"
     expect(result.stdout).toBe("");
     expect(errorEnvelope(result.stderr).message).toBe(
       "`git rev-parse HEAD` was terminated by SIGKILL: could not resolve the repository's history",
+    );
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  test("a killed ignored-files answer through agents writes no bridge file and exits 6", async () => {
+    const root = freshRoot("k-agents");
+    makeIgnoredLinkRepo(root);
+    write(
+      root,
+      "docs/constitution.md",
+      "---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1\n\n- rule: MUST do right\n",
+    );
+    write(root, "docs/.gitignore", "secret.md\nconstitution.md\n");
+    gitRun(root, ["add", "-A"]);
+    gitRun(root, ["commit", "-qm", "constitution ignored"]);
+    const before = snapshot(root);
+    const result = await runKillCli(root, ["agents", "--json"], { pattern: "status --porcelain=v1" });
+    expect(result.code).toBe(6);
+    expect(errorEnvelope(result.stderr).message).toContain(
+      "`git status --porcelain=v1 --branch --ignored=matching` was terminated by SIGKILL",
     );
     expect(snapshot(root)).toEqual(before);
   });

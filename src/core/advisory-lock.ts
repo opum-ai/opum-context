@@ -184,20 +184,26 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
+  statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { hostname as osHostname } from "node:os";
+import { hostname as osHostname, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
+import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgedGitOutput } from "../adapters/git-answer";
 import { errnoCode, LoreError } from "../errors";
 import { VERSION } from "../meta";
@@ -303,7 +309,10 @@ export type GitRunner = (root: string, args: readonly string[]) => GitResult;
  */
 export const realGitRunner: GitRunner = (root, args) => {
   try {
-    const proc = childAnswer("git", args, { cwd: root, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    // The ONE shared question environment (OCTX-970 part 2): no optional locks for the status
+    // questions (a stale index must keep its bytes), and English for the stderr that decides
+    // "not a git repository".
+    const proc = childAnswer("git", args, { cwd: root, env: gitQuestionEnv() });
     return {
       ok: (proc.exitCode ?? 1) === 0,
       stdout: proc.stdout.toString(),
@@ -482,8 +491,52 @@ export function commandInputHash(options: CommandInputOptions): string | null {
       : ["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"];
   const diffQuestion = `git ${diffArgs.join(" ")}`;
   // With the user's `diff.autoRefreshIndex=false`, a file with a new time but the same content
-  // gives exit 1 and no output; refreshing makes git answer "no differences" (exit 0).
-  const diff = git(toplevel, ["-c", "diff.autoRefreshIndex=true", ...diffArgs]);
+  // gives exit 1 and no output; refreshing makes git answer "no differences" (exit 0). Git
+  // performs that forced refresh by REWRITING the index even under GIT_OPTIONAL_LOCKS=0
+  // (measured) — the tree hash is a read-only question, so the refresh is pointed at a private
+  // COPY of the index: the answer is byte-identical and `.git/index` keeps its bytes (OCTX-970
+  // part 2). A temp-copy failure falls back to the plain diff (same answer, the index side
+  // effect is all that differs).
+  const indexPathResult = git(toplevel, ["rev-parse", "--git-path", "index"]);
+  const indexPathOutput = judgedGitOutput(indexPathResult, {
+    command: "git rev-parse --git-path index",
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: false,
+  });
+  const diff = diffAgainstPrivateIndex(() => (indexPathResult.ok ? resolve(toplevel, indexPathOutput.trim()) : null));
+  function diffAgainstPrivateIndex(indexPath: () => string | null): ReturnType<GitRunner> {
+    let tempRoot: string | null = null;
+    let privateIndex: string | null = null;
+    try {
+      const index = indexPath();
+      if (index !== null) {
+        tempRoot = mkdtempSync(join(tmpdir(), "opum-context-diff-index-"));
+        privateIndex = join(tempRoot, "index");
+        copyIndexKeepingAge(index, privateIndex);
+      }
+      const previous = process.env.GIT_INDEX_FILE;
+      try {
+        if (privateIndex !== null) process.env.GIT_INDEX_FILE = privateIndex;
+        return git(toplevel, ["-c", "diff.autoRefreshIndex=true", ...diffArgs]);
+      } finally {
+        if (previous === undefined) delete process.env.GIT_INDEX_FILE;
+        else process.env.GIT_INDEX_FILE = previous;
+      }
+    } catch {
+      // The copy failed: answer without the private index (the refresh may then write the real
+      // one, exactly as before this protection existed).
+      return git(toplevel, ["-c", "diff.autoRefreshIndex=true", ...diffArgs]);
+    } finally {
+      if (tempRoot !== null) {
+        try {
+          rmSync(tempRoot, { recursive: true, force: true });
+        } catch {
+          // Best effort.
+        }
+      }
+    }
+  }
   // A killed child throws here. Exit 0 with no output IS the answer ("no differences"), so the
   // judge lets it pass and the exit code below decides what the output means.
   const diffOutput = judgedGitOutput(diff, {
@@ -544,6 +597,28 @@ export function commandInputHash(options: CommandInputOptions): string | null {
     field("untracked-bytes", fileDigest(join(toplevel, path)));
   }
   return hash.digest("hex");
+}
+
+/**
+ * Copy the index file so that the copy is never NEWER than the original. Git reads a tracked file
+ * again when the file's time is not older than the index's time (an edit of the same length within
+ * the same second looks unchanged to `stat`); a copy with a new time loses that protection, and the
+ * run would reuse a result computed before the edit (OCTX-970). The time is set to the microsecond
+ * below the original's, the finest `utimes` keeps; where the file system still reports a later time,
+ * to the whole second before. Throws when neither holds, and the caller then does not use the copy.
+ */
+function copyIndexKeepingAge(source: string, target: string): void {
+  // Read BEFORE the copy: an index replaced in between then gets an older time, never a newer one.
+  const original = statSync(source, { bigint: true });
+  copyFileSync(source, target);
+  const microseconds = original.mtimeNs / 1000n - 2n;
+  const atime = Number(original.atimeNs / 1_000_000_000n);
+  utimesSync(target, atime, Number(microseconds) / 1e6);
+  if (statSync(target, { bigint: true }).mtimeNs <= original.mtimeNs) return;
+  utimesSync(target, atime, Number(original.mtimeNs / 1_000_000_000n) - 1);
+  if (statSync(target, { bigint: true }).mtimeNs > original.mtimeNs) {
+    throw new Error("could not give the index copy the age of the index");
+  }
 }
 
 /**

@@ -37,6 +37,8 @@ import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
 import { childAnswer } from "./child-answer";
 import { dataPath } from "./data-directory";
+import { gitQuestionEnv } from "./git";
+import { judgeGitAnswer } from "./git-answer";
 import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
 import { planStart, startRefusal } from "./start-program";
@@ -993,8 +995,16 @@ export function createBacklogAdapter(
       const status = childAnswer(
         "git",
         ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ":(literal)backlog/"],
-        { cwd: root },
+        { cwd: root, env: gitQuestionEnv() },
       );
+      // The output is not read and the exit code decides, so an exit-0 empty answer IS "clean";
+      // a child ended by a signal is never an answer at all, and the error names it (OCTX-970).
+      judgeGitAnswer(status, {
+        command: "git status",
+        consequence: "lore could not commit backlog/ changes",
+        hint: "check the repository's git state (a dirty index, a rejected pre-commit hook, …)",
+        emptyIsLegitimate: true,
+      });
       if (status.exitCode !== 0) {
         const stderr = status.stderr.toString("utf8");
         throw new LoreError(
