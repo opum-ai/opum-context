@@ -34,7 +34,7 @@ export interface ProbeOptions {
 
 export interface ProbeResult {
   ok: boolean;
-  kind: "ran" | "spawn-error" | "no-status" | "fixture-error" | "marker-read" | "control-failed";
+  kind: "ran" | "spawn-error" | "git-error" | "no-status" | "fixture-error" | "old-build" | "control-failed";
   exitCode: number | null;
   /** The signal that ended the process, when `kind` is "no-status". */
   signal?: string | null;
@@ -105,6 +105,6 @@ export function main(
     git?: SpawnLike;
     makeDir?: () => string;
     removeDir?: (dir: string) => void;
-    read?:(path: string) => string;
+    read?: (path: string) => string;
   },
 ): number;

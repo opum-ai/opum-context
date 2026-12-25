@@ -54,17 +54,22 @@ interface Answers {
   control?: SpawnResult;
   /** The repositories whose written CLAUDE.md carries the marker rule; `null` writes no file at all. */
   marker?: string[] | null;
+  /** What those files carry. */
+  carried?: string;
 }
 
 /** A seam that answers the generating calls and the two checking calls; `checked` is the non-ASCII one. */
-function seam(checked: SpawnResult, { written = WROTE, control = CLEAN, marker = [] }: Answers = {}) {
+function seam(
+  checked: SpawnResult,
+  { written = WROTE, control = CLEAN, marker = [], carried = MARKER_RULE }: Answers = {},
+) {
   const calls: Call[] = [];
   const spawn: SpawnLike = (binary, args, options) => {
     calls.push({ binary, args, cwd: options.cwd, env: options.env });
     const repo = basename(options.cwd as string);
     if (args.includes("--check")) return repo === "ascii" ? control : checked;
     if (written.status === 0 && marker !== null) {
-      writeFileSync(join(options.cwd as string, "CLAUDE.md"), marker.includes(repo) ? MARKER_RULE : "x");
+      writeFileSync(join(options.cwd as string, "CLAUDE.md"), marker.includes(repo) ? carried : "x");
     }
     return written;
   };
@@ -98,14 +103,70 @@ describe("release gate probe: --expect present", () => {
     expect(err).toContain("exited 6, but --expect present requires exit 0");
     expect(err).toContain("out-of-date");
   });
+});
+
+/** The one refusal of a binary that reads the ignored file. */
+const OLD_BUILD = "this build reads a Constitution that Git ignores; it is an old build or the feature is missing";
+
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+
+/**
+ * This checkout's real CLI behind the seam. In the repository `unignored`, the fixture's `.gitignore`
+ * line is taken away first, so the CLI reads that Constitution, as a build without the feature does.
+ * `written` receives each CLAUDE.md as it was generated.
+ */
+function realCli(unignored: string | null, written: Record<string, string> = {}): SpawnLike {
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  return (_binary, args, options) => {
+    const cwd = options.cwd as string;
+    const repo = basename(cwd);
+    if (repo === unignored) writeFileSync(join(cwd, ".gitignore"), "");
+    const answer = spawnSync(process.execPath, ["run", CLI, ...args], { ...options, encoding: "utf8" as const });
+    if (!args.includes("--check")) written[repo] = readFileSync(join(cwd, "CLAUDE.md"), "utf8");
+    return answer;
+  };
+}
+
+describe("release gate probe: a build that reads the ignored file is refused", () => {
+  test.each([
+    ["ascii"],
+    ["non-ascii"],
+  ])("CONTROL, real code: with the .gitignore line gone (%s) CLAUDE.md carries the marker rule", (repo) => {
+    const written: Record<string, string> = {};
+    invoke(["--binary", "/fresh/lore", "--expect", "present"], { spawn: realCli(repo, written) });
+    expect(written[repo]).toContain(MARKER_RULE);
+    expect(written[repo]).toContain("**Constitution:**");
+  });
 
   test.each([
-    ["non-ascii"],
     ["ascii"],
-  ])("a written file that carries the marker rule (%s) fails, though the check is clean", (repo) => {
-    const run = present(CLEAN, { marker: [repo] });
+    ["non-ascii"],
+  ])("an old program that reads the ignored file (%s) and accepts its own file gives exit 1", (repo) => {
+    const run = invoke(["--binary", "/old/lore", "--expect", "present"], { spawn: realCli(repo) });
     expect(run.code).toBe(1);
-    expect(run.err.join("\n")).toContain("read a Constitution that Git ignores");
+    expect(run.err.join("\n")).toContain(OLD_BUILD);
+    expect(run.out).toEqual([]);
+  });
+
+  test.each([
+    ["ascii", "the marker rule", MARKER_RULE],
+    ["non-ascii", "the marker rule", MARKER_RULE],
+    ["ascii", "only a Constitution line", "- **Constitution:** `docs/uber.md`, version `1.0.0`\n"],
+    ["non-ascii", "only a Constitution line", "- **Constitution:** `docs/\u00fcber.md`, version `1.0.0`\n"],
+  ])("a written file (%s) that carries %s fails, though the check is clean", (repo, _what, carried) => {
+    const run = present(CLEAN, { marker: [repo], carried });
+    expect(run.code).toBe(1);
+    expect(run.err.join("\n")).toContain(OLD_BUILD);
+  });
+
+  test.each([
+    ["the marker rule", MARKER_RULE],
+    ["only a Constitution line", "- **Constitution:** `docs/\u00fcber.md`, version `1.0.0`\n"],
+  ])("absent: a FRESH file that carries %s says the build is old (exit 2)", (_what, carried) => {
+    const run = absent(REJECTED, { marker: ["non-ascii"], carried });
+    expect(run.code).toBe(2);
+    expect(run.err.join("\n")).toContain(`/fresh/lore: ${OLD_BUILD}`);
+    expect(run.err).not.toContain(STALE_CONTROL_GUIDANCE);
   });
 });
 
@@ -145,12 +206,6 @@ describe("release gate probe: --expect absent", () => {
     expect(run.err.join("\n")).toContain("plain ASCII name");
     expect(run.err.join("\n")).toContain("proves nothing");
   });
-
-  test("a FRESH file that carries the marker rule is not a fixture to judge the previous release by (exit 2)", () => {
-    const run = absent(REJECTED, { marker: ["non-ascii"] });
-    expect(run.code).toBe(2);
-    expect(run.err.join("\n")).toContain("could not write the agent file");
-  });
 });
 
 describe("release gate probe: the signature is a WHOLE line", () => {
@@ -188,11 +243,16 @@ describe("release gate probe: nothing measured is never a pass", () => {
     }
   });
 
-  test("a `git init` that fails exits 2", () => {
-    const git: SpawnLike = () => ({ status: 128, stderr: "fatal: nope\n" });
-    const run = invoke(["--binary", "/fresh/lore", "--expect", "present"], { ...seam(CLEAN), git });
+  test.each([
+    ["ends nonzero", { status: 128, stderr: "fatal: nope\n" }, "fatal: nope"],
+    ["cannot be run", { status: null, error: new Error("spawn git ENOENT") }, "spawn git ENOENT"],
+  ])("a `git init` that %s exits 2 and blames Git, not a binary", (_name, answer, detail) => {
+    const run = invoke(["--binary", "/fresh/lore", "--expect", "present"], { ...seam(CLEAN), git: () => answer });
     expect(run.code).toBe(2);
-    expect(run.err.join("\n")).toContain("fatal: nope");
+    const err = run.err.join("\n");
+    expect(err).toContain("`git init` failed in the scratch directory");
+    expect(err).toContain(detail);
+    expect(err).not.toContain("binary");
   });
 
   test("a binary that cannot be run exits 2", () => {
@@ -266,7 +326,7 @@ describe("release gate probe: where it runs", () => {
         seen[basename(cwd)] = {
           ignore: readFileSync(join(cwd, ".gitignore"), "utf8"),
           listed,
-          rule: readFileSync(join(cwd, "docs", name), "utf8").includes(`- rule: MUST ${MARKER_RULE}\n`),
+          rule: readFileSync(join(cwd, "docs", name), "utf8").includes(`### P1. Marker\n\nIt MUST ${MARKER_RULE}.\n`),
         };
       }
       return inner.spawn(binary, args, options);
@@ -308,11 +368,7 @@ describe("release gate probe: where it runs", () => {
   });
 
   test("REAL FRESH CODE: this checkout's CLI does not read the ignored Constitution (the feature itself)", () => {
-    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
-    const cli = join(import.meta.dir, "..", "src", "cli.ts");
-    const spawn: SpawnLike = (_binary, args, options) =>
-      spawnSync(process.execPath, ["run", cli, ...args], { ...options, encoding: "utf8" as const });
-    const result = runProbe({ binary: "unused-because-the-seam-maps-it", expect: "present", spawn });
+    const result = runProbe({ binary: "unused-because-the-seam-maps-it", expect: "present", spawn: realCli(null) });
     expect(result.output).toContain("CLAUDE.md");
     expect(result.kind).toBe("ran");
     expect(result.exitCode).toBe(0);

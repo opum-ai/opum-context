@@ -152,7 +152,7 @@ runs:
           # with quest.version-pair-mismatch. A Linux/macOS caller with no source-ref therefore
           # fails early at the build step below rather than substituting. The Windows
           # release-gate-probe legs are the path this closes: their probe runs `lore agents
-          # --check --target codex`, which drives no quest adapter, so the newest published binary
+          # --check --target claude`, which drives no quest adapter, so the newest published binary
           # is enough for them. This is CI tooling only: the managed CLAUDE.md block is untouched.
           if [ "$RUNNER_OS" = "Windows" ]; then
             latest_err="$(mktemp)"

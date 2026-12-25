@@ -10,7 +10,9 @@
 //
 //   FRESH    — the binary unpacked from this run's matching-host-qualified platform tarball,
 //              run with --expect present: it writes CLAUDE.md in a scratch repository, the file
-//              must not carry the marker rule, and `agents --check --target claude` must exit 0.
+//              must carry neither the marker rule nor a `**Constitution:**` line, and
+//              `agents --check --target claude` must exit 0. The check alone cannot tell: a build
+//              without the feature reads the ignored file and then accepts its own CLAUDE.md.
 //   PREVIOUS — the platform package at npm's `latest` (deliberately NOT the release-candidate
 //              dist-tag), run with --expect absent against files the FRESH binary wrote
 //              (--fresh-binary): the same check must exit NONZERO and carry a whole output line
@@ -64,11 +66,11 @@
 //
 // EXIT CODES
 //   0  the expectation held
-//   1  it did not: the fresh binary failed `agents --check` or wrote the marker rule, the
+//   1  it did not: the fresh binary failed `agents --check` or read the ignored file, the
 //      previous binary passed the check, failed it without the exact signature, or failed on
 //      the plain ASCII name too
-//   2  usage error, a binary or `git init` could not be run, the fresh binary could not write
-//      CLAUDE.md (or, for `absent`, wrote the marker rule into it), or a process ended without
+//   2  usage error, a binary could not be run, `git init` failed, the fresh binary could not
+//      write CLAUDE.md (or, for `absent`, read the ignored file), or a process ended without
 //      an exit status (killed by a signal) — nothing was measured, which is never a pass
 
 import { spawnSync } from "node:child_process";
@@ -82,6 +84,9 @@ const PROBED_FEATURE = "the recognition of ignored files with non-ASCII names";
 
 /** The rule in both scratch Constitutions; a CLAUDE.md that carries it read an ignored file. */
 export const MARKER_RULE = "zzreleaseprobemarker";
+
+/** `agents` opens its Constitution entry with this, so a CLAUDE.md that carries it read one too. */
+const CONSTITUTION_LINE = "**Constitution:**";
 
 /** The two repositories inside the scratch directory. The names are written by node, never a shell. */
 const CONTROL = { dir: "ascii", name: "uber.md" };
@@ -499,7 +504,7 @@ function writeRepository(root, name) {
   writeFileSync(join(root, "docs", "index.md"), "# Docs\n");
   writeFileSync(
     join(root, "docs", name),
-    `---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1\n\n- rule: MUST ${MARKER_RULE}\n`,
+    `---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1. Marker\n\nIt MUST ${MARKER_RULE}.\n`,
   );
 }
 
@@ -513,9 +518,9 @@ function stopped(kind, { exitCode = null, output = "", ...rest } = {}) {
  * `<binary> agents --check --target claude` and decide whether the expectation holds.
  *
  * The files are always written by the fresh binary (for `present` that is `binary` itself), so
- * both arms judge the SAME bytes. "spawn-error", "fixture-error" and "no-status" mean nothing was
- * measured. "marker-read" is a `present` binary that read the ignored file; "control-failed" is a
- * previous release that does not accept the plain ASCII repository either.
+ * both arms judge the SAME bytes. "spawn-error", "git-error", "fixture-error" and "no-status" mean
+ * nothing was measured. "old-build" is a fresh binary that read the ignored file; "control-failed"
+ * is a previous release that does not accept the plain ASCII repository either.
  *
  * `spawn` and `git` are child_process.spawnSync seams, so every arm is testable on every platform.
  * `makeDir`/`removeDir` are the scratch-directory seam.
@@ -539,9 +544,9 @@ export function runProbe({
       writeRepository(root, repository.name);
       const options = spawnOptions(root, gitConfig);
       const initialised = git("git", ["init", "-q"], options);
-      if (initialised.error) return stopped("spawn-error", { detail: messageOf(initialised.error) });
+      if (initialised.error) return stopped("git-error", { output: messageOf(initialised.error) });
       if (initialised.status !== 0) {
-        return stopped("fixture-error", { exitCode: initialised.status, output: streamsOf(initialised) });
+        return stopped("git-error", { exitCode: initialised.status, output: streamsOf(initialised) });
       }
 
       const written = spawn(expect === "present" ? binary : freshBinary, ["agents", "--target", "claude"], options);
@@ -553,9 +558,10 @@ export function runProbe({
           output: streamsOf(written),
         });
       }
-      if (readFileSync(file, "utf8").includes(MARKER_RULE)) {
-        const output = `CLAUDE.md in the ${repository.dir} repository carries the rule of the ignored docs/${repository.name}`;
-        return stopped(expect === "present" ? "marker-read" : "fixture-error", { exitCode: 0, output });
+      const text = readFileSync(file, "utf8");
+      if (text.includes(MARKER_RULE) || text.includes(CONSTITUTION_LINE)) {
+        const output = `CLAUDE.md in the ${repository.dir} repository carries the ignored docs/${repository.name}`;
+        return stopped("old-build", { exitCode: 0, output });
       }
 
       const result = spawn(binary, ["agents", "--check", "--target", "claude"], options);
@@ -628,21 +634,31 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
   }
 
   const command = `${args.binary} agents --check --target claude`;
+  const writer = args.expect === "present" ? args.binary : args.freshBinary;
 
-  if (result.kind === "fixture-error") {
+  if (result.kind === "git-error") {
     err(
-      `::error::release gate probe: the fresh binary ${args.expect === "present" ? args.binary : args.freshBinary} could not write the agent file it was asked to, or the scratch repository could not be made (exit ${result.exitCode ?? "none"}). Nothing was measured — a probe without a file to check cannot satisfy either expectation, so this is never a pass.`,
+      `::error::release gate probe: \`git init\` failed in the scratch directory (exit ${result.exitCode ?? "none"}). Nothing was measured, so this is never a pass.`,
     );
     if (result.output !== "") err(result.output);
     return 2;
   }
 
-  if (result.kind === "marker-read") {
+  if (result.kind === "fixture-error") {
     err(
-      `::error::release gate probe: ${args.binary} read a Constitution that Git ignores, so --expect present fails (${PROBED_FEATURE}).`,
+      `::error::release gate probe: the fresh binary ${writer} could not write the agent file it was asked to (exit ${result.exitCode ?? "none"}). Nothing was measured — a probe without a file to check cannot satisfy either expectation, so this is never a pass.`,
+    );
+    if (result.output !== "") err(result.output);
+    return 2;
+  }
+
+  // The build under release is at fault here, on either arm, so no advice to move the probe.
+  if (result.kind === "old-build") {
+    err(
+      `::error::release gate probe: ${writer}: this build reads a Constitution that Git ignores; it is an old build or the feature is missing (${PROBED_FEATURE}).`,
     );
     err(result.output);
-    return 1;
+    return args.expect === "present" ? 1 : 2;
   }
 
   if (result.kind === "control-failed") {

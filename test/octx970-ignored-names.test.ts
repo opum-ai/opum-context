@@ -46,7 +46,7 @@ function write(base: string, rel: string, content: string): void {
 
 /** A Constitution whose rule is `marker` and whose broken link makes `check` name the file. */
 const constitution = (marker: string) =>
-  `---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1\n\n- rule: MUST ${marker}\n\nSee [gone](gone-${marker}.md).\n`;
+  `---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1. Marker\n\nIt MUST ${marker}.\n\nSee [gone](gone-${marker}.md).\n`;
 
 const RULE = "zzmarker";
 
@@ -86,6 +86,14 @@ function expectUnread(project: string): void {
   expect(check.output).not.toContain(RULE);
   expect(check.code).toBe(0);
 }
+
+describe("the control of `expectUnread`", () => {
+  test("a Constitution that Git does not ignore puts its marker into CLAUDE.md", () => {
+    const { project } = makeRepo("not-ignored", "\u00fcber.md", "nothing-of-that-name.md");
+    expect(run(project, "agents").code).toBe(0);
+    expect(readFileSync(join(project, "CLAUDE.md"), "utf8")).toContain(RULE);
+  });
+});
 
 describe("a decomposed name on the disk, composed by git", () => {
   const name = "pr\u00e9cis";
