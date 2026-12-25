@@ -148,11 +148,11 @@ runs:
           # WHY WINDOWS ONLY (DEC-317 (a43)). Linux/macOS callers that passed a source-ref keep the
           # exact declared version from the source build: lore's pair lock (LCLI-650) refuses any
           # other quest version, and the ci.yml docs-gate, compile-smoke and tracker jobs drive
-          # lore 1.0.0 against the declared quest 1.0.0, so a substituted 0.15.1 would redden them
+          # lore 1.0.1 against the declared quest 1.0.1, so a substituted 1.0.0 would redden them
           # with quest.version-pair-mismatch. A Linux/macOS caller with no source-ref therefore
           # fails early at the build step below rather than substituting. The Windows
           # release-gate-probe legs are the path this closes: their probe runs `lore agents
-          # --check --target codex`, which drives no quest adapter, so the newest published binary
+          # --check --target claude`, which drives no quest adapter, so the newest published binary
           # is enough for them. This is CI tooling only: the managed CLAUDE.md block is untouched.
           if [ "$RUNNER_OS" = "Windows" ]; then
             latest_err="$(mktemp)"

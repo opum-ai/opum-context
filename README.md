@@ -31,23 +31,23 @@ semantic exit codes, machine-readable `--json`).
 
 - Built on **Bun + TypeScript** with an exact-pinned **Commander** parser fed by
   its capability manifest; Opum Context itself owns output, errors, and process lifecycle.
-- Published on npm as<!--lore-version:published-bullet:begin--> **`@opum-ai/context@1.0.0`** (bin `opum-context`) with six
+- Published on npm as<!--lore-version:published-bullet:begin--> **`@opum-ai/context@1.0.1`** (bin `opum-context`) with six
   exact-pinned platform packages, including Windows ARM64.<!--lore-version:published-bullet:end-->
 - The agent bridge is a generated **`.claude/skills/lore/SKILL.md`** plus a tiny
   CLAUDE.md nudge and `opum-context instructions`. An **MCP server is secondary and
   deferred to v2**.
 
-> **Status:<!--lore-version:status:begin--> 1.0.0 released.** Tag `v1.0.0`, the qualified workflow artifacts,
+> **Status:<!--lore-version:status:begin--> 1.0.1 released.** Tag `v1.0.1`, the qualified workflow artifacts,
 > all seven public `@opum-ai/context*` npm packages with `latest` moved on each,
-> and a clean-registry install agree on `1.0.0`.<!--lore-version:status:end-->
+> and a clean-registry install agree on `1.0.1`.<!--lore-version:status:end-->
 
-Every package of 1.0.0 is built and staged by GitHub Actions with npm
+Every package of this release is built and staged by GitHub Actions with npm
 provenance. `npm audit signatures`, run in a project that has the package
 installed, verifies it. The command also passes when a package has no
 attestation, so check that this one and its platform package, which holds the
 program, are in the `verified` list of
-`npm audit signatures --json --include-attestations`. Use it with Opum Tasks
-1.0.0; the two are tested together.
+`npm audit signatures --json --include-attestations`. Use it with the same
+version of Opum Tasks; the two are tested together.
 
 ---
 
@@ -112,7 +112,7 @@ Using only `npx` or `bunx` leaves the command off `PATH`; with the new package a
 `@opum-ai/lore` package installed; with `@opum-ai/context` alone, use `opum-context`.
 
 If `opum-tasks` is not found, install it first with
-`npm install -g @opum-ai/tasks@1.0.0`. `quest` is only for those who have the older
+`npm install -g @opum-ai/tasks@1.0.1`. `quest` is only for those who have the older
 `@opum-ai/quest` package installed; it takes the same arguments.
 
 Starting with `0.2.0`, the launcher installs only the matching script-free
@@ -140,7 +140,7 @@ per-platform compiled binary delivered as `optionalDependencies` (built with
 `bun build --compile`, `-baseline` x64 targets). In `0.2.0`, all JavaScript
 libraries became build-only and are not installed transitively with the
 launcher. You also need the CLI of the tracker you couple to on `PATH`: Opum
-Tasks for the default backend (`npm install -g @opum-ai/tasks@1.0.0`, pinned to the
+Tasks for the default backend (`npm install -g @opum-ai/tasks@1.0.1`, pinned to the
 version Opum Context requires and used by the quickstart below), or a `--json`-capable
 Backlog.md (>=1.49.0) — e.g. `npm install -g backlog.md`; see the
 [runbook](docs/runbooks/backlog-json-patch.md).

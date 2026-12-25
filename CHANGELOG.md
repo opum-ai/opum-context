@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-26
+
 ### Fixed
 
-- **A killed or empty Git answer is no longer read as "nothing there"** (OCTX-970). Where the result depends on the answer, the command ends with exit 6 and names the Git command. Where the result is complete without it, the command goes on and names the Git command in a warning, also with `--json`. In a bare repository `check` now ends with exit 6.
+- **A killed or empty Git answer is no longer read as "nothing there"** (OCTX-970). Where the result depends on the answer, the command ends with exit 2 or 6 and names the Git command. Where the result is complete without it, the command goes on and names the Git command in a warning, also with `--json`. In a bare repository `check` now ends with exit 6.
 
 - Files that Git ignores are now recognised whatever letters their names contain. In earlier versions, an ignored Constitution file with an accented or other non-ASCII letter in its name or folder was not recognised, and `agents` could copy its rules into the agent instructions. If you have such a file, check CLAUDE.md and AGENTS.md, also in what you already committed.
 

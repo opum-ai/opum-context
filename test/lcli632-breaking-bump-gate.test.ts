@@ -410,19 +410,18 @@ describe("the quest-side read (AC3, enforced)", () => {
 test("the real CHANGELOG: --next checks the named version's own section when it exists and [Unreleased] otherwise; the no-flag arm is the version's own section (canonical since LCLI-649)", () => {
   const real = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-  // The bump's own section is the checked one: 1.0.0 has a "## [1.0.0]"
-  // heading, so it is checked against the versioned section below it (0.15.1;
-  // the non-versioned "History: lore" heading between them is not a version
-  // section). It carries no `### Changed (breaking)` heading, so it reads
-  // `breaking: false` and the 0.15.1 -> 1.0.0 major bump is clean. package.json
-  // names 1.0.0, so the CLI with no flag selects the same section.
+  // The bump's own section is the checked one: 1.0.1 has a "## [1.0.1]"
+  // heading, so it is checked against the versioned section below it (1.0.0).
+  // It carries no `### Changed (breaking)` heading, so it reads
+  // `breaking: false` and the 1.0.0 -> 1.0.1 patch bump is clean. package.json
+  // names 1.0.1, so the CLI with no flag selects the same section.
   // The literals below are this release's; if package.json moves without them, say so here.
-  expect(version).toBe("1.0.0");
-  const next = breakingBumpProblems(real, "1.0.0");
+  expect(version).toBe("1.0.1");
+  const next = breakingBumpProblems(real, "1.0.1");
   expect(next).toMatchObject({
-    source: "## [1.0.0] - 2026-12-11",
-    previous: "0.15.1",
-    level: "major",
+    source: "## [1.0.1] - 2026-12-26",
+    previous: "1.0.0",
+    level: "patch",
     breaking: false,
   });
   expect(next.problems).toEqual([]);
@@ -436,8 +435,8 @@ test("the real CHANGELOG: --next checks the named version's own section when it 
   expect(asPatch).toMatchObject({ level: "patch", breaking: true });
   expect(asPatch.problems.length).toBeGreaterThan(0);
   // Unreleased arm on the real tree: [Unreleased] is empty, so a patch above
-  // the current version reads [Unreleased] against 1.0.0 and is clean.
-  const patch = breakingBumpProblems(real, "1.0.1");
+  // the current version reads [Unreleased] against 1.0.1 and is clean.
+  const patch = breakingBumpProblems(real, "1.0.2");
   expect(patch).toMatchObject({ source: "## [Unreleased]", previous: version, level: "patch", breaking: false });
   expect(patch.problems).toEqual([]);
   // The released section below it. LCLI-649 converted its legacy
