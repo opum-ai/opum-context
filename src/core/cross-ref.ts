@@ -43,6 +43,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { type ForgeAdapter, realForgeAdapter } from "../adapters/forge";
+import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { LoreError, singleLine, stripAnsiAndControls, type WarningCollector } from "../errors";
 import { parseStoreZip } from "../zip-store";
@@ -98,7 +99,14 @@ export interface CrossRefSelection {
 }
 
 /** One step of local git plumbing, classified rather than thrown (the view's failures are coverage, not crashes). */
-export type GitStep<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
+export type GitStep<T> =
+  | { readonly ok: true; readonly value: T }
+  /**
+   * `lost` marks a LOST answer (a killed child, or an exit-0 empty one on a question where empty
+   * is not a real answer), whose reason names the killed git (OCTX-970): the anchor check reads it
+   * to answer exit 6 instead of the exit-3 "does not resolve" a plain failure keeps.
+   */
+  | { readonly ok: false; readonly reason: string; readonly lost?: boolean };
 
 /**
  * The injectable git seam the view reads refs through; the real one shells `git`. Its failures are
@@ -214,7 +222,17 @@ export async function loadCrossRef(options: LoadCrossRefOptions): Promise<CrossR
         "add an origin remote, or name refs explicitly with `--across-refs <ref>`",
       );
     }
-    if (!git.resolve(options.root, "origin/dev").ok) {
+    const anchor = git.resolve(options.root, "origin/dev");
+    if (!anchor.ok) {
+      // A LOST answer is never the exit-3 "does not resolve": the view cannot tell a missing
+      // anchor from a killed git, so it is the drift error naming the killed git (OCTX-970).
+      if (anchor.lost === true) {
+        throw new LoreError(
+          "drift",
+          `the cross-ref view could not resolve its anchor: ${anchor.reason}`,
+          "check that git is healthy and rerun the command",
+        );
+      }
       throw new LoreError(
         "not_found",
         "`origin/dev` does not resolve in this checkout, so the cross-ref view has no anchor",
@@ -590,10 +608,11 @@ export function realCrossRefGit(): CrossRefGit {
         },
       });
       if (!result.ok) {
-        // A lost answer keeps its own reason (which names the killed git); a plain failure keeps
+        // A lost answer keeps its own reason (which names the killed git) and its `lost` mark, so
+        // the anchor check can answer exit 6 rather than "does not resolve"; a plain failure keeps
         // the ref-shaped message.
         return result.lost === true
-          ? { ok: false, reason: result.reason }
+          ? { ok: false, lost: true, reason: result.reason }
           : { ok: false, reason: `\`${ref}\` does not resolve to a commit in this checkout` };
       }
       return { ok: true, value: result.value };
@@ -632,14 +651,28 @@ export function realCrossRefGit(): CrossRefGit {
         },
       });
       if (!fetched.ok) return { ok: false, reason: fetched.reason };
-      const head = run(cwd, ["rev-parse", "FETCH_HEAD"]);
-      if (!head.ok) return { ok: false, reason: "`git fetch` did not leave a readable FETCH_HEAD" };
+      // Judged (OCTX-970): a resolved FETCH_HEAD always prints its sha, so a lost answer — a
+      // killed child, or an exit-0 empty one — is the classified reason naming the killed git,
+      // never a silent "the fetch left nothing" the view would misread.
+      const head = run(cwd, ["rev-parse", "FETCH_HEAD"], {
+        judge: {
+          command: "git rev-parse FETCH_HEAD",
+          consequence: "the fetched ref could not be read back",
+          emptyIsLegitimate: false,
+        },
+      });
+      if (!head.ok) return { ok: false, reason: head.reason };
       return head;
     },
     archive(cwd, sha, path) {
       let proc: ChildAnswer;
       try {
-        proc = childAnswer("git", ["archive", "--format=zip", "-0", sha, path], { cwd });
+        // The shared question environment (OCTX-970 part 2): the stderr classification ("did not
+        // match any files" vs a real failure) must not depend on a translated message.
+        proc = childAnswer("git", ["archive", "--format=zip", "-0", sha, path], {
+          cwd,
+          env: gitQuestionEnv(),
+        });
       } catch (cause) {
         if (cause instanceof LoreError) throw cause;
         return { ok: false, reason: "the `git` CLI is not installed or not on PATH" };
@@ -702,7 +735,9 @@ function run(
 ): { readonly ok: true; readonly value: string; readonly exitCode: number } | RunFailure {
   let proc: ChildAnswer;
   try {
-    proc = childAnswer("git", args, { cwd });
+    // The shared question environment (OCTX-970 part 2): the fetch/archive stderr classifications
+    // match English wordings, so the C locale is forced for every question whose text is read.
+    proc = childAnswer("git", args, { cwd, env: gitQuestionEnv() });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     // The child seam THROWS when the executable cannot be started at all — measured on 1.3.14 for
