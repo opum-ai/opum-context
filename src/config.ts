@@ -28,11 +28,11 @@
  * the rest of lore.
  */
 
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { dataPath } from "./adapters/data-directory";
 import { readModuleEnv } from "./core/env";
+import { readSettingsText } from "./core/settings-run";
 import { errnoCode, LoreError } from "./errors";
 
 /** Where lore's config lives, relative to the repo root. Exported so the `lore init` scaffolder writes to the exact path the loader reads. */
@@ -266,7 +266,7 @@ function parseConfigFile(path: string, relPath: string): LoreConfig {
  */
 function readConfigText(path: string, relPath: string): string | undefined {
   try {
-    return readFileSync(path, "utf8");
+    return readSettingsText(path);
   } catch (cause) {
     if (isErrnoCode(cause, "ENOENT")) {
       return undefined;

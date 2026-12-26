@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { type ChildAnswer, childAnswer, TempFolderError } from "../adapters/child-answer";
+import { assertMinimumVersion } from "../adapters/data-directory";
 import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { composesNames, gitComposed } from "../adapters/git-names";
@@ -15,8 +16,10 @@ import {
   CODEX_SKILL_MARKER,
   CODEX_SKILL_REL_PATH,
 } from "./codex-bridge";
+import { inStartedName } from "./command-name";
 import { LEGACY_DATA_DIRECTORY, NEW_DATA_DIRECTORY } from "./data-directory";
 import { type LeftoverRefusal, leftoverWriteText, surveyLeftoverFolders } from "./leftover-folder";
+import { minimumRefusal, readProjectSettings } from "./minimum-version";
 import { DOCS_DIR } from "./scaffold";
 
 /**
@@ -1409,6 +1412,15 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
         : `Nothing to migrate: neither ${LEGACY_DATA_DIRECTORY}/ nor ${NEW_DATA_DIRECTORY}/ exists. Nothing was written.`,
     };
   }
+  // OCTX-994: before the first write and before the both-folders refusal. A dry run goes on and
+  // says what the real run would answer.
+  let tooOld = "";
+  if (options.dryRun) {
+    const refusal = minimumRefusal(readProjectSettings(root, hasNew ? "both" : "legacy"));
+    if (refusal !== null) tooOld = ` ${inStartedName("`opum-context migrate`")} would refuse: ${refusal.message}.`;
+  } else {
+    assertMinimumVersion(root);
+  }
   // The destination side (OCTX-834 F4). A symlinked `.opum` or `.opum/context` would aim the move
   // outside the repository: `rename` follows the link, the records land where it points, and
   // staging then fails after `.lore/` is already gone, with a remedy that fails the same way. Both
@@ -1603,7 +1615,7 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     return {
       ...planned,
       outcome: "planned",
-      message: `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${old.size > 0 ? ", staging with git and never committing" : ""}. Nothing was written.${refused ? " A real run would refuse under the paths listed below; nothing would be written." : ""}`,
+      message: `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${old.size > 0 ? ", staging with git and never committing" : ""}. Nothing was written.${refused ? " A real run would refuse under the paths listed below; nothing would be written." : ""}${tooOld}`,
     };
   }
   if (dirty.length > 0)

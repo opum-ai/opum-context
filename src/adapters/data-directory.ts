@@ -11,6 +11,7 @@ import {
 } from "../core/data-directory";
 import { leftoverWriteText, surveyLeftoverFolders } from "../core/leftover-folder";
 import { isWriteCommand, LEGACY_WRITE_GUARD_ACTIVE } from "../core/legacy-write-guard";
+import { checkMinimumForWrite } from "../core/minimum-version";
 import { LoreError } from "../errors";
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -50,6 +51,11 @@ export function resolveDataDirectorySync(root: string): DataDirectoryKind {
     hasNew: isDirectorySync(join(root, NEW_DATA_DIRECTORY)),
     hasLegacy: isDirectorySync(join(root, LEGACY_DATA_DIRECTORY)),
   });
+}
+
+/** OCTX-994: the minimum-version check of a write that does not pass {@link assertWorkspaceWritable}. */
+export function assertMinimumVersion(root: string): void {
+  checkMinimumForWrite(root, resolveDataDirectorySync(root));
 }
 
 /**
@@ -103,6 +109,8 @@ export function assertWorkspaceWritable(root: string, command: string, args: rea
   if (!LEGACY_WRITE_GUARD_ACTIVE) return;
   if (!isWriteCommand(command, args)) return;
   const kind = resolveDataDirectorySync(root);
+  // OCTX-994: before the folder refusals, which would send an old version on to `migrate`.
+  checkMinimumForWrite(root, kind);
   if (kind === "legacy") throw new LoreError("drift", legacyOnlyWriteMessage());
   if (kind === "both") {
     // OCTX-991: name what is only in .lore/ and what differs, and say how to bring it over. A

@@ -100,6 +100,11 @@ export interface LockedCommandOptions<P = never> {
    * computes for itself rather than overwrite what is there.
    */
   readonly applyPlan?: (plan: P) => boolean | Promise<boolean>;
+  /**
+   * Called once any wait for the lock is over, before anything is computed, applied or replayed:
+   * whatever was read before it may be old (OCTX-994).
+   */
+  readonly afterWait?: () => void;
   /** The git seam; defaults to {@link realGitRunner}. */
   readonly git?: GitRunner;
   /** Bound overrides (tests move the clock rather than sleeping). */
@@ -166,14 +171,21 @@ async function runAgainstLock<P>(
     // taken before the lock); let the mechanism rehash once it holds the lock so the result names the
     // tree it was computed against.
     ...(record ? { rehash: hash } : {}),
-    compute: () => capture(options.run, stdout, stderr, record),
+    compute: () => {
+      options.afterWait?.();
+      return capture(options.run, stdout, stderr, record);
+    },
     // A reused write result is applied here, UNDER the lock, and only if this checkout still holds
     // what the holder planned against; a refusal makes this run compute (DEC-282 (a14) Q1).
     ...(options.applyPlan === undefined
       ? {}
       : {
-          adopt: (captured: Captured<P>) =>
-            captured.plan === undefined || options.applyPlan === undefined ? true : options.applyPlan(captured.plan),
+          adopt: (captured: Captured<P>) => {
+            options.afterWait?.();
+            return captured.plan === undefined || options.applyPlan === undefined
+              ? true
+              : options.applyPlan(captured.plan);
+          },
         }),
     // Exactly the mechanism's advisory lines, and never anything on stdout (DEC-282 (a8) rule 3).
     onNotice: (notice: AdvisoryNotice) => stderr.write(`${notice.message}\n`),
@@ -185,6 +197,9 @@ async function runAgainstLock<P>(
   const captured = outcome.value;
   // Only a REPLAY is written here: a run this process executed already streamed its output to the
   // real sinks (DEC-282 (a7) item 1), and writing the recording again would duplicate every line.
+  // A replay without a plan passed through neither call above. (With one, `adopt` made it, and a
+  // warning its write noted must stand.)
+  if (outcome.reused && options.applyPlan === undefined) options.afterWait?.();
   if (outcome.reused) flush(captured, stdout, stderr);
   return captured.code;
 }

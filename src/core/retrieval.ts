@@ -32,6 +32,7 @@ import {
 } from "./ladybug-source";
 import { loadProfile } from "./profile";
 import { DOCS_DIR } from "./scaffold";
+import { hasSettingsWarning } from "./settings-run";
 import { addTaskReadWarning, copyTaskReadWarnings, TASK_READ_WARNING_KIND } from "./task-read";
 import { buildTraversalSnapshot, type TraversalSnapshot } from "./traversal";
 import {
@@ -388,6 +389,11 @@ const FALLBACK_CAUSES: Readonly<Record<ReferenceFallbackReason, string>> = Objec
   unexpected: "indexed retrieval failed for an unrecognised reason",
 });
 
+function namesSettingsFile(cause: unknown): boolean {
+  const path = cause instanceof LoreError ? (cause.input as { path?: unknown } | undefined)?.path : undefined;
+  return typeof path === "string" && path.endsWith("config.toml");
+}
+
 /**
  * `cause` adds its message for a broken temp folder (so the folder is named) and for a lost git
  * answer (OCTX-970): the reference fallback answer is complete and true without the lost answer,
@@ -398,6 +404,8 @@ function warnReferenceFallback(
   reason: ReferenceFallbackReason,
   cause?: unknown,
 ): void {
+  // OCTX-994: a settings file that could not be read is named by the run's own warning.
+  if (reason === "preflight-failed" && hasSettingsWarning() && namesSettingsFile(cause)) return;
   const folder = cause instanceof TempFolderError ? ` (${cause.message})` : "";
   const git = cause instanceof GitAnswerError ? ` (${cause.message})` : "";
   warnings?.add(`${referenceFallbackMessage(reason)}${folder}${git}`);

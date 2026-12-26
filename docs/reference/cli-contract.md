@@ -698,6 +698,46 @@ pack — the same selection code applies LCLI-680's eligible-deck change inside 
 would have left it byte-equal. Extending hits to workflow packs is a separate,
 undecided design question.
 
+### 5.7 Amendment: a project's minimum version for writing (2026-12-26)
+
+A write by a version older than the project's `[format] minimum` ends with exit
+`6`, `error_type` `drift`, and `input` keys `reason` (`minimum_version`),
+`file`, `minimum` and `version`. `minimum` is `null` when the setting can't be
+read. This comes before the data-folder refusals (§5.2).
+
+Add by hand to `.opum/context/config.toml` (the old folder's `config.toml` in a
+project that has not moved):
+
+```toml
+[format]
+minimum = "1.3.0"
+```
+
+- A full version, in semver order: `1.3.0-rc.1` is older than `1.3.0`, and build
+  data after `+` is ignored.
+- **Holds back 1.0.2 and later only, not 1.0.1 and 0.15.1.**
+- Opum Context never writes it.
+- Older versions refuse to write (`init`, `migrate` and `backlog adopt` too;
+  `agents` and `cache clear` stay allowed). Reads and `--dry-run` work.
+- A value that is not a full version stops writing. A `format` that is not a
+  table is your own key.
+- Warnings go to stderr. A failed `--json` run has its error object only; `check
+  --json` with findings has none, so a warning stands alone.
+
+When the file can't be read:
+
+| The file | Writing | `query` and `read` |
+|---|---|---|
+| is missing | as usual | as usual |
+| can't be opened (no rights, a folder of that name) | goes on, one warning | answer, one warning |
+| can't be read as TOML, and shows a minimum | refused | answer, one warning |
+| can't be read as TOML otherwise | goes on, one warning | answer, one warning |
+
+A sign of a minimum: a `[format]` header outside multi-line texts (also without
+its closing bracket), or
+`format.minimum` or `format = {` before the first header. Write whole numbers
+beyond 2^53 in quotes. Commands that need the settings, such as `sync`, fail.
+
 ---
 
 ## 6. Color and `NO_COLOR`

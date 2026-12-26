@@ -11,7 +11,8 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "./adapters/data-directory";
 import { CONFIG_REL_PATH, loadConfig, type TrackerBackend } from "./config";
-import { errnoCode, LoreError, readFileIfPresent } from "./errors";
+import { readSettingsText } from "./core/settings-run";
+import { errnoCode, LoreError } from "./errors";
 
 /** Why {@link resolveTrackerSelection} chose its backend. */
 export type TrackerSelectionSource = "explicit" | "legacy-backlog" | "default";
@@ -68,9 +69,13 @@ export function resolveTrackerSelection(root: string): TrackerSelection {
  * file before this function parses it, so no validation policy is duplicated.
  */
 function hasExplicitTrackerBackend(root: string): boolean {
-  const raw = readFileIfPresent(join(root, dataPath(root, CONFIG_REL_PATH)), dataPath(root, CONFIG_REL_PATH));
-  if (raw === undefined) {
-    return false;
+  let raw: string;
+  try {
+    raw = readSettingsText(join(root, dataPath(root, CONFIG_REL_PATH)));
+  } catch (error) {
+    // `loadConfig` has read this file, so every other failure has been reported already.
+    if (errnoCode(error) === "ENOENT") return false;
+    throw error;
   }
   let text = raw;
   while (text.charCodeAt(0) === 0xfeff) {
