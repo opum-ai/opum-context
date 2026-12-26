@@ -34,6 +34,7 @@ import { runQuery } from "../src/commands/query";
 import { runRead } from "../src/commands/read";
 import { runSync } from "../src/commands/sync";
 import { loadBundle } from "../src/core/bundle";
+import { supportsLadybugNative } from "../src/core/ladybug-native";
 import { FIXED_YAML_REASONS, recordsFor } from "../src/core/record-problems";
 import { loadRetrievalGraph } from "../src/core/retrieval";
 import { LoreError, WarningCollector } from "../src/errors";
@@ -918,26 +919,58 @@ describe("collecting is opt-in — every other command stays strict (OCTX-993)",
 });
 
 describe("the index — a broken page is never part of a published index (OCTX-993)", () => {
-  test("the strict index build rejects before anything is published, so the answer comes from the in-memory path", async () => {
+  // Windows has no verified index: `policy: "indexed"` answers "unavailable" before it reads a page.
+  test.skipIf(!supportsLadybugNative())(
+    "the strict index build rejects before anything is published, so the answer comes from the in-memory path",
+    async () => {
+      writeHealthy();
+      writeBrokenTags();
+      const adapter = fakeAdapter([], { listTasks: "ok" });
+      // The collector `query` passes in — the break "pass the collector to the index build" threads it
+      // into the projection source, where the broken page would stop being a failure.
+      const malformedByPath = new Map<string, unknown>();
+      let caught: unknown;
+      try {
+        await loadRetrievalGraph({ root, adapter, policy: "indexed", resolveGitCommit: () => null, malformedByPath });
+      } catch (err) {
+        caught = err;
+      }
+      // The broken page ends the build: an index is never built from part of the pages.
+      expect(caught).toBeInstanceOf(LoreError);
+      expect((caught as LoreError).type).toBe("validation");
+      expect((caught as Error).message).toContain("stories/broken-tags.md");
+      // The collector reached only the reference path, never the build: it stayed empty.
+      expect(malformedByPath.size).toBe(0);
+      // And nothing was published: the writer layout was never created.
+      for (const cache of [".lore/cache/graph/ladybug/1", ".opum/context/cache/graph/ladybug/1"]) {
+        expect(existsSync(join(root, cache))).toBe(false);
+      }
+    },
+  );
+
+  test("the same call as a Windows platform answers unavailable before reading a page", async () => {
     writeHealthy();
     writeBrokenTags();
     const adapter = fakeAdapter([], { listTasks: "ok" });
-    // The collector `query` passes in — the break "pass the collector to the index build" threads it
-    // into the projection source, where the broken page would stop being a failure.
     const malformedByPath = new Map<string, unknown>();
     let caught: unknown;
     try {
-      await loadRetrievalGraph({ root, adapter, policy: "indexed", resolveGitCommit: () => null, malformedByPath });
+      await loadRetrievalGraph({
+        root,
+        adapter,
+        policy: "indexed",
+        platform: "win32",
+        resolveGitCommit: () => null,
+        malformedByPath,
+      });
     } catch (err) {
       caught = err;
     }
-    // The broken page ends the build: an index is never built from part of the pages.
     expect(caught).toBeInstanceOf(LoreError);
     expect((caught as LoreError).type).toBe("validation");
-    expect((caught as Error).message).toContain("stories/broken-tags.md");
-    // The collector reached only the reference path, never the build: it stayed empty.
+    expect((caught as Error).message).toBe("verified indexed retrieval is unavailable");
+    // The answer never read a page: the collector is empty and no cache folder was created.
     expect(malformedByPath.size).toBe(0);
-    // And nothing was published: the writer layout was never created.
     for (const cache of [".lore/cache/graph/ladybug/1", ".opum/context/cache/graph/ladybug/1"]) {
       expect(existsSync(join(root, cache))).toBe(false);
     }
