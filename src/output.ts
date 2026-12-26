@@ -341,11 +341,13 @@ const RESERVED_ENVELOPE_KEYS: ReadonlySet<string> = Object.freeze(
  * Optional additive keys a result places in the success envelope BETWEEN `data` and `principal`
  * (cli-contract §7 — additive, tolerated by consumers, no `schemaVersion` bump).
  *
- * Today exactly one result uses this: `query --across-refs` emits `coverage` there (LCLI-652),
- * at the position agreed byte-for-byte with quest-cli so a consumer of both tools reads one
- * convention rather than two. It is an ENVELOPE key rather than a `data` field because coverage
- * describes the READ — which refs were read, which could not be — rather than the records the
- * read produced; a caller comparing two answers must see it even when both are empty.
+ * Three extensions use this (cli-contract §2): `coverage`, with its `warnings`, from
+ * `query --across-refs`; `bothFolders`, added by {@link emit}; and `recordProblems` from `query`
+ * and `read`. `coverage` sits at the position agreed byte-for-byte with quest-cli so a consumer
+ * of both tools reads one convention rather than two (LCLI-652). Each is an ENVELOPE key rather
+ * than a `data` field because it describes the READ — what was or could not be read — rather than
+ * the records the read produced; a caller comparing two answers must see it even when both are
+ * empty.
  */
 export type EnvelopeExtensions = Readonly<Record<string, unknown>>;
 

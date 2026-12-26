@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { run } from "../src/cli";
 import { applySyncWritePlan } from "../src/commands/sync";
 
@@ -87,7 +87,7 @@ function mountOver(path: string, as: string): void {
   const real = fs.statSync;
   const spy = spyOn(fs, "statSync").mockImplementation(((target: string, options?: any) => {
     const at = String(target);
-    const moved = at === path || at.startsWith(`${path}/`) ? as + at.slice(path.length) : at;
+    const moved = at === path || at.startsWith(`${path}${sep}`) ? as + at.slice(path.length) : at;
     return real(moved, options);
   }) as typeof fs.statSync);
   spies.push(spy);

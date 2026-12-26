@@ -225,8 +225,9 @@ see it when both payloads are empty. Three extensions exist today:
   when both `.lore/` and `.opum/context/` exist — `{count, onlyInOld[]}`: the
   number of files that exist only under `.lore/`, and their
   data-directory-relative paths ("/"-separated, sorted). The answer does not use
-  those files, and the one-line stderr warning names the same count and paths
-  (OCTX-992). That covers the reads and also `init`, `agents`, `cache` and
+  those files, and the one-line stderr warning names them (OCTX-992): the text
+  shows at most five names, and `--json` has all. When a folder could not be
+  listed, the warning names it and the files known to be only in `.lore/`. That covers the reads and also `init`, `agents`, `cache` and
   `backlog`, but not `help` or `instructions`. `unlisted[]` is added when a
   folder could not be listed, and the list may then be incomplete. Absent when
   both folders do not exist, and absent from results that do not go through the
@@ -236,9 +237,7 @@ see it when both payloads are empty. Three extensions exist today:
   When nothing is only in `.lore/`, `bothFolders.links` lists linked folders as
   `{folder, target}` if the two are not separate. `bothFolders.relation` is then
   `same` or `inside` if they are one folder or one lies in the other. A refused
-  write lists in `input.brokenLinks` the files whose place in `.opum/context/`
-  holds a link to nothing. It names in `input.tied`, as `{path, how}`, what ties
-  the two folders together below the top.
+  write carries its own keys in the error object (§5.2).
 - `query` and `read` emit `recordProblems` when a page couldn't be read (§4,
   OCTX-993).
 
@@ -548,6 +547,28 @@ error envelope is *not* wrapped in the success envelope — there is no
 `schemaVersion`/`kind`/`data` around it — so a caller never confuses an error
 for data: success ⇒ envelope on stdout, exit 0; failure ⇒ error object on
 stderr, exit ≠ 0. The one exception is §4.3.
+
+**The both-folders refusal (OCTX-991).** When both `.lore/` and `.opum/context/`
+exist, a write is refused with `drift` (exit `6`) and `migrate` with `conflict`
+(exit `5`). `input.reason` is `both_folders`. Paths are "/"-separated. These
+other keys of `input` are present only when they apply:
+
+- `onlyInOld[]`: what exists only in `.lore/`, relative to the data directory.
+- `different[]`: what is in both but is not the same, or could not be read.
+- `brokenLinks[]`: files whose place in `.opum/context/` holds a link to
+  nothing.
+- `incomplete`: `true` when the comparison is not complete. **Missing or empty
+  lists then prove nothing.**
+- `unlisted[]`: the folders that could not be listed.
+- `linksNotFollowed[]`: links in `.lore/`, whose targets were not compared.
+- `links[]`: the folders that are themselves links, as `{folder, target}`.
+- `relation`: `same` when the two are one folder, `inside` when one lies in the
+  other.
+- `tied[]`: what ties the two folders together below the top, as `{path, how}`,
+  where `how` is `into`, `same` or `unknown`.
+
+`onlyInOld` and `different` are both present, even when empty, whenever the two
+folders were compared, and absent when they were not.
 
 ### 5.3 `error_type` ↔ exit-code alignment
 

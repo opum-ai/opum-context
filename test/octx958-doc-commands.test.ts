@@ -81,9 +81,33 @@ const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
   },
   {
     page: "docs/reference/cli-contract.md",
-    line: 236,
+    line: 237,
     reason: "when the bothFolders links and relation keys appear (OCTX-991)",
     anchor: "When nothing is only in `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 230,
+    reason: "what the warning names when a folder cannot be listed (OCTX-992)",
+    anchor: "the files known to be only in `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 551,
+    reason: "the both-folders refusal, describing the state (OCTX-991)",
+    anchor: "When both `.lore/` and `.opum/context/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 556,
+    reason: "the refusal's onlyInOld key (OCTX-991)",
+    anchor: "what exists only in `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 563,
+    reason: "the refusal's linksNotFollowed key (OCTX-991)",
+    anchor: "links in `.lore/`",
   },
   {
     page: "docs/reference/cli-surface.md",

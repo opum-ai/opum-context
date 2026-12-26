@@ -761,8 +761,16 @@ function tiedRefusal(found: readonly string[], input: Omit<BothFoldersInput, "re
  */
 export function leftoverReadWarning(state: LeftoverFolders): string {
   const prefix = `warning: ${BOTH_EXIST}; reading ${NEW_DATA_DIRECTORY}/ only`;
+  // A failed read's `--json` carries no list, so a cut list names a read that does not fail.
+  const whereAll = inStartedName("`opum-context types --json` lists all");
   if (state.unlisted.length > 0) {
-    return `${prefix}; could not be listed: ${formatLeftoverPathList(state.unlisted)}; remove nothing.`;
+    // What the look did find is still true. A locked folder is named once, as not listed.
+    const known = state.onlyInOld.filter((rel) => !state.unlisted.includes(folderName(LEGACY_DATA_DIRECTORY, rel)));
+    const also =
+      known.length === 0
+        ? ""
+        : `; known to be only in ${LEGACY_DATA_DIRECTORY}/: ${formatLeftoverPathList(known, whereAll)}`;
+    return `${prefix}; could not be listed: ${formatLeftoverPathList(state.unlisted)}${also}; remove nothing.`;
   }
   if (state.tie !== null) return `${prefix}; ${[...tieFacts(state.tie), "remove nothing"].join("; ")}.`;
   const caution = "contents and links were not compared, so remove nothing because of this.";
@@ -773,8 +781,7 @@ export function leftoverReadWarning(state: LeftoverFolders): string {
   const noun = count === 1 ? "file is" : "files are";
   const verb = count === 1 ? "is" : "are";
   const merge = count === 1 ? "Merge it" : "Merge them";
-  // A failed read's `--json` carries no list, so the warning names a read that does not fail.
-  const list = formatLeftoverPathList(state.onlyInOld, inStartedName("`opum-context types --json` lists all"));
+  const list = formatLeftoverPathList(state.onlyInOld, whereAll);
   return `${prefix}. ${count} ${noun} only in ${LEGACY_DATA_DIRECTORY}/ and ${verb} not used: ${list}. ${merge} by hand. ${caution.charAt(0).toUpperCase()}${caution.slice(1)}`;
 }
 

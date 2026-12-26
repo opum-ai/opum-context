@@ -34,6 +34,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run } from "../src/cli";
 
+const onWindows = process.platform === "win32";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -207,7 +208,8 @@ describe("OCTX-991 the write refusal names the old folder's contents", () => {
     expect(plain.stderr).not.toContain("every file in .lore/");
   });
 
-  test("a control character in a file name is stripped from text and escaped in JSON", async () => {
+  // Windows forbids control characters in file names.
+  test.skipIf(onWindows)("a control character in a file name is stripped from text and escaped in JSON", async () => {
     const root = mkdtempSync(join(tmpdir(), "octx991-control-"));
     roots.push(root);
     write(root, ".opum/context/config.toml", CONFIG_101);
@@ -221,7 +223,7 @@ describe("OCTX-991 the write refusal names the old folder's contents", () => {
     expect(input.onlyInOld).toEqual(["weird\x1b[2Jname.md"]);
   });
 
-  test("a link is listed, never followed, and its target is never read", async () => {
+  test.skipIf(onWindows)("a link is listed, never followed, and its target is never read", async () => {
     const root = mkdtempSync(join(tmpdir(), "octx991-link-"));
     roots.push(root);
     write(root, ".opum/context/config.toml", CONFIG_101);

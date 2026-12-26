@@ -76,6 +76,7 @@ describe("both folders and one unreadable page", () => {
     const checkJson = await invoke(root, ["check", "--json"]);
     expect(checkJson.code).toBe(6);
     expect(`${checkJson.stdout}${checkJson.stderr}`).toContain("broken.md");
-    if (checkJson.stdout !== "") expect(JSON.parse(checkJson.stdout).bothFolders).toEqual(both);
+    expect(checkJson.stdout).not.toBe("");
+    expect(JSON.parse(checkJson.stdout).bothFolders).toEqual(both);
   });
 });

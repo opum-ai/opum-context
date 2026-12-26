@@ -266,6 +266,19 @@ describe("migrate and the printed text", () => {
     expect(result.stderr).toContain("could not be listed: .lore/locked/; remove nothing.\n");
   });
 
+  test.skipIf(noModes)("a read names the known file beside the folder it could not list", async () => {
+    const root = temp();
+    write(root, ".lore/a.md", "a\n");
+    write(root, ".lore/locked/b.md", "b\n");
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    chmodSync(join(root, ".lore/locked"), 0o000);
+    locked.push(join(root, ".lore/locked"));
+    const result = await invoke(root, ["types"]);
+    expect(result.stderr).toContain(
+      "could not be listed: .lore/locked/; known to be only in .lore/: a.md; remove nothing.\n",
+    );
+  });
+
   test("a cut list says that --json has all, and a name of control characters stays visible", () => {
     expect(formatLeftoverPathList(["a", "b", "c", "d", "e", "f"])).toBe(
       "a, b, c, d, e, and 1 more (`--json` lists all)",
