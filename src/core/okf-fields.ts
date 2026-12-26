@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { okfInstant } from "./okf-time";
+import { toDraft7 } from "./zod-compat";
 
 export const OKF_OPTIONAL_FIELDS: ReadonlySet<string> = new Set([
   "title",
@@ -144,7 +145,7 @@ function withOptionalBranches(schema: JsonSchemaObject, keys: readonly string[])
 }
 
 function jsonSchemaOf(schema: z.ZodType): JsonSchemaObject {
-  return z.toJSONSchema(schema, { target: "draft-7" }) as JsonSchemaObject;
+  return toDraft7(schema) as JsonSchemaObject;
 }
 
 export const OKF_GENERATED_JSON_SCHEMA = withOptionalProperties(jsonSchemaOf(GENERATED_SCHEMA), ["at"]);

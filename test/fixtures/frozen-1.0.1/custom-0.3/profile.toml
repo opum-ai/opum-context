@@ -1,0 +1,31 @@
+[profile]
+name = "custom"
+okf_version = "0.3"
+
+[base.fields]
+type = { required = true }
+title = {}
+summary = {}
+timestamp = { kind = "datetime" }
+
+[[types]]
+name = "Widget"
+[types.fields]
+opt_string = { kind = "string" }
+req_string = { kind = "string", required = true }
+list_string = { kind = "list", items = { kind = "string" } }
+opt_datetime = { kind = "datetime" }
+req_datetime = { kind = "datetime", required = true }
+list_datetime = { kind = "list", items = { kind = "datetime" } }
+opt_number = { kind = "number" }
+req_number = { kind = "number", required = true }
+list_number = { kind = "list", items = { kind = "number" } }
+opt_integer = { kind = "integer" }
+req_integer = { kind = "integer", required = true }
+list_integer = { kind = "list", items = { kind = "integer" } }
+opt_boolean = { kind = "boolean" }
+req_boolean = { kind = "boolean", required = true }
+list_boolean = { kind = "list", items = { kind = "boolean" } }
+one = { enum = ["only"] }
+two = { enum = ["a", "b"], required = true }
+list_enum = { kind = "list", items = { enum = ["x", "y"] } }
