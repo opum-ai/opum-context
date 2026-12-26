@@ -70,6 +70,19 @@ import {
 } from "./profile";
 
 /**
+ * The errors of a page that has no field to name and whose text holds nothing from the page, with
+ * that text (OCTX-993). `record-problems.ts` repeats no other error's words.
+ */
+export const pageProblems = new WeakMap<LoreError, string>();
+
+/** A `validation` error reading `frontmatter<where> <problem>`, with `problem` registered in {@link pageProblems}. */
+export function pageError(where: string, problem: string, hint: string, input: Record<string, unknown>): LoreError {
+  const error = new LoreError("validation", `frontmatter${where} ${problem}`, hint, input);
+  pageProblems.set(error, problem);
+  return error;
+}
+
+/**
  * The bundle-root index's path, in the two conventions a caller of {@link validateFrontmatter} may
  * pass for the identical physical file: **bundle-root-relative** (`"index.md"` — every
  * {@link import("./bundle").loadBundle}-backed command (`sync`/`query`/`graph`/`link`/…) reaches
@@ -909,17 +922,17 @@ function validateTaskRollupLenient(
 function requireType(fm: Record<string, unknown>, where: string, path: string | undefined): string {
   const type = fm.type;
   if (type === undefined || type === null) {
-    throw new LoreError(
-      "validation",
-      `frontmatter${where} is missing a \`type\``,
+    throw pageError(
+      where,
+      "is missing a `type`",
       "every concept needs a `type:` field (OKF 0.2 §11; 0.1 §9); add one, e.g. `type: Reference`",
       { path },
     );
   }
   if (typeof type !== "string" || type.trim() === "") {
-    throw new LoreError(
-      "validation",
-      `frontmatter${where} has an invalid \`type\` (must be a non-empty string)`,
+    throw pageError(
+      where,
+      "has an invalid `type` (must be a non-empty string)",
       'set `type` to a non-empty string; quote it if it looks like a number or date, e.g. `type: "2026"`',
       { path },
     );

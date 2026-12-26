@@ -411,6 +411,44 @@ treat that one directory as outside the comparison, and must still assert every 
 unchanged. Before `0.15.1`, `opum-context check` wrote nothing there; a consumer comparing against an older
 release will see the directory appear.
 
+### 4.3 One written exception: `query` over an unreadable page (added in 1.0.2)
+
+When `opum-context query` meets a page it can't read, it prints the hits from
+the healthy pages (possibly none), **then** exits `6` with the error on stderr
+(§5.2), because the healthy hits are complete in themselves and usable, and one
+broken page must not take them away: **read the exit code, not only stdout**.
+Text output ends `Incomplete: <n> pages can't be read.` (`1 page` for one); the
+error's `input` is `{ reason: "record_unreadable", records }`. `read` of another page exits `0`
+with one stderr warning per broken page; `read` of the broken page keeps its
+error (exit `6`, empty stdout); an unknown id stays exit `3`, the hint naming
+the broken files. All else keeps §4, including `query --workspace`,
+`query --across-refs` (§5.3), an unreadable root `index.md` and a page refused
+by permissions.
+
+`recordProblems` is an envelope key of `query.results` and `read.concept`,
+between `data` and `principal` (§2), present only when a page couldn't be read:
+
+```json
+"recordProblems": {
+  "incomplete": true,
+  "unreadable": [
+    { "file": "docs/stories/a.md", "id": "stories/a", "field": "tags",
+      "value": null, "problem": "expected array, found text" }
+  ],
+  "newer": []
+}
+```
+
+`file` is repo-relative, `id` bundle-relative. `field` is the path from the top
+of the frontmatter, or `null` when there is none. The content of a field is
+never shown: `value` is always `null` and `problem` doesn't repeat it. `problem`
+names up to three problems, then `and <n> more`. For YAML that doesn't parse it
+is the parser's reason if that is a fixed text, else
+`the header isn't valid YAML`, with line and column where known (lines count from
+the start of the file); a guard of Opum Context's own (a loop of anchors, an
+oversized expansion) has its fixed text too. `incomplete` is `true` for that `query`, `false` for a
+successful `read`; `newer` is always `[]`.
+
 ---
 
 ## 5. Failure model
@@ -490,7 +528,7 @@ On a `--json` failure, **stdout stays empty**, preserving the §4 invariant. The
 error envelope is *not* wrapped in the success envelope — there is no
 `schemaVersion`/`kind`/`data` around it — so a caller never confuses an error
 for data: success ⇒ envelope on stdout, exit 0; failure ⇒ error object on
-stderr, exit ≠ 0.
+stderr, exit ≠ 0. The one exception is §4.3.
 
 ### 5.3 `error_type` ↔ exit-code alignment
 
@@ -688,7 +726,7 @@ discipline.
 |---|---|
 | Mode precedence | `--json` > `--plain` > pretty; plain auto-selected on non-TTY |
 | Success payload | `{ schemaVersion, kind, data, principal }` on stdout, exit `0` (`principal` reserved, always `null`; §2) |
-| Failure (`--json`) | `{ error_type, message, hint, input }` on **stderr**, stdout empty, exit ≠ 0 |
+| Failure (`--json`) | `{ error_type, message, hint, input }` on **stderr**, stdout empty, exit ≠ 0 (exception: §4.3) |
 | Streams | stdout = data only; stderr = diagnostics only |
 | Exit codes | 0 ok · 2 usage · 3 not-found · 4 denied · 5 conflict · 6 validation/drift · 7 indeterminate · (1 = uncaught bug) |
 | Truncation | `total`/`shown`/`truncated`/`hint` in JSON; "showing N of M" line otherwise |

@@ -956,6 +956,8 @@ opum-context query "archive" --type Story --tag orders --status in-progress
 | **Output** | `kind: query.results` — ranked `[{ id, type, title, snippet, score }]` with `total`/`shown`/`truncated` and `backend`; workspace JSON adds scope and per-hit provenance |
 | **Exit** | `0` ok (zero hits is still `0`) · `2` bad filter syntax · `3` `--across-refs` with no `origin`/`origin/dev` · `6` incomplete `--across-refs` coverage (or a bad ref name) |
 
+A page that can't be read makes `query` exit `6` after the healthy hits and leaves `read` of another page working, both adding `recordProblems` ([CLI contract §4.3](cli-contract.md#43-one-written-exception-query-over-an-unreadable-page-added-in-102)).
+
 ### Reading across refs: `opum-context query --across-refs`
 
 A bundle a checkout can see is the bundle that checkout has, so a document added on an open pull

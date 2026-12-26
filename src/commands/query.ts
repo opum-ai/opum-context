@@ -41,6 +41,13 @@ import {
 import { loadProfile, type Profile } from "../core/profile";
 import { type FieldFilter, type QueryHit, type QueryResult, query } from "../core/query";
 import {
+  incompleteError,
+  incompleteLine,
+  type RecordProblems,
+  recordProblems,
+  recordsFor,
+} from "../core/record-problems";
+import {
   loadRetrievalGraph,
   type RetrievalBackend,
   type RetrievalGraphLoader,
@@ -139,6 +146,11 @@ export function runQuery(options: QueryCommandOptions): number | Promise<number>
   // this profile's deprecated aliases (LCLI-554), and the indexed path returns before the
   // in-memory path's own load was ever reached.
   const profile = loadProfile({ root: options.root });
+  // Broken pages are collected (OCTX-993) so one unreadable page does not end the answer. The
+  // collector reaches ONLY the in-memory reference load: the indexed build and the workspace path
+  // stay strict, so a partial answer is always answered from the in-memory path and an index is
+  // never published from part of the pages.
+  const malformedByPath = new Map<string, unknown>();
   const retrieval = options.retrieval ?? (parsed.workspace !== undefined ? loadRetrievalGraph : undefined);
   if (retrieval !== undefined) {
     return retrieval({
@@ -146,7 +158,7 @@ export function runQuery(options: QueryCommandOptions): number | Promise<number>
       warnings: advisories,
       frontmatterLint: false,
       adapter: options.adapter,
-      ...(parsed.workspace !== undefined ? { workspace: parsed.workspace } : {}),
+      ...(parsed.workspace !== undefined ? { workspace: parsed.workspace } : { malformedByPath }),
     }).then(async (loaded) => {
       try {
         const indexedResult = await loaded.indexed?.query({
@@ -167,14 +179,20 @@ export function runQuery(options: QueryCommandOptions): number | Promise<number>
           indexedResult,
           loaded.workspace,
           profile,
+          malformedByPath,
         );
       } finally {
         await loaded.dispose?.();
       }
     });
   }
-  const graph = loadBundle(join(options.root, DOCS_DIR), { warnings: advisories, frontmatterLint: false, profile });
-  return finishQuery(options, parsed, graph, advisories, "reference", undefined, undefined, profile);
+  const graph = loadBundle(join(options.root, DOCS_DIR), {
+    warnings: advisories,
+    frontmatterLint: false,
+    profile,
+    malformedByPath,
+  });
+  return finishQuery(options, parsed, graph, advisories, "reference", undefined, undefined, profile, malformedByPath);
 }
 
 function finishQuery(
@@ -186,9 +204,8 @@ function finishQuery(
   indexedResult?: QueryResult,
   workspace?: WorkspaceRetrievalContext,
   profile?: Profile,
+  malformedByPath?: ReadonlyMap<string, unknown>,
 ): number {
-  advisories.flush({ color: options.output.color, stderr: options.stderr });
-
   const data =
     indexedResult ??
     query(graph, {
@@ -208,7 +225,28 @@ function finishQuery(
           hits: data.hits.map((hit) => ({ ...hit, provenance: workspace.provenanceById.get(hit.id) })),
           workspace: workspace.scope,
         };
-  emit(queryRenderable(withRetrievalBackend(scoped, backend)), options.output, options.stdout);
+  // A collected page error that is not a page-validation error (a permission error, a vanished
+  // file) keeps today's refusal: recordsFor throws the first collected error, nothing is emitted.
+  const records = recordsFor(malformedByPath, DOCS_DIR);
+  const incomplete = records.length > 0;
+  const problems = recordProblems(incomplete, records);
+  if (!incomplete || options.output.mode !== "json") {
+    advisories.flush({ color: options.output.color, stderr: options.stderr });
+  }
+  // In `--json` an incomplete answer still carries the success-shaped envelope (marked partial by
+  // `recordProblems.incomplete`) and stderr stays exactly one error object, so the advisories are
+  // not flushed beside it (cli-contract §4.3, §5.2). Text mode keeps the load's other warnings and
+  // ends the listing with the `Incomplete:` line; the error itself is thrown AFTER the output.
+  // `recordProblems` is reported only when a page was collected — a clean bundle's envelope stays
+  // byte-identical to what it was — and the workspace view stays strict and reports no key.
+  emit(
+    queryRenderable(withRetrievalBackend(scoped, backend), problems, workspace === undefined && records.length > 0),
+    options.output,
+    options.stdout,
+  );
+  if (incomplete) {
+    throw incompleteError(records);
+  }
   return EXIT_OK;
 }
 
@@ -320,9 +358,25 @@ function parseCount(flag: string, value: string): number {
  * `--json` always carries the structured {@link QueryResult}; the pretty/plain text is
  * the ranked listing. The two text modes render identically (the data is structural —
  * no severities to color), so pretty and plain share one renderer.
+ *
+ * `recordProblems` sits between `data` and `principal` whenever a page could not be read
+ * (OCTX-993); a clean bundle's envelope stays byte-identical to what it was. The
+ * workspace view stays strict and carries no key. An incomplete text listing ends with
+ * the `Incomplete:` footer.
  */
-function queryRenderable(data: QueryResult): Renderable<QueryResult> {
-  return { kind: "query.results", data, pretty: renderText, plain: renderText };
+function queryRenderable(
+  data: QueryResult,
+  problems: RecordProblems | undefined,
+  includeProblems: boolean,
+): Renderable<QueryResult> {
+  const render = (payload: QueryResult): string => renderText(payload, includeProblems ? problems : undefined);
+  return {
+    kind: "query.results",
+    data,
+    ...(includeProblems && problems !== undefined ? { envelopeExtensions: { recordProblems: problems } } : {}),
+    pretty: render,
+    plain: render,
+  };
 }
 
 /**
@@ -435,7 +489,7 @@ function describePopulation(population: CrossRefCoverage["population"]): string 
  * `type`/`summary` frontmatter scalar) or the raw `--query` argument cannot smuggle an
  * ANSI escape sequence or other control byte into the rendered line (LORE-118).
  */
-function renderText(data: QueryResult): string {
+function renderText(data: QueryResult, problems?: RecordProblems): string {
   const queryText = data.query !== undefined ? sanitizeField(data.query) : undefined;
   const head = queryText !== undefined ? `query "${queryText}"` : "query (filters)";
   const lines = [
@@ -454,6 +508,9 @@ function renderText(data: QueryResult): string {
   const footer = renderTruncationLine(truncation(data.total, data.shown, NARROW_HINT));
   if (footer !== "") {
     lines.push(footer);
+  }
+  if (problems !== undefined && problems.unreadable.length > 0) {
+    lines.push(incompleteLine(problems.unreadable));
   }
   return lines.join("\n");
 }

@@ -62,6 +62,10 @@ DEC-163 amendment (4) (opum-ai/opum-doc#750) ruled the projection a consumer con
 embedded pack stays hit-free; the bump is for the fields that move inside it, not for any hit
 addition.
 
+Amended — 2026-12-26 (OCTX-993): `query` over a page it can't read is the one written exception to
+the channel discipline; the rule is
+[CLI contract §4.3](../reference/cli-contract.md#43-one-written-exception-query-over-an-unreadable-page-added-in-102).
+
 ## Context
 
 lore is **CLI-primary** (see [ADR-0009: CLI-primary, MCP deferred](0004-cli-first-skill-bridge-mcp-deferred.md)): the same command surface serves humans at a terminal, Claude Code via the generated agent bridge, and CI gates. These three audiences have incompatible default expectations, and the CLI must satisfy all of them from one binary without per-caller configuration.

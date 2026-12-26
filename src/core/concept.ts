@@ -85,7 +85,7 @@ import * as yaml from "js-yaml";
 import { deriveMessage, LoreError, singleLine, type WarningCollector } from "../errors";
 import { type BundleState, type OkfVersion, okfCapabilities, resolveBundleState } from "./okf-version";
 import { defaultProfile, type Profile, profileForBundle } from "./profile";
-import { validateFrontmatter } from "./schema";
+import { pageError, validateFrontmatter } from "./schema";
 
 /**
  * A single concept file as a typed object. `frontmatter` is the **verbatim**
@@ -462,7 +462,9 @@ function assertBoundedYamlExpansion(value: unknown): void {
       units += 1; // number, boolean, null — a fixed small cost
     } else {
       if (ancestors.has(node)) {
-        throw new Error("frontmatter contains a cyclic YAML anchor (an anchor referencing one of its own ancestors)");
+        throw new YamlGuardError(
+          "frontmatter contains a cyclic YAML anchor (an anchor referencing one of its own ancestors)",
+        );
       }
       if (seen.has(node)) {
         aliased = true;
@@ -485,7 +487,7 @@ function assertBoundedYamlExpansion(value: unknown): void {
     }
     if (units > MAX_EXPANDED_YAML_UNITS) {
       const limit = MAX_EXPANDED_YAML_UNITS.toLocaleString();
-      throw new Error(
+      throw new YamlGuardError(
         aliased
           ? `frontmatter's YAML anchors/aliases would expand to over ${limit} characters when fully resolved — refusing rather than risk unbounded memory/CPU use`
           : `frontmatter is too large: it is over ${limit} units, refusing rather than risk unbounded memory/CPU use`,
@@ -544,7 +546,7 @@ export function parseConcept(path: string, raw: string, options: ParseConceptOpt
  */
 export function tryParseConcept(path: string, raw: string, options: ParseConceptOptions = {}): Concept | null {
   const version = options.bundleState?.okfVersion ?? options.profile?.okfVersion;
-  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version);
+  const split = splitFrontmatter(path, normalizeForVersion(raw, version), version, raw);
   if (!split.present) return null;
   if (version !== undefined && okfCapabilities(version).typelessFile === "skip" && !hasVisibleType(split.frontmatter)) {
     return null;
@@ -833,6 +835,46 @@ interface PresentSplit {
 type FrontmatterSplit = PresentSplit | { readonly present: false; readonly reason: "non-mapping" | "missing" };
 
 /**
+ * What the parser said about a frontmatter block that did not load, taken from the exception itself
+ * and kept beside the error (OCTX-993): `record-problems.ts` must name the reason and the position
+ * without reading them back out of a message that also quotes the page.
+ */
+export interface YamlFailure {
+  readonly reason: string;
+  /** 1-based; the line counts from the start of the file, as an editor shows it. */
+  readonly position?: { readonly line: number; readonly column: number };
+  /** `true` for lore's own expansion guard, whose texts never quote the page. */
+  readonly ownGuard: boolean;
+}
+
+/** Keyed by the error thrown for the page; not part of the error's envelope. */
+export const yamlFailures = new WeakMap<LoreError, YamlFailure>();
+
+/** An error of {@link assertBoundedYamlExpansion}, as opposed to one of the YAML library. */
+class YamlGuardError extends Error {}
+
+/**
+ * How many lines of the file come before the frontmatter block: the opening `---`, and any blank
+ * lines above it that {@link normalizeForVersion} strips.
+ */
+function linesAboveBlock(original: string, version: OkfVersion | undefined): number {
+  if (version !== undefined && okfCapabilities(version).exactFences) return 1;
+  const stripped = /^\s*/.exec(original.replace(/^\uFEFF+/, "").replace(/\r\n?/g, "\n"))?.[0] ?? "";
+  return stripped.split("\n").length;
+}
+
+function yamlFailure(cause: unknown, linesAbove: number): YamlFailure {
+  if (cause instanceof YamlGuardError) return { reason: cause.message, ownGuard: true };
+  if (!(cause instanceof yaml.YAMLException)) return { reason: "", ownGuard: false };
+  const mark = cause.mark as { line: number; column: number } | null | undefined;
+  return {
+    reason: cause.reason,
+    ...(mark ? { position: { line: linesAbove + mark.line + 1, column: mark.column + 1 } } : {}),
+    ownGuard: false,
+  };
+}
+
+/**
  * Split normalized bytes into a frontmatter mapping + body.
  *
  * It **throws** a `validation` {@link LoreError} for genuinely malformed YAML
@@ -844,7 +886,7 @@ type FrontmatterSplit = PresentSplit | { readonly present: false; readonly reaso
  * while {@link tryParseConcept} skips the file. This is what keeps a stray
  * thematic-break doc from aborting a whole {@link loadBundle}.
  */
-function splitFrontmatter(path: string, raw: string, version?: OkfVersion): FrontmatterSplit {
+function splitFrontmatter(path: string, raw: string, version?: OkfVersion, original = raw): FrontmatterSplit {
   const exact = version !== undefined && okfCapabilities(version).exactFences;
   let yamlText: string;
   let bodyStart: number;
@@ -854,9 +896,9 @@ function splitFrontmatter(path: string, raw: string, version?: OkfVersion): Fron
     const openEnd = fences.openEnd;
     const close = fences.close;
     if (close === null) {
-      throw new LoreError(
-        "validation",
-        `frontmatter in ${path} has no closing --- line`,
+      throw pageError(
+        ` in ${path}`,
+        "has no closing --- line",
         "close the frontmatter with a line containing exactly `---` and nothing else",
         { path },
       );
@@ -870,9 +912,9 @@ function splitFrontmatter(path: string, raw: string, version?: OkfVersion): Fron
     const closeStart = raw.indexOf("\n---", openEnd);
     const cleanClose = closeStart < 0 || raw.charAt(closeStart + 4) === "" || raw.charAt(closeStart + 4) === "\n";
     if (!cleanClose) {
-      throw new LoreError(
-        "validation",
-        `frontmatter in ${path} has a malformed closing fence (extra characters after the closing ---)`,
+      throw pageError(
+        ` in ${path}`,
+        "has a malformed closing fence (extra characters after the closing ---)",
         "close the frontmatter with a line containing exactly `---` and nothing else",
         { path },
       );
@@ -888,12 +930,14 @@ function splitFrontmatter(path: string, raw: string, version?: OkfVersion): Fron
   try {
     data = version === undefined ? CODECS.json.load(yamlText) : frontmatterCodec(version).load(yamlText);
   } catch (cause) {
-    throw new LoreError(
+    const error = new LoreError(
       "validation",
       `frontmatter in ${path} is not valid YAML: ${singleLine(deriveMessage(cause))}`,
       "fix the YAML syntax inside the --- frontmatter fences",
       { path },
     );
+    yamlFailures.set(error, yamlFailure(cause, linesAboveBlock(original, version)));
+    throw error;
   }
 
   if (data === null || data === undefined) return { present: false, reason: "missing" };

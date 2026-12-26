@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **One unreadable page does not block `query` and `read`** (OCTX-993). A page whose frontmatter cannot be read or parsed is left out of the answer instead of failing the command: `query` prints the hits the healthy pages produced (an empty listing when there are none) and exits `6` with an error that names the broken page's file, field and problem — this is the one written exception to "stdout stays empty on failure", so **read the exit code, not only stdout**. `read` of a healthy page returns it, exit `0`, with one warning per broken page; `read` of the broken page itself keeps its old error, and an id that is not in the bundle keeps exit `3` with a hint naming the broken files. The `--json` envelopes of `query` and `read` carry `recordProblems`, with the broken pages listed in `unreadable`, only when a page couldn't be read; the content of a field is never repeated, `value` is always `null`, and a reason for an unreadable header never repeats text of the page. `sync`, `link`, `rename`, `check` and every other command still refuse a bundle with a broken page exactly as before.
+
 ## [1.0.1] - 2026-12-26
 
 ### Fixed
