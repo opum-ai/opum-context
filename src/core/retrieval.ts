@@ -134,6 +134,14 @@ export interface RetrievalGraphOptions {
   readonly warnings?: WarningCollector;
   /** Suppress per-document frontmatter lint at the parse, on BOTH backends (LCLI-691) — a reader answers a query, it does not lint the bundle. See {@link import("./bundle").LoadBundleOptions.frontmatterLint}. */
   readonly frontmatterLint?: boolean;
+  /**
+   * Collect each page the reference fallback cannot read or parse (bundle-root-relative path →
+   * error) instead of throwing on the first one (OCTX-993). Reached ONLY by the in-memory reference
+   * load — never by the indexed build, which stays strict so an index is never published from part
+   * of the pages, and never by the workspace path, which stays strict too. Absent, a broken page
+   * throws as it always has.
+   */
+  readonly malformedByPath?: Map<string, unknown>;
   readonly adapter?: BacklogAdapter;
   readonly resolveGitCommit?: (root: string) => string | null;
   /** Internal test/conformance control; never exposed as a public CLI flag. */
@@ -305,6 +313,7 @@ async function loadReferenceGraph(options: RetrievalGraphOptions): Promise<Retri
     warnings: options.warnings,
     profile,
     ...(options.frontmatterLint !== undefined ? { frontmatterLint: options.frontmatterLint } : {}),
+    ...(options.malformedByPath !== undefined ? { malformedByPath: options.malformedByPath } : {}),
   });
   const traversal = options.includeTraversal
     ? buildTraversalSnapshot(

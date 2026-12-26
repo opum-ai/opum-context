@@ -53,6 +53,7 @@ import { inStartedName } from "../core/command-name";
 import { type Concept, idFromPath } from "../core/concept";
 import { renderMarkdownForTerminal, renderWidth } from "../core/markdown-render";
 import { loadProfile } from "../core/profile";
+import { notFoundHint, readWarning, recordProblems, recordsFor, type UnreadableRecord } from "../core/record-problems";
 import { DOCS_DIR } from "../core/scaffold";
 import { EXIT_OK, LoreError, singleLine, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
@@ -103,8 +104,14 @@ export interface ReadExport {
  * Run `lore read`: load the bundle, find the concept (or the one section an anchor names), emit it,
  * and return `0`.
  *
+ * A page that cannot be read or parsed is collected rather than thrown (OCTX-993): the read of a
+ * HEALTHY page returns it, with one stderr warning per broken page and `recordProblems` in the
+ * envelope; the read of the broken page ITSELF keeps its own error, exactly as the strict loader
+ * throws it.
+ *
  * @throws LoreError `usage` (exit 2) for a missing/extra positional; `not_found` (exit 3) when the
- *   id names no concept in the bundle; `validation` (exit 6) when a named anchor matches no heading.
+ *   id names no concept in the bundle (with the broken files named in the hint); `validation`
+ *   (exit 6) when a named anchor matches no heading, or the id names the broken page itself.
  */
 export function runRead(options: ReadOptions): number {
   const parsed = parseCommandArgs(options.args, "read");
@@ -127,12 +134,32 @@ export function runRead(options: ReadOptions): number {
   }
   const advisories = new WarningCollector();
   const profile = loadProfile({ root: options.root });
-  const graph = loadBundle(join(options.root, DOCS_DIR), { warnings: advisories, frontmatterLint: false, profile });
+  // Broken pages are collected (OCTX-993) so one unreadable page does not end the read of another.
+  const malformedByPath = new Map<string, unknown>();
+  const graph = loadBundle(join(options.root, DOCS_DIR), {
+    warnings: advisories,
+    frontmatterLint: false,
+    profile,
+    malformedByPath,
+  });
+  // The broken page itself keeps today's refusal word for word: its own error, nothing on stdout,
+  // and no advisory flushed — exactly what the strict loader would have produced.
+  const broken = brokenPageError(malformedByPath, id);
+  if (broken !== undefined) {
+    throw broken;
+  }
+  // A collected page error that is not a page-validation error (a permission error, a vanished
+  // file) leaves nothing to judge by: today's refusal, the first collected error, no data.
+  const records = recordsFor(malformedByPath, DOCS_DIR);
   advisories.flush({ color: options.output.color, stderr: options.stderr });
 
   const concept = graph.concepts.get(id);
   if (concept === undefined) {
-    throw conceptNotInBundle(id);
+    const notFound = conceptNotInBundle(id);
+    if (records.length > 0) {
+      throw new LoreError(notFound.type, notFound.message, notFoundHint(records), notFound.input);
+    }
+    throw notFound;
   }
   const data: ReadExport =
     anchor === undefined
@@ -146,11 +173,27 @@ export function runRead(options: ReadOptions): number {
         }
       : anchoredExport(concept, id, anchor);
   emit(
-    readRenderable(data, renderWidth(sinkColumns(options.stdout ?? process.stdout))),
+    readRenderable(data, renderWidth(sinkColumns(options.stdout ?? process.stdout)), records),
     options.output,
     options.stdout,
   );
+  // One warning per broken page: the page just read is complete; the others are named for repair.
+  if (records.length > 0) {
+    const pageWarnings = new WarningCollector();
+    for (const record of records) {
+      pageWarnings.add(readWarning(record));
+    }
+    pageWarnings.flush({ color: options.output.color, stderr: options.stderr });
+  }
   return EXIT_OK;
+}
+
+/** The collected error of the page the caller asked to read, when that page is one of the broken ones. */
+function brokenPageError(malformedByPath: ReadonlyMap<string, unknown>, id: string): unknown {
+  for (const [rel, err] of malformedByPath) {
+    if (idFromPath(rel) === id) return err;
+  }
+  return undefined;
 }
 
 /**
@@ -215,12 +258,16 @@ function sinkColumns(sink: Writer): number | undefined {
  * In **pretty** the same header precedes the body rendered for the terminal at `width` columns
  * (LCLI-615). Pretty is not a parsing target (cli-contract §1.2), which is what makes this allowed.
  */
-function readRenderable(data: ReadExport, width: number): Renderable<ReadExport> {
+function readRenderable(data: ReadExport, width: number, records: readonly UnreadableRecord[]): Renderable<ReadExport> {
   const header = (value: ReadExport): string =>
     `read: ${singleLine(value.id)}  [${singleLine(value.type)}]  ${singleLine(value.path)}  ~${value.tokenEstimate} tokens (chars/4)`;
   return {
     kind: "read.concept",
     data,
+    // `recordProblems` sits between `data` and `principal` whenever a page could not be read
+    // (OCTX-993): `incomplete` is false for a successful read, and `unreadable` still lists the
+    // broken pages. A clean bundle's envelope stays byte-identical to what it was.
+    ...(records.length > 0 ? { envelopeExtensions: { recordProblems: recordProblems(false, records) } } : {}),
     pretty: (value, { color }) => `${header(value)}\n\n${renderMarkdownForTerminal(value.body, { color, width })}`,
     plain: (value) => `${header(value)}\n\n${value.body}`,
   };
