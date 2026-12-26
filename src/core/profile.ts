@@ -59,6 +59,7 @@ import {
   RELATIONS_FIELD,
   relationsValidator,
 } from "./relations";
+import { isoDateTime, toDraft7 } from "./zod-compat";
 
 /** The additive concept type introduced by OKF 0.2 section 10. */
 export const ATTESTED_COMPUTATION_TYPE = "Attested Computation";
@@ -1149,7 +1150,7 @@ function buildJsonSchema(
   merged: Record<string, FieldSpec>,
   fieldOrder: readonly string[],
 ): Record<string, unknown> {
-  const json = z.toJSONSchema(schema, { target: "draft-7" }) as Record<string, unknown>;
+  const json = toDraft7(schema);
   const properties = json.properties as Record<string, Record<string, unknown>> | undefined;
   if (properties !== undefined) {
     for (const fieldName of fieldOrder) {
@@ -1200,7 +1201,7 @@ function itemToZod(items: FieldSpec["items"]): z.ZodType {
 function scalarKindToZod(kind: Exclude<FieldKind, "list">): z.ZodType {
   switch (kind) {
     case "datetime":
-      return z.iso.datetime({ offset: true });
+      return isoDateTime();
     case "number":
       return z.number();
     case "integer":

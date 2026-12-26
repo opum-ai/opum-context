@@ -1,0 +1,2690 @@
+[
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.5Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.123456789Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00-23:59\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+24:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+01\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26t12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26 12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T24:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T24:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T23:59:60Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T23:60:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2024-02-29T12:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-02-29T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2000-02-29T12:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"1900-02-29T12:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-02-30T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-04-31T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-13-01T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-00-10T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-00T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"0000-01-01T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"10000-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"-2026-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-1-1T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T1:30Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\" 2026-12-26T12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z \"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z\\n\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00 +01:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30.5Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "\"Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "2026-12-26",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "timestamp",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.5Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.123456789Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00-23:59\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+24:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+01\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26t12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26 12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T24:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T24:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T23:59:60Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T23:60:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2024-02-29T12:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-02-29T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2000-02-29T12:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"1900-02-29T12:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-02-30T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-04-31T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-13-01T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-00-10T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-00T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"0000-01-01T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"10000-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"-2026-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-1-1T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T1:30Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\" 2026-12-26T12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z \"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z\\n\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00 +01:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30.5Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "\"Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "2026-12-26",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "when",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-12-26\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2024-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-02-30\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-04-31\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-13-01\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-1-1\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"0000-01-01\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\" 2026-12-26\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"1900-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "\"2000-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "5",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "true",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "[a]",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "{a: 1}",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "2026-12-26",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": "1.5",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.1",
+  "field": "stale_after",
+  "yaml": ".inf",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.5Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.123456789Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00-23:59\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+24:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+01\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26t12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26 12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T24:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T24:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T23:59:60Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T23:60:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2024-02-29T12:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-02-29T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2000-02-29T12:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"1900-02-29T12:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-02-30T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-04-31T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-13-01T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-00-10T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-00T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"0000-01-01T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"10000-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"-2026-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-1-1T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T1:30Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\" 2026-12-26T12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z \"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z\\n\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00 +01:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30.5Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "\"Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "2026-12-26",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "timestamp",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.5Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.123456789Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00-23:59\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+24:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+01\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26t12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26 12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T24:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T24:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T23:59:60Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T23:60:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2024-02-29T12:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-02-29T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2000-02-29T12:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"1900-02-29T12:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-02-30T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-04-31T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-13-01T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-00-10T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-00T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"0000-01-01T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"10000-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"-2026-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-1-1T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T1:30Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\" 2026-12-26T12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z \"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z\\n\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00 +01:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30.5Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "\"Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "2026-12-26",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "when",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-12-26\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2024-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-02-29\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-02-30\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-04-31\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-13-01\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-1-1\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"0000-01-01\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\" 2026-12-26\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"1900-02-29\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "\"2000-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "null",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "2026-12-26",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.2",
+  "field": "stale_after",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.5Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.123456789Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00.Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00-23:59\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+24:00\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+0100\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00+01\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26t12:30:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26 12:30:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T24:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T24:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T23:59:60Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T23:60:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2024-02-29T12:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-02-29T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2000-02-29T12:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"1900-02-29T12:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-02-30T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-04-31T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-13-01T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-00-10T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-00T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"0000-01-01T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"10000-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"-2026-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-1-1T12:00:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T1:30Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\" 2026-12-26T12:30:00Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z \"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00Z\\n\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30:00 +01:00\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30+0100\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"2026-12-26T12:30.5Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "\"Z\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "2026-12-26",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "timestamp",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.5Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.123456789Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00.Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+01:00\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00-23:59\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+24:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00+01\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26t12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26 12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T24:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T24:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T23:59:60Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T23:60:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2024-02-29T12:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-02-29T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2000-02-29T12:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"1900-02-29T12:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-02-30T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-04-31T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-13-01T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-00-10T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-00T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"0000-01-01T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"10000-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"-2026-01-01T00:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-1-1T12:00:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T1:30Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\" 2026-12-26T12:30:00Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z \"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00Z\\n\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30:00 +01:00\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30+0100\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"2026-12-26T12:30.5Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "\"Z\"",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "2026-12-26",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "when",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "error"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-12-26\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2024-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-02-29\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-02-30\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-04-31\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-13-01\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-1-1\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2026-12-26T00:00:00Z\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"0000-01-01\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\" 2026-12-26\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"1900-02-29\"",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "\"2000-02-29\"",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "5",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "true",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "null",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "[a]",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "{a: 1}",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "2026-12-26T12:30:00Z",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "2026-12-26",
+  "accepted": true,
+  "severity": null
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": "1.5",
+  "accepted": false,
+  "severity": "warning"
+ },
+ {
+  "okf": "0.3",
+  "field": "stale_after",
+  "yaml": ".inf",
+  "accepted": false,
+  "severity": "warning"
+ }
+]

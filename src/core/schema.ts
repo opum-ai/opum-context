@@ -68,6 +68,7 @@ import {
   profileForBundle,
   slugForTypeName,
 } from "./profile";
+import { isoDateTime, toDraft7 } from "./zod-compat";
 
 /**
  * The errors of a page that has no field to name and whose text holds nothing from the page, with
@@ -165,11 +166,11 @@ const ACTOR_SCHEMA = z
 /** OKF 0.2's generated provenance mapping; JSON_SCHEMA keeps `at` a string before this check. */
 const GENERATED_SCHEMA = z.looseObject({
   by: ACTOR_SCHEMA,
-  at: z.iso.datetime({ offset: true }).nullish(),
+  at: isoDateTime().nullish(),
 });
 
 /** The editor form is derived from the same runtime schema, never hand-maintained in parallel. */
-const GENERATED_JSON_SCHEMA = z.toJSONSchema(GENERATED_SCHEMA, { target: "draft-7" });
+const GENERATED_JSON_SCHEMA = toDraft7(GENERATED_SCHEMA);
 
 /** OKF 0.2's shared/per-source usage window. Dates remain authored YYYY-MM-DD strings. */
 const USAGE_WINDOW_SCHEMA = z.looseObject({
@@ -190,8 +191,8 @@ const SOURCE_SCHEMA = z.looseObject({
 
 /** The complete OKF 0.2 sources family, derived once for runtime and editor use. */
 const SOURCES_SCHEMA = z.array(SOURCE_SCHEMA);
-const SOURCES_JSON_SCHEMA = z.toJSONSchema(SOURCES_SCHEMA, { target: "draft-7" });
-const USAGE_WINDOW_JSON_SCHEMA = z.toJSONSchema(USAGE_WINDOW_SCHEMA, { target: "draft-7" });
+const SOURCES_JSON_SCHEMA = toDraft7(SOURCES_SCHEMA);
+const USAGE_WINDOW_JSON_SCHEMA = toDraft7(USAGE_WINDOW_SCHEMA);
 
 /**
  * OKF lifecycle and Lore task-progress vocabularies are deliberately disjoint. Only the task-rollup
@@ -205,7 +206,7 @@ const STALE_AFTER_SCHEMA = z.iso.date();
 /** One OKF verification event; a bare event is normalized conceptually as a one-item list. */
 const VERIFICATION_EVENT_SCHEMA = z.looseObject({
   by: ACTOR_SCHEMA,
-  at: z.iso.datetime({ offset: true }),
+  at: isoDateTime(),
 });
 const VERIFIED_SCHEMA = z.union([VERIFICATION_EVENT_SCHEMA, z.array(VERIFICATION_EVENT_SCHEMA)]);
 
@@ -235,7 +236,7 @@ const ATTESTED_COMPUTATION_SCHEMA = z.looseObject({
   executor: COMPUTATION_EXECUTOR_SCHEMA.nullish(),
   attester: COMPUTATION_ATTESTER_SCHEMA.nullish(),
 });
-const ATTESTED_COMPUTATION_JSON_SCHEMA = z.toJSONSchema(ATTESTED_COMPUTATION_SCHEMA, { target: "draft-7" });
+const ATTESTED_COMPUTATION_JSON_SCHEMA = toDraft7(ATTESTED_COMPUTATION_SCHEMA);
 const ATTESTED_COMPUTATION_FIELDS: ReadonlySet<string> = new Set([
   "runtime",
   "parameters",
@@ -245,9 +246,9 @@ const ATTESTED_COMPUTATION_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /** Editor forms are generated from the same runtime validators. */
-const TASK_ROLLUP_STATUS_JSON_SCHEMA = z.toJSONSchema(TASK_ROLLUP_STATUS_SCHEMA, { target: "draft-7" });
-const STALE_AFTER_JSON_SCHEMA = z.toJSONSchema(STALE_AFTER_SCHEMA, { target: "draft-7" });
-const VERIFIED_JSON_SCHEMA = z.toJSONSchema(VERIFIED_SCHEMA, { target: "draft-7" });
+const TASK_ROLLUP_STATUS_JSON_SCHEMA = toDraft7(TASK_ROLLUP_STATUS_SCHEMA);
+const STALE_AFTER_JSON_SCHEMA = toDraft7(STALE_AFTER_SCHEMA);
+const VERIFIED_JSON_SCHEMA = toDraft7(VERIFIED_SCHEMA);
 
 /** The longest a `summary` should be before lore warns it is no longer a one-liner (ADR-0006 §5). */
 const SUMMARY_SOFT_LIMIT = 200;
@@ -740,10 +741,7 @@ function lifecycleStatusJsonSchema(type: CompiledType): Record<string, unknown> 
   const key = type.lifecycleStatusEnum.join("\u0000");
   const cached = LIFECYCLE_STATUS_JSON_SCHEMAS.get(key);
   if (cached !== undefined) return cached;
-  const json = z.toJSONSchema(lifecycleStatusSchema(type.lifecycleStatusEnum), { target: "draft-7" }) as Record<
-    string,
-    unknown
-  >;
+  const json = toDraft7(lifecycleStatusSchema(type.lifecycleStatusEnum));
   LIFECYCLE_STATUS_JSON_SCHEMAS.set(key, json);
   return json;
 }
