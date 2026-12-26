@@ -150,6 +150,7 @@ async function runAgainstLock<P>(
       mode: options.output.mode,
       stdoutColor: options.output.stdoutColor ?? options.output.color,
       stderrColor: options.output.color,
+      bothFolders: options.output.bothFolders,
       git,
     });
   const inputHash = options.reusable ? hash() : null;

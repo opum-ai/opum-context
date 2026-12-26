@@ -144,6 +144,24 @@ export function resolveMode(inputs: ModeInputs): OutputMode {
 }
 
 /**
+ * The `bothFolders` envelope extension key (OCTX-992, cli-contract §2): the `--json` result of a
+ * command that reads a repository and is not refused as a write carries it when `.lore/` and
+ * `.opum/context/` both exist, naming the files the answer is not showing — `count`, the number of
+ * files that exist only under `.lore/`, `onlyInOld`, their data-directory-relative paths
+ * ("/"-separated, sorted), and `unlisted`, the folders that could not be listed, only when there
+ * are any. `links` and `relation` say that the two are not separate folders, when a survey that
+ * found nothing only in `.lore/` saw that. It is set by the router (cli.ts) from the folder survey and added by {@link emit} once;
+ * a consumer treats it as additive (§7.1) and tolerates its absence.
+ */
+export interface BothFoldersKey {
+  readonly count: number;
+  readonly onlyInOld: readonly string[];
+  readonly unlisted?: readonly string[];
+  readonly links?: readonly { readonly folder: string; readonly target: string }[];
+  readonly relation?: "same" | "inside";
+}
+
+/**
  * The resolved output decision, threaded through a command after a single
  * up-front {@link resolveOutput} call.
  *
@@ -157,6 +175,13 @@ export function resolveMode(inputs: ModeInputs): OutputMode {
  */
 export interface OutputContext {
   readonly mode: OutputMode;
+  /**
+   * The `bothFolders` envelope key {@link emit} adds to a `--json` success when both data
+   * directories exist (OCTX-992). Absent on every context built without the folder survey — a
+   * command that reads no repository, a repository with one folder, and every hand-built test
+   * context — and absent on the envelope then, so the base envelope stays byte-identical.
+   */
+  readonly bothFolders?: BothFoldersKey;
   /**
    * Whether ANSI color may be emitted, for the single color signal a caller that
    * only ever reads one field gets. Only ever `true` in pretty mode with
@@ -468,12 +493,19 @@ export interface Renderable<T> {
  * defaults to `process.stdout` and is injectable for tests.
  */
 export function emit<T>(renderable: Renderable<T>, ctx: OutputContext, out: Writer = process.stdout): void {
+  // OCTX-992: the `bothFolders` key is added HERE, once, so every envelope-carrying `--json`
+  // read gains it when both data directories exist and no command adds it twice or forgets it.
+  // `export` as JSON lines does not go through the envelope and gets only the stderr warning.
+  const extensions =
+    ctx.bothFolders === undefined
+      ? renderable.envelopeExtensions
+      : { ...renderable.envelopeExtensions, bothFolders: ctx.bothFolders };
   switch (ctx.mode) {
     case "json": {
       // Serialize ONCE, then validate the exact bytes (not the live object): this
       // closes a TOCTOU where a non-idempotent toJSON could ship a value different
       // from the one checked. The write happens only after both succeed.
-      const text = JSON.stringify(successEnvelope(renderable.kind, renderable.data, renderable.envelopeExtensions));
+      const text = JSON.stringify(successEnvelope(renderable.kind, renderable.data, extensions));
       assertSerializedEnvelope(text);
       out.write(`${text}\n`);
       return;

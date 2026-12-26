@@ -55,8 +55,9 @@ import { runValidate } from "./commands/validate";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { inStartedName, setStartedName } from "./core/command-name";
 import { readModuleEnv } from "./core/env";
+import { leftoverReadKey, leftoverReadWarning, surveyLeftoverFolders } from "./core/leftover-folder";
 import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
-import { bothPresentReadNotice, LEGACY_WRITE_GUARD_ACTIVE, readsNoRepository } from "./core/legacy-write-guard";
+import { bothPresentReadApplies, LEGACY_WRITE_GUARD_ACTIVE, readsNoRepository } from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
@@ -251,6 +252,10 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     env: context.env ?? process.env,
     stderrIsTTY,
   });
+  // The both-folders read warning, resolved once the command is known and written after its
+  // output — or, in text mode, after its error (OCTX-992). Declared here so the outer catch can
+  // see it even when its own computation was what threw.
+  let notice: string | null = null;
   try {
     if (parseError !== undefined) {
       const unknownCommand = commanderUnknownCommand(parseError);
@@ -293,28 +298,45 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // `runInit`'s `InitOptions`, so the wizard's stdin-only gate could fire with a redirected
     // stderr — a caller sees no prompt yet the process blocks waiting for an answer.
     // OCTX-832 / DEC-317 Q3 and (a9): a read with both directories present takes the new directory
-    // and prints one stderr line, AFTER anything the command wrote there, never to stdout. The WRITE
-    // refusal no longer lives here (OCTX-833): it runs inside each write handler, after that handler
-    // validates its own arguments, so a malformed invocation is a `usage` error (exit 2) even on a
-    // repository the guard refuses — see assertWorkspaceWritable (adapters/data-directory.ts).
+    // and prints one stderr line, AFTER anything the command wrote there, never to stdout. OCTX-992
+    // makes that line name what the answer is not showing: the files that exist only in `.lore/`.
+    // The WRITE refusal no longer lives here (OCTX-833): it runs inside each write handler, after
+    // that handler validates its own arguments, so a malformed invocation is a `usage` error
+    // (exit 2) even on a repository the guard refuses — see assertWorkspaceWritable
+    // (adapters/data-directory.ts).
     //
     // The classification is taken BEFORE dispatch — as it always was — so a command that creates a
     // data directory (`init`) cannot change the answer for its own run. It uses the synchronous
-    // probe, so a synchronous command still returns a number: wrapping every dispatch in an async
-    // block made `run()` a Promise for every command, which is not this router's contract.
-    // `help` and `instructions` are not classified at all: the probe throws on an unreadable data
-    // folder, and they must never fail because of one (OCTX-958).
-    const notice =
+    // probe and a names-only walk, so a synchronous command still returns a number and a read on a
+    // both-present repository stays fast even when `.lore/` holds thousands of files: wrapping every
+    // dispatch in an async block made `run()` a Promise for every command, which is not this
+    // router's contract. `help` and `instructions` are not classified at all: the probe throws on an
+    // unreadable data folder, and they must never fail because of one (OCTX-958).
+    const commandRoot = context.cwd || process.cwd();
+    const leftover =
       LEGACY_WRITE_GUARD_ACTIVE && !readsNoRepository(parsed.command)
-        ? bothPresentReadNotice(
-            parsed.command,
-            parsed.commandArgs,
-            resolveDataDirectorySync(context.cwd || process.cwd()),
-          )
+        ? (() => {
+            const kind = resolveDataDirectorySync(commandRoot);
+            return kind === "both" ? surveyLeftoverFolders(commandRoot, false) : null;
+          })()
         : null;
-    const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, output, legacy);
+    const foldersShown = leftover !== null && bothPresentReadApplies(parsed.command, parsed.commandArgs);
+    notice = foldersShown ? leftoverReadWarning(leftover) : null;
+    // The `--json` read carries the same names as an envelope key, added once in emit (OCTX-992).
+    const dispatchOutput = foldersShown ? { ...output, bothFolders: leftoverReadKey(leftover) } : output;
+    const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, dispatchOutput, legacy);
     const withNotice = (code: number): number => {
       if (notice !== null) stderr.write(`${notice}\n`);
+      return code;
+    };
+    // OCTX-992: after a FAILED read, text mode prints the warning too, after the error; under
+    // `--json` stderr stays one error object.
+    const withFailureNotice = (err: unknown): number => {
+      const code = reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
+      // OCTX-991: `migrate`'s refusal compared the contents. After its "can be removed", the
+      // names-only line ("remove nothing because of this") would contradict it.
+      const removable = err instanceof LoreError && err.saidRemovable;
+      if (notice !== null && !removable && output.mode !== "json") stderr.write(`${notice}\n`);
       return code;
     };
     // Async command paths (external checks, Backlog mutations, and indexed
@@ -324,13 +346,15 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // entrypoint's bare backstop. The sync `catch` below cannot see an async
     // rejection, so attach the seam to the promise here.
     if (result instanceof Promise) {
-      return result
-        .then(withNotice)
-        .catch((err: unknown) => reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr }));
+      return result.then(withNotice, withFailureNotice);
     }
     return withNotice(result);
   } catch (err) {
-    return reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
+    // The failure path cannot use `withFailureNotice` here: a throw from the notice computation
+    // itself would find the closure not yet defined. Same behavior, spelled out.
+    const code = reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
+    if (notice !== null && output.mode !== "json") stderr.write(`${notice}\n`);
+    return code;
   }
 }
 

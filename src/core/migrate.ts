@@ -16,6 +16,7 @@ import {
   CODEX_SKILL_REL_PATH,
 } from "./codex-bridge";
 import { LEGACY_DATA_DIRECTORY, NEW_DATA_DIRECTORY } from "./data-directory";
+import { type LeftoverRefusal, leftoverWriteText, surveyLeftoverFolders } from "./leftover-folder";
 import { DOCS_DIR } from "./scaffold";
 
 /**
@@ -171,7 +172,16 @@ export interface MigrateOptions {
 }
 
 /** A refusal that maps to exit 5 (conflict): nothing was written. */
-export class MigrationConflict extends Error {}
+export class MigrationConflict extends Error {
+  constructor(
+    message: string,
+    /** The hint, `input` and printed lines of a refusal that has them (OCTX-991: both folders);
+     * the command layer hands all three on. */
+    readonly refusal?: Pick<LeftoverRefusal, "printed" | "hint" | "input" | "removable">,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Git's state does not, or cannot be shown to, record the move: the one staging step failed, the
@@ -1411,10 +1421,16 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
     throw new MigrationConflict(
       `${NEW_DATA_DIRECTORY} in this workspace is a symbolic link, and migrate will not write through it: the move would follow the link and leave the records outside the repository. Remove the link and let migrate create the directory; nothing was written.`,
     );
-  if (hasNew)
-    throw new MigrationConflict(
-      `Both ${LEGACY_DATA_DIRECTORY}/ and ${NEW_DATA_DIRECTORY}/ exist, so migrate will not merge them. Reconcile the two into ${NEW_DATA_DIRECTORY}/ by hand; nothing was written.`,
-    );
+  if (hasNew) {
+    // OCTX-991: the same refusal text as an ordinary write — the head plus the per-file lists —
+    // so `migrate` names what is only in the legacy folder and what differs, and says how to
+    // bring it over. A null survey is a folder that vanished since `hasNew`; it still refuses.
+    const refusal = leftoverWriteText(surveyLeftoverFolders(root, true));
+    throw new MigrationConflict(`${refusal.message}. Nothing was written.`, {
+      ...refusal,
+      printed: `${refusal.printed}\nNothing was written.`,
+    });
+  }
 
   const inWorktree = await inGitWorktree(root);
   const prefix = inWorktree ? repositoryPrefix(root) : "";

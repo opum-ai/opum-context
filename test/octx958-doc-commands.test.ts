@@ -68,6 +68,24 @@ const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
   },
   { page: "docs/reference/cli-contract.md", line: 15, reason: "the legacy-folder note", anchor: LEGACY_FOLDER_NOTE },
   {
+    page: "docs/reference/cli-contract.md",
+    line: 225,
+    reason: "the bothFolders envelope key, describing the both-folders state (OCTX-992)",
+    anchor: "when both `.lore/` and `.opum/context/` exist",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 226,
+    reason: "the bothFolders envelope key, naming the folder the files are missing from (OCTX-992)",
+    anchor: "number of files that exist only under `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 236,
+    reason: "when the bothFolders links and relation keys appear (OCTX-991)",
+    anchor: "When nothing is only in `.lore/`",
+  },
+  {
     page: "docs/reference/cli-surface.md",
     line: 2,
     reason: "the repository's own $schema modeline",

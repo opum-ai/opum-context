@@ -213,15 +213,34 @@ is permitted; whitespace inside the JSON is not part of the contract.
 never after `principal`, and never one of the four keys above (a result that
 tries is refused). An extension describes the **read** rather than the payload,
 which is why it is not a `data` field: a caller comparing two answers must still
-see it when both payloads are empty. Exactly one result uses this today —
-`opum-context query --across-refs` emits `coverage`
-`{complete, population, discoveredAt, refsRead[], refsUnreadable[]}` there
-(LCLI-652), at the position agreed byte-for-byte with quest-cli so a consumer of
-both CLIs reads one convention. When something could not be read, the same result
-also carries `warnings` after `coverage`: one string per unreadable entry, the
-text written to stderr (OCTX-970). Additive under §7.1; the example above is a
-result that adds none, and one that adds none is byte-identical to the pre-§2
-envelope.
+see it when both payloads are empty. Three extensions exist today:
+
+- `opum-context query --across-refs` emits `coverage`
+  `{complete, population, discoveredAt, refsRead[], refsUnreadable[]}` there
+  (LCLI-652), at the position agreed byte-for-byte with quest-cli so a consumer
+  of both CLIs reads one convention. When something could not be read, the same
+  result also carries `warnings` after `coverage`: one string per unreadable
+  entry, the text written to stderr (OCTX-970).
+- The `--json` result of a command that is not refused as a write carries `bothFolders`
+  when both `.lore/` and `.opum/context/` exist — `{count, onlyInOld[]}`: the
+  number of files that exist only under `.lore/`, and their
+  data-directory-relative paths ("/"-separated, sorted). The answer does not use
+  those files, and the one-line stderr warning names the same count and paths
+  (OCTX-992). That covers the reads and also `init`, `agents`, `cache` and
+  `backlog`, but not `help` or `instructions`. `unlisted[]` is added when a
+  folder could not be listed, and the list may then be incomplete. Absent when
+  both folders do not exist, and absent from results that do not go through the
+  envelope (for example `opum-context export`'s JSON lines, which get only the
+  stderr warning). Additive under §7.1; the example above is a result that adds
+  none, and one that adds none is byte-identical to the pre-§2 envelope.
+  When nothing is only in `.lore/`, `bothFolders.links` lists linked folders as
+  `{folder, target}` if the two are not separate. `bothFolders.relation` is then
+  `same` or `inside` if they are one folder or one lies in the other. A refused
+  write lists in `input.brokenLinks` the files whose place in `.opum/context/`
+  holds a link to nothing. It names in `input.tied`, as `{path, how}`, what ties
+  the two folders together below the top.
+- `query` and `read` emit `recordProblems` when a page couldn't be read (§4,
+  OCTX-993).
 
 ### 2.1 The `kind` registry
 

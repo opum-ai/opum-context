@@ -10,8 +10,9 @@
  *   - `legacy`: only `.lore/` -- not yet migrated. Reads keep working ((a6) Q4); a write refuses
  *               with {@link legacyOnlyWriteMessage}.
  *   - `both`:   the legacy directory reappeared beside the new one ((a9)). Reads take the new
- *               directory and print {@link BOTH_PRESENT_READ_NOTICE} on stderr; an ordinary write
- *               refuses with {@link BOTH_PRESENT_WRITE_MESSAGE}; `migrate` refuses with exit 5.
+ *               directory and print one stderr line naming the files only in the legacy folder
+ *               (OCTX-992); an ordinary write refuses naming them too, and `migrate` refuses with
+ *               exit 5 (OCTX-991) — the texts live in leftover-folder.ts.
  *   - `none`:   neither -- an uninitialised repository.
  *
  * Pure on purpose: the filesystem probe is in adapters/data-directory.ts, so the policy is
@@ -46,13 +47,20 @@ export function legacyOnlyWriteMessage(): string {
   return `This repository still uses the legacy .lore/ directory, and this command writes. Run \`${startedName()} migrate\` to move it to .opum/context/.`;
 }
 
-/** DEC-317 (a9): an ordinary write when both directories exist. Exit 6 `drift`: no retry resolves it. */
-export const BOTH_PRESENT_WRITE_MESSAGE =
-  "Both the legacy .lore/ directory and the new .opum/context/ directory exist, so this command writes nothing. Reconcile the two into .opum/context/ by hand; migrate and any write will not run until only .opum/context/ remains.";
+/**
+ * DEC-317 (a9): an ordinary write when both directories exist refuses with exit 6 `drift`. The
+ * refusal now names the files that are only in the legacy folder and those that differ between the
+ * two, and says how to bring them over (OCTX-991) — see {@link surveyLeftoverFolders} in
+ * leftover-folder.ts, which builds the message from what is on disk, so it lives there, not as a
+ * constant here.
+ */
 
-/** DEC-317 (a9): what a read prints on stderr, never stdout, when both directories exist. */
-export const BOTH_PRESENT_READ_NOTICE =
-  "Warning: both the legacy .lore/ directory and the new .opum/context/ directory exist; reading .opum/context/. Reconcile the two by hand.";
+/**
+ * DEC-317 (a9), OCTX-992: a read when both directories exist prints one stderr line, never on
+ * stdout, that names the files the answer is not showing — the count and the names of the files
+ * only in `.lore/`. The text is built from the folder survey in leftover-folder.ts
+ * ({@link leftoverReadWarning}), so it lives there, not as a constant here.
+ */
 
 /**
  * Rebase a legacy-relative path (`.lore/<rest>`) onto the directory `kind` names (OCTX-833,
