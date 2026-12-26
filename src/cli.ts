@@ -57,9 +57,17 @@ import { inStartedName, setStartedName } from "./core/command-name";
 import { readModuleEnv } from "./core/env";
 import { leftoverReadKey, leftoverReadWarning, surveyLeftoverFolders } from "./core/leftover-folder";
 import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
-import { bothPresentReadApplies, LEGACY_WRITE_GUARD_ACTIVE, readsNoRepository } from "./core/legacy-write-guard";
+import {
+  bothPresentReadApplies,
+  COMMAND_CLASSES,
+  isWriteCommand,
+  LEGACY_WRITE_GUARD_ACTIVE,
+  readsNoRepository,
+} from "./core/legacy-write-guard";
 import { buildManifest } from "./core/manifest";
+import { noteForRead } from "./core/minimum-version";
 import { loadReferenceRetrievalGraph, loadRetrievalGraph, type RetrievalGraphLoader } from "./core/retrieval";
+import { closeSettingsRun, openSettingsRun, restartSettingsRun } from "./core/settings-run";
 import { EXIT_OK, EXIT_UNCAUGHT, LoreError, reportError, type Writer } from "./errors";
 import { VERSION } from "./meta";
 import { emit, errorRenderOpts, type OutputContext, type Renderable, resolveOutput } from "./output";
@@ -324,8 +332,12 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     notice = foldersShown ? leftoverReadWarning(leftover) : null;
     // The `--json` read carries the same names as an envelope key, added once in emit (OCTX-992).
     const dispatchOutput = foldersShown ? { ...output, bothFolders: leftoverReadKey(leftover) } : output;
+    // OCTX-994: one run reads `config.toml` once and owes at most one warning about it.
+    openSettingsRun();
+    noteReadingRun(commandRoot, parsed.command, parsed.commandArgs);
     const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, dispatchOutput, legacy);
     const withNotice = (code: number): number => {
+      writeSettingsWarning(stderr, output.mode === "json", false);
       if (notice !== null) stderr.write(`${notice}\n`);
       return code;
     };
@@ -333,6 +345,7 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // `--json` stderr stays one error object.
     const withFailureNotice = (err: unknown): number => {
       const code = reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
+      writeSettingsWarning(stderr, output.mode === "json", true, err);
       // OCTX-991: `migrate`'s refusal compared the contents. After its "can be removed", the
       // names-only line ("remove nothing because of this") would contradict it.
       const removable = err instanceof LoreError && err.saidRemovable;
@@ -353,9 +366,38 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // The failure path cannot use `withFailureNotice` here: a throw from the notice computation
     // itself would find the closure not yet defined. Same behavior, spelled out.
     const code = reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
+    writeSettingsWarning(stderr, output.mode === "json", true, err);
     if (notice !== null && output.mode !== "json") stderr.write(`${notice}\n`);
     return code;
   }
+}
+
+/** OCTX-994: the settings warning of a run that only reads. It never fails the run. */
+function noteReadingRun(root: string, command: string, args: readonly string[]): void {
+  if (readsNoRepository(command) || isWriteCommand(command, args)) return;
+  const dryRun = COMMAND_CLASSES[command]?.dryRunReads === true && args.includes("--dry-run") && command !== "migrate";
+  try {
+    noteForRead(root, resolveDataDirectorySync(root), command, dryRun);
+  } catch {
+    // An unreadable data folder is the command's own error to report.
+  }
+}
+
+/** OCTX-994: after a wait for the lock, the settings and their warning are taken again. */
+function rereadSettings(root: string, command: string, args: readonly string[]): void {
+  restartSettingsRun();
+  noteReadingRun(root, command, args);
+}
+
+/**
+ * OCTX-994: end the settings run and write its warning. After a failure `--json` stderr stays one
+ * error object, and an error that already names the file needs no second line about it.
+ */
+function writeSettingsWarning(stderr: Writer, json: boolean, failed: boolean, error?: unknown): void {
+  const owed = closeSettingsRun();
+  if (owed === null) return;
+  const named = error instanceof LoreError && (error.input as { path?: unknown } | undefined)?.path === owed.file;
+  if (!failed || (!json && !named)) stderr.write(`${owed.line}\n`);
 }
 
 /** One command-local option occurrence, retained in input order for repeatable/duplicate parity. */
@@ -554,6 +596,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       output,
       stdout: context.stdout,
       stderr: context.stderr,
+      afterWait: () => rereadSettings(context.cwd || process.cwd(), "check", args),
       // Every injected seam makes the output a function of the harness rather than of the on-disk
       // tree, which is the premise result reuse rests on; `--external` is non-deterministic by
       // definition. Either way the run still takes the lock (it just never reuses a result).
@@ -628,6 +671,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       output,
       stdout: context.stdout,
       stderr: context.stderr,
+      afterWait: () => rereadSettings(root, "sync", args),
       // As for `check`: an injected adapter makes the result a harness artifact, not a function of
       // the tree. `sync` keeps its lock either way; writes still run on every non-reused call.
       reusable: context.adapter === undefined,

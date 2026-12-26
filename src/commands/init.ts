@@ -85,7 +85,7 @@ import type { Readable, Writable } from "node:stream";
 import { isCancel as clackIsCancel, multiselect as clackMultiselect } from "@clack/prompts";
 import { createAgentPluginPort } from "../adapters/agent-plugins";
 import { type BacklogAdapter, isBacklogVersionFloorFailure, MIN_BACKLOG_VERSION } from "../adapters/backlog";
-import { dataPath, resolveDataDirectorySync } from "../adapters/data-directory";
+import { assertMinimumVersion, dataPath, resolveDataDirectorySync } from "../adapters/data-directory";
 import { GitAnswerError } from "../adapters/git-answer";
 import {
   bunGitPreflightSpawn,
@@ -134,6 +134,7 @@ import { profileForSchemas } from "../core/bundle";
 import { inStartedName, startedName, tasksName, tasksRunAdvice } from "../core/command-name";
 import { loadProfile } from "../core/profile";
 import { buildScaffold, DOCS_DIR } from "../core/scaffold";
+import { forgetSettingsTexts } from "../core/settings-run";
 import { ANSI, EXIT_OK, LoreError, paint, WarningCollector, type Writer } from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { applyCutover } from "../tracker-cutover";
@@ -513,6 +514,9 @@ export function runInit(options: InitOptions): number | Promise<number> {
     plan.dirs,
     plan.files.map((file) => file.path),
   );
+  // OCTX-994: an existing project's minimum version holds for `init` too. With no settings file
+  // there is nothing to meet.
+  assertMinimumVersion(options.root);
 
   // `resolveTrackerSelection` tolerates a bundle that does not exist yet (no `.lore/config.toml`
   // resolves to the zero-config default), which is what lets this — and every guard below — run
@@ -874,6 +878,7 @@ function applyBaseScaffold(options: InitOptions, plan: ReturnType<typeof buildSc
       skipped.push(file.path);
     }
   }
+  forgetSettingsTexts();
   // A managed LINE applied after the whole-file scaffold (DEC-180 (4)) — see
   // {@link ensureLogMergeUnionAttribute} for why it is separate from the pure plan. A file this call
   // made or extended is reported as created (the base-scaffold vocabulary has no "updated" bucket and
@@ -2473,6 +2478,7 @@ export function persistTrackerBackend(root: string, backend: TrackerBackend, jir
   const next = jira === undefined ? withBackend : withJiraTracker(withBackend, jira);
   if (next !== current) {
     writeFileAtomic(absPath, next, configRel);
+    forgetSettingsTexts();
   }
 }
 
@@ -2526,6 +2532,7 @@ export function persistAgentsSkillSource(root: string, skillSource: SkillSource)
   const next = withAgentsSkillSource(current, skillSource);
   if (next !== current) {
     writeFileAtomic(absPath, next, configRel);
+    forgetSettingsTexts();
   }
 }
 

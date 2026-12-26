@@ -1719,6 +1719,12 @@ opum-context mcp
 
 ---
 
+## Minimum version for writing
+
+`[format] minimum`: [contract §5.7](./cli-contract.md#57-amendment-a-projects-minimum-version-for-writing-2026-12-26).
+
+---
+
 ## Related
 
 - [CLI contract](./cli-contract.md) — output modes, exit codes, `--json`

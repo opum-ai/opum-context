@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join, posix } from "node:path";
-import { dataPath } from "../adapters/data-directory";
+import { assertMinimumVersion, dataPath } from "../adapters/data-directory";
 import { profileForWrittenFile } from "../core/bundle";
 import { inStartedName } from "../core/command-name";
 import { idFromPath, serializeConcept } from "../core/concept";
@@ -113,6 +113,7 @@ function preview(options: BacklogOptions, manifestPath: string, requestedMigrati
   return EXIT_OK;
 }
 function apply(options: BacklogOptions, manifestPath: string, expected: string, requestedMigration?: string): number {
+  assertMinimumVersion(options.root);
   try {
     const ledger = applyKnowledgeAdoption(options.root, manifestPath, expected, requestedMigration);
     emit(render("backlog.adoption.apply", ledger), options.output, options.stdout);
@@ -270,6 +271,7 @@ function status(options: BacklogOptions, migration: string): number {
   return EXIT_OK;
 }
 function rollback(options: BacklogOptions, migration: string): number {
+  assertMinimumVersion(options.root);
   const ledger = mustLedger(options.root, migration);
   if (ledger.state === "rolled-back") {
     emit(render("backlog.adoption.rollback", ledger), options.output, options.stdout);

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A project can set a minimum version for writing** (OCTX-994): `[format] minimum = "1.3.0"` in `config.toml`, set by hand. An older version refuses to write (exit `6`) and writes nothing; reading and `--dry-run` work, and `check` adds a warning. A test build such as `1.0.2-dev.5` counts as lower than `1.0.2`. A value that is not a full version stops writing too. So does a file that can't be read as TOML and shows a `[format]` setting. This holds back 1.0.2 and later only, **not 1.0.1 and 0.15.1**. No version of Opum Context writes the setting.
+- **A settings file that can't be read is named** (OCTX-994). `query` and `read` add one warning on stderr and answer as before. Writing goes on as before, with one warning, unless the file shows a minimum version. Commands that need the settings fail as they did.
+
 ### Changed
 
 - zod is updated to 4.6.7 (GHSA-mrhx-c7xc-m3w5); generated files stay the same, and no value that was accepted is refused now. Length limits count an emoji as one character instead of two, and an infinite number is named as `Infinity` in messages.
