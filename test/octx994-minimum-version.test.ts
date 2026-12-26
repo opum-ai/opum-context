@@ -188,8 +188,10 @@ test("a broken file that shows a sign of a minimum stops writing", () => {
     for (const content of [
       '[format]\nminimum = "1.0.0"\nbroken = \n',
       "[format\nminimum = 1\n",
-      '[ "format"   # typo\n',
-      "[export]\nname =\n[format]\n",
+      '[ "format"   # typo\nname =\n',
+      // Bun 1.3.14 reads this header as the value of `name`, without an error.
+      '[export]\nname =\n[format]\nminimum = "99.0.0"\n',
+      'name =\n[format]\nminimum = "99.0.0"\n',
       'note = """\ntext\n"""\n[format]\nname =\n',
       "note = '''\ntext\n'''\nformat.minimum =\n",
       '# """\n[format]\nname =\n',
@@ -234,13 +236,17 @@ test("a broken file without that sign writes, with one warning on stderr", () =>
         `warning: ${FILE} can't be read as TOML. A minimum version for writing, if there is one, was not read.\n`,
       );
     }
-    // The parser stops at a large whole number, which is valid TOML: the reason says so.
-    put(root, FILE, "big = 18446744073709551616\n");
-    const big = cli(root, "new", "reference", "Big number");
-    expect({ exit: big.exit, stderr: big.stderr }).toEqual({
-      exit: 0,
-      stderr: `warning: ${FILE} can't be read as TOML: a whole number beyond 2^53 must be written in quotes. A minimum version for writing, if there is one, was not read.\n`,
-    });
+    // Valid files that hold the same words elsewhere: no refusal, no warning.
+    for (const [at, content] of [
+      'list = [\n["format"],\n]\n',
+      '# [format]\n# minimum = "99.0.0"\nname = "x"\n',
+      '[other]\nminimum = "99.0.0"\n',
+      'note = """\n[format]\nminimum = "99.0.0"\n"""\n',
+    ].entries()) {
+      put(root, FILE, content);
+      const { exit, stderr } = cli(root, "new", "reference", `Valid ${at}`);
+      expect({ content, exit, stderr }).toEqual({ content, exit: 0, stderr: "" });
+    }
   });
 }, 120_000);
 
@@ -249,10 +255,6 @@ test("each refusal of an unreadable setting has its own words", () => {
     for (const [content, words] of [
       [setting('"1.3"'), 'Give a full version such as "1.2.3", or remove the setting.'],
       ["[format]\nname =\n", "The file can't be read as TOML. Correct the file, or remove the setting."],
-      [
-        'big = 18446744073709551616\n[format]\nminimum = "1.0.0"\n',
-        "The file can't be read as TOML: a whole number beyond 2^53 must be written in quotes. Correct the file, or remove the setting.",
-      ],
     ] as const) {
       put(root, FILE, content);
       const result = cli(root, ...NEW, "--json");

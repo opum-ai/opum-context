@@ -18,8 +18,8 @@ export interface ProjectSettings {
   readonly minimum?: string | null;
   /** The file is there and could not be opened. */
   readonly unopened?: true;
-  /** The file can't be read as TOML: `number` when only a whole number beyond 2^53 stops it. */
-  readonly unparsed?: "toml" | "number";
+  /** The file can't be read as TOML. */
+  readonly unparsed?: true;
 }
 
 const NUMBER = "(?:0|[1-9]\\d*)";
@@ -74,11 +74,6 @@ const HEADER = new RegExp(`^\\s*\\[\\[?\\s*${KEY}(?:\\s*\\.\\s*${KEY})*\\s*(?:\\
 /** A comment or a string; only a multi-line string can hold lines that look like settings. */
 const COMMENT_OR_STRING =
   /#[^\n]*|"""(?:\\[\s\S]|(?!""")[^\\])*(?:"{3,}|\\?$)|'''[\s\S]*?(?:'{3,}|$)|"(?:\\.|[^"\\\n])*"?|'[^'\n]*'?/gu;
-/** A comment or a string, kept as it is, or else a whole number (group 1). */
-const COMMENT_STRING_OR_NUMBER = new RegExp(
-  `${COMMENT_OR_STRING.source}|(?<![\\w.+-])([+-]?(?:0[xob][0-9A-Fa-f_]+|\\d[\\d_]*))(?![\\w.:-])`,
-  "gu",
-);
 
 /** Whether a file that does not parse seems to set a minimum version. */
 function seemsToSetMinimum(text: string): boolean {
@@ -94,29 +89,15 @@ function seemsToSetMinimum(text: string): boolean {
   return false;
 }
 
-/**
- * Why a file does not parse. The parser's message is left out, since it can repeat the file; a
- * large number is the cause when the text parses with each such number in quotes.
- */
-function unparsedCause(text: string): "toml" | "number" {
-  const quoted = text.replace(COMMENT_STRING_OR_NUMBER, (found, number: string | undefined) => {
-    if (number === undefined) return found;
-    const size = Math.abs(Number(number.replace(/^[+-]|_/gu, "")));
-    return size > Number.MAX_SAFE_INTEGER ? `"${found}"` : found;
-  });
-  if (quoted === text) return "toml";
-  try {
-    Bun.TOML.parse(quoted);
-    return "number";
-  } catch {
-    return "toml";
-  }
-}
+/** A line that sets `minimum`. */
+const MINIMUM_LINE = /^\s*(?:minimum|"minimum"|'minimum')\s*=/mu;
 
-const TOML_REASON = {
-  toml: "can't be read as TOML",
-  number: "can't be read as TOML: a whole number beyond 2^53 must be written in quotes",
-} as const;
+/**
+ * Whether the parser took a `[format]` header for a value: with nothing after `name =`, it reads
+ * the next line as a list, and the minimum below lands in another table without an error.
+ */
+const lostFormat = (text: string, document: Record<string, unknown>): boolean =>
+  !Object.hasOwn(document, "format") && MINIMUM_LINE.test(text) && seemsToSetMinimum(text);
 
 /** Read the active settings file of `root`. It never throws over the file. */
 export function readProjectSettings(root: string, kind: DataDirectoryKind): ProjectSettings {
@@ -132,9 +113,9 @@ export function readProjectSettings(root: string, kind: DataDirectoryKind): Proj
   try {
     document = Bun.TOML.parse(text) as Record<string, unknown>;
   } catch {
-    const unparsed = unparsedCause(text);
-    return seemsToSetMinimum(text) ? { file, unparsed, minimum: null } : { file, unparsed };
+    return seemsToSetMinimum(text) ? { file, unparsed: true, minimum: null } : { file, unparsed: true };
   }
+  if (lostFormat(text, document)) return { file, unparsed: true, minimum: null };
   const format = document.format;
   // A `format` that isn't a table is the project's own key.
   if (typeof format !== "object" || format === null || Array.isArray(format)) return { file };
@@ -156,9 +137,9 @@ export function minimumRefusal(
   return new LoreError(
     "drift",
     shown === null
-      ? unparsed === undefined
+      ? !unparsed
         ? `${unread} Give a full version such as "1.2.3", or remove the setting.`
-        : `${unread} The file ${TOML_REASON[unparsed]}. Correct the file, or remove the setting.`
+        : `${unread} The file can't be read as TOML. Correct the file, or remove the setting.`
       : `this project needs Opum Context ${shown} or newer to write, and this is ${version} ([format] minimum in ${file})`,
     shown === null
       ? "correct or remove the setting, then retry; reading still works"
@@ -177,10 +158,10 @@ export function checkMinimumForWrite(root: string, kind: DataDirectoryKind): voi
   if (refusal !== null) throw refusal;
   const { file, unopened, unparsed } = settings;
   if (unopened) noteSettingsWarning(file, unopenedLine(file));
-  if (unparsed !== undefined) {
+  if (unparsed) {
     noteSettingsWarning(
       file,
-      `warning: ${file} ${TOML_REASON[unparsed]}. A minimum version for writing, if there is one, was not read.`,
+      `warning: ${file} can't be read as TOML. A minimum version for writing, if there is one, was not read.`,
     );
   }
 }
@@ -196,10 +177,10 @@ export function noteForRead(root: string, kind: DataDirectoryKind, command: stri
   const { file, unopened, unparsed } = settings;
   if (reads) {
     if (unopened) noteSettingsWarning(file, unopenedLine(file));
-    if (unparsed !== undefined) {
+    if (unparsed) {
       noteSettingsWarning(
         file,
-        `warning: ${file} ${TOML_REASON[unparsed]}; this result does not depend on it, but commands that need the settings, such as sync, stop until it is fixed`,
+        `warning: ${file} can't be read as TOML; this result does not depend on it, but commands that need the settings, such as sync, stop until it is fixed`,
       );
     }
     return;

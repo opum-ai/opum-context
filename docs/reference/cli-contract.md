@@ -735,8 +735,9 @@ When the file can't be read:
 
 A sign of a minimum: a `[format]` header outside multi-line texts (also without
 its closing bracket), or
-`format.minimum` or `format = {` before the first header. Write whole numbers
-beyond 2^53 in quotes. Commands that need the settings, such as `sync`, fail.
+`format.minimum` or `format = {` before the first header. The header also counts
+right after a `name =` without a value. Commands that need the settings, such as
+`sync`, fail.
 
 ---
 
