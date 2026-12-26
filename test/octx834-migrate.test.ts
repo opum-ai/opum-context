@@ -442,7 +442,8 @@ describe("migrate — the DEC-317 Q3 contract", () => {
     const before = read(root, ".lore/stories/one.md");
     const error = await migrateDataDirectory(root, { dryRun: false }).catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(MigrationConflict);
-    expect((error as Error).message).toMatch(/Both \.lore\/ and \.opum\/context\/ exist/);
+    // OCTX-991: the conflict names both folders and the files that are only in the old one.
+    expect((error as Error).message).toMatch(/^both \.lore\/ and \.opum\/context\/ exist/);
     expect(read(root, ".lore/stories/one.md")).toBe(before);
   });
 
@@ -1246,7 +1247,8 @@ describe("migrate — the command surface", () => {
     write(root, ".opum/context/config.toml", 'root = "docs"\n');
     const result = await cli(root, "--json");
     expect(result.code).toBe(5);
-    expect(result.stderr).toContain("Both .lore/ and .opum/context/ exist");
+    // OCTX-991: the conflict names both folders and the files that are only in the old one.
+    expect(result.stderr).toContain("both .lore/ and .opum/context/ exist; Opum Context uses");
     expect(existsSync(join(root, ".lore"))).toBe(true);
   });
 

@@ -11,15 +11,14 @@ import { dataPath, resolveDataDirectory, resolveDataDirectorySync } from "../src
 import { run } from "../src/cli";
 import {
   activeDataDirectory,
-  BOTH_PRESENT_READ_NOTICE,
-  BOTH_PRESENT_WRITE_MESSAGE,
   classifyDataDirectory,
   type DataDirectoryKind,
   legacyOnlyWriteMessage,
   rebaseDataPath,
 } from "../src/core/data-directory";
+import { BOTH_FOLDERS_HEAD, BOTH_FOLDERS_HINT } from "../src/core/leftover-folder";
 import {
-  bothPresentReadNotice,
+  bothPresentReadApplies,
   COMMAND_CLASSES,
   isWriteCommand,
   LEGACY_WRITE_GUARD_ACTIVE,
@@ -200,27 +199,25 @@ describe("the classification table", () => {
 describe("the policy", () => {
   test("a write refuses on legacy-only and on both, never on new or none; a read never refuses", () => {
     const refusals = KINDS.map((kind) => legacyOnlyWriteRefusal("link", ["a", "t"], kind));
-    expect(refusals).toEqual([null, legacyOnlyWriteMessage(), BOTH_PRESENT_WRITE_MESSAGE, null]);
+    expect(refusals).toEqual([null, legacyOnlyWriteMessage(), BOTH_FOLDERS_HEAD, null]);
     for (const kind of KINDS) expect(legacyOnlyWriteRefusal("query", ["x"], kind)).toBeNull();
   });
 
-  test("the messages name the one command, and both paths with the reconcile instruction", () => {
+  test("the messages name the one command, and both paths with the by-hand instruction", () => {
     expect(legacyOnlyWriteMessage()).toContain("`opum-context migrate`");
-    for (const message of [BOTH_PRESENT_WRITE_MESSAGE, BOTH_PRESENT_READ_NOTICE]) {
+    for (const message of [BOTH_FOLDERS_HEAD, BOTH_FOLDERS_HINT]) {
       expect(message).toContain(".lore/");
       expect(message).toContain(".opum/context/");
-      expect(message).toContain("by hand");
     }
+    expect(BOTH_FOLDERS_HINT).toContain("by hand");
   });
 
-  test("the both-present notice is for reads that read a repository, only", () => {
-    expect(bothPresentReadNotice("query", ["x"], "both")).toBe(BOTH_PRESENT_READ_NOTICE);
-    for (const kind of ["new", "legacy", "none"] as const) {
-      expect(bothPresentReadNotice("query", ["x"], kind)).toBeNull();
-    }
-    expect(bothPresentReadNotice("link", ["a", "t"], "both")).toBeNull();
-    expect(bothPresentReadNotice("help", [], "both")).toBeNull();
-    expect(bothPresentReadNotice("instructions", [], "both")).toBeNull();
+  test("the both-present warning is for reads that read a repository, only", () => {
+    expect(bothPresentReadApplies("query", ["x"])).toBe(true);
+    expect(bothPresentReadApplies("link", ["a", "t"])).toBe(false);
+    expect(bothPresentReadApplies("help", [])).toBe(false);
+    expect(bothPresentReadApplies("instructions", [])).toBe(false);
+    expect(bothPresentReadApplies("snapshot", ["list"])).toBe(true);
   });
 });
 
@@ -281,11 +278,14 @@ describe("run() with the guard on", () => {
     const root = repo({ legacy: true, next: true });
     const both = await invoke(root, ["types", "--json"]);
     expect(both.code).toBe(0);
-    expect(both.stderr.split("\n").filter((line) => line === BOTH_PRESENT_READ_NOTICE)).toHaveLength(1);
+    // The both-present warning names what is not shown (OCTX-992); both folders are empty here.
+    expect(both.stderr).toBe(
+      "warning: both .lore/ and .opum/context/ exist; reading .opum/context/ only; every name in .lore/ is also in .opum/context/; contents and links were not compared, so remove nothing because of this.\n",
+    );
     // The control: the same read in a legacy-only checkout prints no such line, so the notice is
     // about BOTH directories being present, not about the guard being live.
     const legacy = await invoke(repo({ legacy: true }), ["types", "--json"]);
-    expect(legacy.stderr).not.toContain(BOTH_PRESENT_READ_NOTICE);
+    expect(legacy.stderr).not.toContain("every name in .lore/");
   });
 
   test("a new-only or empty repository is not refused", async () => {

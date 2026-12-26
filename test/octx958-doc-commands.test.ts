@@ -68,6 +68,48 @@ const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
   },
   { page: "docs/reference/cli-contract.md", line: 15, reason: "the legacy-folder note", anchor: LEGACY_FOLDER_NOTE },
   {
+    page: "docs/reference/cli-contract.md",
+    line: 225,
+    reason: "the bothFolders envelope key, describing the both-folders state (OCTX-992)",
+    anchor: "when both `.lore/` and `.opum/context/` exist",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 226,
+    reason: "the bothFolders envelope key, naming the folder the files are missing from (OCTX-992)",
+    anchor: "number of files that exist only under `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 237,
+    reason: "when the bothFolders links and relation keys appear (OCTX-991)",
+    anchor: "When nothing is only in `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 230,
+    reason: "what the warning names when a folder cannot be listed (OCTX-992)",
+    anchor: "the files known to be only in `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 551,
+    reason: "the both-folders refusal, describing the state (OCTX-991)",
+    anchor: "When both `.lore/` and `.opum/context/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 556,
+    reason: "the refusal's onlyInOld key (OCTX-991)",
+    anchor: "what exists only in `.lore/`",
+  },
+  {
+    page: "docs/reference/cli-contract.md",
+    line: 563,
+    reason: "the refusal's linksNotFollowed key (OCTX-991)",
+    anchor: "links in `.lore/`",
+  },
+  {
     page: "docs/reference/cli-surface.md",
     line: 2,
     reason: "the repository's own $schema modeline",

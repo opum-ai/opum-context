@@ -70,6 +70,9 @@ export const EXIT_CODES: Readonly<Record<ErrorType, number>> = Object.freeze({
  * it via {@link reportError}. Errors are values, not ad-hoc strings.
  */
 export class LoreError extends Error {
+  /** Set when the printed text says a folder can be removed, so no later line may deny it (OCTX-991). */
+  saidRemovable = false;
+
   constructor(
     /** The failure category, which fixes the exit code (see {@link EXIT_CODES}). */
     readonly type: ErrorType,
@@ -80,6 +83,14 @@ export class LoreError extends Error {
     readonly input?: unknown,
     /** Replaces `hint` in PRINTED text only; the `--json` envelope keeps `hint` (OCTX-960). */
     readonly printedHint?: string,
+    /**
+     * Replaces `message` in PRINTED text only; the `--json` envelope keeps `message`
+     * (OCTX-991). A printed message is the one place a text-mode diagnostic may span lines: it is
+     * authored, not derived, so it is rendered as it is instead of collapsed by {@link singleLine}
+     * — the both-folders write refusal uses this to show its per-file lists one per line, while
+     * `--json` keeps the single-line `message` and the structured lists in `input`.
+     */
+    readonly printedMessage?: string,
   ) {
     super(message);
     // Set on the instance (not via an `override` field) so stack traces and
@@ -323,7 +334,12 @@ export function formatErrorText(err: LoreError, opts: { color?: boolean } = {}):
   const color = opts.color ?? false;
   // Same single-line coercion as the envelope (§5.2/§5.4): a multi-line or
   // non-string message/hint must not split the stderr diagnostic across lines.
-  const head = errorHead(singleLine(asText(err.message)), color);
+  // A `printedMessage` is the one opt-in exception: it is an authored text, and
+  // the only way a refusal can lay out its lines the way the spec pins them.
+  const head = errorHead(
+    err.printedMessage !== undefined ? asText(err.printedMessage) : singleLine(asText(err.message)),
+    color,
+  );
   if (!err.hint) {
     return head;
   }

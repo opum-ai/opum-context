@@ -555,6 +555,9 @@ export async function runSync(options: SyncOptions): Promise<number> {
  * @returns `true` when this checkout now reflects the plan, `false` when it must be recomputed.
  */
 export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Promise<boolean> {
+  // OCTX-991: a waiter's checkout can have both data folders where the holder's did not. The throw
+  // abandons the reuse, and the run that then computes refuses with the same guard (exit 6).
+  assertWorkspaceWritable(root, "sync", []);
   const docsRoot = join(root, DOCS_DIR);
   assertNoSymlinkInAnyPath(
     root,

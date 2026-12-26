@@ -1,9 +1,5 @@
-import {
-  BOTH_PRESENT_READ_NOTICE,
-  BOTH_PRESENT_WRITE_MESSAGE,
-  type DataDirectoryKind,
-  legacyOnlyWriteMessage,
-} from "./data-directory";
+import { type DataDirectoryKind, legacyOnlyWriteMessage } from "./data-directory";
+import { BOTH_FOLDERS_HEAD } from "./leftover-folder";
 
 /**
  * OCTX-832 / DEC-317 Q3 and (a9): a repository that has only the legacy `.lore/` directory, or
@@ -106,7 +102,8 @@ export function isWriteCommand(command: string, args: readonly string[]): boolea
 
 /**
  * The refusal when this invocation must not run, else null: a write on a legacy-only directory
- * (Q3) or with both present ((a9)). Both are exit 6 `drift`.
+ * (Q3) or with both present ((a9)). Both are exit 6 `drift`. This is the policy and the first
+ * line only: the full both-present refusal is built from what is on disk (leftover-folder.ts).
  */
 export function legacyOnlyWriteRefusal(
   command: string,
@@ -115,17 +112,17 @@ export function legacyOnlyWriteRefusal(
 ): string | null {
   if (!isWriteCommand(command, args)) return null;
   if (kind === "legacy") return legacyOnlyWriteMessage();
-  if (kind === "both") return BOTH_PRESENT_WRITE_MESSAGE;
+  if (kind === "both") return BOTH_FOLDERS_HEAD;
   return null;
 }
 
-/** DEC-317 (a9): the one stderr line a READ prints when both directories exist, else null. */
-export function bothPresentReadNotice(
-  command: string,
-  args: readonly string[],
-  kind: DataDirectoryKind,
-): string | null {
-  if (kind !== "both") return null;
-  if (isWriteCommand(command, args) || NO_REPOSITORY.has(command)) return null;
-  return BOTH_PRESENT_READ_NOTICE;
+/**
+ * DEC-317 (a9), OCTX-992: whether this invocation prints the both-present read warning — a READ
+ * that reads a repository, so the warning names the files its answer is not showing. The warning
+ * text itself is built from the folder survey in leftover-folder.ts; this pure gate decides WHO
+ * gets it, the same way it always has: a write refuses instead, and `help`/`instructions` read no
+ * repository, so neither may fail over a data folder.
+ */
+export function bothPresentReadApplies(command: string, args: readonly string[]): boolean {
+  return !isWriteCommand(command, args) && !NO_REPOSITORY.has(command);
 }

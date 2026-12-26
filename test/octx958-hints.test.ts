@@ -721,8 +721,8 @@ const ALLOWED_LEGACY_STRINGS: readonly AllowEntry[] = [
   },
   {
     file: "src/core/data-directory.ts",
-    reason: "legacy detection",
-    hashes: ["031d8da2681694a6", "fcb9175262dd055e", "99a29e867bad976e"],
+    reason: "legacy detection (the both-folders texts moved to leftover-folder.ts with OCTX-991/992)",
+    hashes: ["031d8da2681694a6"],
   },
   {
     file: "src/core/instructions.ts",

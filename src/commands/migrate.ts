@@ -62,7 +62,14 @@ export async function runMigrate(options: MigrateCommandOptions): Promise<number
         `run ${command} in ${error.workspace}`,
       );
     }
-    if (error instanceof MigrationConflict) throw new LoreError("conflict", error.message);
+    // OCTX-991: the both-folders conflict carries the same hint, `input` and printed lists as the
+    // refusal of any other write.
+    if (error instanceof MigrationConflict) {
+      const { hint, input, printed, removable } = error.refusal ?? {};
+      const conflict = new LoreError("conflict", error.message, hint, input, undefined, printed);
+      conflict.saidRemovable = removable === true;
+      throw conflict;
+    }
     if (error instanceof MigrationStagingFailure) throw new LoreError("drift", error.message);
     // A raw filesystem failure would otherwise escape as exit 1 (uncaught) and make the command's
     // declared exit-code set a lie — the under/over-reporting the manifest's golden test exists to

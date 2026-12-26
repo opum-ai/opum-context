@@ -5,10 +5,12 @@ import {
   classifyDataDirectory,
   type DataDirectoryKind,
   LEGACY_DATA_DIRECTORY,
+  legacyOnlyWriteMessage,
   NEW_DATA_DIRECTORY,
   rebaseDataPath,
 } from "../core/data-directory";
-import { LEGACY_WRITE_GUARD_ACTIVE, legacyOnlyWriteRefusal } from "../core/legacy-write-guard";
+import { leftoverWriteText, surveyLeftoverFolders } from "../core/leftover-folder";
+import { isWriteCommand, LEGACY_WRITE_GUARD_ACTIVE } from "../core/legacy-write-guard";
 import { LoreError } from "../errors";
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -99,6 +101,13 @@ function dataDirectoryForPrinting(root: string): DataDirectoryKind {
  */
 export function assertWorkspaceWritable(root: string, command: string, args: readonly string[]): void {
   if (!LEGACY_WRITE_GUARD_ACTIVE) return;
-  const refusal = legacyOnlyWriteRefusal(command, args, resolveDataDirectorySync(root));
-  if (refusal !== null) throw new LoreError("drift", refusal);
+  if (!isWriteCommand(command, args)) return;
+  const kind = resolveDataDirectorySync(root);
+  if (kind === "legacy") throw new LoreError("drift", legacyOnlyWriteMessage());
+  if (kind === "both") {
+    // OCTX-991: name what is only in .lore/ and what differs, and say how to bring it over. A
+    // null survey is a folder that vanished since the classification; it still refuses.
+    const refusal = leftoverWriteText(surveyLeftoverFolders(root, true));
+    throw new LoreError("drift", refusal.message, refusal.hint, refusal.input, undefined, refusal.printed);
+  }
 }

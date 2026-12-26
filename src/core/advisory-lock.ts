@@ -430,6 +430,8 @@ export interface CommandInputOptions {
   readonly stdoutColor: boolean;
   /** Whether stderr color is allowed; the captured advisories differ with it. */
   readonly stderrColor: boolean;
+  /** The `bothFolders` key this run's answer carries, absent with one data folder (OCTX-992). */
+  readonly bothFolders?: unknown;
   /** The git seam; defaults to {@link realGitRunner}. */
   readonly git?: GitRunner;
   /** Environment seam; defaults to `process.env`. */
@@ -596,6 +598,11 @@ export function commandInputHash(options: CommandInputOptions): string | null {
     field("untracked-path", path);
     field("untracked-bytes", fileDigest(join(toplevel, path)));
   }
+  // OCTX-992: a `--json` result carries `bothFolders`, and the advisory lock replays a stored
+  // result whose hash matched. Files git IGNORES never reach the tree inputs above, so the key is
+  // hashed on its own — the SAME object the run puts into its answer, never a second look at the
+  // disk, so a stored answer cannot sit under the key of a folder state it does not name.
+  field("both-folders", JSON.stringify(options.bothFolders ?? null));
   return hash.digest("hex");
 }
 
