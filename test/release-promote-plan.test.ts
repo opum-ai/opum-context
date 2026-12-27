@@ -254,6 +254,11 @@ describe("release-promote-plan: promote plan, prior-latest record and restore li
     });
     expect(missing.ok).toBe(false);
     if (!missing.ok) expect(missing.problems.join("\n")).toMatch(/is not live on the registry/);
+    // OCTX-1000: a staged, unapproved version reads exactly like this; the refusal names the package.
+    if (!missing.ok) {
+      expect(missing.problems.join("\n")).toContain(`${LAUNCHER}-linux-x64@${VERSION} is not live on the registry`);
+      expect(missing.problems.join("\n")).toContain("the operator approves it on npmjs.com first");
+    }
 
     const unreadable = fakeNpm(
       promoteViews(fixture, {
@@ -353,7 +358,8 @@ describe("release-promote-plan: alias plan and the consumer-side read", () => {
       [
         "version absent",
         { [`${LAUNCHER}@${VERSION}|version`]: { status: 1, stdout: "", stderr: "npm error code E404" } },
-        /does not resolve for a consumer/,
+        // OCTX-1000: a launcher X that is only staged reads like this.
+        /does not resolve for a consumer.*the operator approves it on npmjs\.com first/,
       ],
       [
         "version differs",

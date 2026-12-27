@@ -66,6 +66,17 @@ for pair in "$@"; do
   integrity="${pair#*=}"
   [[ "$integrity" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "::error::plan platform integrity for ${pair%%=*} is not a sha512 npm integrity; refusing. Nothing was promoted."; exit 1; }
 done
+if [ "$STAGE_NEEDED" = "true" ]; then
+  # OCTX-1000: a staged, unapproved version is invisible to `npm view`; only the
+  # package-level stage list shows it. Read it before the first write.
+  staged="$(npm stage list "@opum-ai/context" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::could not read whether @opum-ai/context@${VERSION} is only staged on npm: 'npm stage list' failed; refusing. Nothing was promoted."; exit 1; }
+  held="$(printf '%s' "$staged" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/jq -r --arg want "$VERSION" 'if type == "array" and all(.[]; type == "object" and (.version | type == "string")) then any(.[]; .version == $want) else "unreadable" end')" || held=unreadable
+  case "$held" in
+    false) ;;
+    true) echo "::error::@opum-ai/context@${VERSION} is only staged on npm and not yet approved; the operator approves or rejects it on npmjs.com first. Nothing was promoted."; exit 1 ;;
+    *) echo "::error::'npm stage list @opum-ai/context --json' did not print a JSON list of versions; refusing. Nothing was promoted."; exit 1 ;;
+  esac
+fi
 for platform in $platform_names; do
   name="@opum-ai/context-${platform}"
   want=""

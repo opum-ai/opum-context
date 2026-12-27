@@ -1,24 +1,23 @@
 /**
  * release-gate-probe.test.ts — proves the release gate probe both ways (LCLI-738, DEC-204 (b);
- * OCTX-990 moved it to what is new in 1.0.1, OCTX-970).
+ * OCTX-1000 moved it to what is new in 1.0.2, OCTX-993).
  *
- * The probe demands OPPOSITE outcomes from two binaries on a Constitution that Git ignores and
- * whose name has a non-ASCII letter, and the SAME outcome on a plain ASCII name. Every arm runs
- * through the injected `spawn` seam; one test runs this checkout's CLI for real.
+ * The probe demands OPPOSITE outcomes from two binaries on a bundle with one unreadable page, and
+ * the SAME outcome on a bundle of healthy pages. Every arm runs through the injected `spawn` seam;
+ * one group runs this checkout's CLI for real.
  *
- * The `out-of-date CLAUDE.md` line in PREVIOUS_OUTPUT was captured from the published 1.0.0
- * program on darwin-arm64 on 2026-12-25.
+ * PREVIOUS_STDERR was captured from the published 1.0.1 program on darwin-arm64 on 2026-12-27.
  */
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { SpawnLike, SpawnResult } from "../scripts/release-gate-probe.mjs";
 import {
   ABSENT_SIGNATURE,
-  MARKER_RULE,
   main,
+  PROBE_WORD,
   parseArgs,
   runProbe,
   STALE_CONTROL_GUIDANCE,
@@ -35,229 +34,141 @@ interface Call {
   args: string[];
   cwd: string | undefined;
   env: Record<string, string | undefined> | undefined;
+  files: string[];
 }
 
-/** What 1.0.0 prints for `agents --check --target claude` when it reads the ignored Constitution. */
-const PREVIOUS_OUTPUT = `up-to-date .claude/skills/lore/SKILL.md
-out-of-date CLAUDE.md
-bridge is out of date — run \`opum-context agents\` to regenerate (exit 6)
-`;
+const HIT_OUTPUT = `query "${PROBE_WORD}": 1 match\n  healthy  [Reference]  (0.29)  — Healthy page.\n`;
 
-const WROTE: SpawnResult = { status: 0, stdout: "created CLAUDE.md\n", stderr: "" };
-const CLEAN: SpawnResult = { status: 0, stdout: "up-to-date CLAUDE.md\n", stderr: "" };
-const REJECTED: SpawnResult = { status: 6, stdout: PREVIOUS_OUTPUT, stderr: "" };
+const HEALTHY: SpawnResult = { status: 0, stdout: HIT_OUTPUT, stderr: "" };
 
-interface Answers {
-  /** The answer to the generating calls. */
-  written?: SpawnResult;
-  /** The answer to the check in the plain ASCII repository. */
-  control?: SpawnResult;
-  /** The repositories whose written CLAUDE.md carries the marker rule; `null` writes no file at all. */
-  marker?: string[] | null;
-  /** What those files carry. */
-  carried?: string;
-}
+/** What 1.0.2 prints for the broken bundle. */
+const FRESH: SpawnResult = {
+  status: 6,
+  stdout: `${HIT_OUTPUT}Incomplete: 1 page can't be read.\n`,
+  stderr:
+    "warning: indexed retrieval failed before it could start; using the in-memory reference backend\nerror: the answer is incomplete: docs/broken.md can't be read (x)\nhint: fix the page\n",
+};
 
-/** A seam that answers the generating calls and the two checking calls; `checked` is the non-ASCII one. */
-function seam(
-  checked: SpawnResult,
-  { written = WROTE, control = CLEAN, marker = [], carried = MARKER_RULE }: Answers = {},
-) {
+/** What 1.0.1 prints for it. */
+const PREVIOUS_STDERR = `${ABSENT_SIGNATURE}\nhint: fix the YAML syntax inside the --- frontmatter fences\n`;
+const PREVIOUS: SpawnResult = { status: 6, stdout: "", stderr: PREVIOUS_STDERR };
+
+/** A seam that answers the two queries: `broken` for the broken bundle, `healthy` for the control. */
+function seam(broken: SpawnResult, healthy: SpawnResult = HEALTHY) {
   const calls: Call[] = [];
   const spawn: SpawnLike = (binary, args, options) => {
-    calls.push({ binary, args, cwd: options.cwd, env: options.env });
-    const repo = basename(options.cwd as string);
-    if (args.includes("--check")) return repo === "ascii" ? control : checked;
-    if (written.status === 0 && marker !== null) {
-      writeFileSync(join(options.cwd as string, "CLAUDE.md"), marker.includes(repo) ? carried : "x");
-    }
-    return written;
+    const cwd = options.cwd as string;
+    calls.push({ binary, args, cwd, env: options.env, files: readdirSync(join(cwd, "docs")).sort() });
+    return basename(cwd) === "healthy" ? healthy : broken;
   };
   return { spawn, calls };
 }
 
-function invoke(args: string[], io: { spawn: SpawnLike; git?: SpawnLike }): RunResult {
+function invoke(args: string[], io: { spawn: SpawnLike }): RunResult {
   const out: string[] = [];
   const err: string[] = [];
   const code = main(args, { out: (line) => out.push(line), err: (line) => err.push(line), ...io });
   return { code, out, err };
 }
 
-const present = (checked: SpawnResult, answers?: Answers): RunResult =>
-  invoke(["--binary", "/fresh/lore", "--expect", "present"], seam(checked, answers));
-const absent = (checked: SpawnResult, answers?: Answers): RunResult =>
-  invoke(["--binary", "/previous/lore", "--expect", "absent", "--fresh-binary", "/fresh/lore"], seam(checked, answers));
+const present = (broken: SpawnResult, healthy?: SpawnResult): RunResult =>
+  invoke(["--binary", "/fresh/bin", "--expect", "present"], seam(broken, healthy));
+const absent = (broken: SpawnResult, healthy?: SpawnResult): RunResult =>
+  invoke(["--binary", "/previous/bin", "--expect", "absent"], seam(broken, healthy));
 
 describe("release gate probe: --expect present", () => {
-  test("a fresh binary whose own file checks clean, without the marker rule, passes", () => {
-    const run = present(CLEAN);
+  test("the hit, the incomplete line, the named page and exit 6 pass", () => {
+    const run = present(FRESH);
     expect(run.code).toBe(0);
-    expect(run.out.join("\n")).toContain("exited 0, as required");
+    expect(run.out.join("\n")).toContain("named the broken page");
     expect(run.err).toEqual([]);
   });
 
-  test("a fresh binary that rejects a file it wrote fails, naming the exit status and output", () => {
-    const run = present({ status: 6, stdout: "out-of-date CLAUDE.md\n", stderr: "" });
+  test("CRLF output (a win32 binary) passes too", () => {
+    const crlf = (text: string) => text.replace(/\n/g, "\r\n");
+    expect(
+      present({ status: 6, stdout: crlf(FRESH.stdout as string), stderr: crlf(FRESH.stderr as string) }).code,
+    ).toBe(0);
+  });
+
+  test.each([
+    ["the previous release's answer", PREVIOUS],
+    ["exit 0", { ...FRESH, status: 0 }],
+    ["exit 1", { ...FRESH, status: 1 }],
+    ["no hit", { ...FRESH, stdout: "Incomplete: 1 page can't be read.\n" }],
+    ["no incomplete line", { ...FRESH, stdout: HIT_OUTPUT }],
+    ["the broken page not named", { ...FRESH, stderr: "error: something else\n" }],
+    ["the page named on stdout only", { status: 6, stdout: `${FRESH.stdout}${FRESH.stderr}`, stderr: "" }],
+  ])("%s fails", (_name, answer) => {
+    const run = present(answer as SpawnResult);
     expect(run.code).toBe(1);
-    const err = run.err.join("\n");
-    expect(err).toContain("exited 6, but --expect present requires exit 0");
-    expect(err).toContain("out-of-date");
-  });
-});
-
-/** The one refusal of a binary that reads the ignored file. */
-const OLD_BUILD = "this build reads a Constitution that Git ignores; it is an old build or the feature is missing";
-
-const CLI = join(import.meta.dir, "..", "src", "cli.ts");
-
-/**
- * This checkout's real CLI behind the seam. In the repository `unignored`, the fixture's `.gitignore`
- * line is taken away first, so the CLI reads that Constitution, as a build without the feature does.
- * `written` receives each CLAUDE.md as it was generated.
- */
-function realCli(unignored: string | null, written: Record<string, string> = {}): SpawnLike {
-  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
-  return (_binary, args, options) => {
-    const cwd = options.cwd as string;
-    const repo = basename(cwd);
-    if (repo === unignored) writeFileSync(join(cwd, ".gitignore"), "");
-    const answer = spawnSync(process.execPath, ["run", CLI, ...args], { ...options, encoding: "utf8" as const });
-    if (!args.includes("--check")) written[repo] = readFileSync(join(cwd, "CLAUDE.md"), "utf8");
-    return answer;
-  };
-}
-
-describe("release gate probe: a build that reads the ignored file is refused", () => {
-  test.each([
-    ["ascii"],
-    ["non-ascii"],
-  ])("CONTROL, real code: with the .gitignore line gone (%s) CLAUDE.md carries the marker rule", (repo) => {
-    const written: Record<string, string> = {};
-    invoke(["--binary", "/fresh/lore", "--expect", "present"], { spawn: realCli(repo, written) });
-    expect(written[repo]).toContain(MARKER_RULE);
-    expect(written[repo]).toContain("**Constitution:**");
-  });
-
-  test.each([
-    ["ascii"],
-    ["non-ascii"],
-  ])("an old program that reads the ignored file (%s) and accepts its own file gives exit 1", (repo) => {
-    const run = invoke(["--binary", "/old/lore", "--expect", "present"], { spawn: realCli(repo) });
-    expect(run.code).toBe(1);
-    expect(run.err.join("\n")).toContain(OLD_BUILD);
-    expect(run.out).toEqual([]);
-  });
-
-  test.each([
-    ["ascii", "the marker rule", MARKER_RULE],
-    ["non-ascii", "the marker rule", MARKER_RULE],
-    ["ascii", "only a Constitution line", "- **Constitution:** `docs/uber.md`, version `1.0.0`\n"],
-    ["non-ascii", "only a Constitution line", "- **Constitution:** `docs/\u00fcber.md`, version `1.0.0`\n"],
-  ])("a written file (%s) that carries %s fails, though the check is clean", (repo, _what, carried) => {
-    const run = present(CLEAN, { marker: [repo], carried });
-    expect(run.code).toBe(1);
-    expect(run.err.join("\n")).toContain(OLD_BUILD);
-  });
-
-  test.each([
-    ["the marker rule", MARKER_RULE],
-    ["only a Constitution line", "- **Constitution:** `docs/\u00fcber.md`, version `1.0.0`\n"],
-  ])("absent: a FRESH file that carries %s says the build is old (exit 2)", (_what, carried) => {
-    const run = absent(REJECTED, { marker: ["non-ascii"], carried });
-    expect(run.code).toBe(2);
-    expect(run.err.join("\n")).toContain(`${resolve("/fresh/lore")}: ${OLD_BUILD}`);
-    expect(run.err).not.toContain(STALE_CONTROL_GUIDANCE);
+    expect(run.err.join("\n")).toContain("--expect present requires exit 6");
   });
 });
 
 describe("release gate probe: --expect absent", () => {
-  test("the previous release's output (the exact line, exit 6) passes", () => {
-    const run = absent(REJECTED);
+  test("the previous release's answer (exit 6, nothing on stdout, the exact line) passes", () => {
+    const run = absent(PREVIOUS);
     expect(run.code).toBe(0);
-    expect(run.out.join("\n")).toContain(`carried the exact line ${ABSENT_SIGNATURE}`);
+    expect(run.out.join("\n")).toContain("exact line of the previous release");
     expect(run.err).toEqual([]);
   });
 
-  test("the signature is read from stderr as well as stdout", () => {
-    expect(absent({ status: 6, stdout: "", stderr: PREVIOUS_OUTPUT }).code).toBe(0);
+  test("CRLF output (a win32 binary) still carries the whole line", () => {
+    expect(absent({ status: 6, stdout: "", stderr: PREVIOUS_STDERR.replace(/\n/g, "\r\n") }).code).toBe(0);
   });
 
-  test("MUTATION CONTROL: a nonzero exit for an UNRELATED reason fails the absent arm", () => {
-    const run = absent({ status: 6, stdout: "", stderr: "error: bundle root is unreadable\n" });
+  test.each([
+    ["a release that has the feature", FRESH],
+    ["an UNRELATED failure", { status: 6, stdout: "", stderr: "error: bundle root is unreadable\n" }],
+    ["a crash with nothing printed", { status: 1, stdout: "", stderr: "" }],
+    ["a line that merely contains the signature", { status: 6, stdout: "", stderr: `note: ${ABSENT_SIGNATURE}\n` }],
+    ["a longer line", { status: 6, stdout: "", stderr: `${ABSENT_SIGNATURE} more\n` }],
+    ["the line on stdout", { status: 6, stdout: PREVIOUS_STDERR, stderr: "" }],
+    ["the line beside output on stdout", { status: 6, stdout: HIT_OUTPUT, stderr: PREVIOUS_STDERR }],
+    ["exit 0 with the line", { status: 0, stdout: "", stderr: PREVIOUS_STDERR }],
+  ])("%s FAILS, with the update guidance", (_name, answer) => {
+    const run = absent(answer as SpawnResult);
     expect(run.code).toBe(1);
-    expect(run.err.join("\n")).toContain("does not carry the exact line");
     expect(run.err).toContain(STALE_CONTROL_GUIDANCE);
-  });
-
-  test("a previous release that ACCEPTS the feature fails (self-obsolescence), with the update guidance", () => {
-    const run = absent(CLEAN);
-    expect(run.code).toBe(1);
-    expect(run.err.join("\n")).toContain("The previous release ACCEPTED the probed feature");
-    expect(run.err).toContain(STALE_CONTROL_GUIDANCE);
-  });
-
-  test("exit 0 while carrying the line still fails: acceptance is not rejection", () => {
-    expect(absent({ status: 0, stdout: PREVIOUS_OUTPUT, stderr: "" }).code).toBe(1);
-  });
-
-  test("a previous release that fails on the plain ASCII name too proves nothing and fails", () => {
-    const run = absent(REJECTED, { control: REJECTED });
-    expect(run.code).toBe(1);
-    expect(run.err.join("\n")).toContain("plain ASCII name");
-    expect(run.err.join("\n")).toContain("proves nothing");
   });
 });
 
-describe("release gate probe: the signature is a WHOLE line", () => {
+describe("release gate probe: the healthy bundle is the control for the control", () => {
   test.each([
-    ["the file named without the out-of-date verb", "leftover CLAUDE.md\n"],
-    ["a different file out of date", "out-of-date AGENTS.md\n"],
-    ["a near-miss spelling", "out-of-date CLAUDE.MD\n"],
-    ["a line that merely CONTAINS the signature", "note: out-of-date CLAUDE.md is mentioned here\n"],
-    ["a longer path sharing the prefix", "out-of-date CLAUDE.md.bak\n"],
-  ])("%s with a nonzero exit FAILS the absent arm", (_name, text) => {
-    expect(absent({ status: 6, stdout: text, stderr: "" }).code).toBe(1);
-  });
-
-  test("CRLF output (a win32 binary) still carries the whole line", () => {
-    expect(absent({ status: 6, stdout: PREVIOUS_OUTPUT.replace(/\n/g, "\r\n"), stderr: "" }).code).toBe(0);
+    ["fails", PREVIOUS],
+    ["exits 0 without the hit", { status: 0, stdout: "", stderr: "" }],
+    ["prints the hit and exits nonzero", { ...HEALTHY, status: 6 }],
+  ])("a binary that %s there fails both arms and proves nothing", (_name, healthy) => {
+    const fresh = present(FRESH, healthy as SpawnResult);
+    const previous = absent(PREVIOUS, healthy as SpawnResult);
+    for (const run of [fresh, previous]) {
+      expect(run.code).toBe(1);
+      expect(run.err.join("\n")).toContain("only healthy pages");
+    }
+    expect(fresh.err.join("\n")).toContain("this release qualified");
+    expect(fresh.err).not.toContain(STALE_CONTROL_GUIDANCE);
+    expect(previous.err.join("\n")).toContain("proves nothing");
+    expect(previous.err).toContain(STALE_CONTROL_GUIDANCE);
   });
 });
 
 describe("release gate probe: nothing measured is never a pass", () => {
-  const killed: SpawnResult = { status: null, signal: "SIGKILL", stdout: PREVIOUS_OUTPUT, stderr: "" };
+  const killed: SpawnResult = { status: null, signal: "SIGKILL", stdout: "", stderr: PREVIOUS_STDERR };
 
-  test("a null exit status on either CHECK exits 2 on both arms, even carrying the line", () => {
+  test("a null exit status on either query exits 2 on both arms, even carrying the line", () => {
     expect(absent(killed).code).toBe(2);
     expect(present(killed).code).toBe(2);
-    expect(absent(REJECTED, { control: killed }).code).toBe(2);
-    expect(present(CLEAN, { control: killed }).code).toBe(2);
-  });
-
-  test("the fresh binary failing to write the file, or writing none, exits 2 and names the cause", () => {
-    for (const answers of [{ written: { status: 1, stdout: "", stderr: "boom\n" } }, { marker: null }]) {
-      for (const run of [absent(REJECTED, answers), present(CLEAN, answers)]) {
-        expect(run.code).toBe(2);
-        expect(run.err.join("\n")).toContain("could not write the agent file");
-      }
-    }
-  });
-
-  test.each([
-    ["ends nonzero", { status: 128, stderr: "fatal: nope\n" }, "fatal: nope"],
-    ["cannot be run", { status: null, error: new Error("spawn git ENOENT") }, "spawn git ENOENT"],
-  ])("a `git init` that %s exits 2 and blames Git, not a binary", (_name, answer, detail) => {
-    const run = invoke(["--binary", "/fresh/lore", "--expect", "present"], { ...seam(CLEAN), git: () => answer });
-    expect(run.code).toBe(2);
-    const err = run.err.join("\n");
-    expect(err).toContain("`git init` failed in the scratch directory");
-    expect(err).toContain(detail);
-    expect(err).not.toContain("binary");
+    expect(absent(PREVIOUS, killed).code).toBe(2);
+    expect(present(FRESH, killed).code).toBe(2);
   });
 
   test("a binary that cannot be run exits 2", () => {
     const spawn: SpawnLike = () => ({ status: null, error: new Error("ENOENT") });
-    expect(invoke(["--binary", "/nope", "--expect", "present"], { spawn }).code).toBe(2);
+    const run = invoke(["--binary", "/nope", "--expect", "present"], { spawn });
+    expect(run.code).toBe(2);
+    expect(run.err.join("\n")).toContain("could not run a binary");
+    expect(run.err.join("\n")).toContain("ENOENT");
   });
 
   test("POSITIVE CONTROL: the real child_process seam reports an integer status", () => {
@@ -265,133 +176,79 @@ describe("release gate probe: nothing measured is never a pass", () => {
       binary: process.execPath,
       expect: "present",
       spawn: (binary, _args, options) => {
-        // The real spawnSync, on a runtime that has no `agents` verb, so the probe sees a real nonzero status.
+        // The real spawnSync, on a call that ends 3, so the probe sees a real nonzero status.
         const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
         return spawnSync(binary, ["-e", "process.exit(3)"], { ...options, encoding: "utf8" as const });
       },
     });
-    expect(result.kind).toBe("fixture-error");
+    expect(result.kind).toBe("control-failed");
     expect(result.exitCode).toBe(3);
   });
 });
 
 describe("release gate probe: where it runs", () => {
-  test("every call runs in one scratch directory under the OS temp dir, never the checkout, with plugin detection off, and it is removed", () => {
-    const { spawn, calls } = seam(REJECTED);
+  test("two bundles in one scratch directory under the OS temp dir, plugin detection off, removed", () => {
+    const { spawn, calls } = seam(PREVIOUS);
     const dir = mkdtempSync(join(tmpdir(), "lore-gate-probe-test-"));
-    let removed: string | undefined;
-    const result = runProbe({
-      binary: "/previous/lore",
-      freshBinary: "/fresh/lore",
-      expect: "absent",
-      spawn,
-      makeDir: () => dir,
-      removeDir: (d) => {
-        removed = d;
-        rmSync(d, { recursive: true, force: true });
-      },
-    });
-    expect(result.ok).toBe(true);
-    const plain = join(dir, "ascii");
-    const accented = join(dir, "non-ascii");
-    expect(calls.map((c) => [c.binary, c.args.join(" "), c.cwd])).toEqual([
-      ["/fresh/lore", "agents --target claude", plain],
-      ["/previous/lore", "agents --check --target claude", plain],
-      ["/fresh/lore", "agents --target claude", accented],
-      ["/previous/lore", "agents --check --target claude", accented],
+    const saved = [process.env.OPUM_CONTEXT_AGENT_PLUGINS, process.env.LORE_AGENT_PLUGINS];
+    // The suite preload sets one of these, and the probe spreads process.env: clear both.
+    delete process.env.OPUM_CONTEXT_AGENT_PLUGINS;
+    delete process.env.LORE_AGENT_PLUGINS;
+    try {
+      const result = runProbe({
+        binary: "/previous/bin",
+        expect: "absent",
+        spawn,
+        makeDir: () => dir,
+        removeDir: (d) => rmSync(d, { recursive: true, force: true }),
+      });
+      expect(result.ok).toBe(true);
+    } finally {
+      if (saved[0] !== undefined) process.env.OPUM_CONTEXT_AGENT_PLUGINS = saved[0];
+      if (saved[1] !== undefined) process.env.LORE_AGENT_PLUGINS = saved[1];
+    }
+    expect(calls.map((c) => [c.binary, c.args.join(" "), c.cwd, c.files])).toEqual([
+      ["/previous/bin", `query ${PROBE_WORD}`, join(dir, "healthy"), ["healthy.md", "index.md"]],
+      ["/previous/bin", `query ${PROBE_WORD}`, join(dir, "broken"), ["broken.md", "healthy.md", "index.md"]],
     ]);
     // Both names: the probe also runs pre-rebrand binaries that read only LORE_AGENT_PLUGINS (DEC-317 Q5).
     expect(calls.every((c) => c.env?.OPUM_CONTEXT_AGENT_PLUGINS === "off")).toBe(true);
     expect(calls.every((c) => c.env?.LORE_AGENT_PLUGINS === "off")).toBe(true);
-    // The runner's own Git settings are shut out, so core.quotePath is at its default.
-    expect(calls.every((c) => c.env?.GIT_CONFIG_NOSYSTEM === "1")).toBe(true);
-    expect(calls.every((c) => c.env?.GIT_CONFIG_GLOBAL?.startsWith(dir))).toBe(true);
-    expect(removed).toBe(dir);
     expect(existsSync(dir)).toBe(false);
   });
+});
 
-  test("the fixture: a composed letter in the name, named exactly in .gitignore, which Git quotes", () => {
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+
+describe("release gate probe: REAL code", () => {
+  const realCli: SpawnLike = (_binary, args, options) => {
     const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
-    const seen: Record<string, { ignore: string; listed: string; rule: boolean }> = {};
-    const inner = seam(CLEAN);
-    const spawn: SpawnLike = (binary, args, options) => {
-      const cwd = options.cwd as string;
-      if (args.includes("--check")) {
-        const name = basename(cwd) === "ascii" ? "uber.md" : "\u00fcber.md";
-        const listed = spawnSync("git", ["ls-files", "--others", "--ignored", "--exclude-standard"], {
-          cwd,
-          env: options.env,
-          encoding: "utf8",
-        }).stdout;
-        seen[basename(cwd)] = {
-          ignore: readFileSync(join(cwd, ".gitignore"), "utf8"),
-          listed,
-          rule: readFileSync(join(cwd, "docs", name), "utf8").includes(`### P1. Marker\n\nIt MUST ${MARKER_RULE}.\n`),
-        };
-      }
-      return inner.spawn(binary, args, options);
-    };
-    expect(runProbe({ binary: "/fresh/lore", expect: "present", spawn }).ok).toBe(true);
-    expect(seen).toEqual({
-      ascii: { ignore: "docs/uber.md\n", listed: "docs/uber.md\n", rule: true },
-      "non-ascii": { ignore: "docs/\u00fcber.md\n", listed: '"docs/\\303\\274ber.md"\n', rule: true },
-    });
+    return spawnSync(process.execPath, ["run", CLI, ...args], { ...options, encoding: "utf8" as const });
+  };
+
+  test("this checkout's CLI passes --expect present (the feature itself)", () => {
+    const run = invoke(["--binary", "unused", "--expect", "present"], { spawn: realCli });
+    expect(run.err).toEqual([]);
+    expect(run.code).toBe(0);
   });
 
-  test("the probe sets BOTH detection-off names itself, not by inheriting them from the suite's own environment", () => {
-    // The suite preload sets OPUM_CONTEXT_AGENT_PLUGINS=off in process.env, and the probe spreads
-    // process.env, so an inherited value would hide a dropped name. Clear both for the call.
-    const saved = {
-      next: process.env.OPUM_CONTEXT_AGENT_PLUGINS,
-      legacy: process.env.LORE_AGENT_PLUGINS,
-    };
-    delete process.env.OPUM_CONTEXT_AGENT_PLUGINS;
-    delete process.env.LORE_AGENT_PLUGINS;
-    try {
-      const { spawn, calls } = seam(CLEAN);
-      runProbe({ binary: "/fresh/lore", expect: "present", spawn });
-      expect(calls).toHaveLength(4);
-      expect(calls.every((c) => c.env?.OPUM_CONTEXT_AGENT_PLUGINS === "off")).toBe(true);
-      expect(calls.every((c) => c.env?.LORE_AGENT_PLUGINS === "off")).toBe(true);
-    } finally {
-      if (saved.next === undefined) delete process.env.OPUM_CONTEXT_AGENT_PLUGINS;
-      else process.env.OPUM_CONTEXT_AGENT_PLUGINS = saved.next;
-      if (saved.legacy === undefined) delete process.env.LORE_AGENT_PLUGINS;
-      else process.env.LORE_AGENT_PLUGINS = saved.legacy;
-    }
-  });
-
-  test("the present arm has the fresh binary write AND check its own files", () => {
-    const { spawn, calls } = seam(CLEAN);
-    runProbe({ binary: "/fresh/lore", expect: "present", spawn });
-    expect(calls.map((c) => c.binary)).toEqual(Array(4).fill("/fresh/lore"));
-  });
-
-  test("REAL FRESH CODE: this checkout's CLI does not read the ignored Constitution (the feature itself)", () => {
-    const result = runProbe({ binary: "unused-because-the-seam-maps-it", expect: "present", spawn: realCli(null) });
-    expect(result.output).toContain("CLAUDE.md");
-    expect(result.kind).toBe("ran");
-    expect(result.exitCode).toBe(0);
-    expect(result.ok).toBe(true);
+  test("this checkout's CLI is refused by --expect absent", () => {
+    expect(invoke(["--binary", "unused", "--expect", "absent"], { spawn: realCli }).code).toBe(1);
   });
 });
 
 describe("release gate probe: usage is never a pass", () => {
   test("usage errors exit 2", () => {
-    const { spawn } = seam(CLEAN);
+    const { spawn } = seam(FRESH);
     expect(invoke([], { spawn }).code).toBe(2);
     expect(invoke(["--binary", "/x"], { spawn }).code).toBe(2);
     expect(invoke(["--binary", "/x", "--expect", "sometimes"], { spawn }).code).toBe(2);
-    expect(invoke(["--binary", "/x", "--expect", "absent"], { spawn }).code).toBe(2);
     expect(invoke(["--binary", "/x", "--expect", "present", "--cwd", "/y"], { spawn }).code).toBe(2);
     expect(invoke(["--wat"], { spawn }).code).toBe(2);
   });
 
-  test("parseArgs resolves both binaries and requires --fresh-binary for absent", () => {
-    const parsed = parseArgs(["--binary", "a/lore", "--expect", "absent", "--fresh-binary", "b/lore"]);
-    expect(parsed.binary).toBe(join(process.cwd(), "a/lore"));
-    expect(parsed.freshBinary).toBe(join(process.cwd(), "b/lore"));
-    expect(() => parseArgs(["--binary", "a", "--expect", "absent"])).toThrow("--fresh-binary is required");
-    expect(parseArgs(["--binary", "a", "--expect", "present"]).freshBinary).toBeNull();
+  test("parseArgs resolves the binary", () => {
+    const parsed = parseArgs(["--binary", "a/bin", "--expect", "absent"]);
+    expect(parsed.binary).toBe(resolve("a/bin"));
   });
 });

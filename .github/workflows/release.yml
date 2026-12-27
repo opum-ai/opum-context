@@ -1727,12 +1727,12 @@ jobs:
 
   # LCLI-738, DEC-204 (b). Prove that the host binary this release QUALIFIED can do something the
   # previous published release cannot, on every platform in the matrix. The probe feature is
-  # OCTX-970 (OCTX-990): `agents` does not read an ignored Constitution with a non-ASCII name;
-  # 1.0.0 does, so its `agents --check --target claude` rejects the fresh binary's CLAUDE.md. The
+  # OCTX-993 (OCTX-1000): one unreadable page does not block `query`; 1.0.1 answers it with
+  # nothing on stdout. The
   # job NAME below still says `[targets]` because scripts/promote-latest.mjs and its tests match
   # job names; it is a label, not the feature. scripts/release-gate-probe.mjs owns both
-  # expectations, the failure messages and the scratch repositories (it needs `git` on PATH); this
-  # job only supplies the two binaries.
+  # expectations, the failure messages and the scratch bundles; this job only supplies the two
+  # binaries.
   #
   # THE FRESH BINARY IS THE QUALIFIED ARTIFACT, never a rebuild: it is unpacked from the matching
   # platform tarball that package-qualification produced for THIS run. The previous binary comes
@@ -1765,8 +1765,8 @@ jobs:
   # LCLI-751). The probe used to run `lore check`, which drives `quest` and exits 3 ("the `quest`
   # CLI is not installed or not on PATH") before the `[targets]` schema was reached; that is what
   # reddened all six jobs on the v0.14.0 dispatch (run 39347496150). It now runs
-  # `agents --check --target claude`, and `agents` imports no quest adapter and the CLI start-up
-  # does not touch quest, so the step is probably dead weight here. It stays because
+  # `query` in scratch bundles with no task folder, which needs no `quest` on PATH, and the CLI
+  # start-up does not touch quest, so the step is probably dead weight here. It stays because
   # test/release-workflow.test.ts pins it and promote-latest.mjs's DEC-204 (a4) Windows excuse
   # keys on its residual refusal (DEC-317 (a36)(3)/(a43)). The step is the same composite action
   # the tracker, docs-gate and build jobs use, so the npm-then-source resolution -- and its
@@ -1940,12 +1940,11 @@ jobs:
 
           # BOTH ARMS IN THE SAME JOB AND CHECKOUT (a previous release exists — with no release
           # tag the first-publish branch above exited after the present arm). `present` runs the
-          # fresh, qualified binary; `absent` runs the previous release and requires a nonzero exit
-          # whose output carries the exact line `out-of-date CLAUDE.md`
-          # (release-gate-probe.mjs ABSENT_SIGNATURE), so neither an unrelated breakage nor output
-          # that merely mentions the file can stand in for the control.
+          # fresh, qualified binary; `absent` runs the previous release and requires a nonzero
+          # exit, nothing on stdout and the exact stderr line in release-gate-probe.mjs
+          # ABSENT_SIGNATURE, so an unrelated breakage cannot stand in for the control.
           node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
-          node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent --fresh-binary "$fresh_binary"
+          node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent
       - name: "Win32 alias smoke: lore --version through the installed npm .cmd shim (DEC-317 (a5))"
         # DEC-317 (a5): the probe's win32 legs run the same alias smoke from the packed module
         # and platform tarballs downloaded for the probe step above; the alias tarball is packed

@@ -157,7 +157,9 @@ export function launcherVisibilityProblems({ version, launcherIntegrity, run = d
   if (!versionRead.ok) {
     problems.push(`the consumer-side read of ${LAUNCHER}@${version} failed: ${versionRead.reason}`);
   } else if (!versionRead.present) {
-    problems.push(`${LAUNCHER}@${version} does not resolve for a consumer (npm view version found no such version)`);
+    problems.push(
+      `${LAUNCHER}@${version} does not resolve for a consumer (npm view version found no such version); a version that is only staged reads like this, and the operator approves it on npmjs.com first`,
+    );
   } else if (versionRead.value !== version) {
     problems.push(
       `${LAUNCHER}@${version} does not resolve for a consumer (npm view version returned ${JSON.stringify(versionRead.value)})`,
@@ -314,7 +316,7 @@ export function buildPromotionPlan({
         problems.push(`could not read ${name}@${version} from the registry: ${read.reason}`);
       } else if (!read.present) {
         problems.push(
-          `${name}@${version} is not live on the registry; it must be staged under release-candidate and approved before promote`,
+          `${name}@${version} is not live on the registry; it must be staged under release-candidate, and the operator approves it on npmjs.com first; refusing before any dist-tag move`,
         );
       } else if (read.integrity !== row.integrity) {
         problems.push(

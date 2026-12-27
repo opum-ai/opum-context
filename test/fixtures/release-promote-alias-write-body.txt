@@ -60,6 +60,15 @@ if [ "$STAGE_NEEDED" = "true" ]; then
   launcher_latest="$(npm view "@opum-ai/context" dist-tags.latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::the consumer-side read of @opum-ai/context dist-tags.latest failed; refusing to stage the alias. Nothing was staged."; exit 1; }
   launcher_latest="${launcher_latest//[[:space:]]/}"
   [ "$launcher_latest" = "$VERSION" ] || { echo "::error::@opum-ai/context latest is '${launcher_latest}', not ${VERSION}; the launcher X does not resolve for a consumer; refusing to stage the alias. Nothing was staged."; exit 1; }
+  # OCTX-1000: a staged, unapproved version is invisible to `npm view`; only the
+  # package-level stage list shows it. Read it before the first write.
+  staged="$(npm stage list "@opum-ai/lore" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/)" || { echo "::error::could not read whether @opum-ai/lore@${VERSION} is only staged on npm: 'npm stage list' failed; refusing. Nothing was staged."; exit 1; }
+  held="$(printf '%s' "$staged" | /usr/bin/env -u NODE_AUTH_TOKEN /usr/bin/jq -r --arg want "$VERSION" 'if type == "array" and all(.[]; type == "object" and (.version | type == "string")) then any(.[]; .version == $want) else "unreadable" end')" || held=unreadable
+  case "$held" in
+    false) ;;
+    true) echo "::error::@opum-ai/lore@${VERSION} is only staged on npm and not yet approved; the operator approves it on npmjs.com first. Nothing was staged."; exit 1 ;;
+    *) echo "::error::'npm stage list @opum-ai/lore --json' did not print a JSON list of versions; refusing. Nothing was staged."; exit 1 ;;
+  esac
   echo "::group::@opum-ai/lore@${VERSION}"
   npm stage publish "$tarball" --provenance --access public --ignore-scripts --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
   echo "::endgroup::"
