@@ -664,9 +664,7 @@ describe("runOrphans — orphan-task block survives a large snapshot (LORE-51 re
   // just reintroduced via `Array.prototype.push` instead of `Math.max`. Empirically (this project's
   // Bun 1.2.23), that spread throws "Maximum call stack size exceeded" well below a million rows; a
   // per-item loop (matching the sibling `danglingLinks` block) has no such ceiling. 700_000 is chosen
-  // to comfortably clear that ceiling — this test genuinely throws against the pre-fix code — while
-  // still running well under a second, so it stays a fast, decisive regression guard rather than a
-  // slow one.
+  // to comfortably clear that ceiling — this test genuinely throws against the pre-fix code.
   //
   // LORE-74 capped `orphans`' output (cli-contract §3), which changes what "700,000 tasks" means:
   // by default only DEFAULT_ORPHANS_LIMIT render, so the ORIGINAL crash (a huge array flowing through
@@ -675,47 +673,58 @@ describe("runOrphans — orphan-task block survives a large snapshot (LORE-51 re
   // (2) an operator who explicitly raises --limit past the total still gets every row rendered without
   // the RangeError the per-item loop was written to avoid — the fix that made this test pass in the
   // first place must keep holding once a large array IS asked to render in full.
-  test("the default cap truncates a 700,000-task snapshot instead of dumping it", async () => {
-    const N = 700_000;
-    const tasks = Array.from({ length: N }, (_, i) => makeTask(`LORE-${i}`));
-    const adapter = okAdapter(tasks);
-    const stdout = capture();
-    const code = await runOrphans({
-      root,
-      output: PLAIN_CTX,
-      stdout,
-      stderr: capture(),
-      args: ["--tasks-only"],
-      adapter,
-    });
-    expect(code).toBe(0);
-    const text = stdout.text();
-    expect(text).toContain(`${N} orphan tasks`); // header states the TOTAL, not just what's shown
-    expect(text).toContain("LORE-0 "); // lowest id rendered (order is sorted, not insertion — just checking presence)
-    expect(text).not.toContain(`LORE-${N - 1} `); // highest id dropped — the cap, not the loop, bounds this now
-    expect(text).toContain(`showing ${DEFAULT_ORPHANS_LIMIT} of ${N} — raise --limit to see more`);
-  });
+  // 8 to 11 s on the macOS machines of CI and longer on Windows, so these two have a limit of their own.
+  const LARGE_SNAPSHOT_MS = 60_000;
 
-  test("a --limit raised past the total still renders all 700,000 rows without a RangeError", async () => {
-    const N = 700_000;
-    const tasks = Array.from({ length: N }, (_, i) => makeTask(`LORE-${i}`));
-    const adapter = okAdapter(tasks);
-    const stdout = capture();
-    const code = await runOrphans({
-      root,
-      output: PLAIN_CTX,
-      stdout,
-      stderr: capture(),
-      args: ["--tasks-only", "--limit", String(N)],
-      adapter,
-    });
-    expect(code).toBe(0);
-    const text = stdout.text();
-    expect(text).toContain(`${N} orphan tasks`);
-    expect(text).toContain("LORE-0 ");
-    expect(text).toContain(`LORE-${N - 1} `); // highest id rendered too — the loop reached the end of the array
-    expect(text).not.toContain("showing"); // limit >= total: nothing truncated, no footer
-  });
+  test(
+    "the default cap truncates a 700,000-task snapshot instead of dumping it",
+    async () => {
+      const N = 700_000;
+      const tasks = Array.from({ length: N }, (_, i) => makeTask(`LORE-${i}`));
+      const adapter = okAdapter(tasks);
+      const stdout = capture();
+      const code = await runOrphans({
+        root,
+        output: PLAIN_CTX,
+        stdout,
+        stderr: capture(),
+        args: ["--tasks-only"],
+        adapter,
+      });
+      expect(code).toBe(0);
+      const text = stdout.text();
+      expect(text).toContain(`${N} orphan tasks`); // header states the TOTAL, not just what's shown
+      expect(text).toContain("LORE-0 "); // lowest id rendered (order is sorted, not insertion — just checking presence)
+      expect(text).not.toContain(`LORE-${N - 1} `); // highest id dropped — the cap, not the loop, bounds this now
+      expect(text).toContain(`showing ${DEFAULT_ORPHANS_LIMIT} of ${N} — raise --limit to see more`);
+    },
+    LARGE_SNAPSHOT_MS,
+  );
+
+  test(
+    "a --limit raised past the total still renders all 700,000 rows without a RangeError",
+    async () => {
+      const N = 700_000;
+      const tasks = Array.from({ length: N }, (_, i) => makeTask(`LORE-${i}`));
+      const adapter = okAdapter(tasks);
+      const stdout = capture();
+      const code = await runOrphans({
+        root,
+        output: PLAIN_CTX,
+        stdout,
+        stderr: capture(),
+        args: ["--tasks-only", "--limit", String(N)],
+        adapter,
+      });
+      expect(code).toBe(0);
+      const text = stdout.text();
+      expect(text).toContain(`${N} orphan tasks`);
+      expect(text).toContain("LORE-0 ");
+      expect(text).toContain(`LORE-${N - 1} `); // highest id rendered too — the loop reached the end of the array
+      expect(text).not.toContain("showing"); // limit >= total: nothing truncated, no footer
+    },
+    LARGE_SNAPSHOT_MS,
+  );
 });
 
 describe("cli — orphans wiring (end-to-end through the router)", () => {
