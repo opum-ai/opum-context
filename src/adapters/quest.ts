@@ -43,7 +43,7 @@ import {
   resolveQuestDataDirectory,
 } from "./quest-data-directory";
 import { compareSemver, parseSemver } from "./semver";
-import { planStart, startRefusal } from "./start-program";
+import { planStart, programRefusal, startRefusal } from "./start-program";
 import type { TaskRollupIndex, TaskRollupRow, TrackerAdapter, TrackerCapability } from "./tracker";
 
 export const QUEST_SCHEMA_VERSION = 1;
@@ -482,6 +482,11 @@ export function isTrackerUnavailable(error: unknown): boolean {
  */
 const TRACKER_FALLBACK_BINARY = "opum-tasks";
 
+/** With no name found, one that is there and may not start is attempted, so its refusal is said. */
+function fallbackBinary(): string {
+  return TRACKER_BINARY_NAMES.find((name) => programRefusal(name) !== null) ?? TRACKER_FALLBACK_BINARY;
+}
+
 /**
  * The remedy named when a Quest data directory is not an initialized workspace. A legacy
  * `.quest/` with no `workspace.toml` is NOT a fresh workspace: Tasks 1.0.0's `init` writes
@@ -525,7 +530,7 @@ function trackerUnavailable(binary: string): LoreError {
 
 export function createQuestAdapter(root: string, options: QuestAdapterOptions = {}): TrackerAdapter {
   const foundBinary = options.binary ?? resolveTrackerBinary(options.which);
-  const binary = foundBinary ?? TRACKER_FALLBACK_BINARY;
+  const binary = foundBinary ?? fallbackBinary();
   const tasksCommand = tasksName(foundBinary ?? null);
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const workspaceInitialized =
@@ -796,7 +801,7 @@ export function createQuestAdapter(root: string, options: QuestAdapterOptions = 
 
 /** Public Quest Backlog migration lifecycle; no Quest storage is read by Lore. */
 export function createQuestBacklogMigration(root: string, options: QuestAdapterOptions = {}): QuestBacklogMigration {
-  const binary = options.binary ?? resolveTrackerBinary(options.which) ?? TRACKER_FALLBACK_BINARY;
+  const binary = options.binary ?? resolveTrackerBinary(options.which) ?? fallbackBinary();
   const spawn = options.spawn ?? bunQuestSpawn(root, binary);
   const probe = createQuestAdapter(root, options).probe;
   async function data(args: readonly string[], expectedKind: string): Promise<unknown> {

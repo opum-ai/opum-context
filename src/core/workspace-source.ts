@@ -6,7 +6,8 @@ import type { BacklogAdapter } from "../adapters/backlog";
 import { childAnswer, TempFolderError } from "../adapters/child-answer";
 import { resolveHeadSha } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
-import { LoreError, WarningCollector } from "../errors";
+import { startRefusal } from "../adapters/start-program";
+import { isRefusedStart, LoreError, WarningCollector } from "../errors";
 import { EXPECTED_LADYBUG_STORAGE_VERSION, EXPECTED_LADYBUG_VERSION } from "./ladybug-native";
 import { type LadybugProjectionSource, loadLadybugProjectionSource } from "./ladybug-source";
 import { parseWorkspaceManifest, type WorkspaceManifest, type WorkspaceMember } from "./workspace-contract";
@@ -242,6 +243,10 @@ function memberValidationFailure(memberId: string, cause: unknown): LoreError {
   // A lost git answer is not a broken member (OCTX-970): it passes through unwrapped so the
   // message names the question and the signal, and no caller may skip a member for it.
   if (cause instanceof GitAnswerError) return cause;
+  // A program that may not start says so itself.
+  const refusal = startRefusal(cause);
+  if (refusal !== null) return new LoreError("not_found", refusal, undefined, { code: "START_REFUSED" });
+  if (isRefusedStart(cause)) return cause as LoreError;
   const type = cause instanceof LoreError ? cause.type : "validation";
   return new LoreError(
     type,

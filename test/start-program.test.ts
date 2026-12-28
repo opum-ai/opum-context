@@ -349,21 +349,25 @@ describe("planStart: Windows command files", () => {
 
   test("sets NoDefaultCurrentDirectoryInExePath and keeps a caller's own environment", () => {
     const command = process.execPath;
-    const env = { PATH: "/only/path", KEEP_ME: "yes" };
+    const folder = tempRoot("start-program-env-");
+    const env = { PATH: folder, KEEP_ME: "yes" };
     const plan = planStart(command, ["x"], env);
     expect(plan.env.KEEP_ME).toBe("yes");
-    expect(plan.env.PATH).toBe("/only/path");
+    expect(plan.env.PATH).toBe(folder);
     expect(plan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
     expect(plan.env.HOME).toBeUndefined();
-    expect(env).toEqual({ PATH: "/only/path", KEEP_ME: "yes" });
+    expect(env).toEqual({ PATH: folder, KEEP_ME: "yes" });
     expect(plan.argv).toEqual([command, "x"]);
     const defaultPlan = planStart(command, []);
     expect(defaultPlan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
     // Windows spells it Path; the variable is handed on under the name it has.
     const pathIn = (all: Record<string, string | undefined>) =>
       Object.entries(all).filter(([name]) => name.toLowerCase() === "path");
-    expect(pathIn(defaultPlan.env)).toEqual(pathIn(process.env));
     expect(pathIn(defaultPlan.env)).toHaveLength(1);
+    const [[name, cleaned] = []] = pathIn(defaultPlan.env);
+    expect(name).toBe(pathIn(process.env)[0]?.[0]);
+    const received = (pathIn(process.env)[0]?.[1] ?? "").split(delimiter);
+    expect((cleaned ?? "").split(delimiter).filter((entry) => !received.includes(entry))).toEqual([]);
   });
 
   test("the cmd.exe line keeps backslashes before the closing quote and an equals sign in the folder", () => {

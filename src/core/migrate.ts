@@ -7,7 +7,7 @@ import { assertMinimumVersion } from "../adapters/data-directory";
 import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { composesNames, gitComposed } from "../adapters/git-names";
-import { LoreError } from "../errors";
+import { LoreError, throwRefusal } from "../errors";
 import { AGENT_BLOCK_LABEL, CLAUDE_MD_REL_PATH, SKILL_REL_PATH } from "./agent-bridge";
 import { GEMINI_MD_REL_PATH } from "./antigravity-bridge";
 import {
@@ -458,7 +458,7 @@ function gitFailureReason(result: GitResult): string {
 /** The refusal for a git that cannot be read: exit 6 with git's own reason, never a guess. */
 function unreadable(question: string, result: GitResult, lost?: GitAnswerError): MigrationStagingFailure {
   const reason = lost === undefined ? gitFailureReason(result) : lost.message;
-  return new MigrationStagingFailure(`Could not ask git ${question}: ${reason}. Nothing was written.`);
+  return new MigrationStagingFailure(`Could not ask git ${question}: ${withoutClosing(reason)}. Nothing was written.`);
 }
 
 /** The NUL-separated answer of a git call that must succeed, so no localized text is parsed. */
@@ -673,6 +673,7 @@ function readPortion(
     });
   } catch (error) {
     if (error instanceof LoreError) throw error;
+    throwRefusal(error);
     return;
   }
   const answered = { code: result.exitCode ?? 1, stdout: "", stderr: "", answer: result };
@@ -861,7 +862,7 @@ function refusedIgnored(
 ): MigrationStagingFailure {
   const reason = lost === undefined ? gitFailureReason(result) : lost.message;
   return new MigrationStagingFailure(
-    `Could not ask git ${question}: ${reason}.${nothingWasWritten ? " Nothing was written." : ""}`,
+    `Could not ask git ${question}: ${withoutClosing(reason)}.${nothingWasWritten ? " Nothing was written." : ""}`,
   );
 }
 
@@ -1194,7 +1195,7 @@ async function inGitWorktree(root: string): Promise<boolean> {
   if (!gitSucceeded(probe) || probe.stdout.trim() !== "true") {
     const why = gitSucceeded(probe) ? `git answered ${JSON.stringify(probe.stdout.trim())}` : gitFailureReason(probe);
     throw new MigrationStagingFailure(
-      `Could not ask git whether this workspace is a git worktree: ${why}. Nothing was written.`,
+      `Could not ask git whether this workspace is a git worktree: ${withoutClosing(why)}. Nothing was written.`,
     );
   }
   return true;

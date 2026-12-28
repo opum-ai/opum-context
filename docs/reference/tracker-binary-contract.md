@@ -35,6 +35,11 @@ silently select an older one, and the pair lock would then compare the wrong mem
 The same rule is what makes "which binary answered" answerable by a marker: the marker proves the
 probe, not a successful command.
 
+A name counts only when it is found outside the project folder; a project installation of Opum
+Context starts the Opum Tasks installed beside it. Otherwise, an `opum-tasks` found only inside it
+is not started and `quest` is not used in its place: the command says where it was found, and
+`opum-context init` treats the tracker as not installed.
+
 A `PATH` lookup that throws reads as "not present", the same way `lore init`'s detection treats a
 broken `PATH`.
 

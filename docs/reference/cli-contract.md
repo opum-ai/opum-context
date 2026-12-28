@@ -39,7 +39,7 @@ so callers may treat lore as a pure function of repo state plus command inputs.
 (LCLI-592). `opum-context init --claude`/`--agents`/`--codex` (and the wizard's
 equivalent selections) and `opum-context agents --check` or `--force` report the
 lore marketplace plugin state, under either id (`opum-context@opum` or `opum-lore@opum`), by running `claude plugin list --json` and `codex plugin list --json`
-from `PATH`. That state depends on which runtimes are installed on this machine,
+from `PATH`. The `opum-context` command looks up these two and its other helper programs, such as git, outside the project folder (the git repository, or else the current folder); a project installation starts the Opum Tasks installed beside it. That state depends on which runtimes are installed on this machine,
 which plugins they hold at which scope, and whether they answer at all, so
 those fields can differ between two machines with byte-identical repositories.
 It never moves an exit code. Set `OPUM_CONTEXT_AGENT_PLUGINS=off` to make the output

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
 import { TempFolderError } from "../adapters/child-answer";
 import { GitAnswerError } from "../adapters/git-answer";
+import { startRefusal } from "../adapters/start-program";
 import { listTasksWithSource } from "../adapters/tracker";
 import { LoreError, WarningCollector } from "../errors";
 import { type BundleGraph, loadBundle } from "./bundle";
@@ -408,7 +409,9 @@ function warnReferenceFallback(
   if (reason === "preflight-failed" && hasSettingsWarning() && namesSettingsFile(cause)) return;
   const folder = cause instanceof TempFolderError ? ` (${cause.message})` : "";
   const git = cause instanceof GitAnswerError ? ` (${cause.message})` : "";
-  warnings?.add(`${referenceFallbackMessage(reason)}${folder}${git}`);
+  const refused = startRefusal(cause);
+  const start = refused === null ? "" : ` (${refused})`;
+  warnings?.add(`${referenceFallbackMessage(reason)}${folder}${git}${start}`);
 }
 
 /**

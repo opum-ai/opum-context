@@ -805,3 +805,9 @@ export function isRefusedStart(error: unknown): boolean {
     (error.input as { code?: unknown }).code === "START_REFUSED"
   );
 }
+
+/** Let a refused start through a caller that answers a failed start with words of its own. */
+export function throwRefusal(error: unknown): void {
+  if (error instanceof Error && (error as NodeJS.ErrnoException).code === "START_REFUSED")
+    throw new LoreError("not_found", error.message, undefined, { code: "START_REFUSED" });
+}

@@ -1592,10 +1592,11 @@ describe.skipIf(onWindows)("subprocess: the real lore against fake claude/codex 
   let log: string;
 
   beforeEach(() => {
-    bin = join(root, ".fake-bin");
+    // Outside the folder the command runs in: a program in that folder is not started.
+    bin = mkdtempSync(join(tmpdir(), "lore-fake-bin-"));
     log = join(root, ".fake-calls.log");
-    mkdirSync(bin);
   });
+  afterEach(() => rmSync(bin, { recursive: true, force: true }));
 
   /** A fake runtime: `plugin list --json` prints `listing`; every invocation is appended to the log. */
   function fake(runtime: AgentRuntime, listing: unknown, body?: string): void {

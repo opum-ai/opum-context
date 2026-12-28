@@ -48,7 +48,17 @@ import {
   planCodexBridge,
 } from "../core/codex-bridge";
 import { inStartedName } from "../core/command-name";
-import { ANSI, EXIT_CODES, EXIT_OK, paint, readBytesIfPresent, readFileIfPresent, type Writer } from "../errors";
+import {
+  ANSI,
+  EXIT_CODES,
+  EXIT_OK,
+  isRefusedStart,
+  paint,
+  readBytesIfPresent,
+  readFileIfPresent,
+  WarningCollector,
+  type Writer,
+} from "../errors";
 import { emit, type OutputContext, type Renderable } from "../output";
 import { readAgentGovernance } from "./agent-governance";
 import { parseCommandArgs, usage } from "./args";
@@ -72,6 +82,8 @@ export interface AgentsOptions {
   args: readonly string[];
   /** stdout sink; defaults to `process.stdout`. */
   stdout?: Writer;
+  /** stderr sink for warnings; defaults to `process.stderr`. */
+  stderr?: Writer;
   /**
    * How `lore agents` reads, and under `--target <runtime> --force` updates, the opum-lore
    * marketplace plugin (LCLI-592, LCLI-593); defaults to each runtime's own CLI, or to nothing at all
@@ -380,7 +392,19 @@ export function runAgents(options: AgentsOptions): number | Promise<number> {
   const { force, check, target } = parseAgentsArgs(options.args);
   // A bare `lore agents` means "the bridges are current", so it covers Codex too where one exists;
   // `--target` narrows it to the one runtime named (LCLI-593).
-  const result = applyAgentsBridge({ root: options.root, force, check, includeCodex: true, target });
+  const apply = (knownIgnored?: KnownIgnored): AgentsResult =>
+    applyAgentsBridge({ root: options.root, force, check, includeCodex: true, target, knownIgnored });
+  let result: AgentsResult;
+  try {
+    result = apply();
+  } catch (error) {
+    if (!isRefusedStart(error)) throw error;
+    // As without git: no file counts as ignored. The refusal comes before the first write.
+    const warnings = new WarningCollector();
+    warnings.add((error as Error).message);
+    warnings.flush({ color: options.output.color, stderr: options.stderr });
+    result = apply({ ignored: null });
+  }
   const drift = result.files.some((file) => file.action !== "unchanged");
   const finish = (data: AgentsResult): number => {
     emit(agentsRenderable(data), options.output, options.stdout);
