@@ -205,7 +205,7 @@ import { performance } from "node:perf_hooks";
 import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgedGitOutput } from "../adapters/git-answer";
-import { errnoCode, LoreError } from "../errors";
+import { errnoCode, LoreError, throwRefusal } from "../errors";
 import { VERSION } from "../meta";
 import { readModuleEnv } from "./env";
 
@@ -321,6 +321,7 @@ export const realGitRunner: GitRunner = (root, args) => {
     };
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
     return { ok: false, stdout: "" };
   }
 };

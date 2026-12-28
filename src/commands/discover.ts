@@ -19,7 +19,7 @@ import { composesNames, hasNonAscii, type IgnoredEntries, ignoredEntries } from 
 import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
 import type { OkfVersion } from "../core/okf-version";
 import { DOCS_DIR } from "../core/scaffold";
-import { ioError, LoreError, stderrHint } from "../errors";
+import { ioError, LoreError, stderrHint, throwRefusal } from "../errors";
 
 /** Read one file as UTF-8, mapping an I/O failure to a classified {@link LoreError} via the shared {@link ioError} policy. */
 export function readSource(abs: string, display: string): string {
@@ -146,6 +146,7 @@ function askGitIgnoredEntries(root: string): IgnoredEntries | null {
     );
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
     return null;
   }
   const hint = stderrHint(proc.stderr.toString("utf8")) ?? "check that git is healthy and rerun the command";
@@ -200,6 +201,7 @@ function askGitSetting(root: string, key: string, hint: string, consequence: str
     answer = childAnswer("git", ["config", "--bool", key], { cwd: root, env: gitQuestionEnv() });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
     return false;
   }
   const output = judgeGitAnswer(answer, {
@@ -224,6 +226,7 @@ function bundleGitPrefix(root: string, hint: string, consequence: string): strin
     prefix = childAnswer("git", ["rev-parse", "--show-prefix"], { cwd: root, env: gitQuestionEnv() });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
     return null;
   }
   const output = judgeGitAnswer(prefix, {

@@ -209,7 +209,8 @@ function originUrl(
     // "no readable origin URL", which is the same incomplete-coverage outcome this seam promises;
     // the case is normally intercepted earlier by the guarded `hasRemote`, so this is belt and
     // braces rather than a path a run reaches first.
-    return { ok: false, reason: "no `origin` remote is configured, so open pull requests cannot be discovered" };
+    const reason = "no `origin` remote is configured, so open pull requests cannot be discovered";
+    return { ok: false, reason: startRefusal(cause) ?? reason };
   }
   try {
     judgeGitAnswer(proc, {

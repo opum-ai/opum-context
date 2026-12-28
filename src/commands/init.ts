@@ -102,7 +102,7 @@ import {
   type QuestBacklogMigrationOptions,
 } from "../adapters/quest";
 import { activeQuestDataDirectory } from "../adapters/quest-data-directory";
-import { findProgram } from "../adapters/start-program";
+import { findProgram, programRefusal } from "../adapters/start-program";
 import { createTrackerAdapter } from "../adapters/tracker";
 import {
   detectTrackerEnvironment,
@@ -1790,6 +1790,10 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
   );
   const input = { backend: entry.backend, binary: entry.binary, package: entry.package };
   if (!entry.installed) {
+    for (const name of entry.binaries ?? [entry.binary]) {
+      const refusal = programRefusal(name);
+      if (refusal !== null) return new LoreError("not_found", refusal, undefined, input);
+    }
     // Backlog's requirement is a FLOOR it enforces (LCLI-370); quest's is the exact pair (LCLI-650),
     // already carried by the pinned command. Naming the floor is what the ADR's O4 text does.
     const requirement = entry.backend === "backlog" ? ` (${MIN_BACKLOG_VERSION} or newer)` : "";

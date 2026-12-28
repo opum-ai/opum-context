@@ -7,21 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-28
+
 ### Added
 
-- **A project can set a minimum version for writing** (OCTX-994): `[format] minimum = "1.3.0"` in `config.toml`, set by hand. An older version refuses to write (exit `6`) and writes nothing; reading and `--dry-run` work, and `check` adds a warning. A test build such as `1.0.2-dev.5` counts as lower than `1.0.2`. A value that is not a full version stops writing too. So does a file that can't be read as TOML and shows a `[format]` setting. This holds back 1.0.2 and later only, **not 1.0.1 and 0.15.1**. No version of Opum Context writes the setting.
+- **A project can set a minimum version for writing** (OCTX-994): `[format] minimum = "1.3.0"` in `config.toml`, set by hand. An older version refuses to write (exit `6`) and writes nothing; `agents` and `cache clear` stay allowed; reading and `--dry-run` work, and `check` adds a warning. A test build such as `1.0.2-dev.5` counts as lower than `1.0.2`. A value that is not a full version stops writing too. So does a file that can't be read as TOML and shows a `[format]` setting. This holds back 1.0.2 and later only, **not 1.0.1 and 0.15.1**. No version of Opum Context writes the setting.
 - **A settings file that can't be read is named** (OCTX-994). `query` and `read` add one warning on stderr and answer as before. Writing goes on as before, with one warning, unless the file shows a minimum version. Commands that need the settings fail as they did.
 
 ### Changed
+
+- The `opum-context` command now looks up helper programs, such as git and Opum Tasks, outside the project folder; a project installation starts the Opum Tasks installed beside it. When it runs git, hooks find programs outside the project first; a hook that needs the project's version should name it by path.
 
 - zod is updated to 4.6.7 (GHSA-mrhx-c7xc-m3w5); generated files stay the same, and no value that was accepted is refused now. Length limits count an emoji as one character instead of two, and an infinite number is named as `Infinity` in messages.
 
 - **One unreadable page does not block `query` and `read`** (OCTX-993). A page whose frontmatter cannot be read or parsed is left out of the answer instead of failing the command: `query` prints the hits the healthy pages produced (an empty listing when there are none) and exits `6` with an error that names the broken page's file, field and problem — this is the one written exception to "stdout stays empty on failure", so **read the exit code, not only stdout**. `read` of a healthy page returns it, exit `0`, with one warning per broken page; `read` of the broken page itself keeps its old error, and an id that is not in the bundle keeps exit `3` with a hint naming the broken files. The `--json` envelopes of `query` and `read` carry `recordProblems`, with the broken pages listed in `unreadable`, only when a page couldn't be read; the content of a field is never repeated, `value` is always `null`, and a reason for an unreadable header never repeats text of the page. `sync`, `link`, `rename`, `check` and every other command still refuse a bundle with a broken page exactly as before.
 
+- `check --external` no longer asks servers for compressed answers. A server that refuses such requests can now be reported as a dead link; this is still only a warning.
+- The programs no longer send crash reports.
+
 ### Fixed
 
 - **The both-folders refusal names what is only in `.lore/`** (OCTX-991). When both `.lore/` and `.opum/context/` exist, a write now refuses with the list of files that are only in `.lore/`, the list of those that differ between the two, and the by-hand steps to bring the first over, without replacing a file that is already there, and keep the `.opum/context/` version of the second. `migrate` carries the same lists and steps. A retained snapshot under `.lore/cache/snapshots/` is always listed; the rest of `.lore/cache/` is skipped. Links are listed, never followed. `.lore/` is called removable only when the two are separate folders and everything in it was read and found identical, or when it holds only a cache: never when either folder is a link or one lies inside the other, when `.lore/` holds a link, or when a folder could not be listed or changed meanwhile. A file whose place in `.opum/context/` is taken (by another letter case or accent form, for example) is listed as different; a dead link in the place of a file is listed as a broken link, not as different. Nor is it called removable when a file or folder at any depth is one and the same on both sides, or a link in `.opum/context/` leads into `.lore/`.
 - **The reading warning names what is not shown** (OCTX-992). When both folders exist, a read still takes `.opum/context/`, and its stderr warning now names the count and the files that are only in `.lore/` — so a record no longer looks lost. The text shows at most five names; `--json` has all. When a folder can't be listed, the warning names it and the files already known to be only in `.lore/`. A failed read prints the warning too in text mode; with `--json` stderr stays one error object, and every `--json` read carries the same names in a `bothFolders` envelope key. A read compares no contents, so every form of the warning says to remove nothing.
+- The published `@opum-ai/context` package.json no longer contains `patchedDependencies`, a setting that only the repository needs (OCTX-1002).
 
 ## [1.0.1] - 2026-12-26
 

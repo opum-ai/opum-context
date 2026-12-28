@@ -852,6 +852,7 @@ const COMMAND_HANDLERS: Readonly<Record<string, CommandHandler>> = {
       output,
       args,
       stdout: context.stdout,
+      stderr: context.stderr,
       agentPlugins: context.agentPlugins,
     }),
   help: (args, context, output, legacy) =>

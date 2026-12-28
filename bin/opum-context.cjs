@@ -75,6 +75,21 @@ function resolveBinaryPath() {
 }
 
 /**
+ * The environment the program is started with. The programs send no crash reports: the two settings
+ * that control this are set here, over any value the caller has, on Windows under any spelling.
+ *
+ * @param {Record<string, string>} extra further settings of this launcher
+ */
+function programEnvironment(extra) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    const key = process.platform === "win32" ? name.toUpperCase() : name;
+    if (key === "BUN_ENABLE_CRASH_REPORTING" || key === "BUN_CRASH_REPORT_URL") delete env[name];
+  }
+  return { ...env, BUN_ENABLE_CRASH_REPORTING: "0", ...extra };
+}
+
+/**
  * The exit code to forward for a child that reports no exit `status` (i.e. it was terminated by a
  * signal, `signal` set). Uses the conventional `128 + signal number`
  * (matching a POSIX shell) so a caller inspecting `$?` — e.g. to tell a user's Ctrl-C (SIGINT,
@@ -98,6 +113,7 @@ function exitCodeForSignal(signal) {
 function spawnWindowsBinary(binaryPath) {
   const child = spawn(binaryPath, process.argv.slice(2), {
     stdio: ["inherit", isatty(1) ? "inherit" : "pipe", isatty(2) ? "inherit" : "pipe"],
+    env: programEnvironment({}),
   });
   if (child.stdout) child.stdout.pipe(process.stdout);
   if (child.stderr) child.stderr.pipe(process.stderr);
@@ -242,7 +258,7 @@ function spawnPosixBinary(binaryPath) {
     child = spawn(binaryPath, process.argv.slice(2), {
       stdio: ["inherit", "inherit", "inherit", "pipe"],
       detached: ownGroup,
-      env: { ...process.env, OPUM_CONTEXT_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` },
+      env: programEnvironment({ OPUM_CONTEXT_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` }),
     });
   } catch (/** @type {any} */ err) {
     failed(err);

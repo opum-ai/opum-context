@@ -21,7 +21,7 @@
 
 import type { GitAdapter, GitCommit, GitLogRange } from "../core/log";
 import { DOCS_DIR } from "../core/scaffold";
-import { LoreError, stderrHint } from "../errors";
+import { LoreError, stderrHint, throwRefusal } from "../errors";
 import { type ChildAnswer, childAnswer } from "./child-answer";
 import { judgeGitAnswer } from "./git-answer";
 
@@ -348,6 +348,7 @@ export function gitTrackedState(cwd: string, path: string): GitTrackedState {
     });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
     return "no-repository";
   }
   // The exit code decides, the output is never read: an empty answer with exit 0 still answers

@@ -19,7 +19,7 @@
 
 import { GitAnswerError, judgedGitOutput } from "../adapters/git-answer";
 import { bunGitPreflightSpawn, type GitPreflightSpawn } from "../adapters/git-preflight";
-import { LoreError } from "../errors";
+import { LoreError, throwRefusal } from "../errors";
 
 /** A decision id: a bare `DEC-N`, or a `<repo>:DEC-N` already qualified. */
 const DECISION_REF = /^(?:([^:\s]+):)?(DEC-[0-9]+)$/i;
@@ -110,6 +110,7 @@ export function originRepositoryName(
     return repositoryNameFromRemoteUrl(stdout.trim());
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
     // The child seam THROWS when the binary cannot be started at all — no `git` on PATH. That is
     // "there is no remote to read", not an internal error, and an uncaught throw would exit 1 with
     // a code link's exit set does not name. Returning undefined routes it to the caller's own

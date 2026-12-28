@@ -45,7 +45,8 @@ import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
 import { type ForgeAdapter, realForgeAdapter } from "../adapters/forge";
 import { gitQuestionEnv } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
-import { LoreError, singleLine, stripAnsiAndControls, type WarningCollector } from "../errors";
+import { startRefusal } from "../adapters/start-program";
+import { LoreError, singleLine, stripAnsiAndControls, throwRefusal, type WarningCollector } from "../errors";
 import { parseStoreZip } from "../zip-store";
 import { type BundleGraph, loadBundle } from "./bundle";
 import { loadProfile, type Profile } from "./profile";
@@ -683,7 +684,7 @@ export function realCrossRefGit(): CrossRefGit {
         });
       } catch (cause) {
         if (cause instanceof LoreError) throw cause;
-        return { ok: false, reason: "the `git` CLI is not installed or not on PATH" };
+        return { ok: false, reason: startRefusal(cause) ?? "the `git` CLI is not installed or not on PATH" };
       }
       try {
         // A zip always has bytes, so an exit-0 empty answer is a lost one, never an empty archive;
@@ -752,6 +753,7 @@ function run(
     // a missing binary. Unguarded, a PATH without git would escape this module's
     // classified-failure contract as an uncaught exit 1, which is exactly what the operator's
     // condition forbids.
+    throwRefusal(cause);
     return { ok: false, lost: false, reason: "the `git` CLI is not installed or not on PATH" };
   }
   if (options.judge !== undefined) {

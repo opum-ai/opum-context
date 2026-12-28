@@ -16,7 +16,7 @@
  * their names; callers must not rely on it for concurrent invocations.
  */
 
-import { findProgram } from "../adapters/start-program";
+import { findProgram, programRefusal } from "../adapters/start-program";
 import { VERSION } from "../meta";
 
 /** The names this CLI can be started under. */
@@ -59,6 +59,8 @@ export function resolveTrackerBinary(
   for (const name of names) {
     try {
       if (which(name) !== null) return name;
+      // A name that is there but may not start ends the search: the next name is no substitute.
+      if (programRefusal(name) !== null) return undefined;
     } catch {
       // A PATH lookup that throws cannot tell us the binary exists; treat it as absent.
     }

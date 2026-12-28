@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { rmSync } from "node:fs";
 import type {
   BacklogAdapter,
   BacklogCapability,
@@ -449,4 +450,22 @@ export function fakeAdapter(
       tasks.set(id.toLowerCase(), { ...existing, labels: nextLabels, documentation: nextDocs });
     },
   };
+}
+
+/**
+ * Removes a scratch folder, trying again while Windows still holds it for a moment after a program
+ * in it has ended (LCLI-564; `rmSync`'s own retry options are not honored by Bun). Give the hook
+ * that calls it a generous timeout.
+ */
+export async function removeScratch(root: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = String((error as NodeJS.ErrnoException).code);
+      if (!["EBUSY", "EMFILE", "ENFILE", "ENOTEMPTY", "EPERM"].includes(code) || attempt > 10) throw error;
+      await Bun.sleep(250 * attempt);
+    }
+  }
 }
