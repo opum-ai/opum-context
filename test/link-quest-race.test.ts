@@ -31,11 +31,13 @@ import { capture, cleanGitSpawn } from "./helpers";
 
 /** The tracker to run against, and why not when it cannot be used. */
 function findTracker(): { binary: string; required: boolean; problem: string | null } {
-  const named = process.env.OPUM_CONTEXT_TEST_TASKS_BIN ?? "";
-  const required = named !== "";
-  const binary = required ? named : (Bun.which("opum-tasks") ?? Bun.which("quest") ?? "");
+  // Set at all, even to nothing, means "use exactly this": a broken release script must not skip.
+  const named = process.env.OPUM_CONTEXT_TEST_TASKS_BIN;
+  const required = named !== undefined;
+  const binary = named ?? Bun.which("opum-tasks") ?? Bun.which("quest") ?? "";
   const refuse = (problem: string) => ({ binary, required, problem });
   const needed = `needs version ${pkg.version}`;
+  if (required && binary === "") return refuse(`OPUM_CONTEXT_TEST_TASKS_BIN is set but empty, ${needed}`);
   if (binary === "") return refuse(`no opum-tasks or quest on PATH, ${needed}`);
   if (required && !isAbsolute(binary)) return refuse(`OPUM_CONTEXT_TEST_TASKS_BIN is not an absolute path: ${binary}`);
   let found: string;

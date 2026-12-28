@@ -645,9 +645,14 @@ with `phase`, `version`, `run_id` (the Release run id) and `launcher_rc`:
 **Staged packages (OCTX-1000).** Before their first write, `promote` reads
 `npm stage list "@opum-ai/context"` and `alias` reads
 `npm stage list "@opum-ai/lore"`, and each refuses when X is staged and not yet
-approved, or when the list cannot be read. The operator then approves or rejects
-the staged package on npmjs.com; staging a rejected version again has not been
-measured.
+approved, or when the list cannot be read. npm documents staging the same
+version again after a rejection; we have not measured it.
+
+- **`promote` refuses a staged launcher:** reject it on npmjs.com, then dispatch
+  `promote` again. Approving it now leaves the six platform tags behind (see
+  below).
+- **`alias` refuses a staged alias:** either approve it on npmjs.com and continue
+  with `finalize`, or reject it and dispatch `alias` again.
 
 If an approved launcher X makes `promote` refuse with "already on the registry",
 do not dispatch `promote` again. When the six platform packages' `latest`

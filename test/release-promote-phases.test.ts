@@ -481,6 +481,8 @@ describeOnPosix(
     test("green: matching sha512 + passing consumer read stages the alias X at latest", () => {
       const { chain, actual, env } = aliasFixtures("PLACEHOLDER");
       const green = { ...env, ALIAS_INTEGRITY: actual };
+      // A staged version that only starts like X is another version.
+      chain.setStaged(ALIAS, `[{"version":"${VERSION}0"}]`);
       const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), green);
       expect(r.code, r.out).toBe(0);
       expect(r.calls).toContain(
@@ -668,7 +670,8 @@ describeOnPosix(
     test("OCTX-1000: the launcher's staged list is read before the first dist-tag move; another version passes", () => {
       const chain = makeChain();
       chain.setViews(platformViews());
-      chain.setStaged(LAUNCHER, '[{"version":"0.9.0"}]');
+      // A version that only starts like X is another version.
+      chain.setStaged(LAUNCHER, `[{"version":"0.9.0"},{"version":"${VERSION}0"}]`);
       const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), promoteEnv(chain).env);
       expect(r.code, r.out).toBe(0);
       expect(r.calls.indexOf(STAGE_LIST)).toBeGreaterThan(-1);
@@ -687,6 +690,8 @@ describeOnPosix(
       const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), promoteEnv(chain).env);
       expect(r.code).not.toBe(0);
       expect(r.out).toContain(message);
+      if (message === "is only staged on npm")
+        expect(r.out).toContain("rejects it on npmjs.com, then dispatches promote again");
       expect(r.out).toContain(LAUNCHER);
       expect(r.out).toContain("Nothing was promoted.");
       expect(r.calls).not.toContain("dist-tag add");
