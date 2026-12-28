@@ -441,6 +441,8 @@ must pin `@opum-ai/context` at exactly its own version.
 
 ### 2. Dispatch the staging run
 
+Before the release, run `OPUM_CONTEXT_TEST_TASKS_BIN=<absolute path> bun test test/link-quest-race.test.ts`, with the packed `opum-tasks` of the same version at that path: all three tests must pass.
+
 Run **Release** (`release.yml`) from `main` with:
 
 - `publish: true` — stage rather than only build;
@@ -639,6 +641,27 @@ with `phase`, `version`, `run_id` (the Release run id) and `launcher_rc`:
   ```
   gh workflow run release-promote.yml --repo opum-ai/opum-context --ref main -f phase=finalize -f version=<version> -f run_id=<release-run-id> -f launcher_rc=<N>
   ```
+
+**Staged packages (OCTX-1000).** Before their first write, `promote` reads
+`npm stage list "@opum-ai/context"` and `alias` reads
+`npm stage list "@opum-ai/lore"`, and each refuses when X is staged and not yet
+approved, or when the list cannot be read. npm documents staging the same
+version again after a rejection; we have not measured it.
+
+- **`promote` refuses a staged launcher:** reject it on npmjs.com, then dispatch
+  `promote` again. Approving it now leaves the six platform tags behind (see
+  below).
+- **`alias` refuses a staged alias:** either approve it on npmjs.com and continue
+  with `finalize`, or reject it and dispatch `alias` again.
+
+If an approved launcher X makes `promote` refuse with "already on the registry",
+do not dispatch `promote` again. When the six platform packages' `latest`
+already reads X, continue with `alias`. When it does not, **no workflow phase
+can move those six tags**, and there is no tested way: by hand, the operator
+would check each platform's `dist.integrity` against the candidate receipt, run
+`npm dist-tag add "@opum-ai/context-<platform>@X" latest` for it under their own
+npm login, and then continue with `alias` and `finalize`, which verifies all
+eight packages.
 
 The credential-free `gate` job is built (OCTX-864) and rebound by OCTX-931 to
 the stored-candidate route (DEC-317 (a38); (a47) supersedes (a44)'s

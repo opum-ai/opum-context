@@ -348,7 +348,9 @@ export async function verifyPromotedLatest(
       else {
         latestValue = latest.value ?? null;
         if (latest.value !== row.version) {
-          rowProblems.push(`latest reads ${JSON.stringify(latest.value)}, expected ${row.version}`);
+          rowProblems.push(
+            `latest reads ${JSON.stringify(latest.value)}, expected ${row.version}; a version that is only staged leaves latest unmoved until the operator approves it on npmjs.com`,
+          );
         }
       }
       if (!served.ok) rowProblems.push(served.reason ?? "metadata could not be read");

@@ -9,27 +9,25 @@
 // the SAME command against two binaries and requires OPPOSITE outcomes:
 //
 //   FRESH    — the binary unpacked from this run's matching-host-qualified platform tarball,
-//              run with --expect present: it writes CLAUDE.md in a scratch repository, the file
-//              must carry neither the marker rule nor a `**Constitution:**` line, and
-//              `agents --check --target claude` must exit 0. The check alone cannot tell: a build
-//              without the feature reads the ignored file and then accepts its own CLAUDE.md.
+//              run with --expect present.
 //   PREVIOUS — the platform package at npm's `latest` (deliberately NOT the release-candidate
-//              dist-tag), run with --expect absent against files the FRESH binary wrote
-//              (--fresh-binary): the same check must exit NONZERO and carry a whole output line
-//              equal to `out-of-date CLAUDE.md`.
+//              dist-tag), run with --expect absent.
 //
-// THE PROBE FEATURE (OCTX-990) is OCTX-970, new in 1.0.1: a Constitution that Git ignores is not
-// read by `agents` when its name has a non-ASCII letter. 1.0.0 took Git's quoted spelling of such
-// a name (core.quotePath, on by default) for another file, so it read the Constitution. The
-// scratch directory holds two repositories, one with `docs/uber.md` and one with `docs/über.md`.
-// The plain ASCII one is the control for the control: BOTH binaries must accept it.
-// The expected line was captured from the published 1.0.0 program on darwin-arm64 on 2026-12-25.
+// THE PROBE FEATURE (OCTX-1000) is OCTX-993, new in 1.0.2: one page that cannot be read does not
+// block `query`. The probe runs `query` for a word of a healthy page in two bundles in a scratch
+// directory: one with only that page, and one with a second page whose frontmatter is not valid
+// YAML. The healthy bundle is the control for the control: BOTH binaries must print the hit there.
+// On the other one 1.0.2 prints the hit on stdout, names the broken page and exits 6; 1.0.1 exits
+// 6 too, but prints nothing on stdout. The exit status alone therefore cannot tell them apart, and
+// stdout and stderr are read separately. The expected 1.0.1 line was captured from the published
+// 1.0.1 program on darwin-arm64 on 2026-12-27. Both pages lie directly under `docs/`, and the
+// programs print that path with `/` everywhere.
 //
 // THE NEGATIVE CONTROL ASSERTS A SIGNATURE, NOT MERELY A NONZERO EXIT. Any crash satisfies
-// "nonzero"; only output carrying the EXACT line shows the PREVIOUS release failed for the reason
-// the gate is about. An unrelated breakage (a bad install, a crash on startup) therefore fails
-// the gate rather than masquerading as the control — and so does a process killed by a signal,
-// which has no exit status to read.
+// "nonzero" with an empty stdout; only output carrying the EXACT line shows the PREVIOUS release
+// failed for the reason the gate is about. An unrelated breakage (a bad install, a crash on
+// startup) therefore fails the gate rather than masquerading as the control — and so does a
+// process killed by a signal, which has no exit status to read.
 //
 // THE PROBE IS DELIBERATELY SELF-OBSOLESCING. Once the previous release has the probed feature,
 // the control can no longer fail for the asserted reason: the gate goes red and the release
@@ -60,51 +58,55 @@
 // array. The parser accepts both shapes and fails closed on zero or several answers.
 //
 // NO SHELL, NO PLUGIN DETECTION. Binaries are spawned as argv arrays with no shell string, so a
-// path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy `LORE_AGENT_PLUGINS=off`, for the pre-rebrand binaries this probe also reads) keeps `agents --check` from invoking
-// a runtime's `plugin list` (a 15s wait on a runner that has none). The scratch directory is
-// created under the OS temp dir and removed afterwards; nothing is written to the checkout.
+// path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy
+// `LORE_AGENT_PLUGINS=off`, for pre-rebrand binaries) is set so that no run of this probe starts a
+// runtime's `plugin list`. The scratch directory is created under the OS temp dir and removed
+// afterwards; nothing is written to the checkout.
 //
 // EXIT CODES
 //   0  the expectation held
-//   1  it did not: the fresh binary failed `agents --check` or read the ignored file, the
-//      previous binary passed the check, failed it without the exact signature, or failed on
-//      the plain ASCII name too
-//   2  usage error, a binary could not be run, `git init` failed, the fresh binary could not
-//      write CLAUDE.md (or, for `absent`, read the ignored file), or a process ended without
-//      an exit status (killed by a signal) — nothing was measured, which is never a pass
+//   1  it did not: the fresh binary did not answer with the healthy hit and the named broken
+//      page, the previous binary printed something on stdout, exited 0 or failed without the
+//      exact signature, or either binary did not print the hit on the healthy bundle
+//   2  usage error, a binary could not be run, or a process ended without an exit status
+//      (killed by a signal) — nothing was measured, which is never a pass
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMain } from "./is-main.mjs";
 
 /** The feature the probe measures, named in the operator-facing messages. */
-const PROBED_FEATURE = "the recognition of ignored files with non-ASCII names";
+const PROBED_FEATURE = "an unreadable page does not block `query`";
 
-/** The rule in both scratch Constitutions; a CLAUDE.md that carries it read an ignored file. */
-export const MARKER_RULE = "zzreleaseprobemarker";
+/** The word of the healthy page that `query` searches for. */
+export const PROBE_WORD = "zzreleaseprobeword";
 
-/** `agents` opens its Constitution entry with this, so a CLAUDE.md that carries it read one too. */
-const CONSTITUTION_LINE = "**Constitution:**";
+/** A hit line for the healthy page starts with this (the score that follows may change). */
+const HIT = "healthy  [Reference]";
 
-/** The two repositories inside the scratch directory. The names are written by node, never a shell. */
-const CONTROL = { dir: "ascii", name: "uber.md" };
-const PROBE = { dir: "non-ascii", name: "\u00fcber.md" };
+/** What `query` prints for the broken bundle from OCTX-993 on: on stdout, then on stderr. */
+const INCOMPLETE_LINE = "Incomplete: 1 page can't be read.";
+const BROKEN_PAGE_NAMED = "error: the answer is incomplete: docs/broken.md can't be read (";
+
+/** The two bundles inside the scratch directory. `healthy` is the control. */
+const BUNDLES = ["healthy", "broken"];
 
 /**
- * The EXACT line 1.0.0 prints when it reads the ignored Constitution: `out-of-date CLAUDE.md`
- * (captured from the published 1.0.0 program on darwin-arm64 on 2026-12-25). Matched as a WHOLE LINE (output split on LF or CRLF, each line trimmed), never as a substring and
- * never as a regular expression built from a variable — a pattern can silently widen, and this
- * string cannot. If the previous release starts saying something else, the absence arm goes
- * red for the operator to look at, which is the self-obsolescence this gate is meant to
- * surface rather than paper over.
+ * The EXACT line 1.0.1 prints on stderr for the broken bundle (captured from the published 1.0.1
+ * program on darwin-arm64 on 2026-12-27). Matched as a WHOLE LINE (output split on LF or CRLF,
+ * each line trimmed), never as a substring and never as a regular expression built from a
+ * variable — a pattern can silently widen, and this string cannot. If the previous release starts
+ * saying something else, the absence arm goes red for the operator to look at, which is the
+ * self-obsolescence this gate is meant to surface rather than paper over.
  */
-export const ABSENT_SIGNATURE = "out-of-date CLAUDE.md";
+export const ABSENT_SIGNATURE =
+  "error: frontmatter in broken.md is not valid YAML: unexpected end of the stream within a flow collection (1:16) 1 | type: [unclosed --------------------^";
 
 /** Printed whenever a failed `absent` arm needs the release author to move the probe forward. */
 export const STALE_CONTROL_GUIDANCE =
-  "The release probe is SELF-OBSOLESCING: the previous release is expected to REJECT the feature this release added. If it ACCEPTS it, the probe has aged out and no longer distinguishes a fresh build from the previous one. Update scripts/release-gate-probe.mjs and the release-gate-probe job to probe a feature that is NEW in this release, then re-run.";
+  "The release probe is SELF-OBSOLESCING: the previous release is expected to FAIL at the feature this release added. If it has it, the probe has aged out and no longer distinguishes a fresh build from the previous one. Update scripts/release-gate-probe.mjs and the release-gate-probe job to probe a feature that is NEW in this release, then re-run.";
 
 /**
  * opum-context's release tag pattern (DEC-317 (a23)): a release tag is exactly `v<X.Y.Z>`, the tag
@@ -323,8 +325,7 @@ export function decidePreviousRelease({
   return { kind: "first-publish", reason: reservation ? "reservation" : "e404" };
 }
 
-const USAGE =
-  "usage: node scripts/release-gate-probe.mjs --binary <path> --expect present|absent [--fresh-binary <path>] (--fresh-binary is required for absent)";
+const USAGE = "usage: node scripts/release-gate-probe.mjs --binary <path> --expect present|absent";
 
 /** @type {Array<[string, string]>} */
 const RESOLVE_FLAGS = [
@@ -434,19 +435,16 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * Parse the CLI. Returns resolved absolute paths. Throws a usage error on any problem; `absent`
- * needs --fresh-binary because the previous release is checked against files THIS release wrote.
- */
+/** Parse the CLI. Returns a resolved absolute path. Throws a usage error on any problem. */
 export function parseArgs(argv) {
-  /** @type {{ binary: string | null; expect: string | null; freshBinary: string | null }} */
-  const options = { binary: null, expect: null, freshBinary: null };
+  /** @type {{ binary: string | null; expect: string | null }} */
+  const options = { binary: null, expect: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--binary" || arg === "--expect" || arg === "--fresh-binary") {
+    if (arg === "--binary" || arg === "--expect") {
       const value = argv[++i] ?? "";
       if (value === "") throw new Error(`${arg} needs a value`);
-      options[arg === "--fresh-binary" ? "freshBinary" : arg.slice(2)] = value;
+      options[arg.slice(2)] = value;
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
@@ -455,146 +453,101 @@ export function parseArgs(argv) {
   if (options.expect !== "present" && options.expect !== "absent") {
     throw new Error(`--expect must be "present" or "absent" (got ${JSON.stringify(options.expect)})`);
   }
-  if (options.expect === "absent" && options.freshBinary === null) {
-    throw new Error("--fresh-binary is required with --expect absent");
-  }
   options.binary = resolve(options.binary);
-  if (options.freshBinary !== null) options.freshBinary = resolve(options.freshBinary);
   return options;
 }
 
+const textOf = (stream) => (typeof stream === "string" ? stream : "");
+
+/** Both streams of a run, for the operator to read. */
 function streamsOf(result) {
-  const stdout = typeof result.stdout === "string" ? result.stdout : "";
-  const stderr = typeof result.stderr === "string" ? result.stderr : "";
-  return [stdout, stderr]
+  return [textOf(result.stdout), textOf(result.stderr)]
     .filter((stream) => stream.trim() !== "")
     .join("\n")
     .trim();
 }
 
+const linesOf = (text) => text.split(/\r?\n/).map((line) => line.trim());
+
 /** True when some whole line of `output` equals `line`. Split CRLF-aware: win32 binaries print `\r\n`. */
 export function hasLine(output, line) {
-  return output.split(/\r?\n/).some((candidate) => candidate.trim() === line);
+  return linesOf(output).includes(line);
 }
 
-/**
- * The options every call shares: no shell, plugin detection off, and no Git settings from the
- * runner. core.quotePath must stay at its default: its quoting of non-ASCII names is what 1.0.0
- * trips over, so a runner that turned it off would make 1.0.0 pass.
- */
-const spawnOptions = (cwd, gitConfig) => ({
+const hasLineStarting = (output, prefix) => linesOf(output).some((line) => line.startsWith(prefix));
+
+/** The options every call shares: no shell and plugin detection off. */
+const spawnOptions = (cwd) => ({
   cwd,
   encoding: /** @type {"utf8"} */ ("utf8"),
   windowsHide: true,
-  env: {
-    ...process.env,
-    OPUM_CONTEXT_AGENT_PLUGINS: "off",
-    LORE_AGENT_PLUGINS: "off",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: gitConfig,
-  },
+  env: { ...process.env, OPUM_CONTEXT_AGENT_PLUGINS: "off", LORE_AGENT_PLUGINS: "off" },
 });
 
-/** A bundle whose one Constitution, `docs/<name>`, is ignored by its exact name. */
-function writeRepository(root, name) {
+const page = (frontmatter, body) => `---\n${frontmatter}\n---\n\n${body}\n`;
+
+/** A bundle with one healthy page; `broken` adds a page whose frontmatter is not valid YAML. */
+function writeBundle(root, kind) {
   mkdirSync(join(root, ".opum", "context"), { recursive: true });
   mkdirSync(join(root, "docs"), { recursive: true });
   writeFileSync(join(root, ".opum", "context", "config.toml"), 'root = "docs"\n');
-  writeFileSync(join(root, ".gitignore"), `docs/${name}\n`);
   writeFileSync(join(root, "docs", "index.md"), "# Docs\n");
   writeFileSync(
-    join(root, "docs", name),
-    `---\ntype: Constitution\ntitle: C\nsummary: C.\nversion: 1.0.0\n---\n\n# C\n\n## Principles\n\n### P1. Marker\n\nIt MUST ${MARKER_RULE}.\n`,
+    join(root, "docs", "healthy.md"),
+    page("type: Reference\ntitle: Healthy\nsummary: Healthy page.", `# Healthy\n\n${PROBE_WORD} lives here.`),
   );
+  if (kind === "broken") writeFileSync(join(root, "docs", "broken.md"), page("type: [unclosed", "# Broken"));
 }
 
-/**
- * A result that stops the probe before (or instead of) a verdict on the signature.
- *
- * @param {import("./release-gate-probe.d.mts").ProbeResult["kind"]} kind
- * @param {{ exitCode?: number | null, output?: string, detail?: string }} [fields]
- * @returns {import("./release-gate-probe.d.mts").ProbeResult}
- */
-function stopped(kind, { exitCode = null, output = "", ...rest } = {}) {
-  return { ok: false, kind, exitCode, signature: false, output, ...rest };
-}
-
-/**
- * In each of the two scratch repositories, write CLAUDE.md with the FRESH binary, then run
- * `<binary> agents --check --target claude` and decide whether the expectation holds.
- *
- * The files are always written by the fresh binary (for `present` that is `binary` itself), so
- * both arms judge the SAME bytes. "spawn-error", "git-error", "fixture-error" and "no-status" mean
- * nothing was measured. "old-build" is a fresh binary that read the ignored file; "control-failed"
- * is a previous release that does not accept the plain ASCII repository either.
- *
- * `spawn` and `git` are child_process.spawnSync seams, so every arm is testable on every platform.
- * `makeDir`/`removeDir` are the scratch-directory seam.
- */
 export function runProbe({
   binary,
   expect,
-  freshBinary = binary,
   spawn = spawnSync,
-  git = spawnSync,
   makeDir = () => mkdtempSync(join(tmpdir(), "lore-release-gate-probe-")),
   removeDir = (dir) => rmSync(dir, { recursive: true, force: true }),
 }) {
   const dir = makeDir();
   try {
-    const gitConfig = join(dir, "gitconfig");
-    writeFileSync(gitConfig, "");
-    /** @type {any} set by the first pass of the loop, which always has two repositories */
+    /** @type {any} set by the first pass of the loop, which always has two bundles */
     let checked;
-    for (const repository of [CONTROL, PROBE]) {
-      const root = join(dir, repository.dir);
-      writeRepository(root, repository.name);
-      const options = spawnOptions(root, gitConfig);
-      const initialised = git("git", ["init", "-q"], options);
-      if (initialised.error) return stopped("git-error", { output: messageOf(initialised.error) });
-      if (initialised.status !== 0) {
-        return stopped("git-error", { exitCode: initialised.status, output: streamsOf(initialised) });
-      }
-
-      const written = spawn(expect === "present" ? binary : freshBinary, ["agents", "--target", "claude"], options);
-      if (written.error) return stopped("spawn-error", { detail: messageOf(written.error) });
-      const file = join(root, "CLAUDE.md");
-      if (written.status !== 0 || !existsSync(file)) {
-        return stopped("fixture-error", {
-          exitCode: Number.isInteger(written.status) ? written.status : null,
-          output: streamsOf(written),
-        });
-      }
-      const text = readFileSync(file, "utf8");
-      if (text.includes(MARKER_RULE) || text.includes(CONSTITUTION_LINE)) {
-        const output = `CLAUDE.md in the ${repository.dir} repository carries the ignored docs/${repository.name}`;
-        return stopped("old-build", { exitCode: 0, output });
-      }
-
-      const result = spawn(binary, ["agents", "--check", "--target", "claude"], options);
+    for (const kind of BUNDLES) {
+      const root = join(dir, kind);
+      writeBundle(root, kind);
+      const result = spawn(binary, ["query", PROBE_WORD], spawnOptions(root));
       const output = streamsOf(result);
-      if (result.error) return stopped("spawn-error", { output, detail: messageOf(result.error) });
+      if (result.error) {
+        const detail = messageOf(result.error);
+        return { ok: false, kind: "spawn-error", exitCode: null, signature: false, output, detail };
+      }
       const exitCode = result.status;
-      const signature = hasLine(output, ABSENT_SIGNATURE);
+      const stdout = textOf(result.stdout);
+      const signature = hasLine(textOf(result.stderr), ABSENT_SIGNATURE);
       if (!Number.isInteger(exitCode)) {
         // Killed by a signal, or otherwise ended without a status. NOT a nonzero exit: the
         // process may well have printed the signature before it died, and accepting that would
         // let the negative control pass without ever having measured a rejection.
         return { ok: false, kind: "no-status", exitCode: null, signal: result.signal ?? null, signature, output };
       }
-      checked = { exitCode, signature, output };
-      if (repository === CONTROL && exitCode !== 0) {
-        return { ok: false, kind: expect === "present" ? "ran" : "control-failed", ...checked };
+      checked = { exitCode, signature, output, stdout, stderr: textOf(result.stderr) };
+      if (kind === "healthy" && !(exitCode === 0 && hasLineStarting(stdout, HIT))) {
+        return { ok: false, kind: "control-failed", exitCode, signature, output };
       }
     }
-    const ok = expect === "present" ? checked.exitCode === 0 : checked.exitCode !== 0 && checked.signature;
-    return { ok, kind: "ran", ...checked };
+    const { exitCode, signature, output, stdout, stderr } = checked;
+    const ok =
+      expect === "present"
+        ? exitCode === 6 &&
+          hasLineStarting(stdout, HIT) &&
+          hasLine(stdout, INCOMPLETE_LINE) &&
+          hasLineStarting(stderr, BROKEN_PAGE_NAMED)
+        : exitCode !== 0 && stdout.trim() === "" && signature;
+    return { ok, kind: "ran", exitCode, signature, output };
   } finally {
     removeDir(dir);
   }
 }
 
-/** Only reached for `kind: "ran"`, where the status is an integer. */
+/** Only reached for `kind: "ran"` and `"control-failed"`, where the status is an integer. */
 function describeExit(exitCode) {
   return `exited ${exitCode}`;
 }
@@ -605,7 +558,6 @@ function describeExit(exitCode) {
  *   out?: (line: string) => void,
  *   err?: (line: string) => void,
  *   spawn?: any,
- *   git?: any,
  *   makeDir?: () => string,
  *   removeDir?: (dir: string) => void,
  *   read?: (path: string) => string,
@@ -641,82 +593,56 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
     return 2;
   }
 
-  const command = `${args.binary} agents --check --target claude`;
-  const writer = args.expect === "present" ? args.binary : args.freshBinary;
-
-  if (result.kind === "git-error") {
-    err(
-      `::error::release gate probe: \`git init\` failed in the scratch directory (exit ${result.exitCode ?? "none"}). Nothing was measured, so this is never a pass.`,
-    );
+  const command = `${args.binary} query ${PROBE_WORD}`;
+  const fail = (code, message, ...rest) => {
+    err(`::error::release gate probe: ${message}`);
     if (result.output !== "") err(result.output);
-    return 2;
-  }
+    for (const line of rest) err(line);
+    return code;
+  };
 
-  if (result.kind === "fixture-error") {
-    err(
-      `::error::release gate probe: the fresh binary ${writer} could not write the agent file it was asked to (exit ${result.exitCode ?? "none"}). Nothing was measured — a probe without a file to check cannot satisfy either expectation, so this is never a pass.`,
-    );
-    if (result.output !== "") err(result.output);
-    return 2;
-  }
-
-  // The build under release is at fault here, on either arm, so no advice to move the probe.
-  if (result.kind === "old-build") {
-    err(
-      `::error::release gate probe: ${writer}: this build reads a Constitution that Git ignores; it is an old build or the feature is missing (${PROBED_FEATURE}).`,
-    );
-    err(result.output);
-    return args.expect === "present" ? 1 : 2;
-  }
-
+  // On the present arm the build under release is at fault, so no advice to move the probe.
   if (result.kind === "control-failed") {
-    err(
-      `::error::release gate probe: ${command} ${describeExit(result.exitCode)} on the repository with a plain ASCII name, where both releases must agree. A previous release that fails there too proves nothing about the probed feature.`,
-    );
-    if (result.output !== "") err(result.output);
-    err(STALE_CONTROL_GUIDANCE);
-    return 1;
+    const failed = `${command} ${describeExit(result.exitCode)} on the bundle with only healthy pages, where both releases must exit 0 and print the hit.`;
+    return args.expect === "present"
+      ? fail(1, `${failed} The binary this release qualified cannot search a bundle of healthy pages.`)
+      : fail(
+          1,
+          `${failed} A previous release that fails there too proves nothing about the probed feature.`,
+          STALE_CONTROL_GUIDANCE,
+        );
   }
 
   if (result.kind === "no-status") {
-    err(
-      `::error::release gate probe: ${command} was terminated by ${result.signal ?? "a signal"} without an exit status. Nothing was measured — a process that never exited cannot satisfy either expectation, so this is never a pass.`,
+    return fail(
+      2,
+      `${command} was terminated by ${result.signal ?? "a signal"} without an exit status. Nothing was measured — a process that never exited cannot satisfy either expectation, so this is never a pass.`,
     );
-    if (result.output !== "") err(result.output);
-    return 2;
   }
 
   if (args.expect === "present") {
     if (result.ok) {
-      out(`release gate probe: ${command} exited 0, as required (${PROBED_FEATURE} is present)`);
+      out(`release gate probe: ${command} printed the healthy hit and named the broken page (${PROBED_FEATURE})`);
       return 0;
     }
-    err(
-      `::error::release gate probe: ${command} ${describeExit(result.exitCode)}, but --expect present requires exit 0. The binary this release qualified must accept a file it wrote itself (${PROBED_FEATURE}); the release tree or its qualified artifact is not the code this gate was written against.`,
+    return fail(
+      1,
+      `${command} ${describeExit(result.exitCode)}; --expect present requires exit 6, the healthy hit and \`${INCOMPLETE_LINE}\` on stdout, and the broken page named on stderr (${PROBED_FEATURE}). The release tree or its qualified artifact is not the code this gate was written against.`,
     );
-    if (result.output !== "") err(result.output);
-    return 1;
   }
 
   if (result.ok) {
     out(
-      `release gate probe: ${command} ${describeExit(result.exitCode)} and carried the exact line ${ABSENT_SIGNATURE}, as required (the previous release rejects it)`,
+      `release gate probe: ${command} ${describeExit(result.exitCode)} with nothing on stdout and the exact line of the previous release, as required`,
     );
     return 0;
   }
 
-  if (result.exitCode === 0) {
-    err(
-      `::error::release gate probe: ${command} exited 0, but --expect absent requires a nonzero exit whose output carries the exact line ${ABSENT_SIGNATURE}. The previous release ACCEPTED the probed feature, so the negative control proved nothing.`,
-    );
-  } else {
-    err(
-      `::error::release gate probe: ${command} ${describeExit(result.exitCode)}, but its output does not carry the exact line ${ABSENT_SIGNATURE}. A nonzero exit for an UNRELATED reason — a crash, a bad install, or the feature merely being mentioned — cannot serve as the negative control, so the gate cannot claim the previous release rejected the feature.`,
-    );
-  }
-  if (result.output !== "") err(result.output);
-  err(STALE_CONTROL_GUIDANCE);
-  return 1;
+  return fail(
+    1,
+    `${command} ${describeExit(result.exitCode)}, but --expect absent requires a nonzero exit, nothing on stdout and the exact stderr line \`${ABSENT_SIGNATURE}\`. A release that answers has the feature; a failure for an UNRELATED reason — a crash or a bad install — cannot serve as the negative control.`,
+    STALE_CONTROL_GUIDANCE,
+  );
 }
 
 if (isMain(import.meta.url)) {

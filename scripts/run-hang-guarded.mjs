@@ -80,7 +80,7 @@ function sampleGroup(pgid, reason) {
     .filter((cols) => cols.length >= 7 && Number(cols[2]) === pgid);
   console.error("pid ppid pgid stat etime %cpu command");
   for (const cols of members) console.error(`${cols.slice(0, 6).join(" ")} ${cols.slice(6).join(" ")}`);
-  const buns = members.filter((cols) => /(^|\/)bun(\s|$)/.test(cols.slice(6).join(" ")));
+  const buns = members.filter((cols) => /(^|\/)bun(\.exe)?(\s|$)/.test(cols.slice(6).join(" ")));
   console.error(`bun processes in the group: ${buns.length}`);
   for (const cols of buns) {
     const pid = String(cols[0]);

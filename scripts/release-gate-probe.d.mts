@@ -17,24 +17,19 @@ export type SpawnLike = (binary: string, args: string[], options: { cwd?: string
 export interface ProbeArgs {
   binary: string;
   expect: Expectation;
-  freshBinary: string | null;
 }
 
 export interface ProbeOptions {
   binary: string;
   expect: Expectation;
-  /** The binary that writes CLAUDE.md; defaults to `binary`. Required in practice for `absent`. */
-  freshBinary?: string | null;
   spawn?: SpawnLike;
-  /** The seam for `git init` in the scratch repositories. */
-  git?: SpawnLike;
   makeDir?: () => string;
   removeDir?: (dir: string) => void;
 }
 
 export interface ProbeResult {
   ok: boolean;
-  kind: "ran" | "spawn-error" | "git-error" | "no-status" | "fixture-error" | "old-build" | "control-failed";
+  kind: "ran" | "spawn-error" | "no-status" | "control-failed";
   exitCode: number | null;
   /** The signal that ended the process, when `kind` is "no-status". */
   signal?: string | null;
@@ -45,8 +40,8 @@ export interface ProbeResult {
 
 export const ABSENT_SIGNATURE: string;
 
-/** The rule in both scratch Constitutions. */
-export const MARKER_RULE: string;
+/** The word the probe searches for. */
+export const PROBE_WORD: string;
 
 export const STALE_CONTROL_GUIDANCE: string;
 
@@ -102,7 +97,6 @@ export function main(
     out?: (line: string) => void;
     err?: (line: string) => void;
     spawn?: SpawnLike;
-    git?: SpawnLike;
     makeDir?: () => string;
     removeDir?: (dir: string) => void;
     read?: (path: string) => string;

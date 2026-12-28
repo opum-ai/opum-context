@@ -105,6 +105,12 @@ function npmStub(configDir: string): string {
     '  done < "$config/fail-match"',
     "fi",
     'sub="${1:-}"; [ "$#" -gt 0 ] && shift || true',
+    // `stage list <name> --json`: the text set for that package, else npm's empty list.
+    'if [ "$sub" = "stage" ] && [ "${1:-}" = "list" ]; then',
+    '  held="$config/staged-${2##*/}"',
+    '  if [ -f "$held" ]; then while IFS= read -r line; do printf \'%s\\n\' "$line"; done < "$held"; else echo \'[]\'; fi',
+    "  exit 0",
+    "fi",
     'if [ "$sub" = "view" ]; then',
     '  spec="${1:-}"; field="${2:-}"; [ "$#" -gt 1 ] && shift 2 || true',
     "  while IFS='|' read -r vspec vfield vstatus voutput; do",
@@ -202,6 +208,9 @@ function makeChain(options: { hostNode?: string } = {}) {
         return [spec ?? "", field ?? "", String(view.status), (view.stdout ?? "").trim()].join("|");
       });
       writeFileSync(join(config, "views.tsv"), lines.length ? `${lines.join("\n")}\n` : "");
+    },
+    setStaged(name: string, text: string) {
+      writeFileSync(join(config, `staged-${name.split("/")[1]}`), `${text}\n`);
     },
     failOn(patterns: string[]) {
       writeFileSync(join(config, "fail-match"), patterns.length ? `${patterns.join("\n")}\n` : "");
@@ -472,6 +481,8 @@ describeOnPosix(
     test("green: matching sha512 + passing consumer read stages the alias X at latest", () => {
       const { chain, actual, env } = aliasFixtures("PLACEHOLDER");
       const green = { ...env, ALIAS_INTEGRITY: actual };
+      // A staged version that only starts like X is another version.
+      chain.setStaged(ALIAS, `[{"version":"${VERSION}0"}]`);
       const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), green);
       expect(r.code, r.out).toBe(0);
       expect(r.calls).toContain(
@@ -489,6 +500,16 @@ describeOnPosix(
       expect(r.calls).not.toContain("unpublish");
       expect(r.calls).not.toContain("dist-tag add");
       expect(r.out).not.toContain("Restore any moved dist-tag");
+    });
+
+    test("OCTX-1000 RED: an alias X that is only staged is not staged a second time", () => {
+      const { chain, actual, env } = aliasFixtures("PLACEHOLDER");
+      chain.setStaged(ALIAS, `[{"version":"${VERSION}"}]`);
+      const r = chain.run(chain.withPins(ALIAS_WRITE_RUN), { ...env, ALIAS_INTEGRITY: actual });
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain(`${ALIAS}@${VERSION} is only staged on npm`);
+      expect(r.out).toContain("approves it on npmjs.com first");
+      expect(r.calls).not.toContain("stage publish");
     });
 
     test("RED: the staged tarball's sha512 must equal needs.gate.outputs.alias_integrity", () => {
@@ -642,6 +663,61 @@ describeOnPosix(
       expect(r.calls).not.toContain("dist-tag add");
       expect(r.calls).not.toContain("stage publish");
       expect(r.out).toContain(restoreLine(LAUNCHER, "0.0.0"));
+    });
+
+    const STAGE_LIST = `stage list ${LAUNCHER} --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`;
+
+    test("OCTX-1000: the launcher's staged list is read before the first dist-tag move; another version passes", () => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      // A version that only starts like X is another version.
+      chain.setStaged(LAUNCHER, `[{"version":"0.9.0"},{"version":"${VERSION}0"}]`);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), promoteEnv(chain).env);
+      expect(r.code, r.out).toBe(0);
+      expect(r.calls.indexOf(STAGE_LIST)).toBeGreaterThan(-1);
+      expect(r.calls.indexOf(STAGE_LIST)).toBeLessThan(r.calls.indexOf("dist-tag add"));
+    });
+
+    test.each([
+      ["X is only staged", `[{"version":"0.9.0"},{"version":"${VERSION}"}]`, "is only staged on npm"],
+      ["the answer is not JSON", "npm notice", "did not print a JSON list"],
+      ["the answer is not a list", "{}", "did not print a JSON list"],
+      ["the answer is empty", "", "did not print a JSON list"],
+    ])("OCTX-1000 RED: %s -- refused before any dist-tag move or stage", (_label, staged, message) => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      chain.setStaged(LAUNCHER, staged);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), promoteEnv(chain).env);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain(message);
+      if (message === "is only staged on npm")
+        expect(r.out).toContain("rejects it on npmjs.com, then dispatches promote again");
+      expect(r.out).toContain(LAUNCHER);
+      expect(r.out).toContain("Nothing was promoted.");
+      expect(r.calls).not.toContain("dist-tag add");
+      expect(r.calls).not.toContain("stage publish");
+    });
+
+    test("OCTX-1000 RED: a failing staged-list read refuses before any dist-tag move", () => {
+      const chain = makeChain();
+      chain.setViews(platformViews());
+      chain.failOn(["stage list"]);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), promoteEnv(chain).env);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("'npm stage list' failed");
+      expect(r.calls).not.toContain("dist-tag add");
+    });
+
+    test("OCTX-1000: a platform that is only staged reads as absent and is refused before any dist-tag move", () => {
+      const chain = makeChain();
+      const views = platformViews();
+      delete views[`${LAUNCHER}-linux-x64@${VERSION}|dist.integrity`];
+      chain.setViews(views);
+      const r = chain.run(chain.withPins(PROMOTE_WRITE_RUN), promoteEnv(chain).env);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain(`${LAUNCHER}-linux-x64@${VERSION}`);
+      expect(r.calls).not.toContain("dist-tag add");
+      expect(r.calls).not.toContain("stage publish");
     });
 
     test("RED: a download digest mismatch refuses BEFORE any move or stage", () => {

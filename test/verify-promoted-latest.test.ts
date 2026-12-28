@@ -327,6 +327,8 @@ describe("verify-promoted-latest: verifyPromotedLatest", () => {
     expect(logs).toHaveLength(3);
     expect(registry.calls).toHaveLength(16 * 4);
     expect(result.problems.join("\n")).toContain(`latest reads "0.6.0", expected ${VERSION}`);
+    // OCTX-1000: the launcher or alias that is only staged looks like this to finalize.
+    expect(result.problems.join("\n")).toContain("until the operator approves it on npmjs.com");
     const row = result.rows.find((entry) => entry.name === ALIAS_PACKAGE);
     expect(row?.ok).toBe(false);
     expect(row?.latest).toBe("0.6.0");
@@ -441,7 +443,9 @@ describe("verify-promoted-latest: verifyPromotedLatest", () => {
     expect(failed).toHaveLength(1);
     expect(failed[0]?.name).toBe(ALIAS_PACKAGE);
     expect(failed[0]?.latest).toBe("0.6.0");
-    expect(red.problems).toEqual([`${ALIAS_PACKAGE}@${VERSION}: latest reads "0.6.0", expected ${VERSION}`]);
+    expect(red.problems).toEqual([
+      `${ALIAS_PACKAGE}@${VERSION}: latest reads "0.6.0", expected ${VERSION}; a version that is only staged leaves latest unmoved until the operator approves it on npmjs.com`,
+    ]);
   });
 });
 

@@ -33,6 +33,7 @@ import { pathToFileURL } from "node:url";
 import * as yaml from "js-yaml";
 import { LAUNCHER_NOTICE, RESERVED_VERSION } from "../scripts/pack-first-publication-stubs.mjs";
 import {
+  ABSENT_SIGNATURE,
   classifyRegistryView,
   decidePreviousRelease,
   main,
@@ -720,11 +721,13 @@ function runProbeStep(scenario: Scenario): StepResult {
       freshBinary,
       `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FRESH_BINARY_LOG"
-if [ "$1" = "agents" ] && [ "$2" = "--target" ]; then
-  printf 'x\\n' > CLAUDE.md
-  exit 0
+if [ "$1" = "query" ]; then
+  printf '  healthy  [Reference]  (0.29)\\n'
+  if [ ! -f docs/broken.md ]; then exit 0; fi
+  printf "Incomplete: 1 page can't be read.\\n"
+  printf "error: the answer is incomplete: docs/broken.md can't be read (x)\\n" >&2
+  exit 6
 fi
-if [ "$1" = "agents" ] && [ "$2" = "--check" ]; then exit 0; fi
 exit 1
 `,
     );
@@ -734,9 +737,9 @@ exit 1
       previousBinary,
       `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$PREVIOUS_BINARY_LOG"
-if [ "$1" = "agents" ] && [ "$2" = "--check" ]; then
-  if [ -f docs/uber.md ]; then exit 0; fi
-  printf 'out-of-date CLAUDE.md\\n'
+if [ "$1" = "query" ]; then
+  if [ ! -f docs/broken.md ]; then printf '  healthy  [Reference]  (0.29)\\n'; exit 0; fi
+  printf '%s\\n' '${ABSENT_SIGNATURE}' >&2
   exit 6
 fi
 exit 1
@@ -860,8 +863,7 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.summary).not.toContain("reservation");
     expect(r.npmLog).toContain("view @opum-ai/context version deprecated --json");
     expect(r.npmLog).not.toContain("install");
-    expect(r.freshLog).toContain("agents --target claude");
-    expect(r.freshLog).toContain("agents --check --target claude");
+    expect(r.freshLog).toContain("query zzreleaseprobeword");
     expect(r.previousLog).toBe("");
     expect(r.gitLog).toContain("ls-remote --tags --refs origin");
   });
@@ -882,8 +884,7 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.summary).toContain("DEC-317 (a36)(2)");
     expect(r.npmLog).toContain("view @opum-ai/context version deprecated --json");
     expect(r.npmLog).not.toContain("install");
-    expect(r.freshLog).toContain("agents --target claude");
-    expect(r.freshLog).toContain("agents --check --target claude");
+    expect(r.freshLog).toContain("query zzreleaseprobeword");
     expect(r.previousLog).toBe("");
   });
 
@@ -897,7 +898,7 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.npmLog).toContain("install --ignore-scripts");
     expect(r.npmLog).toContain("@opum-ai/context-linux-x64@0.0.0");
     expect(r.freshLog).not.toBe("");
-    expect(r.previousLog).toContain("agents --check --target claude");
+    expect(r.previousLog).toContain("query zzreleaseprobeword");
     expect(r.summary).toBe("");
   });
 
@@ -910,7 +911,7 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.out).not.toContain("FIRST PUBLISH");
     expect(r.npmLog).toContain("install --ignore-scripts");
     expect(r.npmLog).toContain("@opum-ai/context-linux-x64@0.0.0");
-    expect(r.previousLog).toContain("agents --check --target claude");
+    expect(r.previousLog).toContain("query zzreleaseprobeword");
   });
 
   test("the reservation while a release tag exists FAILS CLOSED and runs no arm", () => {
@@ -1000,9 +1001,8 @@ describePosix("OCTX-913: release.yml's release-gate-probe step, executed with st
     expect(r.status).toBe(0);
     expect(r.npmLog).toContain("install --ignore-scripts");
     expect(r.npmLog).toContain("@opum-ai/context-linux-x64@0.14.1");
-    expect(r.freshLog).toContain("agents --target claude");
-    expect(r.freshLog).toContain("agents --check --target claude");
-    expect(r.previousLog).toContain("agents --check --target claude");
+    expect(r.freshLog).toContain("query zzreleaseprobeword");
+    expect(r.previousLog).toContain("query zzreleaseprobeword");
     expect(r.summary).toBe("");
     expect(r.out).not.toContain("FIRST PUBLISH");
   });
