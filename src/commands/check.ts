@@ -1972,7 +1972,8 @@ const LIVENESS_MAX_URLS = 500;
  * itself, rather than letting `fetch()` silently chase a redirect to a blocked destination.
  */
 const defaultFetch: FetchLike = async (url, init) => {
-  const response = await fetch(url, { signal: init?.signal, redirect: "manual" });
+  // The probe never reads a body, so it asks for no compressed answers.
+  const response = await fetch(url, { signal: init?.signal, redirect: "manual", decompress: false });
   const result = { ok: response.ok, status: response.status, location: response.headers.get("location") };
   // Release the underlying socket WITHOUT reading it, once headers/status/location are captured.
   // This function is called once per hop (`probeOne` re-invokes it for a followed 3xx redirect and
