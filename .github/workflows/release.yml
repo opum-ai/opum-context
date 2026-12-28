@@ -112,16 +112,16 @@ env:
   # without a source build the cycle never closes. (Measured: run 41314948217 failed all six probe
   # legs at setup-quest with notarget @opum-ai/quest@0.15.0.) 0.14.1 crossed the same way (LCLI-714)
   # and LCLI-750 dropped the pin afterwards; LCLI-781 would drop this one, with ci.yml's, once quest's
-  # declared version is on npm latest. The OCTX-990 pair bump keeps it until quest 1.0.1 publishes.
+  # declared version is on npm latest. The OCTX-1003 pair bump keeps it until quest 1.0.2 publishes.
   #
   # This file carries its own copy because a workflow_dispatch run executes THIS file from the
   # dispatch ref's tree and cannot read ci.yml's env. The two may name different commits; both must
   # carry the declared version, and setup-quest asserts the built quest reports it, so a ref that
   # does not fails loudly as a ref problem.
   #
-  # OCTX-990: for the paired 1.0.1 bump it names opum-tasks' dev squash 999fc882c6038be01270723f8015212bbb5cff34
-  # (#151), whose package.json reads @opum-ai/tasks 1.0.1.
-  QUEST_SOURCE_REF: 999fc882c6038be01270723f8015212bbb5cff34
+  # OCTX-1003: for the paired 1.0.2 bump it names the 1.0.2 version commit of opum-tasks on
+  # hold/1.0.2-pair-source, whose package.json reads @opum-ai/tasks 1.0.2.
+  QUEST_SOURCE_REF: 75810f370af5bac0af71699e52674dfe066ea3e6
 
 jobs:
   # OCTX-883 (DEC-317 Q11 and (a13)): the mode, ref, X and N resolver. Every job that can reach a
