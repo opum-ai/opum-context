@@ -24,7 +24,9 @@ describe("the published package.json", () => {
           cpSync(join(ROOT, file), join(dir, file), { recursive: true });
         }
         const run = (command: string, args: string[]) => {
-          const result = spawnSync(command, args, { cwd: dir, encoding: "utf8" });
+          // npm's own cache and logs stay in the copy, never in the home folder.
+          const env = { ...process.env, npm_config_cache: join(dir, "npm-cache"), npm_config_update_notifier: "false" };
+          const result = spawnSync(command, args, { cwd: dir, encoding: "utf8", env });
           expect(result.status, result.stderr).toBe(0);
           return result.stdout;
         };
