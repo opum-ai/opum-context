@@ -1,5 +1,5 @@
 /**
- * link-quest-race.test.ts — LCLI-614 against the REAL installed `quest` binary.
+ * link-quest-race.test.ts — LCLI-614 against a REAL tracker binary (Opum Tasks, or `quest`).
  *
  * opum-cli-e2e's "same-value competing removal" row (suites/40-cross-product.mjs, TASK-90) races
  * `lore unlink` against a concurrent `quest task edit --remove-label doc:<id>` on the same record.
@@ -10,27 +10,55 @@
  * `validation` ("no entry matches") rather than exit-5 `conflict`, which is the defect lore must
  * absorb: the unlink has to end `already-absent`, exit 0.
  *
- * Skipped when no `quest` is on PATH. CI's `lint · typecheck · test` job installs none, so this runs
- * on a workstation (and wherever quest is installed), never as a CI gate; the stub-adapter tests in
- * link.test.ts are the gate.
+ * The tracker is the `opum-tasks` on PATH, or `quest` when there is none, and only at the version in
+ * this package.json: otherwise the tests are skipped and their name says what was found.
+ * OPUM_CONTEXT_TEST_TASKS_BIN, an absolute path, names the program instead; then a missing file or a
+ * wrong version is a FAILURE (the release check against the packed candidate). CI's
+ * `lint · typecheck · test` job installs no tracker, so there it is skipped; the stub-adapter tests
+ * in link.test.ts are the gate.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import pkg from "../package.json" with { type: "json" };
 import type { BacklogAdapter, EditTaskPatch } from "../src/adapters/backlog";
 import { createQuestAdapter } from "../src/adapters/quest";
 import { type LinkOptions, runLink, runUnlink, type UnlinkReport } from "../src/commands/link";
 import { EXIT_OK, LoreError } from "../src/errors";
 import { capture, cleanGitSpawn } from "./helpers";
 
-const questBinary = Bun.which("quest");
+/** The tracker to run against, and why not when it cannot be used. */
+function findTracker(): { binary: string; required: boolean; problem: string | null } {
+  const named = process.env.OPUM_CONTEXT_TEST_TASKS_BIN ?? "";
+  const required = named !== "";
+  const binary = required ? named : (Bun.which("opum-tasks") ?? Bun.which("quest") ?? "");
+  const refuse = (problem: string) => ({ binary, required, problem });
+  const needed = `needs version ${pkg.version}`;
+  if (binary === "") return refuse(`no opum-tasks or quest on PATH, ${needed}`);
+  if (required && !isAbsolute(binary)) return refuse(`OPUM_CONTEXT_TEST_TASKS_BIN is not an absolute path: ${binary}`);
+  let found: string;
+  try {
+    const answer = Bun.spawnSync([binary, "--version"], { stdout: "pipe", stderr: "pipe" });
+    found = answer.exitCode === 0 ? answer.stdout.toString().trim() : `unknown (exit ${answer.exitCode})`;
+  } catch (error) {
+    return refuse(`cannot run ${binary} (${error instanceof Error ? error.message : String(error)}), ${needed}`);
+  }
+  return found === pkg.version
+    ? { binary, required, problem: null }
+    : refuse(`found ${binary} version ${found}, ${needed}`);
+}
+
+const tracker = findTracker();
+const skipped = tracker.problem !== null && !tracker.required;
+const title = `lore unlink vs a same-value competing removal, real tracker (LCLI-614)${skipped ? ` [skipped: ${tracker.problem}]` : ""}`;
 const HUMAN = ["--actor", "lcli-614-test", "--actor-kind", "human"] as const;
 
 let root: string;
 
 beforeEach(() => {
+  if (tracker.problem !== null && tracker.required) throw new Error(tracker.problem);
   root = mkdtempSync(join(tmpdir(), "lore-quest-race-"));
 });
 afterEach(() => {
@@ -43,11 +71,14 @@ function run(cmd: readonly string[]): { exitCode: number; stdout: string; stderr
 }
 
 function quest(args: readonly string[]): { exitCode: number; stdout: string; stderr: string } {
-  return run([questBinary as string, ...args]);
+  return run([tracker.binary, ...args]);
 }
 
-describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)", () => {
-  test.skipIf(questBinary === null)(
+// The reason is printed too: a skipped test's name is not shown by every reporter.
+if (skipped) console.warn(`link-quest-race skipped: ${tracker.problem}`);
+
+describe(title, () => {
+  test.skipIf(skipped)(
     "the edit that loses the race is retried and the unlink ends already-absent, exit 0",
     async () => {
       expect(run(["git", "init", "-q", "."]).exitCode).toBe(0);
@@ -59,7 +90,7 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
       mkdirSync(join(root, "docs", "stories"), { recursive: true });
       writeFileSync(join(root, "docs", "stories", "x.md"), `---\ntype: Story\ntasks:\n  - ${taskId}\n---\nBody.\n`);
 
-      const real = createQuestAdapter(root, { actor: { id: "lcli-614-test", kind: "human" } });
+      const real = createQuestAdapter(root, { binary: tracker.binary, actor: { id: "lcli-614-test", kind: "human" } });
       const editErrors: unknown[] = [];
       const sentPatches: EditTaskPatch[] = [];
       let competitorExit: number | undefined;
@@ -120,7 +151,7 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
     30_000,
   );
 
-  test.skipIf(questBinary === null)(
+  test.skipIf(skipped)(
     "the competitor wins BEFORE lore reads (label gone, --doc left): unlink exits 0 with no write",
     async () => {
       // The interleaving that actually failed the harness row: `lore link` writes label + --doc,
@@ -135,7 +166,10 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
       mkdirSync(join(root, "docs", "stories"), { recursive: true });
       writeFileSync(join(root, "docs", "stories", "x.md"), "---\ntype: Story\n---\nBody.\n");
 
-      const adapter = createQuestAdapter(root, { actor: { id: "lcli-614-test", kind: "human" } });
+      const adapter = createQuestAdapter(root, {
+        binary: tracker.binary,
+        actor: { id: "lcli-614-test", kind: "human" },
+      });
       const base = (args: string[]): LinkOptions => ({
         root,
         output: { mode: "json", color: false },
@@ -176,7 +210,7 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
     30_000,
   );
 
-  test.skipIf(questBinary === null)(
+  test.skipIf(skipped)(
     "an unrelated write to ANOTHER task does not turn a missing-actor refusal into a retry (SF1: revision does not move under an unrelated write)",
     async () => {
       // The review's reproduction: `lore unlink <gone> T-1 --allow-missing` with no actor, while
@@ -197,10 +231,52 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
       delete process.env.OPUM_CONTEXT_QUEST_ACTOR_KIND;
       delete process.env.OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN;
       try {
-        const real = createQuestAdapter(root); // no actor anywhere
+        const real = createQuestAdapter(root, { binary: tracker.binary }); // no actor anywhere
+        const unlink = (adapter: BacklogAdapter) =>
+          runUnlink({
+            root,
+            output: { mode: "json", color: false },
+            args: ["stories/gone", t1Id, "--allow-missing"],
+            stdout: capture(),
+            stderr: capture(),
+            adapter,
+            gitSpawn: cleanGitSpawn(),
+            backend: "quest",
+          }).then(
+            () => null,
+            (e: unknown) => e,
+          );
+        const view = () =>
+          (
+            JSON.parse(quest(["task", "view", t1Id, "--json"]).stdout) as {
+              data: { labels: string[]; revision: string };
+            }
+          ).data;
+
+        // Today's behaviour: the missing actor is refused before any edit is attempted, so nothing
+        // is written and nothing can be retried.
+        const before = view();
+        expect(before.labels).toContain("doc:stories/gone");
+        let attempts = 0;
+        const early = await unlink({
+          ...real,
+          async editTask(id: string, patch: EditTaskPatch): Promise<void> {
+            attempts += 1;
+            await real.editTask(id, patch);
+          },
+        });
+        expect(early).toBeInstanceOf(LoreError);
+        expect((early as LoreError).type).toBe("validation");
+        expect((early as LoreError).message).toContain("explicit actor declaration");
+        expect(attempts).toBe(0);
+        expect(view().revision).toBe(before.revision);
+        expect(view().labels).toEqual(before.labels);
+
+        // Without that early refusal the edit is reached, and its own handling is what is proved.
         const revisions: string[] = [];
         const adapter: BacklogAdapter = {
           ...real,
+          assertWriteReady: undefined,
           async editTask(id: string, patch: EditTaskPatch): Promise<void> {
             revisions.push(patch.ifRevision ?? "");
             quest(["task", "edit", t2Id, "--add-label", `bump-${revisions.length}`, ...HUMAN, "--json"]);
@@ -208,19 +284,7 @@ describe("lore unlink vs a same-value competing removal, real quest (LCLI-614)",
           },
         };
 
-        const err = await runUnlink({
-          root,
-          output: { mode: "json", color: false },
-          args: ["stories/gone", t1Id, "--allow-missing"],
-          stdout: capture(),
-          stderr: capture(),
-          adapter,
-          gitSpawn: cleanGitSpawn(),
-          backend: "quest",
-        }).then(
-          () => null,
-          (e: unknown) => e,
-        );
+        const err = await unlink(adapter);
 
         expect(err).toBeInstanceOf(LoreError);
         expect((err as LoreError).type).toBe("validation");

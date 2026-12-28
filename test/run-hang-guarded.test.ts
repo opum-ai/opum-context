@@ -14,7 +14,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -159,6 +159,32 @@ describePosix("run-hang-guarded.mjs (LCLI-760)", () => {
       expect(result.stderr).toContain("bun processes in the group: 1");
       expect(result.stderr).toContain("--- sample of bun pid");
       expect(result.stderr).toContain("Call graph:");
+    },
+    90_000,
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "a bun that runs as bun.exe, as the npm package installs it, is sampled as a bun",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "lcli760-bunexe-"));
+      try {
+        const bunExe = join(dir, "bun.exe");
+        copyFileSync(process.execPath, bunExe); // a copy: the suite refuses links out of its own folders
+        const result = run([
+          "--silence-seconds",
+          "2",
+          "--timeout-seconds",
+          "60",
+          "--",
+          bunExe,
+          "-e",
+          "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)",
+        ]);
+        expect(result.status).toBe(124);
+        expect(result.stderr).toContain("bun processes in the group: 1");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
     90_000,
   );

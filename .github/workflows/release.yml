@@ -1023,7 +1023,10 @@ jobs:
         # launcher here so publication cannot substitute an unqualified binary.
         run: |
           version="$(node -p "require('./package.json').version")"
+          # OCTX-1002: the published manifest has no patchedDependencies; the tree gets it back.
+          node scripts/published-manifest.mjs
           npm pack --pack-destination "$PWD/dist-npm" .
+          git checkout -- package.json
           ls -la dist-npm
           echo "ROOT_TARBALL=dist-npm/opum-ai-context-${version}.tgz" >> "$GITHUB_ENV"
           echo "LINUX_X64_TARBALL=dist-npm/opum-ai-context-linux-x64-${version}.tgz" >> "$GITHUB_ENV"
@@ -1034,7 +1037,8 @@ jobs:
         # The EIGHTH tarball. Constitution Article 3 clause 5 as amended by ODOC-302: the root
         # launcher stages as X-rc.N under release-candidate, and the X launcher packed above
         # reaches `latest` later by a fresh publish, never by a dist-tag move. Both come from
-        # this one checkout, and the ONLY source difference is the one this step makes:
+        # this one checkout, both without patchedDependencies (OCTX-1002), and the ONLY difference
+        # between them is the one this step makes:
         #
         #   - package.json's own "version" line becomes X-rc.N. optionalDependencies keep
         #     pinning the six platform packages at exactly X, because those stage as X.
@@ -1073,6 +1077,7 @@ jobs:
             fs.writeFileSync("package.json", text.replace(line, `  "version": "${process.env.TO}",`));
           '
           node scripts/shipped-readme-version.mjs --write
+          node scripts/published-manifest.mjs
           npm pack --pack-destination "$PWD/dist-npm" .
           git checkout -- package.json README.md
           git diff --exit-code -- package.json README.md
