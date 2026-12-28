@@ -114,32 +114,42 @@ function realpathWhereExists(input: string): string {
   }
 }
 
-const TMP_ROOT = realpathWhereExists(tmpdir());
+/** The temporary folder in both spellings the system has for it. On win32 the plain realpath can
+ * keep a short name (`RUNNER~1`) where the native call answers with the long one; elsewhere the two
+ * are the same. */
+export function temporaryRoots(
+  plain: (path: string) => string = realpathWhereExists,
+  native: (path: string) => string = (path) => realpathSync.native(path),
+): readonly string[] {
+  return [...new Set([plain(tmpdir()), native(tmpdir())])];
+}
+
+const TMP_ROOTS = temporaryRoots();
 
 function isInside(child: string, root: string): boolean {
   const rel = relative(root, child);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
-function containmentProblem(resolved: string, what: string): string | null {
+function containmentProblem(resolved: string, what: string, temporary: readonly string[]): string | null {
   const real = realpathWhereExists(resolved);
-  if (isInside(real, TMP_ROOT) || isInside(real, REPO_ROOT)) return null;
-  return `refusing to create ${what}: its target resolves to ${real}, outside ${TMP_ROOT} and ${REPO_ROOT}`;
+  if ([...temporary, REPO_ROOT].some((root) => isInside(real, root))) return null;
+  return `refusing to create ${what}: its target resolves to ${real}, outside ${temporary.join(", ")} and ${REPO_ROOT}`;
 }
 
 /** The symlink rule: resolve the target against the LINK's directory, realpath it, and refuse an
  * outside result. Exported so a test can prove the predicate without touching the host. */
-export function linkTargetProblem(target: string, linkPath: string): string | null {
+export function linkTargetProblem(target: string, linkPath: string, temporary = TMP_ROOTS): string | null {
   const resolved = isAbsolute(target) ? target : resolve(dirname(resolve(linkPath)), target);
-  return containmentProblem(resolved, `a link at ${linkPath}`);
+  return containmentProblem(resolved, `a link at ${linkPath}`, temporary);
 }
 
 /** The hard-link rule: the existing path (the inode being linked) must sit inside an allowed root.
  * linkSync/link resolve the EXISTING path against process.cwd(), never against the new link's
  * directory; only a SYMLINK's target is link-relative. Resolve cwd explicitly so a later reader
  * cannot mistake this for the symlink rule. */
-export function hardLinkProblem(existingPath: string): string | null {
-  return containmentProblem(resolve(existingPath), `a hard link to ${existingPath}`);
+export function hardLinkProblem(existingPath: string, temporary = TMP_ROOTS): string | null {
+  return containmentProblem(resolve(existingPath), `a hard link to ${existingPath}`, temporary);
 }
 
 function sha256File(path: string): string {
