@@ -9,7 +9,7 @@ has(){ [ -e "$1" ] || { echo "RED: missing $1"; exit 1; }; }
 P=$(node -p 'process.platform+"-"+process.arch'); echo "node arch: $P"
 cd "$D/project"; git init -q .; git config user.email t@example.invalid; git config user.name t; git config core.autocrlf false
 if [ "$K" = add ]; then
-  run npm i -g @opum-ai/core; run opum add tasks; run opum add context
+  run npm i -g "@opum-ai/core@$V"; wantv opum "$V"; run opum add tasks; run opum add context
   wantv opum-tasks "$V"; wantv opum-context "$V"; run opum list
   run opum tasks init --name Demo --task-id-prefix DEM; run opum tasks task create "First task" --actor t --actor-kind human
   run opum context init --yes; run opum context new Story "Demo story"; run opum context link stories/demo-story DEM-1; run opum context sync; run opum context check
