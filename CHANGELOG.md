@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2027-01-01
+
 ### Changed
 
 - **Jira still works in this version, and `init` no longer offers it.** Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on. `--tracker jira`, `--jira-profile` and `--jira-project` still work, a repository configured for Jira still shows it in the wizard, and a run that uses the Jira backend prints "Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on." once on stderr. In the JSON answer of `init`, `package` is empty for Jira, because no package is recommended anymore; an empty value means there is nothing to install.

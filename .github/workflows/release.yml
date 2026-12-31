@@ -1745,7 +1745,7 @@ jobs:
   #
   # stage-plan lists this job in `needs:`, and the credential job needs stage-plan, so no real
   # publish can start without the probe: the fresh binary accepts the feature and, whenever a
-  # previous release exists, the previous one rejects it with the exact rejection it prints.
+  # previous release exists, the previous one gives exactly the answer it is known to give without it.
   # The job itself has no `if:`, so a publish:false rehearsal runs it too.
   #
   # FIRST PUBLISH (DEC-317 (a23), DEC-317 (a36)(2) / OCTX-933). On the first @opum-ai/context
