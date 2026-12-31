@@ -123,14 +123,14 @@ env:
   # which is the window between this bump landing and quest's publish: lore's pair
   # lock otherwise leaves the docs gate and compile smoke unable to run at all.
   #
-  # OCTX-1003: the pair bump moves Context and Tasks to 1.0.2 together. CLAUDE.md
-  # declares 1.0.2, which is not on npm until quest's publish, so this ref is what
-  # CI reads in the window. It names the 1.0.2 version commit of opum-tasks on
-  # hold/1.0.2-pair-source, whose package.json reads @opum-ai/tasks 1.0.2; that
-  # branch stays until 1.0.2 is on npm. The action asserts the built quest
-  # reports the declared version, so a ref that does not carry 1.0.2 fails the docs
+  # OCTX-1003: the pair bump moves Context and Tasks to 1.0.3 together. CLAUDE.md
+  # declares 1.0.3, which is not on npm until quest's publish, so this ref is what
+  # CI reads in the window. It names the 1.0.3 version commit of opum-tasks on
+  # hold/1.0.3-pair-source, whose package.json reads @opum-ai/tasks 1.0.3; that
+  # branch stays until 1.0.3 is on npm. The action asserts the built quest
+  # reports the declared version, so a ref that does not carry 1.0.3 fails the docs
   # gate and compile smoke BY NAME.
-  QUEST_SOURCE_REF: 75810f370af5bac0af71699e52674dfe066ea3e6
+  QUEST_SOURCE_REF: 3080290f4ff335bb6fe6987d1293d718b13e269f
 
 jobs:
   check:
