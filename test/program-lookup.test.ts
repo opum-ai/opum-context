@@ -429,8 +429,9 @@ test("23: no start outside the shared code", () => {
     "core/lifeline.ts",
     "state.ts",
   ]);
-  // Each of them calls planStart; the process list of lifeline is read by its full path.
-  expect(starting.filter((name) => !matching(/\bplanStart\(/).includes(name))).toEqual([]);
+  // Each of them calls planStart, or gitPlan, which is planStart for git; the process list of
+  // lifeline is read by its full path.
+  expect(starting.filter((name) => !matching(/\b(?:planStart|gitPlan)\(/).includes(name))).toEqual([]);
   expect(matching(/from "node:child_process"/)).toEqual(["adapters/child-answer.ts", "core/lifeline.ts"]);
   expect(matching(/Bun\.which\(|Bun\.\$|\bexecFile|\bexecSync\(/)).toEqual([]);
 });

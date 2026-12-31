@@ -10,6 +10,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as childAnswerModule from "../src/adapters/child-answer";
 import { gitTrackedState, realGitAdapter, resolveHeadCommitDate, resolveHeadSha } from "../src/adapters/git";
 import { type GitCommit, generateLog } from "../src/core/log";
@@ -373,6 +374,86 @@ describe("realGitAdapter — history()", () => {
   });
 });
 
+describe("realGitAdapter — history() in a partial clone", () => {
+  /** A repository with two commits touching `docs/`, so `git log --name-only` must read an older tree. */
+  function tree0Origin(): string {
+    const origin = mkdtempSync(join(tmpdir(), "lore-tree0-origin-"));
+    mkdirSync(join(origin, "docs"), { recursive: true });
+    run(origin, ["init", "-q", "--initial-branch=main"]);
+    run(origin, ["config", "user.name", "lore test"]);
+    run(origin, ["config", "user.email", "lore-test@example.com"]);
+    run(origin, ["config", "uploadpack.allowFilter", "true"]);
+    writeFileSync(join(origin, "docs", "story.md"), "old doc\n");
+    run(origin, ["add", "-A"]);
+    run(origin, ["commit", "-q", "-m", "c1"]);
+    writeFileSync(join(origin, "docs", "story.md"), "new doc\n");
+    run(origin, ["add", "-A"]);
+    run(origin, ["commit", "-q", "-m", "c2"]);
+    return origin;
+  }
+
+  /** Clone `origin` with `--filter=tree:0` over file:// — no network, no helper program. */
+  function tree0Clone(origin: string, remoteName: string): string {
+    const clone = mkdtempSync(join(tmpdir(), "lore-tree0-clone-"));
+    const proc = Bun.spawnSync(
+      ["git", "clone", "-q", "--filter=tree:0", "-o", remoteName, pathToFileURL(origin).href, clone],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (proc.exitCode !== 0) {
+      rmSync(clone, { recursive: true, force: true });
+      throw new Error(`tree:0 clone failed: ${proc.stderr.toString("utf8")}`);
+    }
+    return clone;
+  }
+
+  test("a remote's name with other characters is not put into the printed command", () => {
+    const origin = tree0Origin();
+    const clone = tree0Clone(origin, "up;stream");
+    try {
+      let hint = "";
+      try {
+        realGitAdapter(clone).history({ to: "HEAD" }, "docs");
+      } catch (error) {
+        hint = (error as LoreError).hint ?? "";
+      }
+      expect(hint).toContain("--filter=blob:none origin`");
+    } finally {
+      rmSync(clone, { recursive: true, force: true });
+      rmSync(origin, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("the missing-history hint names the fetch that fills the folders, with the clone's own remote", () => {
+    const origin = tree0Origin();
+    const renamed = tree0Clone(origin, "upstream");
+    const defaultName = tree0Clone(origin, "origin");
+    try {
+      // In a tree:0 clone the commits are local but their older trees are not, and a question
+      // never fetches them: history() fails, and its hint names the fetch that fills the folders
+      // — with the clone's own remote, so the command the hint prints actually works.
+      let hint = "";
+      try {
+        realGitAdapter(renamed).history({ to: "HEAD" }, "docs");
+      } catch (error) {
+        hint = (error as LoreError).hint ?? "";
+      }
+      expect(hint).toContain("git fetch --refetch --filter=blob:none upstream");
+
+      let originHint = "";
+      try {
+        realGitAdapter(defaultName).history({ to: "HEAD" }, "docs");
+      } catch (error) {
+        originHint = (error as LoreError).hint ?? "";
+      }
+      expect(originHint).toContain("git fetch --refetch --filter=blob:none origin");
+    } finally {
+      rmSync(origin, { recursive: true, force: true });
+      rmSync(renamed, { recursive: true, force: true });
+      rmSync(defaultName, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 type StandInResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly type: string | null; readonly message: string };
@@ -448,7 +529,7 @@ describe.skipIf(process.platform === "win32")("a git child killed by a signal is
       commit(root, "docs/a.md", "a\n", "first");
       const result = runWithGitStandIn(
         root,
-        'if [ "$1" = "rev-list" ]; then kill -INT $$; fi',
+        'for a in "$@"; do if [ "$a" = "rev-list" ]; then kill -INT $$; fi; done',
         'realGitAdapter(root).history({ to: "HEAD" })',
       );
       expect(result.ok).toBe(false);
@@ -466,7 +547,7 @@ describe.skipIf(process.platform === "win32")("a git child killed by a signal is
       commit(root, "docs/a.md", "a\n", "first");
       const result = runWithGitStandIn(
         root,
-        'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then kill -INT $$; fi',
+        'for a in "$@"; do if [ "$a" = "rev-parse" ]; then for b in "$@"; do if [ "$b" = "HEAD" ]; then kill -INT $$; fi; done; fi; done',
         "resolveHeadSha(root)",
       );
       expect(result.ok).toBe(false);
@@ -484,7 +565,7 @@ describe.skipIf(process.platform === "win32")("a git child killed by a signal is
       commit(root, "docs/a.md", "a\n", "first");
       const result = runWithGitStandIn(
         root,
-        'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then exit 128; fi\nif [ "$1" = "symbolic-ref" ]; then kill -INT $$; fi',
+        'for a in "$@"; do if [ "$a" = "rev-parse" ]; then for b in "$@"; do if [ "$b" = "HEAD" ]; then exit 128; fi; done; fi; done\nfor a in "$@"; do if [ "$a" = "symbolic-ref" ]; then kill -INT $$; fi; done',
         "resolveHeadSha(root)",
       );
       expect(result.ok).toBe(false);
@@ -502,7 +583,7 @@ describe.skipIf(process.platform === "win32")("a git child killed by a signal is
       commit(root, "docs/a.md", "a\n", "first");
       const result = runWithGitStandIn(
         root,
-        'if [ "$1" = "show" ]; then kill -INT $$; fi',
+        'for a in "$@"; do if [ "$a" = "show" ]; then kill -INT $$; fi; done',
         "resolveHeadCommitDate(root)",
       );
       expect(result.ok).toBe(false);
@@ -520,7 +601,7 @@ describe.skipIf(process.platform === "win32")("a git child killed by a signal is
       commit(root, "docs/a.md", "a\n", "first");
       const result = runWithGitStandIn(
         root,
-        'if [ "$1" = "ls-files" ]; then kill -INT $$; fi',
+        'for a in "$@"; do if [ "$a" = "ls-files" ]; then kill -INT $$; fi; done',
         'gitTrackedState(root, "docs/a.md")',
       );
       expect(result.ok).toBe(false);

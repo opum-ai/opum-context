@@ -12,8 +12,8 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
-import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
-import { gitQuestionEnv } from "../adapters/git";
+import type { ChildAnswer } from "../adapters/child-answer";
+import { filterOffArgs, gitQuestion, parseFilterDriverNames } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { composesNames, hasNonAscii, type IgnoredEntries, ignoredEntries } from "../adapters/git-names";
 import { readableRootIndexPath, walkFiles, walkMarkdown } from "../core/bundle";
@@ -120,6 +120,15 @@ export function gitIgnoredEntries(root: string, cache?: Map<string, IgnoredEntri
 function askGitIgnoredEntries(root: string): IgnoredEntries | null {
   const command = "git status --porcelain=v1 --branch --ignored=matching";
   const consequence = "could not tell which files git ignores";
+  const hint = "check that git is healthy and rerun the command";
+  // The status compares contents, so every filter driver the project configured is switched off by
+  // name first — the ignored-entries answer must never start a filter program (OCTX-1008). A driver
+  // name that cannot be written safely as `-c` is a failed git question, reported as the drift
+  // error; "not a git repository" / refused ownership keep the unfiltered fallback, as always.
+  const filterArgs = ignoredStatusFilterArgs(root, hint, consequence);
+  if (filterArgs === "absent") {
+    return null;
+  }
   let proc: ChildAnswer;
   try {
     // `--ignored=matching` with `--untracked-files=all` reports the same entries the old
@@ -127,29 +136,25 @@ function askGitIgnoredEntries(root: string): IgnoredEntries | null {
     // directory collapsed to `<dir>/`; the explicit flag overrides a `status.showUntrackedFiles=no`
     // config. The `-- .` pathspec scopes the answer to `root`, so a nested bundle never sees ignored
     // paths outside itself.
-    proc = childAnswer(
-      "git",
-      [
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--branch",
-        "--untracked-files=all",
-        "--ignored=matching",
-        "--ignore-submodules=all",
-        "--no-renames",
-        "--no-ahead-behind",
-        "--",
-        ".",
-      ],
-      { cwd: root, env: gitQuestionEnv() },
-    );
+    proc = gitQuestion(root, [
+      ...filterArgs,
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--branch",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--ignore-submodules=all",
+      "--no-renames",
+      "--no-ahead-behind",
+      "--",
+      ".",
+    ]);
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     throwRefusal(cause);
     return null;
   }
-  const hint = stderrHint(proc.stderr.toString("utf8")) ?? "check that git is healthy and rerun the command";
   const output = judgeGitAnswer(proc, {
     command,
     consequence,
@@ -192,13 +197,59 @@ function askGitIgnoredEntries(root: string): IgnoredEntries | null {
 }
 
 /**
+ * The `-c` args that switch every configured filter driver off by name for the ignored-entries
+ * status question (OCTX-1008), or `"absent"` when the repository is gone or refuses the question
+ * over ownership — the same advisory-absent fallback the status question itself has, so the
+ * unfiltered scan stays "as before". A driver whose name cannot be written safely as `-c` is a
+ * failed git question and throws the `drift` error.
+ */
+function ignoredStatusFilterArgs(root: string, hint: string, consequence: string): string[] | "absent" {
+  let proc: ChildAnswer;
+  try {
+    proc = gitQuestion(root, ["config", "--null", "--name-only", "--get-regexp", "^filter\\."]);
+  } catch (cause) {
+    if (cause instanceof LoreError) throw cause;
+    throwRefusal(cause);
+    return "absent";
+  }
+  const output = judgeGitAnswer(proc, {
+    command: "git config --null --name-only --get-regexp ^filter\\.",
+    consequence,
+    hint,
+    emptyIsLegitimate: true, // exit 1 with nothing is the real answer "no filters"
+  });
+  if (proc.exitCode !== 0 && proc.exitCode !== 1) {
+    if (isAdvisoryAbsent(proc.stderr.toString("utf8"))) {
+      return "absent";
+    }
+    const reason = stderrHint(proc.stderr.toString("utf8"));
+    throw new LoreError(
+      "drift",
+      `\`git config --get-regexp '^filter\\.'\` exited ${proc.exitCode}${reason === undefined ? "" : ` (${reason})`}: ${consequence}`,
+      hint,
+      { exitCode: proc.exitCode },
+    );
+  }
+  const drivers = parseFilterDriverNames(output);
+  if (drivers.kind === "unsafe") {
+    throw new LoreError(
+      "drift",
+      `cannot switch the repository's filter driver "${drivers.name}" off by name: ${consequence}`,
+      "rename the filter driver so its name has only letters, digits, dots and dashes",
+      { filter: drivers.name },
+    );
+  }
+  return filterOffArgs(drivers.names);
+}
+
+/**
  * A boolean git setting. An unset one is exit 1 and reads false; a set one always prints `true` or
  * `false`, so a killed or empty answer is a lost one and ends the command.
  */
 function askGitSetting(root: string, key: string, hint: string, consequence: string): boolean {
   let answer: ChildAnswer;
   try {
-    answer = childAnswer("git", ["config", "--bool", key], { cwd: root, env: gitQuestionEnv() });
+    answer = gitQuestion(root, ["config", "--bool", key]);
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     throwRefusal(cause);
@@ -223,7 +274,7 @@ function askGitSetting(root: string, key: string, hint: string, consequence: str
 function bundleGitPrefix(root: string, hint: string, consequence: string): string | null {
   let prefix: ChildAnswer;
   try {
-    prefix = childAnswer("git", ["rev-parse", "--show-prefix"], { cwd: root, env: gitQuestionEnv() });
+    prefix = gitQuestion(root, ["rev-parse", "--show-prefix"]);
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     throwRefusal(cause);
@@ -266,24 +317,48 @@ function isAdvisoryAbsent(stderr: string): boolean {
 /** The reserved index file name (mirrors `core/indexes.ts`'s own private constant of the same name). */
 const INDEX_FILE = "index.md";
 
+/** Read one file's raw bytes, keeping {@link readSource}'s error classification. */
+function readSourceBytes(abs: string, display: string): Buffer {
+  try {
+    return readFileSync(abs);
+  } catch (cause) {
+    readSource(abs, display);
+    throw cause;
+  }
+}
+
 /**
- * Read every existing `index.md` under the bundle as `bundle-relative-path → raw bytes` — the
+ * Read every existing `index.md` under the bundle as `bundle-relative-path → raw bytes` — the same
+ * walk as {@link readIndexBytes}, with each page read ONCE so a caller that needs both the text and
+ * the bytes they came from never reads the file twice. When `version` is given, an in-bundle
+ * symlinked root index that version may read is included too.
+ */
+export function readIndexRawBytes(docsRoot: string, includeDotPaths = true, version?: OkfVersion): Map<string, Buffer> {
+  const bytes = new Map<string, Buffer>();
+  for (const rel of walkMarkdown(docsRoot, undefined, includeDotPaths)) {
+    if (posix.basename(rel) === INDEX_FILE) {
+      bytes.set(rel, readSourceBytes(join(docsRoot, rel), `${DOCS_DIR}/${rel}`));
+    }
+  }
+  if (version !== undefined) {
+    const rootIndex = readableRootIndexPath(docsRoot, version);
+    if (rootIndex !== null && !bytes.has(INDEX_FILE)) {
+      bytes.set(INDEX_FILE, readSourceBytes(rootIndex, `${DOCS_DIR}/${INDEX_FILE}`));
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Read every existing `index.md` under the bundle as `bundle-relative-path → text` — the
  * determinism seam `core/indexes.ts`'s `generateIndexes` splices into. Shared by `rename.ts` and
  * `sync.ts`, both of which regenerate index hubs against whatever is currently on disk. When
  * `version` is given, an in-bundle symlinked root index that version may read is included too.
  */
 export function readIndexBytes(docsRoot: string, includeDotPaths = true, version?: OkfVersion): Map<string, string> {
   const bytes = new Map<string, string>();
-  for (const rel of walkMarkdown(docsRoot, undefined, includeDotPaths)) {
-    if (posix.basename(rel) === INDEX_FILE) {
-      bytes.set(rel, readSource(join(docsRoot, rel), `${DOCS_DIR}/${rel}`));
-    }
-  }
-  if (version !== undefined) {
-    const rootIndex = readableRootIndexPath(docsRoot, version);
-    if (rootIndex !== null && !bytes.has(INDEX_FILE)) {
-      bytes.set(INDEX_FILE, readSource(rootIndex, `${DOCS_DIR}/${INDEX_FILE}`));
-    }
+  for (const [rel, raw] of readIndexRawBytes(docsRoot, includeDotPaths, version)) {
+    bytes.set(rel, raw.toString("utf8"));
   }
   return bytes;
 }

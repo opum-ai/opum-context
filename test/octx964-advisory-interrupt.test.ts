@@ -613,8 +613,8 @@ function writeKillingGit(dir: string, kill: "rev-parse HEAD" | "ls-files"): stri
   mkdirSync(bin, { recursive: true });
   const match =
     kill === "rev-parse HEAD"
-      ? 'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD" ]; then kill -INT $$; fi'
-      : 'if [ "$1" = "ls-files" ] && [ "$2" = "--error-unmatch" ]; then kill -INT $$; fi';
+      ? 'for a in "$@"; do if [ "$a" = "rev-parse" ]; then for b in "$@"; do if [ "$b" = "HEAD" ]; then kill -INT $$; fi; done; fi; done'
+      : 'case "$*" in *"--error-unmatch"*) kill -INT $$;; esac';
   const script = join(bin, "git");
   writeFileSync(script, `#!/bin/sh\n${match}\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`);
   chmodSync(script, 0o755);
@@ -629,7 +629,7 @@ function writeSignalingGit(dir: string, command: string): string {
   const script = join(bin, "git");
   writeFileSync(
     script,
-    `#!/bin/sh\nif [ "$1" = ${JSON.stringify(command)} ]; then kill -INT $PPID; fi\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`,
+    `#!/bin/sh\nfor a in "$@"; do if [ "$a" = ${JSON.stringify(command)} ]; then kill -INT $PPID; fi; done\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`,
   );
   chmodSync(script, 0o755);
   return bin;

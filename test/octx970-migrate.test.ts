@@ -126,10 +126,27 @@ function emptyAnswer(): ChildAnswer {
   return { exitCode: 0, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 };
 }
 
-// migrate's transport prefixes every invocation with `-C <root>`.
-const isStatus = (args: readonly string[]): boolean => args[2] === "status" && args[3] === "--porcelain=v1";
-const isCheckIgnore = (args: readonly string[]): boolean => args[2] === "check-ignore" && args[3] === "-v";
-const isPlainCheckIgnore = (args: readonly string[]): boolean => args[2] === "check-ignore" && args[3] === "-z";
+// migrate's transport prefixes every invocation with `-C <root>` and the fixed question settings
+// (OCTX-1008) put `-c <key>=<value>` pairs in front of those: the subcommand is the first argument
+// that is not an option and not the value of a `-c`/`-C` pair.
+const subcommandOf = (args: readonly string[]): string => {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "-c" || arg === "-C") {
+      i += 1; // skip the pair's value
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    return arg;
+  }
+  return "";
+};
+const isStatus = (args: readonly string[]): boolean =>
+  subcommandOf(args) === "status" && args.includes("--porcelain=v1");
+const isCheckIgnore = (args: readonly string[]): boolean =>
+  subcommandOf(args) === "check-ignore" && args.includes("-v");
+const isPlainCheckIgnore = (args: readonly string[]): boolean =>
+  subcommandOf(args) === "check-ignore" && args.includes("-z");
 
 /** A stand-in `-v -n` answer that gives every asked path the record `rule` (empty: no rule matches). */
 function ruleAnswer(input: string | Buffer | undefined, rule: readonly [string, string, string]): ChildAnswer {
@@ -460,13 +477,14 @@ async function migrateWith(
   return result;
 }
 
-const isListStaged = (args: readonly string[]): boolean => args[2] === "ls-files" && args[3] === "-s";
-const isListNames = (args: readonly string[]): boolean => args[2] === "ls-files" && args[3] === "-z";
-const isListFlags = (args: readonly string[]): boolean => args[2] === "ls-files" && args[3] === "-v";
+const isListStaged = (args: readonly string[]): boolean => subcommandOf(args) === "ls-files" && args.includes("-s");
+const isListNames = (args: readonly string[]): boolean =>
+  subcommandOf(args) === "ls-files" && args.includes("-z") && !args.includes("-s") && !args.includes("-v");
+const isListFlags = (args: readonly string[]): boolean => subcommandOf(args) === "ls-files" && args.includes("-v");
 const isIgnoreCase = (args: readonly string[]): boolean => args.includes("core.ignorecase");
-const isHead = (args: readonly string[]): boolean => args[2] === "rev-parse" && args.includes("HEAD");
-const isHeadTree = (args: readonly string[]): boolean => args[2] === "ls-tree";
-const isStagedDeletions = (args: readonly string[]): boolean => args[2] === "diff-index";
+const isHead = (args: readonly string[]): boolean => subcommandOf(args) === "rev-parse" && args.includes("HEAD");
+const isHeadTree = (args: readonly string[]): boolean => subcommandOf(args) === "ls-tree";
+const isStagedDeletions = (args: readonly string[]): boolean => subcommandOf(args) === "diff-index";
 
 const isLegacyListNames = (args: readonly string[]): boolean =>
   isListNames(args) && args.some((arg) => arg.endsWith(".lore"));
@@ -580,8 +598,9 @@ describe("migrate — a lost index, flag or setting answer refuses before the mo
 
 describe("migrate — a lost status or prefix answer refuses before the move", () => {
   const isPlainStatus = (args: readonly string[]): boolean =>
-    args[2] === "status" && args[3] === "--porcelain=v1" && !args.includes("--ignored=matching");
-  const isPrefix = (args: readonly string[]): boolean => args[2] === "rev-parse" && args[3] === "--show-prefix";
+    subcommandOf(args) === "status" && args.includes("--porcelain=v1") && !args.includes("--ignored=matching");
+  const isPrefix = (args: readonly string[]): boolean =>
+    subcommandOf(args) === "rev-parse" && args.includes("--show-prefix");
 
   const lost = [
     { slug: "status-killed", answer: killedAnswer, match: isPlainStatus, named: "was terminated by SIGKILL" },

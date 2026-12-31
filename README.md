@@ -1,8 +1,7 @@
 # Opum Context
 
 > A thin, OKF-native documentation CLI that couples repo-resident docs to
-> Backlog.md, Opum Tasks, or Jira tasks and serves them to coding agents and
-> humans — CLI-first.
+> Backlog.md or Opum Tasks and serves them to coding agents and humans — CLI-first.
 
 Opum Context makes your repository's `docs/` tree a first-class, agent-readable
 [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf)
@@ -13,15 +12,16 @@ GitHub, in Obsidian, and under MkDocs/Docusaurus, with or without
 Opum Context installed.
 
 **Tracker backend is a choice, not a dependency.** `opum-context init --tracker
-<quest|backlog|jira|none>` selects it. `quest` is the setting's name for Opum
-Tasks. `quest` and `jira` are just as first-class as the original `backlog` integration below, each with its own
+<quest|backlog|none>` selects it. `quest` is the setting's name for Opum
+Tasks. `quest` is just as first-class as the original `backlog` integration below, each with its own
 adapter and coupling contract. `opum-context init`'s interactive wizard checks
 whichever binary is on `PATH`; in an existing Backlog.md project it can stop and
 print the commands that migrate it into Opum Tasks (`--migrate-backlog`). The
 wizard itself never migrates. The rest of
 this README documents the original, most-detailed integration —
 [Backlog.md](https://github.com/MrLesk/Backlog.md) — as a worked example of
-the coupling contract; see `opum-context init --help` for the Opum Tasks and Jira flags.
+the coupling contract; see `opum-context init --help` for the Opum Tasks flags.
+Jira remains accepted until 1.1.0: Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on.
 
 Opum Context is **thin** and **zero-config** by design. It does not reimplement
 Backlog.md, Confluence, or the documentation consumers it scaffolds for. Its
@@ -54,8 +54,8 @@ version of Opum Tasks; the two are tested together.
 ## The Backlog.md integration: read through JSON
 
 The section below documents Opum Context's original tracker integration in full
-technical detail as a worked example; `--tracker quest` and `--tracker jira`
-have their own contracts, summarized above and covered in
+technical detail as a worked example; `--tracker quest` has its own contract,
+summarized above and covered in
 [docs/reference/](docs/reference/).
 
 Opum Context couples docs to tasks by reading Backlog.md's **JSON** output — not by
@@ -174,8 +174,8 @@ git init
 
 # 1. Initialize the tracker Opum Context couples to, BEFORE `opum-context init`: this
 #    quickstart assumes Opum Tasks, which `opum-context init` selects by default
-#    (`[tracker] backend = "quest"` in .opum/context/config.toml; Backlog.md and Jira
-#    are the alternatives), and the interactive wizard refuses an Opum Tasks backend
+#    (`[tracker] backend = "quest"` in .opum/context/config.toml; Backlog.md
+#    is the alternative), and the interactive wizard refuses an Opum Tasks backend
 #    whose workspace is not initialized yet. Writes to Opum Tasks, including the
 #    ones Context makes for you, need an explicit actor.
 opum-tasks init --name "Orders" --task-id-prefix task --skill-source none

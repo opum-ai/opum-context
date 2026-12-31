@@ -17,7 +17,6 @@
     "okf",
     "backlog",
     "quest",
-    "jira",
     "ai-agents",
     "claude-code"
   ],
@@ -51,7 +50,7 @@
   "bin": {
     "opum-context": "bin/opum-context.cjs"
   },
-  "description": "Opum Context: Thin, OKF-native documentation CLI that couples repo-resident docs to Backlog.md, Quest, or Jira tasks and serves them to agents and humans.",
+  "description": "Opum Context: Thin, OKF-native documentation CLI that couples repo-resident docs to Backlog.md or Quest tasks and serves them to agents and humans.",
   "engines": {
     "node": ">=18"
   },

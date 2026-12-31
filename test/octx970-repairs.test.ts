@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildAnswer } from "../src/adapters/child-answer";
 import * as childAnswerModule from "../src/adapters/child-answer";
-import { gitQuestionEnv } from "../src/adapters/git";
+import { gitFilterDrivers, gitQuestionEnv } from "../src/adapters/git";
 import { GitAnswerError } from "../src/adapters/git-answer";
 import { runLockedCommand } from "../src/commands/advisory-run";
 import { runCheck } from "../src/commands/check";
@@ -138,7 +138,7 @@ Lore MUST produce identical output for identical input.
 `;
 
 const isIgnoredQuestion = (args: readonly string[]): boolean =>
-  args[0] === "status" && args.includes("--ignored=matching");
+  args.includes("status") && args.includes("--ignored=matching");
 
 describe("interactive init asks about ignored files before its first write", () => {
   const prompter = (bridges: readonly string[]): InitPrompter => ({
@@ -345,7 +345,7 @@ describe.skipIf(process.platform === "win32")("the user's hooks and filters keep
     });
   }
 
-  test("a question's environment has English messages and the user's character set", () => {
+  test("a question's environment has English messages, the user's character set and the fixed settings", () => {
     expect(
       gitQuestionEnv({ LANG: "de_DE.UTF-8", LC_ALL: "fr_FR.UTF-8", LANGUAGE: "de", LC_NUMERIC: "C", X: "1" }),
     ).toEqual({
@@ -353,6 +353,8 @@ describe.skipIf(process.platform === "win32")("the user's hooks and filters keep
       LC_CTYPE: "fr_FR.UTF-8",
       LC_MESSAGES: "C",
       GIT_OPTIONAL_LOCKS: "0",
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_ATTR_NOSYSTEM: "1",
       X: "1",
     });
     expect(gitQuestionEnv({ LANG: "de_DE.UTF-8", LC_CTYPE: "en_US.UTF-8", LC_ALL: "" })).toEqual({
@@ -360,7 +362,30 @@ describe.skipIf(process.platform === "win32")("the user's hooks and filters keep
       LC_CTYPE: "en_US.UTF-8",
       LC_MESSAGES: "C",
       GIT_OPTIONAL_LOCKS: "0",
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_ATTR_NOSYSTEM: "1",
     });
+  });
+});
+
+describe("GIT_CONFIG in the caller's environment", () => {
+  test("filter names are read from the settings every other Git command uses (OCTX-1013)", () => {
+    const root = freshRoot("git-config");
+    write(root, "page.md", "text\n");
+    initRepo(root);
+    git(root, ["config", "filter.probe.clean", "cat"]);
+    write(root, "other.cfg", "");
+    const saved = process.env.GIT_CONFIG;
+    process.env.GIT_CONFIG = join(root, "other.cfg");
+    try {
+      expect(gitQuestionEnv()).not.toHaveProperty("GIT_CONFIG");
+      expect(gitQuestionEnv({ git_config: "x", X: "1" })).not.toHaveProperty("git_config");
+      const drivers = gitFilterDrivers(root);
+      expect(drivers.kind === "names" ? drivers.names : []).toContain("probe");
+    } finally {
+      if (saved === undefined) delete process.env.GIT_CONFIG;
+      else process.env.GIT_CONFIG = saved;
+    }
   });
 });
 
@@ -394,15 +419,15 @@ describe("a cross-ref answer that exits 0 names the killed git", () => {
           });
         },
         (args) => {
-          if (args[0] === "remote") {
+          if (args.includes("remote") && !args.includes("fetch")) {
             asked += 1;
             // The first ask is the view's own "is there an origin"; the second is the forge's.
             return asked === 2 ? killedAnswer() : undefined;
           }
-          if (args[0] === "fetch") {
+          if (args.includes("fetch")) {
             return { exitCode: 0, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 };
           }
-          if (args[0] === "rev-parse" && args[1] === "FETCH_HEAD") {
+          if (args.includes("rev-parse") && args.includes("FETCH_HEAD")) {
             const sha = git(root, ["rev-parse", "HEAD"]);
             return { exitCode: 0, signal: null, stdout: Buffer.from(sha), stderr: Buffer.alloc(0), pid: 1 };
           }

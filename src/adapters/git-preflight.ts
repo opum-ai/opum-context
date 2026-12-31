@@ -26,8 +26,8 @@
 
 import { inStartedName } from "../core/command-name";
 import { LoreError, stderrHint } from "../errors";
-import { type ChildAnswer, childAnswer } from "./child-answer";
-import { gitQuestionEnv } from "./git";
+import type { ChildAnswer } from "./child-answer";
+import { gitQuestion } from "./git";
 import { judgedGitOutput } from "./git-answer";
 import { startRefusal } from "./start-program";
 
@@ -93,9 +93,9 @@ export type GitPreflightSpawn = (args: readonly string[]) => GitPreflightSpawnRe
 /** The real transport: the synchronous child seam scoped to `cwd`, mirroring `adapters/git.ts`'s own sync shell. */
 export function bunGitPreflightSpawn(cwd: string): GitPreflightSpawn {
   return (args) => {
-    // The "not a git repository" wording on stderr decides the answer (OCTX-970 part 2): the
-    // question environment pins it against translation, and no optional lock is taken.
-    const result = childAnswer("git", args, { cwd, env: gitQuestionEnv() });
+    // The ONE question (OCTX-1008): the fixed settings, and the "not a git repository" wording on
+    // stderr pinned against translation (OCTX-970 part 2), with no optional lock taken.
+    const result = gitQuestion(cwd, args, { keepFilters: args[0] === "status" });
     return {
       exitCode: result.exitCode as number,
       stdout: result.stdout.toString("utf8"),

@@ -56,6 +56,7 @@
 import { join } from "node:path";
 import type { BacklogAdapter, BacklogTaskDetail, EditTaskPatch } from "../adapters/backlog";
 import { assertWorkspaceWritable } from "../adapters/data-directory";
+import type { GitPreflightSpawn } from "../adapters/git-preflight";
 import { isQuestActorContextFailure, referenceKey } from "../adapters/quest";
 import { createConfiguredTrackerAdapter } from "../adapters/tracker";
 import type { TrackerBackend } from "../config";
@@ -79,6 +80,7 @@ import { assertNotReservedStem, optionValues, parseCommandArgs, singleOptionValu
 // `link -> reconcile-shared -> link` cycle.
 import { mapWithConcurrency, TASK_DETAILS_CONCURRENCY } from "./concurrency";
 import { writeFileOverwriting } from "./fswrite";
+import { assertPageIsUtf8Text, assertPagesUnchanged } from "./page-guard";
 import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
 import { assertWriterSeesCheckVersion } from "./writer-version";
 
@@ -104,6 +106,10 @@ export interface LinkOptions {
    * fallback — when absent, selection is single-valued and fail-loud.
    */
   backend?: TrackerBackend;
+  /** Synchronous git seam for reading the decision qualifier from `origin`; injected in tests. */
+  qualifierSpawn?: GitPreflightSpawn;
+  /** Test seam: runs once immediately after the bundle load, before the loaded bytes are used. */
+  afterLoad?: () => void;
 }
 
 /** The parsed form of `link`/`unlink`'s arguments. `allowMissing` is `unlink`-only (see {@link parseLinkArgs}). */
@@ -236,10 +242,8 @@ function flushWrittenConceptLint(
  *   `drift` (exit 6) {@link LoreError} instead — see {@link backRefFailure}.
  */
 export async function runLink(options: LinkOptions): Promise<number> {
-  const { concept, id, taskIds, decisions, repo, noBackRef, docsRoot, profile, lintByPath } = await prepare(
-    options,
-    "link",
-  );
+  const { concept, id, taskIds, decisions, repo, noBackRef, docsRoot, profile, lintByPath, conceptBytes } =
+    await prepare(options, "link");
   if (concept === undefined) {
     // Unreachable: `--allow-missing` is `unlink`-only (see `parseLinkArgs`), so `prepare` always
     // resolves `id` to a live concept or throws `not_found` for `link`.
@@ -251,6 +255,7 @@ export async function runLink(options: LinkOptions): Promise<number> {
   if (decisions.length > 0) {
     return runLinkDecisions(options, {
       concept,
+      conceptBytes,
       decisions,
       ...(repo === undefined ? {} : { repo }),
       docsRoot,
@@ -287,7 +292,10 @@ export async function runLink(options: LinkOptions): Promise<number> {
   });
   const nextTasks = [...existingTasks, ...tasks.filter((t) => t.status === "added").map((t) => t.task.toLowerCase())];
 
-  const changed = writeTasksIfChanged(docsRoot, concept, existingTasks, nextTasks, profile);
+  const changed = writeTasksIfChanged(docsRoot, concept, existingTasks, nextTasks, profile, () => {
+    assertPagesUnchanged(docsRoot, new Map([[concept.path, conceptBytes]]), "link");
+    assertPageIsUtf8Text(`${DOCS_DIR}/${concept.path}`, conceptBytes, "link");
+  });
   if (changed) {
     // DEC-171: the write-time frontmatter lint for the document just written — and no other.
     flushWrittenConceptLint(lintByPath, concept, options);
@@ -400,7 +408,10 @@ export async function runLink(options: LinkOptions): Promise<number> {
  *   `drift` (exit 6) {@link LoreError} instead — see {@link backRefFailure}.
  */
 export async function runUnlink(options: LinkOptions): Promise<number> {
-  const { concept, id, taskIds, noBackRef, docsRoot, profile, lintByPath } = await prepare(options, "unlink");
+  const { concept, id, taskIds, noBackRef, docsRoot, profile, lintByPath, conceptBytes } = await prepare(
+    options,
+    "unlink",
+  );
   const adapter = options.adapter ?? defaultAdapter(options.root);
   const backend = resolveSelectedBackend(options.root, options.backend);
   const docPath = concept !== undefined ? repoRelativePath(concept.path) : `${DOCS_DIR}/${id}.md`;
@@ -434,7 +445,10 @@ export async function runUnlink(options: LinkOptions): Promise<number> {
     // round-trip and never depends on any back-reference edit's outcome, so committing it before
     // the per-task Backlog edits means a failure on the Backlog side can never strand it (the
     // reverse order would leave already-applied Backlog mutations unreported if this write failed).
-    changed = writeTasksIfChanged(docsRoot, concept, existingTasks, nextTasks, profile);
+    changed = writeTasksIfChanged(docsRoot, concept, existingTasks, nextTasks, profile, () => {
+      assertPagesUnchanged(docsRoot, new Map([[concept.path, conceptBytes]]), "unlink");
+      assertPageIsUtf8Text(`${DOCS_DIR}/${concept.path}`, conceptBytes, "unlink");
+    });
     if (changed) {
       // DEC-171: the write-time frontmatter lint for the document just written — and no other.
       flushWrittenConceptLint(lintByPath, concept, options);
@@ -974,6 +988,8 @@ const UNLINK_COMMIT_MESSAGE = "chore(backlog): remove doc back-references (lore 
  */
 interface Prepared {
   readonly concept: Concept | undefined;
+  /** Raw bytes of the concept page as loaded, compared right before the write. */
+  readonly conceptBytes: Buffer | undefined;
   readonly id: string;
   readonly taskIds: string[];
   /** LCLI-670: the decision arm's ids (empty on the task arm). */
@@ -1018,11 +1034,14 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
   const advisories = new WarningCollector();
   const producerProfile = loadProfile({ root: options.root });
   const lintByPath = new Map<string, readonly string[]>();
+  const rawBytes = new Map<string, Buffer>();
   const graph = loadBundle(docsRoot, {
     warnings: advisories,
     frontmatterLintByPath: lintByPath,
     profile: producerProfile,
+    rawBytes,
   });
+  options.afterLoad?.();
   const profile = profileForBundle(producerProfile, graph.state);
   warnSpacedFencePages(docsRoot, graph, advisories, () => "so it is not a concept");
   advisories.flush({ color: options.output.color, stderr: options.stderr });
@@ -1038,6 +1057,7 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
       }
       return {
         concept: undefined,
+        conceptBytes: undefined,
         id,
         taskIds: dedupeTaskIds(parsed.taskIds),
         decisions: parsed.decisions,
@@ -1057,6 +1077,7 @@ async function prepare(options: LinkOptions, command: "link" | "unlink"): Promis
   }
   return {
     concept,
+    conceptBytes: rawBytes.get(concept.path),
     id,
     taskIds: dedupeTaskIds(parsed.taskIds),
     decisions: parsed.decisions,
@@ -1274,6 +1295,7 @@ export function writeTasksIfChanged(
   existingTasks: readonly string[],
   nextTasks: readonly string[],
   profile: Profile,
+  beforeWrite?: () => void,
 ): boolean {
   const removeUnsupportedEmptyField =
     nextTasks.length === 0 &&
@@ -1304,6 +1326,7 @@ export function writeTasksIfChanged(
     const updated: Concept = { ...concept, frontmatter };
     bytes = serializeConcept(updated, { profile });
   }
+  beforeWrite?.();
   writeFileOverwriting(join(docsRoot, concept.path), bytes, repoRelativePath(concept.path));
   return true;
 }
@@ -1319,6 +1342,7 @@ function runLinkDecisions(
   options: LinkOptions,
   context: {
     concept: Concept;
+    conceptBytes: Buffer | undefined;
     decisions: readonly string[];
     repo?: string;
     docsRoot: string;
@@ -1326,9 +1350,13 @@ function runLinkDecisions(
     lintByPath: ReadonlyMap<string, readonly string[]>;
   },
 ): number {
-  const { concept, decisions, repo, docsRoot, profile, lintByPath } = context;
+  const { concept, conceptBytes, decisions, repo, docsRoot, profile, lintByPath } = context;
   assertDecisionCouplingSupported(concept, profile);
-  const qualifier = resolveDecisionQualifier({ root: options.root, repoFlag: repo });
+  const qualifier = resolveDecisionQualifier({
+    root: options.root,
+    repoFlag: repo,
+    ...(options.qualifierSpawn === undefined ? {} : { spawn: options.qualifierSpawn }),
+  });
   // Deduped case-insensitively BEFORE scoring, the same plain rule this list always had (task ids fold by referenceKey instead)
   // (LCLI-670 review B1): `--decision DEC-9 --decision DEC-9`, and `DEC-9` alongside the already
   // qualified `lore-cli:DEC-9`, are one entry, not two rows both reporting `added`.
@@ -1340,7 +1368,10 @@ function runLinkDecisions(
     status: containsCaseInsensitive(existing, decision) ? "already-linked" : "added",
   }));
   const next = [...existing, ...rows.filter((row) => row.status === "added").map((row) => row.decision)];
-  const changed = writeDecisionsIfChanged(docsRoot, concept, existing, next, profile);
+  const changed = writeDecisionsIfChanged(docsRoot, concept, existing, next, profile, () => {
+    assertPagesUnchanged(docsRoot, new Map([[concept.path, conceptBytes]]), "link");
+    assertPageIsUtf8Text(`${DOCS_DIR}/${concept.path}`, conceptBytes, "link");
+  });
   if (changed) {
     flushWrittenConceptLint(lintByPath, concept, options);
   }
@@ -1369,6 +1400,7 @@ export function writeDecisionsIfChanged(
   existing: readonly string[],
   next: readonly string[],
   profile: Profile,
+  beforeWrite?: () => void,
 ): boolean {
   if (sameList(existing, next)) {
     return false;
@@ -1386,6 +1418,7 @@ export function writeDecisionsIfChanged(
     const updated: Concept = { ...concept, frontmatter: { ...concept.frontmatter, decisions: [...next] } };
     bytes = serializeConcept(updated, { profile });
   }
+  beforeWrite?.();
   writeFileOverwriting(join(docsRoot, concept.path), bytes, repoRelativePath(concept.path));
   return true;
 }

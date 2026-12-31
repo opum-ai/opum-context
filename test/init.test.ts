@@ -16,6 +16,7 @@ import { PassThrough } from "node:stream";
 import { BACKLOG_VERSION_FLOOR_CODE, type BacklogAdapter } from "../src/adapters/backlog";
 import { bunGitPreflightSpawn, type GitPreflight, realGitPreflight } from "../src/adapters/git-preflight";
 import type { JiraOnboarding, JiraProfile, JiraProjectSummary } from "../src/adapters/jira-onboarding";
+import { realJiraOnboarding } from "../src/adapters/jira-onboarding";
 import type {
   QuestBacklogMigration,
   QuestBacklogMigrationOptions,
@@ -28,9 +29,10 @@ import {
   QUEST_WORKSPACE_NOT_INITIALIZED_CODE,
 } from "../src/adapters/quest";
 import { atLeast } from "../src/adapters/semver";
-import { createTrackerAdapter } from "../src/adapters/tracker";
+import { createConfiguredTrackerAdapter, createTrackerAdapter } from "../src/adapters/tracker";
 import {
   detectTrackerEnvironment,
+  installCommandFor,
   type TrackerEnvironment,
   type TrackerEnvironmentEntry,
   trackerEntry,
@@ -41,17 +43,20 @@ import {
   type InitOptions,
   type InitPrompter,
   type InitResult,
+  persistTrackerBackend,
   resolveWizardGate,
   runInit,
   wizardSkippedNotice,
 } from "../src/commands/init";
 import { runSchema } from "../src/commands/schema";
+import { runSync } from "../src/commands/sync";
 import { loadConfig } from "../src/config";
 import { buildGeminiContextDoc, GEMINI_MD_REL_PATH } from "../src/core/antigravity-bridge";
 import { loadBundle } from "../src/core/bundle";
 import { parseConcept } from "../src/core/concept";
 import { buildHermesContextDoc, HERMES_CONTEXT_REL_PATH } from "../src/core/hermes-bridge";
 import { findInstructionTopic } from "../src/core/instructions";
+import { JIRA_SUPPORT_END_SENTENCE } from "../src/core/jira-support";
 import { defaultProfile } from "../src/core/profile";
 import { emitSchemaFiles } from "../src/core/schema";
 import { EXIT_CODES, exitCodeFor, LoreError, reportError, WarningCollector } from "../src/errors";
@@ -62,7 +67,7 @@ import {
   migrateBacklogTasksToQuest,
   type TrackerMigrationResult,
 } from "../src/tracker-migration";
-import { capture, expectError, fakeAdapter, gitRun } from "./helpers";
+import { capture, cleanGitSpawn, expectError, fakeAdapter, gitRun } from "./helpers";
 import { materializeDataDirectory, writeDataFile } from "./helpers/data-directory";
 
 const JSON_CTX: OutputContext = { mode: "json", color: false };
@@ -132,7 +137,7 @@ function detectedEnvironment(
     {
       backend: "jira",
       binary: "jira",
-      package: "@salient-ai/jira-cli",
+      package: "",
       installed: true,
       initialized: undefined,
       marker: undefined,
@@ -245,7 +250,7 @@ function fakeJira(
   return {
     listProfiles: async () => {
       overrides.calls?.push("listProfiles");
-      return overrides.profiles ?? [{ name: "salient", jiraUrl: "https://example.atlassian.net", isDefault: true }];
+      return overrides.profiles ?? [{ name: "acme", jiraUrl: "https://example.atlassian.net", isDefault: true }];
     },
     describeProject: async (key, profile) => {
       overrides.calls?.push(`describeProject(${key}, ${profile})`);
@@ -304,7 +309,7 @@ function scriptedPrompter(answers: {
         .map((option) => option.value);
     },
     // Free-text answers (LCLI-358.4). `choose` cannot serve these: it lower-cases its answer, so a
-    // profile named `Salient` or a key like `ENG` would never survive it.
+    // profile named `Acme` or a key like `ENG` would never survive it.
     ask: async (question, defaultValue) => {
       if (question.includes("jira-cli profile")) return answers.jiraProfile ?? defaultValue;
       if (question.includes("project key")) return answers.jiraProject ?? defaultValue;
@@ -541,6 +546,14 @@ describe("lore init — the docs/log.md union-merge attribute (LCLI-713, DEC-180
     expect(code).toBe(0);
     expect(result.created).toContain(".gitattributes");
     expect(readFileSync(join(root, ".gitattributes"), "utf8")).toBe(`${original}${LINE}\n`);
+  });
+
+  test("pre-existing .gitattributes that isn't UTF-8 text: every byte stays, only the line is added", async () => {
+    const original = Buffer.from("# caf\xe9\ncaf\xe9.txt text\n", "latin1");
+    writeFileSync(join(root, ".gitattributes"), original);
+    const { code } = await init();
+    expect(code).toBe(0);
+    expect(readFileSync(join(root, ".gitattributes"))).toEqual(Buffer.concat([original, Buffer.from(`${LINE}\n`)]));
   });
 
   test("appends after an unterminated final line without gluing onto it", async () => {
@@ -883,8 +896,8 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
     expect(notice).not.toContain("--agents");
     // The flag line, read back out of the notice itself, with its tracker placeholder filled in.
     const line = /pass the flags: (.+?) \(/.exec(notice)?.[1];
-    expect(line).toBe("--codex --yes --tracker <quest|backlog|jira|none>");
-    const args = (line ?? "").replace("<quest|backlog|jira|none>", "none").split(" ");
+    expect(line).toBe("--codex --yes --tracker <quest|backlog|none>");
+    const args = (line ?? "").replace("<quest|backlog|none>", "none").split(" ");
     expect(args).not.toContain("--claude");
     const { result } = await init({ args, adapter: fakeAdapter([], { probe: "ok" }) });
     expect(result.agents).toBeUndefined();
@@ -917,7 +930,7 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
 
   test("--tracker jira persists the choice without prompting", async () => {
     const { code, result } = await init({
-      args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"],
+      args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
       stdinIsTTY: true,
       stderrIsTTY: true,
       prompter: forbiddenPrompter(),
@@ -933,7 +946,8 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
       runInit({ root, git: gitStub(), output: JSON_CTX, stdout: capture(), args: ["--tracker", "bogus"] }),
     );
     expect(exitCodeFor(unavailable)).toBe(EXIT_CODES.validation);
-    expect(unavailable.hint).toContain("quest, backlog, jira");
+    expect(unavailable.hint).toContain("quest, backlog, none");
+    expect(unavailable.hint).not.toContain("jira");
     expectError("usage", () =>
       runInit({ root, git: gitStub(), output: JSON_CTX, stdout: capture(), args: ["--tracker"] }),
     );
@@ -985,7 +999,7 @@ describe("lore init — flags run non-interactively with zero prompts (AC#2/AC#4
       ].join("\n"),
     );
 
-    await init({ args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"] });
+    await init({ args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"] });
     const current = readFileSync(configPath, "utf8");
     expect(current).toContain('# retained\n[future]\ntracker.backend = "nested-value"');
     expect(current).toContain('[tracker]\nbackend = "jira"\nfuture_key = true');
@@ -1631,7 +1645,7 @@ describe("lore init — legacy zero-config tracker boundary", () => {
       agentAvailability: () => ({ claude: false, codex: false }),
     });
     // The tracker question still comes first and still offers the whole vocabulary (AC#1).
-    expect(asked[0]?.choices).toEqual(["quest", "backlog", "jira", "none"]);
+    expect(asked[0]?.choices).toEqual(["quest", "backlog", "none"]);
     // ...and the Backlog question is now the ADR's offer, not a migrate/keep/backlog menu.
     expect(offers).toHaveLength(1);
     expect(offers[0]).toContain("backlog/config.yml");
@@ -1935,7 +1949,124 @@ describe("lore init — legacy zero-config tracker boundary", () => {
 });
 
 describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the locked design decision)", () => {
-  test("offers exactly the shipped tracker choices and persists the selected backend", async () => {
+  test("does not list or offer jira to a new project, and persists the selected backend", async () => {
+    const choicesSeen: string[][] = [];
+    const base = scriptedPrompter({
+      tracker: "none",
+      agents: false,
+      codex: false,
+      site: "none",
+      obsidian: false,
+    });
+    const prompter: InitPrompter = {
+      ...base,
+      choose: async (question, choices, defaultValue) => {
+        if (question.includes("tracker")) {
+          choicesSeen.push([...choices]);
+        }
+        return base.choose(question, choices, defaultValue);
+      },
+    };
+    const { result, stderr } = await init({
+      stdinIsTTY: true,
+      stderrIsTTY: true,
+      prompter,
+      agentAvailability: () => ({ claude: false, codex: false }),
+      adapter: fakeAdapter([], { probe: "ok" }),
+    });
+    expect(choicesSeen).toEqual([["quest", "backlog", "none"]]);
+    expect(stderr).not.toContain("jira:");
+    expect(result.tracker).toBe("none");
+    expect(loadConfig({ root, env: {} }).tracker.backend).toBe("none");
+  });
+
+  test("typing jira in a new project prints the end notice once and asks again within the existing attempts", async () => {
+    const base = scriptedPrompter({
+      tracker: "none",
+      agents: false,
+      codex: false,
+      site: "none",
+      obsidian: false,
+    });
+    let trackerAsks = 0;
+    const choicesSeen: string[][] = [];
+    const prompter: InitPrompter = {
+      ...base,
+      choose: async (question, choices, defaultValue) => {
+        if (question.includes("tracker")) {
+          trackerAsks += 1;
+          choicesSeen.push([...choices]);
+          return trackerAsks === 1 ? "jira" : "none";
+        }
+        return base.choose(question, choices, defaultValue);
+      },
+    };
+    const { result, stderr } = await init({
+      stdinIsTTY: true,
+      stderrIsTTY: true,
+      prompter,
+      agentAvailability: () => ({ claude: false, codex: false }),
+      adapter: fakeAdapter([], { probe: "ok" }),
+    });
+    const notice = `${JIRA_SUPPORT_END_SENTENCE} Use \`opum-context init --tracker jira\` until then.\n`;
+    expect(trackerAsks).toBe(2);
+    expect(choicesSeen).toEqual([
+      ["quest", "backlog", "none"],
+      ["quest", "backlog", "none"],
+    ]);
+    expect(result.tracker).toBe("none");
+    expect(loadConfig({ root, env: {} }).tracker.backend).toBe("none");
+    expect(stderr.split(notice).length - 1).toBe(1);
+    expect(stderr).not.toContain("unsupported tracker backend");
+  });
+
+  test("any other unknown tracker answer still fails validation immediately, without the Jira notice", async () => {
+    const base = scriptedPrompter({
+      tracker: "none",
+      agents: false,
+      codex: false,
+      site: "none",
+      obsidian: false,
+    });
+    let trackerAsks = 0;
+    const prompter: InitPrompter = {
+      ...base,
+      choose: async (question, choices, defaultValue) => {
+        if (question.includes("tracker")) {
+          trackerAsks += 1;
+          return "bogus";
+        }
+        return base.choose(question, choices, defaultValue);
+      },
+    };
+    const stderr = capture();
+    const err = await Promise.resolve(
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr,
+        clock: FIXED_CLOCK,
+        stdinIsTTY: true,
+        stderrIsTTY: true,
+        prompter,
+        trackerEnvironment: () => detectedEnvironment(),
+      }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught as LoreError,
+    );
+    expect(err?.type).toBe("validation");
+    expect(err?.message).toBe('unsupported tracker backend "bogus"');
+    expect(err?.hint).toBe("use one of: quest, backlog, none");
+    expect(trackerAsks).toBe(1);
+    expect(stderr.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+  });
+
+  test("lists and offers jira when the repository configuration already selects it", async () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "jira"\n');
     const choicesSeen: string[][] = [];
     const base = scriptedPrompter({
       tracker: "jira",
@@ -1954,7 +2085,7 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
         return base.choose(question, choices, defaultValue);
       },
     };
-    const { result } = await init({
+    const { result, stderr } = await init({
       stdinIsTTY: true,
       stderrIsTTY: true,
       prompter,
@@ -1962,15 +2093,23 @@ describe("lore init — the interactive wizard is TTY-gated (AC#1/AC#2, the lock
       adapter: fakeAdapter([], { probe: "ok" }),
     });
     expect(choicesSeen).toEqual([["quest", "backlog", "jira", "none"]]);
+    expect(stderr).toContain("  jira: installed — readiness is credential-based; checked when selected\n");
     expect(result.tracker).toBe("jira");
     expect(loadConfig({ root, env: {} }).tracker.backend).toBe("jira");
   });
 
   test("wizard and --tracker write the identical tracker configuration", async () => {
-    await init({ args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"] });
+    const seed = '[tracker]\nbackend = "jira"\n';
+    const seedConfig = () => {
+      mkdirSync(join(root, ".opum/context"), { recursive: true });
+      writeFileSync(join(root, ".opum/context/config.toml"), seed);
+    };
+    seedConfig();
+    await init({ args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"] });
     const fromFlag = readFileSync(join(root, ".opum/context/config.toml"), "utf8");
     rmSync(root, { recursive: true, force: true });
     mkdirSync(root, { recursive: true });
+    seedConfig();
 
     await init({
       stdinIsTTY: true,
@@ -2345,6 +2484,26 @@ describe("lore init — EOF (Ctrl-D) mid-wizard is a `usage` error, not a silent
   });
 
   describe("createRealPrompter's own EOF handling over real (fake) streams", () => {
+    test("typing jira at the tracker question reaches the wizard as jira; other unknown answers still take the default", async () => {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      output.resume();
+      const prompter = createRealPrompter({ input, output });
+      const trackerChoices = ["quest", "backlog", "none"];
+      const question = "Which tracker backend should Lore use?";
+      const jira = prompter.choose(question, trackerChoices, "quest");
+      input.write("jira\n");
+      expect(await jira).toBe("jira");
+      const bogus = prompter.choose(question, trackerChoices, "quest");
+      input.write("bogus\n");
+      expect(await bogus).toBe("quest");
+      const site = prompter.choose("Scaffold a downstream docs site?", ["none", "mkdocs", "docusaurus"], "none");
+      input.write("jira\n");
+      expect(await site).toBe("none");
+      prompter.close();
+      input.end();
+    });
+
     test("stdin ending while a question is pending rejects that question with a usage LoreError", async () => {
       const input = new PassThrough();
       const output = new PassThrough();
@@ -2696,14 +2855,32 @@ describe("lore init — the capability probe follows the selected tracker (LCLI-
     // `[tracker.jira]` table, so `createTrackerAdapter` threw "tracker.jira configuration is
     // required" on the very next tracker command and the probe reported that as an advisory. The
     // configuration is now written with the selection, so the same construction succeeds.
-    const { code } = await init({ args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"] });
+    const { code } = await init({ args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"] });
     expect(code).toBe(0);
     const tracker = loadConfig({ root, env: {} }).tracker;
     expect(tracker.backend).toBe("jira");
-    expect(tracker.jira?.profile).toBe("salient");
+    expect(tracker.jira?.profile).toBe("acme");
     expect(tracker.jira?.project).toBe("ENG");
     // Construction only — no `probe()`, so nothing here reaches a real `jira` binary or a real site.
     expect(() => createTrackerAdapter(root, { backend: "jira", jira: tracker.jira })).not.toThrow();
+  });
+
+  test("selecting jira still writes the same [tracker.jira] table as before", async () => {
+    const { code } = await init({ args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"] });
+    expect(code).toBe(0);
+    const config = readFileSync(join(root, ".opum/context/config.toml"), "utf8");
+    const start = config.indexOf("[tracker.jira]");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(config.slice(start).trimEnd()).toBe(
+      [
+        "[tracker.jira]",
+        'profile = "acme"',
+        'project = "ENG"',
+        'issue_type = "Task"',
+        "default_labels = []",
+        'status_flow = ["To Do", "In Progress", "Done"]',
+      ].join("\n"),
+    );
   });
 
   test("selecting none runs no probe at all, even when --check-tracker asks for one", async () => {
@@ -3033,7 +3210,7 @@ describe("lore init — the tracker environment is detected before the choice (L
     const trackerQuestion = asked.find((entry) => entry.includes("tracker backend"));
     expect(trackerQuestion).toContain("quest: installed — initialized in this repository");
     expect(trackerQuestion).toContain("backlog: installed — not initialized in this repository");
-    expect(trackerQuestion).toContain("jira: not installed (npm install -g @salient-ai/jira-cli)");
+    expect(trackerQuestion).not.toContain("jira:");
   });
 
   test("the summary's not-installed line gives ADR 4's remedy with a PINNED Tasks fallback, never `latest` (F1, LCLI-650, ADR-0024)", async () => {
@@ -3293,7 +3470,9 @@ describe("lore init — the tracker environment is detected before the choice (L
     expect(stderr.text()).not.toContain("quest: installed — readiness is credential-based");
   });
 
-  test("the environment summary keeps jira's credential-based readiness line (OCTX-906)", async () => {
+  test("the environment summary keeps jira's credential-based readiness line when the repository selects jira (OCTX-906)", async () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "jira"\n');
     const stderr = capture();
     await Promise.resolve(
       runInit({
@@ -3313,6 +3492,239 @@ describe("lore init — the tracker environment is detected before the choice (L
     ).catch(() => {});
     // jira's undefined readiness IS credential-owned; the B2 change must not have touched it.
     expect(stderr.text()).toContain("  jira: installed — readiness is credential-based; checked when selected\n");
+  });
+
+  test("a jira-configured repository with jira missing names the command, not a package", async () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "jira"\n');
+    const { stderr } = await init({
+      stdinIsTTY: true,
+      stderrIsTTY: true,
+      prompter: scriptedPrompter({ tracker: "none", site: "none", obsidian: false }),
+      trackerEnvironment: () => detectedEnvironment({ jira: { installed: false } }),
+      adapter: fakeAdapter([], { probe: "ok" }),
+      agentAvailability: () => ({ claude: false, codex: false }),
+    });
+    expect(stderr).toContain("  jira: the `jira` command is not on PATH\n");
+    expect(stderr).not.toMatch(/@[a-z0-9-]+\/[a-z0-9-]+|npm install/iu);
+  });
+
+  test("no text output (wizard list, stop, every hint) prints an install command built from jira's empty package", async () => {
+    const environment = detectedEnvironment({
+      quest: { installed: false, initialized: false },
+      backlog: { installed: false, initialized: false },
+      jira: { installed: false },
+    });
+    const jiraEntry = trackerEntry(environment, "jira");
+    expect(jiraEntry?.package).toBe("");
+    expect(
+      trackerEntry(
+        detectTrackerEnvironment(root, () => null),
+        "jira",
+      )?.package,
+    ).toBe("");
+    expect(() => installCommandFor(jiraEntry as TrackerEnvironmentEntry)).toThrow(
+      "no install command is defined for the jira backend",
+    );
+    const badInstall = /npm (?:install|i) -g\s*(?:[`),.]|$)|\binstall\s{2,}|\binstall\s+\(/mu;
+    const checkText = (label: string, text: string): void => {
+      expect({ label, malformedInstall: badInstall.exec(text)?.[0] ?? null }).toEqual({
+        label,
+        malformedInstall: null,
+      });
+    };
+    const failing = async (run: () => unknown): Promise<LoreError> => {
+      const error = await Promise.resolve()
+        .then(run)
+        .then(
+          () => undefined,
+          (caught: unknown) => caught,
+        );
+      expect(error).toBeInstanceOf(LoreError);
+      return error as LoreError;
+    };
+    const missingSpawn = async (): Promise<never> => {
+      throw Object.assign(new Error("spawn jira ENOENT"), { code: "ENOENT" });
+    };
+
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "jira"\n');
+    const wizardList = await init({
+      stdinIsTTY: true,
+      stderrIsTTY: true,
+      prompter: scriptedPrompter({ tracker: "none", site: "none", obsidian: false }),
+      trackerEnvironment: () => environment,
+      adapter: fakeAdapter([], { probe: "ok" }),
+      agentAvailability: () => ({ claude: false, codex: false }),
+    });
+    expect(wizardList.stderr).toContain("  jira: the `jira` command is not on PATH\n");
+    expect(wizardList.stderr).not.toContain("jira: not installed");
+    checkText("wizard list", wizardList.stderr);
+
+    const wizardStop = await failing(() =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        stdinIsTTY: true,
+        stderrIsTTY: true,
+        prompter: scriptedPrompter({ tracker: "quest", site: "none", obsidian: false }),
+        trackerEnvironment: () => environment,
+      }),
+    );
+    expect(wizardStop.type).toBe("not_found");
+    expect(wizardStop.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
+    checkText("wizard quest stop", `${wizardStop.message}\n${wizardStop.hint}`);
+
+    const questStop = await failing(() =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "quest"],
+        trackerEnvironment: () => environment,
+      }),
+    );
+    expect(questStop.type).toBe("not_found");
+    expect(questStop.hint).toContain(`npm i -g @opum-ai/tasks@${VERSION}`);
+    checkText("quest stop hint", `${questStop.message}\n${questStop.hint}`);
+
+    const backlogStop = await failing(() =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "backlog"],
+        trackerEnvironment: () => environment,
+      }),
+    );
+    expect(backlogStop.type).toBe("not_found");
+    expect(backlogStop.hint).toContain("install backlog.md (");
+    expect(backlogStop.hint).toContain("`npm install -g backlog.md`");
+    checkText("backlog stop hint", `${backlogStop.message}\n${backlogStop.hint}`);
+
+    const zeroProfiles = await failing(() =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
+        jira: fakeJira({ profiles: [] }),
+      }),
+    );
+    expect(zeroProfiles.type).toBe("not_found");
+    expect(zeroProfiles.hint).toContain("`jira init`");
+    checkText("jira zero-profiles hint", `${zeroProfiles.message}\n${zeroProfiles.hint}`);
+
+    const missingJira = await failing(() =>
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
+        jira: realJiraOnboarding(root, missingSpawn),
+      }),
+    );
+    expect(missingJira.hint).toBe("the `jira` command must be on PATH, then run `jira init` in the project root");
+    checkText("jira missing-binary hint", `${missingJira.message}\n${missingJira.hint}`);
+
+    const noneHint = await failing(() => createTrackerAdapter(root, { backend: "none" }).listTasks());
+    expect(noneHint.hint).toBe(
+      "select a tracker with `opum-context init --tracker quest`, or `opum-context init --tracker backlog`",
+    );
+    checkText("disabled-tracker hint", `${noneHint.message}\n${noneHint.hint}`);
+
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "none"\n');
+    const configuredNone = expectError("validation", () => createConfiguredTrackerAdapter(root));
+    expect(configuredNone.hint).toBe(
+      "select a tracker with `opum-context init --tracker quest`, or `opum-context init --tracker backlog`",
+    );
+    checkText("configured disabled-tracker hint", `${configuredNone.message}\n${configuredNone.hint}`);
+
+    const noConfig = expectError("validation", () => createTrackerAdapter(root, { backend: "jira" }));
+    expect(noConfig.hint).toContain("run `jira init`");
+    checkText("jira missing-config hint", `${noConfig.message}\n${noConfig.hint}`);
+
+    const jiraAdapter = createTrackerAdapter(
+      root,
+      {
+        backend: "jira",
+        jira: { project: "ENG", issueType: "Task", defaultLabels: [], statusFlow: ["To Do", "Done"] },
+      },
+      { jira: { spawn: missingSpawn } },
+    );
+    const adapterMissing = await failing(() => jiraAdapter.probe());
+    expect(adapterMissing.hint).toBe("the `jira` command must be on PATH, then run `jira init` in the project root");
+    checkText("jira adapter missing-binary hint", `${adapterMissing.message}\n${adapterMissing.hint}`);
+
+    const onboardingMissing = await failing(() => realJiraOnboarding(root, missingSpawn).listProfiles());
+    expect(onboardingMissing.hint).toBe("the `jira` command must be on PATH, then run `jira init` in the project root");
+    checkText("jira onboarding missing-binary hint", `${onboardingMissing.message}\n${onboardingMissing.hint}`);
+  });
+
+  test("choosing jira in a jira-configured wizard reaches configureJira, never the readiness stop", async () => {
+    const configText = '[tracker]\nbackend = "jira"\n';
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), configText);
+    const calls: string[] = [];
+    const onboarding: JiraOnboarding = {
+      listProfiles: async () => {
+        calls.push("listProfiles");
+        throw new LoreError(
+          "not_found",
+          "the `jira` CLI is not installed or not on PATH",
+          "the `jira` command must be on PATH, then run `jira init` in the project root",
+          { binary: "jira" },
+        );
+      },
+      describeProject: async () => {
+        calls.push("describeProject");
+        throw new Error("project lookup must not be reached");
+      },
+    };
+    const error = await Promise.resolve(
+      runInit({
+        root,
+        git: gitStub(),
+        output: JSON_CTX,
+        stdout: capture(),
+        stderr: capture(),
+        clock: FIXED_CLOCK,
+        stdinIsTTY: true,
+        stderrIsTTY: true,
+        prompter: scriptedPrompter({ tracker: "jira", site: "none", obsidian: false }),
+        trackerEnvironment: () => detectedEnvironment({ jira: { installed: false } }),
+        jira: onboarding,
+      }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(LoreError);
+    const loreError = error as LoreError;
+    expect(calls).toEqual(["listProfiles"]);
+    expect(loreError.type).toBe("not_found");
+    expect(loreError.hint).toBe("the `jira` command must be on PATH, then run `jira init` in the project root");
+    expect(loreError.message).not.toContain("required for the jira tracker");
+    expect(loreError.hint).not.toContain("choose another backend");
+    expect(treeDigest(root)).toEqual([
+      `${".opum/context/config.toml"} ${createHash("sha256").update(configText).digest("hex")}`,
+    ]);
   });
 
   test("declining O2 returns to the tracker question (O2b, ADR-0024 AC#2)", async () => {
@@ -3678,6 +4090,8 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
   });
 
   test("the profile question lists every profile and defaults to jira-cli's own default (AC#2)", async () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(join(root, ".opum/context/config.toml"), '[tracker]\nbackend = "jira"\n');
     const { result, stderr } = await init({
       stdinIsTTY: true,
       stderrIsTTY: true,
@@ -3688,15 +4102,15 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
       jira: fakeJira({
         profiles: [
           { name: "personal", jiraUrl: "https://personal.atlassian.net", isDefault: false },
-          { name: "Salient", jiraUrl: "https://salient.atlassian.net", isDefault: true },
+          { name: "Acme", jiraUrl: "https://example.atlassian.net", isDefault: true },
         ],
       }),
     });
     expect(stderr).toContain("personal — https://personal.atlassian.net");
-    expect(stderr).toContain("Salient — https://salient.atlassian.net (jira-cli default)");
+    expect(stderr).toContain("Acme — https://example.atlassian.net (jira-cli default)");
     expect(result.tracker).toBe("jira");
     // Mixed case survives: `choose` would have lower-cased this answer into no profile at all.
-    expect(loadConfig({ root, env: {} }).tracker.jira?.profile).toBe("Salient");
+    expect(loadConfig({ root, env: {} }).tracker.jira?.profile).toBe("Acme");
   });
 
   test("a profile name jira-cli does not know is rejected against the live list (AC#2)", async () => {
@@ -3716,7 +4130,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
       (caught: unknown) => caught as LoreError,
     );
     expect(err?.type).toBe("validation");
-    expect(err?.hint).toContain("salient");
+    expect(err?.hint).toContain("acme");
     expect(configText()).not.toContain("[tracker.jira]");
   });
 
@@ -3730,7 +4144,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
         stdout: capture(),
         stderr: capture(),
         clock: FIXED_CLOCK,
-        args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "NOPE"],
+        args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "NOPE"],
         jira: fakeJira({
           calls,
           projectError: new LoreError(
@@ -3744,7 +4158,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
       () => undefined,
       (caught: unknown) => caught as LoreError,
     );
-    expect(calls).toContain("describeProject(NOPE, salient)");
+    expect(calls).toContain("describeProject(NOPE, acme)");
     expect(err?.type).toBe("not_found");
     expect(err?.message).toContain("No project could be found with key 'NOPE'.");
     expect(configText()).not.toContain("[tracker.jira]");
@@ -3752,12 +4166,12 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
 
   test("a validated selection writes the non-secret table and no credential (AC#4)", async () => {
     await init({
-      args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"],
+      args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
       jira: fakeJira({ project: { key: "ENG", name: "Engineering", issueTypes: ["Story", "Task", "Subtask"] } }),
     });
     const jira = loadConfig({ root, env: {} }).tracker.jira;
     expect(jira).toEqual({
-      profile: "salient",
+      profile: "acme",
       project: "ENG",
       // Read from the project's own issue types, so a configured bundle cannot name one the
       // project does not offer.
@@ -3774,15 +4188,15 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
 
   test("issue_type falls back to the first non-subtask when the project has no Task type (AC#4)", async () => {
     await init({
-      args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"],
+      args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
       jira: fakeJira({ project: { key: "ENG", name: "Engineering", issueTypes: ["Subtask", "Story"] } }),
     });
     expect(loadConfig({ root, env: {} }).tracker.jira?.issueType).toBe("Story");
   });
 
   test("re-running with a different project replaces the table rather than merging it (AC#4)", async () => {
-    await init({ args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"] });
-    await init({ args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "OPS"] });
+    await init({ args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"] });
+    await init({ args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "OPS"] });
     const text = configText();
     expect(loadConfig({ root, env: {} }).tracker.jira?.project).toBe("OPS");
     expect(text).not.toContain('"ENG"');
@@ -3792,7 +4206,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
   test("both flags together reproduce the answers with the wizard never touched (AC#5)", async () => {
     const calls: string[] = [];
     const { code, result } = await init({
-      args: ["--tracker", "jira", "--jira-profile", "salient", "--jira-project", "ENG"],
+      args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
       stdinIsTTY: true,
       stderrIsTTY: true,
       prompter: forbiddenPrompter(),
@@ -3800,13 +4214,13 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
     });
     expect(code).toBe(0);
     expect(result.tracker).toBe("jira");
-    expect(calls).toEqual(["listProfiles", "describeProject(ENG, salient)"]);
+    expect(calls).toEqual(["listProfiles", "describeProject(ENG, acme)"]);
   });
 
   test("--tracker jira without the flags is a usage error that writes no selection (AC#5)", async () => {
     for (const args of [
       ["--tracker", "jira"],
-      ["--tracker", "jira", "--jira-profile", "salient"],
+      ["--tracker", "jira", "--jira-profile", "acme"],
     ]) {
       rmSync(root, { recursive: true, force: true });
       mkdirSync(root, { recursive: true });
@@ -3832,7 +4246,7 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
 
   test("the jira flags are rejected outside --tracker jira", () => {
     for (const args of [
-      ["--jira-profile", "salient"],
+      ["--jira-profile", "acme"],
       ["--tracker", "quest", "--jira-project", "ENG"],
     ]) {
       const err = expectError("usage", () =>
@@ -3847,6 +4261,190 @@ describe("lore init — configuring the jira backend (LCLI-358.4)", () => {
     await init({ args: ["--tracker", "quest"], jira: fakeJira({ calls }), adapter: fakeAdapter([], { probe: "ok" }) });
     await init({ args: ["--tracker", "none"], jira: fakeJira({ calls }) });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("lore init — tracker.jira settings preservation (OCTX-1013)", () => {
+  const configPath = (): string => join(root, ".opum/context/config.toml");
+
+  function jiraConfigText(): string {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    const text = [
+      "[tracker]",
+      'backend = "jira"',
+      "",
+      "[tracker.jira]",
+      "# keep this board note",
+      'profile = "acme"',
+      'project = "ENG"',
+      'board = "42"',
+      'issue_type = "Bug"',
+      'default_labels = ["ops", "team"]',
+      'status_flow = ["Backlog", "In Progress", "Done"]',
+      "",
+      "[agents]",
+      'skill_source = "repo"',
+      "",
+    ].join("\n");
+    writeFileSync(configPath(), text);
+    return text;
+  }
+
+  async function refusal(options: InitOptions): Promise<LoreError> {
+    try {
+      await runInit(options);
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(LoreError);
+      return caught as LoreError;
+    }
+    throw new Error("expected init to refuse");
+  }
+
+  test("re-running --tracker jira with the same profile and project keeps the whole [tracker.jira] table", async () => {
+    const seeded = jiraConfigText();
+    const { code } = await init({
+      args: ["--tracker", "jira", "--jira-profile", "acme", "--jira-project", "ENG"],
+    });
+    expect(code).toBe(0);
+    expect(readFileSync(configPath(), "utf8")).toBe(seeded);
+    expect(loadConfig({ root, env: {} }).tracker.jira).toEqual({
+      profile: "acme",
+      project: "ENG",
+      board: "42",
+      issueType: "Bug",
+      defaultLabels: ["ops", "team"],
+      statusFlow: ["Backlog", "In Progress", "Done"],
+    });
+  });
+
+  test("re-running --tracker jira without the flags reuses the stored profile and project and keeps the table", async () => {
+    const seeded = jiraConfigText();
+    const calls: string[] = [];
+    const { code } = await init({ args: ["--tracker", "jira"], jira: fakeJira({ calls }) });
+    expect(code).toBe(0);
+    expect(calls).toEqual(["listProfiles", "describeProject(ENG, acme)"]);
+    expect(readFileSync(configPath(), "utf8")).toBe(seeded);
+  });
+
+  test("a first jira write without profile and project still writes the table as before", () => {
+    mkdirSync(join(root, ".opum/context"), { recursive: true });
+    writeFileSync(configPath(), '[tracker]\nbackend = "jira"\n');
+    persistTrackerBackend(root, "jira", {
+      issueType: "Task",
+      defaultLabels: [],
+      statusFlow: ["To Do", "In Progress", "Done"],
+    });
+    expect(readFileSync(configPath(), "utf8")).toContain(
+      '[tracker.jira]\nprofile = ""\nproject = ""\nissue_type = "Task"\ndefault_labels = []\nstatus_flow = ["To Do", "In Progress", "Done"]\n',
+    );
+  });
+
+  test("a different profile or project writes a new [tracker.jira] table", async () => {
+    jiraConfigText();
+    const { code } = await init({
+      args: ["--tracker", "jira", "--jira-profile", "other", "--jira-project", "OPS"],
+      jira: fakeJira({
+        profiles: [
+          { name: "acme", jiraUrl: "https://example.atlassian.net", isDefault: true },
+          { name: "other", jiraUrl: "https://other.atlassian.net", isDefault: false },
+        ],
+      }),
+    });
+    expect(code).toBe(0);
+    const text = readFileSync(configPath(), "utf8");
+    expect(text).not.toContain("keep this board note");
+    expect(text).not.toContain('board = "42"');
+    expect(loadConfig({ root, env: {} }).tracker.jira).toEqual({
+      profile: "other",
+      project: "OPS",
+      issueType: "Task",
+      defaultLabels: [],
+      statusFlow: ["To Do", "In Progress", "Done"],
+    });
+  });
+
+  test("--tracker none beside a [tracker.jira] table is refused before anything is written", async () => {
+    const seeded = jiraConfigText();
+    const before = treeDigest(root);
+    const err = await refusal({
+      root,
+      git: gitStub(),
+      output: JSON_CTX,
+      stdout: capture(),
+      stderr: capture(),
+      clock: FIXED_CLOCK,
+      args: ["--tracker", "none"],
+      trackerEnvironment: () => detectedEnvironment(),
+      jira: fakeJira(),
+    });
+    expect(err?.type).toBe("validation");
+    expect(exitCodeFor(err as LoreError)).toBe(EXIT_CODES.validation);
+    expect(err?.message).toContain(".opum/context/config.toml");
+    expect(err?.message).toContain("[tracker.jira]");
+    expect(err?.message).toContain("next table");
+    expect(err?.message).toContain("delete");
+    expect(err?.message).toContain("init --tracker none");
+    expect(err?.message).toMatch(/again/i);
+    expect(readFileSync(configPath(), "utf8")).toBe(seeded);
+    expect(treeDigest(root)).toEqual(before);
+  });
+
+  test("a config already carrying backend = none beside the table reports the removal remedy", async () => {
+    jiraConfigText();
+    writeFileSync(configPath(), readFileSync(configPath(), "utf8").replace('backend = "jira"', 'backend = "none"'));
+    const err = await refusal({
+      root,
+      git: gitStub(),
+      output: JSON_CTX,
+      stdout: capture(),
+      stderr: capture(),
+      clock: FIXED_CLOCK,
+      args: ["--tracker", "none"],
+      trackerEnvironment: () => detectedEnvironment(),
+      jira: fakeJira(),
+    });
+    expect(err?.type).toBe("validation");
+    expect(err?.message).toContain("delete the lines from [tracker.jira] to the next table");
+  });
+
+  test("the wizard refuses selecting none beside a [tracker.jira] table before writing or initializing git", async () => {
+    const seeded = jiraConfigText();
+    const git = gitStub();
+    const before = treeDigest(root);
+    const err = await refusal({
+      root,
+      git,
+      output: JSON_CTX,
+      stdout: capture(),
+      stderr: capture(),
+      clock: FIXED_CLOCK,
+      stdinIsTTY: true,
+      stderrIsTTY: true,
+      prompter: scriptedPrompter({ tracker: "none", site: "none", obsidian: false }),
+      agentAvailability: () => ({ claude: false, codex: false }),
+      trackerEnvironment: () => detectedEnvironment(),
+      jira: fakeJira(),
+    });
+    expect(err?.type).toBe("validation");
+    expect(git.initCalls).toBe(0);
+    expect(readFileSync(configPath(), "utf8")).toBe(seeded);
+    expect(treeDigest(root)).toEqual(before);
+  });
+
+  test("quest and backlog selections beside the [tracker.jira] table work as before", async () => {
+    for (const backend of ["quest", "backlog"] as const) {
+      jiraConfigText();
+      const { code, result } = await init({
+        args: ["--tracker", backend],
+        adapter: fakeAdapter([], { probe: "ok" }),
+      });
+      expect(code).toBe(0);
+      expect(result.tracker).toBe(backend);
+      const tracker = loadConfig({ root, env: {} }).tracker;
+      expect(tracker.backend).toBe(backend);
+      expect(tracker.jira?.board).toBe("42");
+      expect(tracker.jira?.defaultLabels).toEqual(["ops", "team"]);
+    }
   });
 });
 
@@ -4274,5 +4872,71 @@ describe("lore init — schemas follow the declared OKF version (OCTX-954)", () 
     const exported = runSchema({ root, output: JSON_CTX, args: ["export"], stdout: capture(), stderr: capture() });
     expect(exported).toBe(0);
     expect(readFileSync(schemaPath(root), "utf8")).toBe(fromInit);
+  });
+});
+
+describe("lore init — an existing 1.0.2 settings file keeps its commented Jira block (OCTX-1011)", () => {
+  test("check, sync and init run again leave the file and the whole tree unchanged, with no warning", async () => {
+    const oldTemplate = readFileSync(join(import.meta.dir, "fixtures/config-toml-1.0.2.toml"), "utf8");
+    expect(oldTemplate).toContain("# [tracker.jira]");
+    expect(oldTemplate).toContain("`jira init --yes`");
+    const created = await init({ args: ["--no-tracker"] });
+    expect(created.code).toBe(0);
+    const configPath = join(root, ".opum/context/config.toml");
+    writeFileSync(configPath, oldTemplate);
+
+    // The first sync settles docs/index.md and docs/log.md; after that the tree is at rest.
+    const settleStderr = capture();
+    const settleCode = await runSync({
+      root,
+      output: JSON_CTX,
+      args: [],
+      stdout: capture(),
+      stderr: settleStderr,
+      gitAdapter: { history: () => [] },
+      resolveHead: () => null,
+      gitSpawn: cleanGitSpawn(),
+    });
+    expect(settleCode).toBe(0);
+    expect(readFileSync(configPath, "utf8")).toBe(oldTemplate);
+    const before = treeDigest(root);
+
+    const checkStdout = capture();
+    const checkStderr = capture();
+    const checkCode = await runCheck({
+      root,
+      output: JSON_CTX,
+      args: [],
+      stdout: checkStdout,
+      stderr: checkStderr,
+      headCommitDate: () => null,
+    });
+    expect(checkCode).toBe(0);
+    expect(checkStderr.text()).not.toMatch(/warning:|jira/iu);
+    expect(treeDigest(root)).toEqual(before);
+    expect(readFileSync(configPath, "utf8")).toBe(oldTemplate);
+
+    const syncStdout = capture();
+    const syncStderr = capture();
+    const syncCode = await runSync({
+      root,
+      output: JSON_CTX,
+      args: [],
+      stdout: syncStdout,
+      stderr: syncStderr,
+      gitAdapter: { history: () => [] },
+      resolveHead: () => null,
+      gitSpawn: cleanGitSpawn(),
+    });
+    expect(syncCode).toBe(0);
+    expect(syncStderr.text()).not.toMatch(/warning:|jira/iu);
+    expect(treeDigest(root)).toEqual(before);
+    expect(readFileSync(configPath, "utf8")).toBe(oldTemplate);
+
+    const again = await init({ args: ["--no-tracker"] });
+    expect(again.code).toBe(0);
+    expect(again.stderr).not.toMatch(/warning:|jira/iu);
+    expect(treeDigest(root)).toEqual(before);
+    expect(readFileSync(configPath, "utf8")).toBe(oldTemplate);
   });
 });

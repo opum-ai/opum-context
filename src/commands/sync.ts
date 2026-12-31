@@ -106,8 +106,9 @@ import {
   type TrackerPersistenceTicket,
 } from "../tracker-persistence";
 import { parseCommandArgs } from "./args";
-import { readIndexBytes, readSource } from "./discover";
+import { readIndexRawBytes, readSource } from "./discover";
 import { type AtomicRollbackWrite, assertNoSymlinkInAnyPath, ensureDir, writeManyAtomicOrRollback } from "./fswrite";
+import { assertPageIsUtf8Text, assertPagesUnchanged, rawBytesIfPresent } from "./page-guard";
 import { gatherReconciliation, linkedConcepts, readReconcileConfig } from "./reconcile-shared";
 import { spacedFenceTargetError, warnSpacedFencePages } from "./spaced-fence";
 import { assertWriterSeesCheckVersion } from "./writer-version";
@@ -168,17 +169,27 @@ export interface SyncWritePlan {
   }[];
 }
 
+/** Read the raw bytes of an existing source file, keeping {@link readSource}'s error classification. */
+function readSourceBytes(abs: string, display: string): Buffer {
+  try {
+    return readFileSync(abs);
+  } catch (cause) {
+    readSource(abs, display);
+    throw cause;
+  }
+}
+
 /**
- * The RAW bytes at `abs`, or `undefined` when the file is absent. Plan digests are taken over these,
- * never over a decoded string: two different invalid-UTF-8 byte sequences decode to the same U+FFFD
- * text and would hash equal, which is exactly the false match a pre-image check must not allow.
+ * Read the raw bytes of an optional file, or `undefined` when it is absent, keeping
+ * {@link readFileIfPresent}'s error classification.
  */
-function rawBytesIfPresent(abs: string): Buffer | undefined {
+function readOptionalBytes(abs: string, display: string): Buffer | undefined {
   try {
     return readFileSync(abs);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw cause;
+    readFileIfPresent(abs, display);
+    return readFileSync(abs);
   }
 }
 
@@ -348,12 +359,14 @@ export async function runSync(options: SyncOptions): Promise<number> {
   // bundle-relative path -> new bytes. Rollback restores the raw bytes read directly before the
   // first swap (OCTX-961), never decoded text re-encoded.
   const writes = new Map<string, string>();
+  const readFrom = new Map<string, Buffer | undefined>();
   const taskStatusField = taskRollupFieldFor(graph.state.okfVersion);
   const bundleProfile = profileForBundle(profile, graph.state);
   const editedKeys = caps.frontmatterWrites === "edited-keys";
   for (const { concept, newTaskStatus, rows } of targets) {
     const docPath = `${DOCS_DIR}/${concept.path}`;
-    const original = readSource(join(docsRoot, concept.path), docPath);
+    const originalBytes = readSourceBytes(join(docsRoot, concept.path), docPath);
+    const original = originalBytes.toString("utf8");
     // Derived from the FRESHLY re-read `original` bytes, not the stale in-memory `concept` object
     // captured (in `targets`, via `gatherReconciliation`) before the async Backlog round-trip: a
     // concurrent on-disk edit landing on this doc during that round-trip must survive a
@@ -377,6 +390,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
       : regenerateTaskBlock(base, rows, { docPath });
     if (final !== original) {
       writes.set(concept.path, final);
+      readFrom.set(concept.path, originalBytes);
     }
   }
 
@@ -391,7 +405,7 @@ export async function runSync(options: SyncOptions): Promise<number> {
   }
   writtenLint.flush({ color: options.output.color, stderr: options.stderr });
 
-  const regenerated = parsed.noIndex ? undefined : regenerateIndexAndLog(options, docsRoot, graph, writes);
+  const regenerated = parsed.noIndex ? undefined : regenerateIndexAndLog(options, docsRoot, graph, writes, readFrom);
   const orphanedIndexes = regenerated?.orphanedIndexes ?? [];
 
   // Emitted BEFORE the write, and on `--dry-run` too: the whole point is that the loss is visible in
@@ -463,23 +477,45 @@ export async function runSync(options: SyncOptions): Promise<number> {
     // if a later one throws, rather than leaving an arbitrary prefix of `writes` committed and the
     // rest not.
     const rollbackWrites: AtomicRollbackWrite[] = [];
-    for (const [path, after] of writes) {
+    const writeEntries = [...writes];
+    for (const [path, after] of writeEntries) {
       const rel = `${DOCS_DIR}/${path}`;
       ensureDir(options.root, dirname(rel));
       const abs = join(docsRoot, path);
       rollbackWrites.push({ abs, relPath: rel, before: readBytesIfPresent(abs, rel), after });
     }
-    // Record the computed write set BEFORE touching disk, so a concurrent waiter can replay the
-    // computation in its own checkout (LCLI-792, DEC-282 (a7) item 2). A failure below throws out of
-    // the run, so nothing is ever cached for a plan that did not apply here.
-    options.planSink?.({
-      writes: [...writes].map(([path, after]) => ({
+    for (const path of writes.keys()) {
+      assertPageIsUtf8Text(`${DOCS_DIR}/${path}`, readFrom.get(path), "sync");
+    }
+    const plan: SyncWritePlan = {
+      writes: writeEntries.map(([path, after]) => ({
         path,
         after,
-        // The bytes ON DISK now, immediately before the write, hashed raw (nit N1).
-        beforeDigest: digestOf(rawBytesIfPresent(join(docsRoot, path))),
+        beforeDigest: digestOf(readFrom.get(path)),
       })),
-    });
+    };
+    // Compare once more, directly before the write: every page AND its rollback copy must still
+    // hold the bytes the write was computed from. A difference is the conflict of today, with
+    // nothing written and no plan recorded for a waiter.
+    assertPagesUnchanged(docsRoot, readFrom, "sync");
+    for (let i = 0; i < writeEntries.length; i++) {
+      const [path] = writeEntries[i] as [string, string];
+      const expected = readFrom.get(path);
+      const before = rollbackWrites[i]?.before;
+      const same = expected === undefined ? before === undefined : before?.equals(expected) === true;
+      if (same) continue;
+      const rel = `${DOCS_DIR}/${path}`;
+      throw new LoreError(
+        "conflict",
+        `${rel} changed while sync was running; nothing was written — run sync again.`,
+        "run sync again",
+        { path: rel },
+      );
+    }
+    // Record the computed write set BEFORE touching disk, so a concurrent waiter can replay the
+    // computation in its own checkout (LCLI-792, DEC-282 (a7) item 2). A failure above throws out of
+    // the run, so nothing is ever cached for a plan that did not apply here.
+    options.planSink?.(plan);
     writeManyAtomicOrRollback(rollbackWrites);
   }
 
@@ -589,6 +625,12 @@ export async function applySyncWritePlan(root: string, plan: SyncWritePlan): Pro
     ensureDir(root, dirname(relPath));
     rollbackWrites.push({ abs, relPath, before: readBytesIfPresent(abs, relPath), after: write.after });
   }
+  for (let i = 0; i < pending.length; i++) {
+    const { write, abs } = pending[i] as (typeof pending)[number];
+    const before = rollbackWrites[i]?.before;
+    if (digestOf(rawBytesIfPresent(abs)) !== write.beforeDigest) return false;
+    if (digestOf(before) !== write.beforeDigest) return false;
+  }
   writeManyAtomicOrRollback(rollbackWrites);
 
   await sweepTrackerStorage(
@@ -653,6 +695,7 @@ function regenerateIndexAndLog(
   docsRoot: string,
   graph: BundleGraph,
   writes: Map<string, string>,
+  readFrom: Map<string, Buffer | undefined>,
 ): {
   orphanedIndexes: readonly string[];
   log: LogMergeStats;
@@ -660,12 +703,17 @@ function regenerateIndexAndLog(
   firstForeignLine: number | undefined;
 } {
   const caps = okfCapabilities(graph.state.okfVersion);
-  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
+  // Each index page is read ONCE as raw bytes; its text is derived from those same bytes so an
+  // edit between two reads can never be mistaken for the state the page was computed from.
+  const diskIndexRaw = readIndexRawBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
+  const diskIndexBytes = new Map<string, string>();
+  for (const [path, raw] of diskIndexRaw) diskIndexBytes.set(path, raw.toString("utf8"));
   const regeneratedIndexes = generateIndexes(graph, { existing: diskIndexBytes });
   for (const [path, bytes] of regeneratedIndexes) {
     const before = diskIndexBytes.get(path);
     if (bytes !== before) {
       writes.set(path, bytes);
+      readFrom.set(path, diskIndexRaw.get(path));
     }
   }
   const orphaned = orphanedIndexPaths(graph, diskIndexBytes).filter((path) => {
@@ -679,7 +727,8 @@ function regenerateIndexAndLog(
   // (LCLI-474, `core/log.ts`). The no-HEAD branch needs it just as much as the normal one — a
   // repository whose HEAD does not resolve has the emptiest possible history, so replacing there
   // would erase the whole file.
-  const existingLog = readFileIfPresent(join(docsRoot, LOG_FILE), `${DOCS_DIR}/${LOG_FILE}`);
+  const existingLogBytes = readOptionalBytes(join(docsRoot, LOG_FILE), `${DOCS_DIR}/${LOG_FILE}`);
+  const existingLog = existingLogBytes?.toString("utf8");
   const logOptions = { root: DOCS_DIR, existing: existingLog, format: caps.logFormat };
   const resolveHead = options.resolveHead ?? resolveHeadSha;
   const headSha = resolveHead(options.root);
@@ -689,6 +738,7 @@ function regenerateIndexAndLog(
       : buildLogWithStats(options.gitAdapter ?? realGitAdapter(options.root), { to: headSha }, logOptions);
   if (regenerated.bytes !== existingLog) {
     writes.set(LOG_FILE, regenerated.bytes);
+    readFrom.set(LOG_FILE, existingLogBytes);
   }
   const firstConversion = regenerated.stats.converted === true && !logHasDateHeading(existingLog);
   return {

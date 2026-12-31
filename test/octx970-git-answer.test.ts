@@ -293,7 +293,7 @@ describe("the ignored-files question (discover.ts)", () => {
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "status" ? killedAnswer() : undefined),
+      (args) => (args.includes("status") ? killedAnswer() : undefined),
     );
   });
 
@@ -309,7 +309,7 @@ describe("the ignored-files question (discover.ts)", () => {
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "status" ? emptyAnswer() : undefined),
+      (args) => (args.includes("status") ? emptyAnswer() : undefined),
     );
   });
 
@@ -322,7 +322,7 @@ describe("the ignored-files question (discover.ts)", () => {
         expect(error).toBeInstanceOf(GitAnswerError);
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "status" ? okAnswer("!! reference/secret.md\0") : undefined),
+      (args) => (args.includes("status") ? okAnswer("!! reference/secret.md\0") : undefined),
     );
   });
 
@@ -341,7 +341,7 @@ describe("the ignored-files question (discover.ts)", () => {
         expect(exitCodeFor(error)).toBe(6);
       },
       (args) =>
-        args[0] === "status"
+        args.includes("status")
           ? {
               exitCode: 128,
               signal: null,
@@ -399,7 +399,7 @@ describe("the ignored-files question (discover.ts)", () => {
             thrown = error;
           }
         })(),
-      (args) => (args[0] === "status" && args[1] === "--porcelain=v1" ? killedAnswer() : undefined),
+      (args) => (args.includes("status") && args.includes("--porcelain=v1") ? killedAnswer() : undefined),
     );
     expect(thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(thrown)).toBe(6);
@@ -454,7 +454,7 @@ Lore MUST produce identical output for identical input.
             thrown = error;
           }
         },
-        (args) => (args[0] === "status" && args[1] === "--porcelain=v1" ? answer() : undefined),
+        (args) => (args.includes("status") && args.includes("--porcelain=v1") ? answer() : undefined),
       );
       expect(thrown).toBeInstanceOf(GitAnswerError);
       expect(exitCodeFor(thrown)).toBe(6);
@@ -476,7 +476,7 @@ Lore MUST produce identical output for identical input.
         }
       },
       (args) =>
-        args[0] === "status" && args[1] === "--porcelain=v1"
+        args.includes("status") && args.includes("--porcelain=v1")
           ? {
               exitCode: 128,
               signal: null,
@@ -549,7 +549,7 @@ Lore MUST produce identical output for identical input.
               thrown = error;
             }
           })(),
-        (initArgs) => (initArgs[0] === "status" && initArgs[1] === "--porcelain=v1" ? killedAnswer() : undefined),
+        (initArgs) => (initArgs.includes("status") && initArgs.includes("--porcelain=v1") ? killedAnswer() : undefined),
       );
       expect(thrown).toBeInstanceOf(GitAnswerError);
       expect(exitCodeFor(thrown)).toBe(6);
@@ -666,10 +666,12 @@ describe("the backlog/ commit questions (state.ts and tracker-persistence.ts)", 
       writeFileSync(
         join(bin, "git"),
         `#!/bin/sh
-if [ -n "$OCTX970_STATE_MODE" ] && [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then
-  if [ "$OCTX970_STATE_MODE" = "kill" ]; then kill -INT $$; fi
-  if [ "$OCTX970_STATE_MODE" = "empty" ]; then exit 0; fi
-fi
+for a in "$@"; do if [ "$a" = "--is-inside-work-tree" ]; then
+  if [ -n "$OCTX970_STATE_MODE" ]; then
+    if [ "$OCTX970_STATE_MODE" = "kill" ]; then kill -INT $$; fi
+    if [ "$OCTX970_STATE_MODE" = "empty" ]; then exit 0; fi
+  fi
+fi; done
 exec ${shQuote(REAL_GIT)} "$@"
 `,
       );
@@ -772,7 +774,7 @@ describe("the init preflight questions (git-preflight.ts)", () => {
       writeFileSync(
         join(bin, "git"),
         `#!/bin/sh
-if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then exit 0; fi
+for a in "$@"; do if [ "$a" = "--is-inside-work-tree" ]; then exit 0; fi; done
 exec ${shQuote(REAL_GIT)} "$@"
 `,
       );
@@ -832,7 +834,7 @@ describe("the workspace member branch question (workspace-source.ts)", () => {
             }
           })(),
         (args, options) =>
-          args[0] === "symbolic-ref" && options?.cwd !== undefined && basename(options.cwd) === "beta"
+          args.includes("symbolic-ref") && options?.cwd !== undefined && basename(options.cwd) === "beta"
             ? killedAnswer()
             : undefined,
       );
@@ -856,7 +858,7 @@ describe("the workspace member branch question (workspace-source.ts)", () => {
             thrown = error;
           }
         })(),
-      (args) => (args[0] === "symbolic-ref" ? emptyAnswer() : undefined),
+      (args) => (args.includes("symbolic-ref") ? emptyAnswer() : undefined),
     );
     expect(thrown).toBeInstanceOf(GitAnswerError);
     expect((thrown as Error).message).toContain("ended well but gave no answer");
@@ -944,7 +946,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   test("a killed or empty resolve answer makes the ref unreadable naming the killed git", async () => {
     let resolves = 0;
     const killed = await view(crossRepo("cr-resolve-killed"), (args) => {
-      if (args[0] !== "rev-parse" || args[1] !== "--verify") return undefined;
+      if (!args.includes("rev-parse") || !args.includes("--verify")) return undefined;
       resolves += 1;
       return resolves === 2 ? killedAnswer() : undefined;
     });
@@ -961,7 +963,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
 
     let empties = 0;
     const empty = await view(crossRepo("cr-resolve-empty"), (args) => {
-      if (args[0] !== "rev-parse" || args[1] !== "--verify") return undefined;
+      if (!args.includes("rev-parse") || !args.includes("--verify")) return undefined;
       empties += 1;
       return empties === 2 ? emptyAnswer() : undefined;
     });
@@ -977,7 +979,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
     // Only the FIRST ref's docs archive loses its answer; the second ref is still read.
     let archives = 0;
     const { thrown, warnings } = await view(crossRepo("cr-archive"), (args) => {
-      if (args[0] !== "archive") return undefined;
+      if (!args.includes("archive")) return undefined;
       archives += 1;
       return archives === 1 ? killedAnswer() : undefined;
     });
@@ -989,7 +991,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
     // The docs archive answers first; the profile archive is the SECOND archive call.
     let archives = 0;
     const { thrown, warnings } = await view(crossRepo("cr-profile"), (args) => {
-      if (args[0] !== "archive") return undefined;
+      if (!args.includes("archive")) return undefined;
       archives += 1;
       return archives === 2 ? killedAnswer() : undefined;
     });
@@ -1001,7 +1003,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   test("a killed origin answer to the anchor check is the drift error naming it, never 'no origin'", async () => {
     const { thrown } = await openPrs(
       fetchableCrossRepo("cr-hasremote"),
-      (args) => (args[0] === "remote" ? killedAnswer() : undefined),
+      (args) => (args.includes("remote") ? killedAnswer() : undefined),
       false,
     );
     expect(thrown).toBeInstanceOf(GitAnswerError);
@@ -1012,7 +1014,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   test("an empty origin answer to the anchor check is the drift error too: a configured remote always prints its URL", async () => {
     const { thrown } = await openPrs(
       fetchableCrossRepo("cr-hasremote-empty"),
-      (args) => (args[0] === "remote" ? emptyAnswer() : undefined),
+      (args) => (args.includes("remote") ? emptyAnswer() : undefined),
       false,
     );
     expect(thrown).toBeInstanceOf(GitAnswerError);
@@ -1027,7 +1029,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
     ] as const) {
       const { thrown } = await openPrs(
         fetchableCrossRepo(`cr-anchor-${slug}`),
-        (args) => (args[0] === "rev-parse" && args[1] === "--verify" ? answer() : undefined),
+        (args) => (args.includes("rev-parse") && args.includes("--verify") ? answer() : undefined),
         false,
       );
       expect(thrown).toBeInstanceOf(LoreError);
@@ -1041,7 +1043,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   test("an empty archive answer makes the ref unreadable naming the question", async () => {
     let archives = 0;
     const { thrown, warnings } = await view(crossRepo("cr-archive-empty"), (args) => {
-      if (args[0] !== "archive") return undefined;
+      if (!args.includes("archive")) return undefined;
       archives += 1;
       return archives === 1 ? emptyAnswer() : undefined;
     });
@@ -1085,7 +1087,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   test("a killed has-object answer makes the pull-request ref unreadable naming the killed git", async () => {
     const { thrown, warnings } = await openPrs(
       fetchableCrossRepo("cr-has-object"),
-      (args) => (args[0] === "cat-file" ? killedAnswer() : undefined),
+      (args) => (args.includes("cat-file") ? killedAnswer() : undefined),
       true,
     );
     expect(thrown).toBeNull();
@@ -1097,7 +1099,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
     // judged — the view then reads the (local) ref successfully, never a false unreadable.
     const { thrown, result, warnings } = await openPrs(
       fetchableCrossRepo("cr-has-object-empty"),
-      (args) => (args[0] === "cat-file" ? emptyAnswer() : undefined),
+      (args) => (args.includes("cat-file") ? emptyAnswer() : undefined),
       true,
     );
     expect(thrown).toBeNull();
@@ -1110,7 +1112,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
   test("a killed fetch answer makes the ref unreadable naming the killed git", async () => {
     const { thrown, warnings } = await openPrs(
       fetchableCrossRepo("cr-fetch"),
-      (args) => (args[0] === "fetch" ? killedAnswer() : undefined),
+      (args) => (args.includes("fetch") ? killedAnswer() : undefined),
       true,
     );
     expect(thrown).toBeNull();
@@ -1125,7 +1127,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
     const { thrown, result, warnings } = await openPrs(
       fetchableCrossRepo("cr-fetch-empty"),
       (args) => {
-        if (args[0] !== "fetch") return undefined;
+        if (!args.includes("fetch")) return undefined;
         fetches += 1;
         return fetches === 2 ? emptyAnswer() : undefined;
       },
@@ -1200,7 +1202,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
       // (the second) loses its answer, so dev is still read and --allow-partial can answer.
       let heads = 0;
       const killSecondHead = (args: readonly string[]): ChildAnswer | undefined => {
-        if (args[0] !== "rev-parse" || args[1] !== "FETCH_HEAD") return undefined;
+        if (!args.includes("rev-parse") || !args.includes("FETCH_HEAD")) return undefined;
         heads += 1;
         return heads === 2 ? answer() : undefined;
       };
@@ -1222,7 +1224,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
         refusedFixture.root,
         refusedFixture.prSha,
         (args) => {
-          if (args[0] !== "rev-parse" || args[1] !== "FETCH_HEAD") return undefined;
+          if (!args.includes("rev-parse") || !args.includes("FETCH_HEAD")) return undefined;
           refusedHeads += 1;
           return refusedHeads === 2 ? answer() : undefined;
         },
@@ -1268,7 +1270,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
           });
         })(),
       (args) => {
-        if (args[0] !== "rev-parse" || args[1] !== "FETCH_HEAD") return undefined;
+        if (!args.includes("rev-parse") || !args.includes("FETCH_HEAD")) return undefined;
         heads += 1;
         return heads === 2 ? killedAnswer() : undefined;
       },
@@ -1311,7 +1313,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
             }
           })(),
         (args) => {
-          if (args[0] !== "remote") return undefined;
+          if (!args.includes("remote")) return undefined;
           remoteCalls += 1;
           return remoteCalls === 2 ? killedAnswer() : undefined;
         },
@@ -1362,7 +1364,7 @@ describe("the cross-ref view's git questions (cross-ref.ts and forge.ts)", () =>
           }
         })(),
       (args) => {
-        if (args[0] !== "remote") return undefined;
+        if (!args.includes("remote")) return undefined;
         remoteCalls += 1;
         return remoteCalls === 2 ? emptyAnswer() : undefined;
       },
@@ -1406,7 +1408,7 @@ nativeDescribe(
                 retrieval: loadRetrievalGraph,
               });
             })(),
-          (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+          (args) => (args.includes("rev-parse") && args.includes("HEAD") ? killedAnswer() : undefined),
         );
         expect(await code).toBe(0);
         expect(out.text()).toContain("reference/page");
@@ -1429,7 +1431,7 @@ nativeDescribe(
               retrieval: loadRetrievalGraph,
             });
           })(),
-        (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+        (args) => (args.includes("rev-parse") && args.includes("HEAD") ? killedAnswer() : undefined),
       );
       expect(await graphCode).toBe(0);
       expect(graphErr.text()).toContain("`git rev-parse HEAD` was terminated by SIGKILL");
@@ -1448,7 +1450,7 @@ nativeDescribe(
               thrown = error;
             }
           })(),
-        (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? killedAnswer() : undefined),
+        (args) => (args.includes("rev-parse") && args.includes("HEAD") ? killedAnswer() : undefined),
       );
       expect(thrown).toBeInstanceOf(GitAnswerError);
       expect(exitCodeFor(thrown)).toBe(6);
@@ -1473,7 +1475,7 @@ describe("the status-before-write question (backlog.ts)", () => {
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "status" ? killedAnswer() : undefined),
+      (args) => (args.includes("status") ? killedAnswer() : undefined),
     );
 
     await withInjectedGitAnswer(
@@ -1481,7 +1483,7 @@ describe("the status-before-write question (backlog.ts)", () => {
         // The output is not read and the exit code decides: an exit-0 empty answer IS "clean".
         expect(() => adapter.assertWriteReady?.()).not.toThrow();
       },
-      (args) => (args[0] === "status" ? emptyAnswer() : undefined),
+      (args) => (args.includes("status") ? emptyAnswer() : undefined),
     );
   });
 });
@@ -1507,7 +1509,7 @@ describe("the origin question (decision-ref.ts)", () => {
           "cannot qualify a decision id: `git remote get-url origin` was terminated by SIGKILL: could not read the repository's `origin` remote",
         );
       },
-      (args) => (args[0] === "remote" ? killedAnswer() : undefined),
+      (args) => (args.includes("remote") ? killedAnswer() : undefined),
     );
   });
 
@@ -1523,7 +1525,7 @@ describe("the origin question (decision-ref.ts)", () => {
           "cannot qualify a decision id: `git remote get-url origin` ended well but gave no answer",
         );
       },
-      (args) => (args[0] === "remote" ? emptyAnswer() : undefined),
+      (args) => (args.includes("remote") ? emptyAnswer() : undefined),
     );
   });
 
@@ -1551,7 +1553,7 @@ describe("the history questions (git.ts)", () => {
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "rev-parse" && args[1] === "HEAD" ? emptyAnswer() : undefined),
+      (args) => (args.includes("rev-parse") && args.includes("HEAD") ? emptyAnswer() : undefined),
     );
   });
 
@@ -1569,7 +1571,7 @@ describe("the history questions (git.ts)", () => {
       () => {
         expect(resolveHeadSha(root)).toBeNull();
       },
-      (args) => (args[0] === "symbolic-ref" ? emptyAnswer() : undefined),
+      (args) => (args.includes("symbolic-ref") ? emptyAnswer() : undefined),
     );
   });
 
@@ -1596,7 +1598,7 @@ describe("the history questions (git.ts)", () => {
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "show" ? emptyAnswer() : undefined),
+      (args) => (args.includes("show") ? emptyAnswer() : undefined),
     );
   });
 
@@ -1612,7 +1614,7 @@ describe("the history questions (git.ts)", () => {
         );
         expect(exitCodeFor(error)).toBe(6);
       },
-      (args) => (args[0] === "rev-list" ? emptyAnswer() : undefined),
+      (args) => (args.includes("rev-list") ? emptyAnswer() : undefined),
     );
   });
 
@@ -1643,7 +1645,7 @@ describe("the history questions (git.ts)", () => {
       () => {
         expect(gitTrackedState(root, "docs/index.md")).toBe("tracked");
       },
-      (args) => (args[0] === "ls-files" ? emptyAnswer() : undefined),
+      (args) => (args.includes("ls-files") ? emptyAnswer() : undefined),
     );
   });
 });
@@ -1690,35 +1692,35 @@ describe("the lock questions (advisory-lock.ts)", () => {
   const impossibleQuestions = [
     {
       slug: "common-dir",
-      match: (args: readonly string[]) => args[0] === "rev-parse" && args[1] === "--git-common-dir",
+      match: (args: readonly string[]) => args.includes("--git-common-dir"),
       killedText:
         "`git rev-parse --git-common-dir` was terminated by SIGKILL: could not find the repository's common directory to take the check/sync lock",
     },
     {
       slug: "top-folder",
-      match: (args: readonly string[]) => args[0] === "rev-parse" && args[1] === "--show-toplevel",
+      match: (args: readonly string[]) => args.includes("--show-toplevel"),
       killedText:
         "`git rev-parse --show-toplevel` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     },
     {
       slug: "head",
-      match: (args: readonly string[]) => args[0] === "rev-parse" && args[1] === "HEAD",
+      match: (args: readonly string[]) => args.includes("rev-parse") && args.includes("HEAD"),
       killedText:
         "`git rev-parse HEAD` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     },
     {
       slug: "date",
-      match: (args: readonly string[]) => args[0] === "show" && args[1] === "-s" && args[3] === "HEAD",
+      match: (args: readonly string[]) => args.includes("show") && args.includes("--format=%cI"),
       killedText:
         "`git show -s --format=%cI HEAD` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     },
     {
-      // OCTX-970 part 2: the index-path question that points the diff's forced refresh away from
-      // the real index is judged like every other question.
-      slug: "index-path",
-      match: (args: readonly string[]) => args[0] === "rev-parse" && args[1] === "--git-path",
+      // OCTX-1008: the object-format question that decides how the worktree bytes are hashed as a
+      // git blob is judged like every other question.
+      slug: "object-format",
+      match: (args: readonly string[]) => args.includes("--show-object-format"),
       killedText:
-        "`git rev-parse --git-path index` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+        "`git rev-parse --show-object-format` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     },
   ] as const;
 
@@ -1757,7 +1759,7 @@ describe("the lock questions (advisory-lock.ts)", () => {
     makeCheckRepo(root);
     let seen = 0;
     const result = await lockedRun(root, (args) => {
-      if (args[0] !== "rev-parse" || args[1] !== "--show-toplevel") return undefined;
+      if (!args.includes("--show-toplevel")) return undefined;
       seen += 1;
       return seen === 2 ? emptyAnswer() : undefined;
     });
@@ -1767,10 +1769,10 @@ describe("the lock questions (advisory-lock.ts)", () => {
     expect(existsSync(resultPath(root))).toBe(false);
   });
 
-  test("a killed diff or untracked answer is a drift error; the command never runs", async () => {
+  test("a killed worktree or untracked answer is a drift error; the command never runs", async () => {
     for (const [slug, match] of [
-      ["diff", (args: readonly string[]) => args[2] === "diff"],
-      ["untracked", (args: readonly string[]) => args[0] === "status"],
+      ["worktree", (args: readonly string[]) => args.includes("diff-files")],
+      ["untracked", (args: readonly string[]) => args.includes("ls-files") && args.includes("--others")],
     ] as const) {
       const root = freshRoot(`l-${slug}-killed`);
       makeCheckRepo(root);
@@ -1786,111 +1788,58 @@ describe("the lock questions (advisory-lock.ts)", () => {
     }
   });
 
-  test("an empty exit-0 diff answer reads as 'no differences' even with a changed tracked file", async () => {
+  test("an empty exit-0 worktree answer reads as 'no differences' even with a changed tracked file", async () => {
     const root = freshRoot("l-diff-empty-ok");
     makeCheckRepo(root);
     writeFileSync(join(root, "docs", "reference", "page.md"), REF("Page", "Body changed."));
-    const result = await lockedRun(root, (args) => (args[2] === "diff" ? emptyAnswer() : undefined));
+    const result = await lockedRun(root, (args) => (args.includes("diff-files") ? emptyAnswer() : undefined));
     expect(result.thrown).toBeNull();
     expect(result.ran).toBe(true);
     expect(existsSync(resultPath(root))).toBe(true);
   });
 
-  test("a diff that reports differences (exit 1) but gave no output is a drift error", async () => {
-    const root = freshRoot("l-diff-exit1-empty");
-    makeCheckRepo(root);
-    writeFileSync(join(root, "docs", "reference", "page.md"), REF("Page", "Body changed."));
-    const exitOneEmpty: ChildAnswer = {
-      exitCode: 1,
-      signal: null,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-      pid: 1,
-    };
-    const result = await lockedRun(root, (args) => (args[2] === "diff" ? exitOneEmpty : undefined));
-    expect(result.thrown).toBeInstanceOf(GitAnswerError);
-    expect(exitCodeFor(result.thrown)).toBe(6);
-    expect((result.thrown as Error).message).toBe(
-      "`git diff HEAD --binary --no-color --no-ext-diff --no-textconv --exit-code` reported differences (exit 1) but gave no output: could not compute the tree hash for the check/sync lock",
-    );
-    expect(result.ran).toBe(false);
-    expect(existsSync(resultPath(root))).toBe(false);
-    expect(existsSync(lockPath(root))).toBe(false);
-  });
-
-  test("on the unborn branch, diff --cached with staged files, exit 1 and no output, is a drift error", async () => {
-    const root = freshRoot("l-unborn-diff-exit1-empty");
-    write(root, ".opum/context/config.toml", 'root = "docs"\n');
-    write(root, "docs/index.md", "# Docs\n");
-    initRepo(root); // no commits
-    gitRun(root, ["add", "-A"]);
-    const exitOneEmpty: ChildAnswer = {
-      exitCode: 1,
-      signal: null,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-      pid: 1,
-    };
-    const result = await lockedRun(root, (args) => (args[2] === "diff" ? exitOneEmpty : undefined));
-    expect(result.thrown).toBeInstanceOf(GitAnswerError);
-    expect(exitCodeFor(result.thrown)).toBe(6);
-    expect((result.thrown as Error).message).toBe(
-      "`git diff --cached --binary --no-color --no-ext-diff --no-textconv --exit-code` reported differences (exit 1) but gave no output: could not compute the tree hash for the check/sync lock",
-    );
-    expect(result.ran).toBe(false);
-    expect(existsSync(resultPath(root))).toBe(false);
-    expect(existsSync(lockPath(root))).toBe(false);
-  });
-
-  test("on the unborn branch a killed diff --cached is a drift error; an exit-0 empty one is the empty index", async () => {
+  test("on the unborn branch a killed staged listing is a drift error; an exit-0 empty one is the empty index", async () => {
     const unborn = (slug: string): string => {
       const root = freshRoot(slug);
       write(root, ".opum/context/config.toml", 'root = "docs"\n');
       write(root, "docs/index.md", "# Docs\n");
-      initRepo(root); // no commits: the hash asks for the index diff
+      initRepo(root); // no commits: the hash asks for the index listing
       return root;
     };
-    const killedRoot = unborn("l-unborn-diff-killed");
-    const killed = await lockedRun(killedRoot, (args) => (args[2] === "diff" ? killedAnswer() : undefined));
+    const staged = (args: readonly string[]): boolean => args.includes("ls-files") && args.includes("-s");
+    const killedRoot = unborn("l-unborn-staged-killed");
+    const killed = await lockedRun(killedRoot, (args) => (staged(args) ? killedAnswer() : undefined));
     expect(killed.thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(killed.thrown)).toBe(6);
-    expect((killed.thrown as Error).message).toContain("git diff --cached");
+    expect((killed.thrown as Error).message).toContain("git ls-files -s -z");
     expect(killed.ran).toBe(false);
 
-    const emptyRoot = unborn("l-unborn-diff-empty");
-    const empty = await lockedRun(emptyRoot, (args) => (args[2] === "diff" ? emptyAnswer() : undefined));
+    const emptyRoot = unborn("l-unborn-staged-empty");
+    const empty = await lockedRun(emptyRoot, (args) => (staged(args) ? emptyAnswer() : undefined));
     expect(empty.thrown).toBeNull();
     expect(empty.ran).toBe(true);
   });
 
-  test("with an untracked file present, a killed, empty or headerless untracked answer is a drift error", async () => {
+  test("with an untracked file present, a killed untracked answer is a drift error; an exit-0 empty one is the real 'none'", async () => {
     const untrackedRoot = (slug: string): string => {
       const root = freshRoot(slug);
       makeCheckRepo(root);
       write(root, "docs/untracked.md", "# New\n");
       return root;
     };
+    const untracked = (args: readonly string[]): boolean => args.includes("ls-files") && args.includes("--others");
     const killedRoot = untrackedRoot("l-untracked-answers-killed");
-    const killed = await lockedRun(killedRoot, (args) => (args[0] === "status" ? killedAnswer() : undefined));
+    const killed = await lockedRun(killedRoot, (args) => (untracked(args) ? killedAnswer() : undefined));
     expect(killed.thrown).toBeInstanceOf(GitAnswerError);
     expect(exitCodeFor(killed.thrown)).toBe(6);
     expect(killed.ran).toBe(false);
 
+    // `git ls-files --others` prints nothing when nothing is untracked: an exit-0 empty answer IS
+    // the real answer, and only a killed child is a lost one (the exit code decides).
     const emptyRoot = untrackedRoot("l-untracked-answers-empty");
-    const empty = await lockedRun(emptyRoot, (args) => (args[0] === "status" ? emptyAnswer() : undefined));
-    expect(empty.thrown).toBeInstanceOf(GitAnswerError);
-    expect(exitCodeFor(empty.thrown)).toBe(6);
-    expect((empty.thrown as Error).message).toContain("ended well but gave no answer");
-    expect(empty.ran).toBe(false);
-
-    // An answer with entries but without the `# branch.…` header was lost, not "no untracked files".
-    const headerlessRoot = untrackedRoot("l-untracked-answers-headerless");
-    const headerless = await lockedRun(headerlessRoot, (args) =>
-      args[0] === "status" ? okAnswer("? docs/untracked.md\0") : undefined,
-    );
-    expect(headerless.thrown).toBeInstanceOf(GitAnswerError);
-    expect(exitCodeFor(headerless.thrown)).toBe(6);
-    expect(headerless.ran).toBe(false);
+    const empty = await lockedRun(emptyRoot, (args) => (untracked(args) ? emptyAnswer() : undefined));
+    expect(empty.thrown).toBeNull();
+    expect(empty.ran).toBe(true);
   });
 
   test("a clean tree's valid empty diff still runs, publishes, and a concurrent waiter reuses it", async () => {
@@ -2242,33 +2191,33 @@ exec ${shQuote(REAL_GIT)} "$@"
     expect(snapshot(root)).toEqual(before);
   });
 
-  test("a killed diff HEAD with a changed tracked file exits 6 and writes nothing", async () => {
+  test("a killed worktree question with a changed tracked file exits 6 and writes nothing", async () => {
     const root = freshRoot("k-diff-head");
     makeCheckRepo(root);
     write(root, "docs/reference/page.md", REF("Page", "Body changed."));
     const before = snapshot(root);
-    const result = await runKillCli(root, ["check", "--json"], { pattern: "diff HEAD" });
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "diff-files --raw" });
     expect(result.code).toBe(6);
     const error = errorEnvelope(result.stderr);
     expect(error.error_type).toBe("drift");
     expect(error.message).toBe(
-      "`git diff HEAD --binary --no-color --no-ext-diff --no-textconv --exit-code` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+      "`git diff-files --raw -z --no-renames --ignore-submodules=dirty --full-index` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     );
     expect(existsSync(advisoryResultPath(join(root, ".git"), "check"))).toBe(false);
     expect(existsSync(advisoryLockPath(join(root, ".git"), "check-sync"))).toBe(false);
     expect(snapshot(root)).toEqual(before);
   });
 
-  test("a killed diff --cached on the unborn branch exits 6 and writes nothing", async () => {
+  test("a killed staged listing on the unborn branch exits 6 and writes nothing", async () => {
     const root = freshRoot("k-diff-cached");
     write(root, ".opum/context/config.toml", 'root = "docs"\n');
     write(root, "docs/index.md", "# Docs\n");
-    initRepo(root); // no commits: the hash asks for the index diff
+    initRepo(root); // no commits: the hash asks for the index listing
     const before = snapshot(root);
-    const result = await runKillCli(root, ["check", "--json"], { pattern: "diff --cached" });
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "ls-files -s" });
     expect(result.code).toBe(6);
     expect(errorEnvelope(result.stderr).message).toBe(
-      "`git diff --cached --binary --no-color --no-ext-diff --no-textconv --exit-code` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+      "`git ls-files -s -z` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     );
     expect(snapshot(root)).toEqual(before);
   });
@@ -2278,10 +2227,10 @@ exec ${shQuote(REAL_GIT)} "$@"
     makeCheckRepo(root);
     write(root, "docs/untracked.md", "# New\n");
     const before = snapshot(root);
-    const result = await runKillCli(root, ["check", "--json"], { pattern: "status --porcelain=v2" });
+    const result = await runKillCli(root, ["check", "--json"], { pattern: "ls-files --others" });
     expect(result.code).toBe(6);
     expect(errorEnvelope(result.stderr).message).toBe(
-      "`git status --porcelain=v2 --branch --untracked-files=all --no-renames -z` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
+      "`git ls-files --others --exclude-standard -z` was terminated by SIGKILL: could not compute the tree hash for the check/sync lock",
     );
     expect(existsSync(advisoryResultPath(join(root, ".git"), "check"))).toBe(false);
     expect(existsSync(advisoryLockPath(join(root, ".git"), "check-sync"))).toBe(false);

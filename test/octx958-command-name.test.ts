@@ -89,8 +89,15 @@ const fakeGit: GitRunner = (root, args) => {
   if (invocation === "rev-parse --show-toplevel") return { ok: true, stdout: root };
   if (invocation === "rev-parse HEAD") return { ok: true, stdout: "abc123\n" };
   if (invocation === "show -s --format=%cI HEAD") return { ok: true, stdout: "2026-12-22T00:00:00Z\n" };
-  if (invocation.startsWith("-c diff.autoRefreshIndex=true diff ")) return { ok: true, stdout: "" };
-  if (invocation.startsWith("status ")) return { ok: true, stdout: "# branch.oid abc123\0# branch.head main\0" };
+  if (invocation === "rev-parse --show-object-format") return { ok: true, stdout: "sha1\n" };
+  if (invocation === "config --null --name-only --get-regexp ^filter\\.") return { ok: true, stdout: "" };
+  if (invocation === "diff-index --cached --raw -z --no-renames --full-index HEAD") return { ok: true, stdout: "" };
+  if (invocation === "ls-files -s -z") return { ok: true, stdout: "" };
+  if (invocation.startsWith("diff-files ")) return { ok: true, stdout: "" };
+  if (invocation === "ls-files --others --exclude-standard -z") return { ok: true, stdout: "" };
+  if (invocation === "ls-files --others --ignored --exclude-standard -z -- :(glob)docs/**/*.md") {
+    return { ok: true, stdout: "" };
+  }
   return { ok: false, stdout: "" };
 };
 

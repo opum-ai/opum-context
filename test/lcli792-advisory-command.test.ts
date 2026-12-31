@@ -424,6 +424,7 @@ async function holderAndWaiter(
   waiterRoot: string,
   duringWait: () => void,
   streams?: { holder?: Writer; waiter?: Writer; holderErr?: Writer; waiterErr?: Writer },
+  planAfter = REWRITTEN_INDEX,
 ): Promise<{ computes: number; waiterCode: number }> {
   const { now } = clockFrom();
   const entered = deferred<void>();
@@ -441,10 +442,10 @@ async function holderAndWaiter(
     sleep: yieldTurn,
     run: async (stdout, stderr, recordPlan) => {
       computes += 1;
-      recordPlan({ writes: [{ path: "index.md", after: REWRITTEN_INDEX, beforeDigest: ROOT_INDEX_DIGEST }] });
+      recordPlan({ writes: [{ path: "index.md", after: planAfter, beforeDigest: ROOT_INDEX_DIGEST }] });
       entered.resolve();
       await release.promise;
-      writeFileSync(join(holderRoot, "docs", "index.md"), REWRITTEN_INDEX);
+      writeFileSync(join(holderRoot, "docs", "index.md"), planAfter);
       stderr.write("advisory first\n");
       stdout.write("updated docs/index.md\n");
       stderr.write("advisory last\n");
@@ -510,6 +511,30 @@ describe("a reused sync plan is applied under the lock and only over what the ho
     const { computes } = await holderAndWaiter(main, worktree, () => {});
     expect(computes).toBe(1);
     expect(readFileSync(join(worktree, "docs", "index.md"), "utf8")).toBe(REWRITTEN_INDEX);
+  });
+
+  test("an ignored page in one worktree is not named in the other worktree's index", async () => {
+    const main = join(root, "main");
+    gitRepoWithDocs(main);
+    writeFileSync(join(main, ".gitignore"), "docs/private.md\n");
+    expect(git(main, "add", ".gitignore").exitCode).toBe(0);
+    expect(git(main, "commit", "-m", "ignore a docs page").exitCode).toBe(0);
+    const worktree = join(root, "wt");
+    expect(git(main, "worktree", "add", "--detach", worktree, "HEAD").exitCode).toBe(0);
+    writeFileSync(join(main, "docs", "private.md"), "---\ntype: Reference\ntitle: Private Page\n---\n\nBody.\n");
+    const out = sink();
+    const { computes, waiterCode } = await holderAndWaiter(
+      main,
+      worktree,
+      () => {},
+      { waiter: out.writer },
+      "# Docs\n\n- [Private Page](private.md)\n",
+    );
+    expect(computes).toBe(2);
+    expect(waiterCode).toBe(0);
+    expect(readFileSync(join(worktree, "docs", "index.md"), "utf8")).toBe(ROOT_INDEX);
+    expect(readFileSync(join(worktree, "docs", "index.md"), "utf8")).not.toContain("Private Page");
+    expect(out.text()).toBe("recomputed\n");
   });
 });
 

@@ -76,6 +76,13 @@ describe("scaffold — .lore/config.toml default", () => {
     // No *uncommented* token assignment may appear (the committed-token guard in config.ts).
     expect(toml.split("\n").some((line) => /^\s*token\s*=/.test(line))).toBe(false);
   });
+
+  test("no longer includes the commented [tracker.jira] block in a new project's settings", () => {
+    const toml = fileNamed(".lore/config.toml").contents;
+    expect(toml).not.toContain("[tracker.jira]");
+    expect(toml).not.toContain("jira init");
+    expect(toml).not.toMatch(/jira/iu);
+  });
 });
 
 describe("scaffold — .lore/.gitignore", () => {

@@ -12,7 +12,9 @@
  *          sync vacuuming up whatever is dirty under backlog/ regardless of source).
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import {
   chmodSync,
   lstatSync,
@@ -20,6 +22,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -31,7 +34,13 @@ import { realGitAdapter, resolveHeadSha } from "../src/adapters/git";
 import { run } from "../src/cli";
 import { runHelp } from "../src/commands/help";
 import { runUnlink } from "../src/commands/link";
-import { runSync, type SyncOptions, type SyncReport } from "../src/commands/sync";
+import {
+  applySyncWritePlan,
+  runSync,
+  type SyncOptions,
+  type SyncReport,
+  type SyncWritePlan,
+} from "../src/commands/sync";
 import { type GitAdapter, type GitCommit, type GitLogRange, generateLog } from "../src/core/log";
 import { regenerateTaskBlock } from "../src/core/managed-block";
 import { findManifestCommand } from "../src/core/manifest";
@@ -76,6 +85,18 @@ function docExists(rel: string): boolean {
     return false;
   }
 }
+
+/** Whether this filesystem folds names differing only in case: probed at runtime, not by platform. */
+const CASE_INSENSITIVE_FILESYSTEM: boolean = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "lore-case-probe-"));
+  try {
+    writeFileSync(join(dir, "probe"), "");
+    writeFileSync(join(dir, "PROBE"), "");
+    return readdirSync(dir).length === 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 
 /** A fake GitAdapter returning a fixed, empty history (log.md regenerates to just its heading). */
 function emptyGitAdapter(): GitAdapter {
@@ -1086,6 +1107,289 @@ describe("lore sync — LORE-119: a concurrent on-disk edit survives a status-ch
   });
 });
 
+// ── OCTX-1013: a page changed while sync is computing is refused ─────────────────
+
+describe("lore sync — a page changed while sync is computing is refused (OCTX-1013)", () => {
+  test("an edit between computation and write exits conflict, keeps the edit, and a second sync adds the generated parts", async () => {
+    const path = "stories/x.md";
+    writeDoc(path, storyDoc("X", ["lore-1"], "todo"));
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);
+    const edited = `${storyDoc("X", ["lore-1"], "todo")}\nA hand edit made during the run.\n`;
+    let editedOnce = false;
+    const err = await expectSyncError([], adapter, {
+      resolveHead: () => {
+        if (!editedOnce) {
+          editedOnce = true;
+          writeDoc(path, edited);
+        }
+        return FIXED_SHA;
+      },
+    });
+    expect(err.type).toBe("conflict");
+    expect(err.message).toContain("docs/stories/x.md");
+    expect(err.message).toMatch(/run sync again/i);
+    expect(readDoc(path)).toBe(edited);
+    expect(docExists("index.md")).toBe(false);
+    expect(docExists("log.md")).toBe(false);
+
+    const { code } = await syncCmd([], adapter);
+    expect(code).toBe(EXIT_OK);
+    const final = readDoc(path);
+    expect(final).toContain("A hand edit made during the run.");
+    expect(final).toContain("status: done");
+    expect(final).toContain("Title for LORE-1");
+  });
+
+  test("raw bytes that changed while decoded text stayed the same are seen as changed", async () => {
+    const path = "stories/x.md";
+    const base = Buffer.from(storyDoc("X", ["lore-1"], "todo"), "utf8");
+    // The original is valid UTF-8 (the encoded replacement character); the edit is the same text
+    // decoded from a different raw byte, so only a raw-byte comparison sees the change.
+    const originalBytes = Buffer.concat([base, Buffer.from("\uFFFD\n", "utf8")]);
+    const editedBytes = Buffer.concat([base, Buffer.from([0xff, 0x0a])]);
+    expect(originalBytes.toString("utf8")).toBe(editedBytes.toString("utf8"));
+    mkdirSync(join(root, "docs", "stories"), { recursive: true });
+    writeFileSync(join(root, "docs", path), originalBytes);
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);
+    let editedOnce = false;
+    const err = await expectSyncError([], adapter, {
+      resolveHead: () => {
+        if (!editedOnce) {
+          editedOnce = true;
+          writeFileSync(join(root, "docs", path), editedBytes);
+        }
+        return FIXED_SHA;
+      },
+    });
+    expect(err.type).toBe("conflict");
+    expect(err.message).toContain("docs/stories/x.md");
+    expect(readFileSync(join(root, "docs", path))).toEqual(editedBytes);
+    expect(docExists("index.md")).toBe(false);
+  });
+
+  test("a planned page deleted meanwhile is treated as changed", async () => {
+    const path = "stories/x.md";
+    writeDoc(path, storyDoc("X", ["lore-1"], "todo"));
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);
+    let removed = false;
+    const err = await expectSyncError([], adapter, {
+      resolveHead: () => {
+        if (!removed) {
+          removed = true;
+          rmSync(join(root, "docs", path));
+        }
+        return FIXED_SHA;
+      },
+    });
+    expect(err.type).toBe("conflict");
+    expect(err.message).toContain("docs/stories/x.md");
+    expect(docExists(path)).toBe(false);
+    expect(docExists("index.md")).toBe(false);
+  });
+
+  test("a planned page created meanwhile is treated as changed", async () => {
+    const path = "stories/x.md";
+    const originalDoc = storyDoc("X", ["lore-1"], "todo");
+    writeDoc(path, originalDoc);
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);
+    const humanIndex = "# Hand-written index\n";
+    let created = false;
+    const err = await expectSyncError([], adapter, {
+      resolveHead: () => {
+        if (!created) {
+          created = true;
+          writeDoc("index.md", humanIndex);
+        }
+        return FIXED_SHA;
+      },
+    });
+    expect(err.type).toBe("conflict");
+    expect(err.message).toContain("docs/index.md");
+    expect(readDoc("index.md")).toBe(humanIndex);
+    expect(readDoc(path)).toBe(originalDoc);
+  });
+
+  test("replaying a stored plan does not write a page that changed after the plan was computed", async () => {
+    const path = "stories/x.md";
+    writeDoc(path, "original\n");
+    const plan: SyncWritePlan = {
+      writes: [
+        {
+          path,
+          after: "planned\n",
+          beforeDigest: crypto.createHash("sha256").update(Buffer.from("original\n", "utf8")).digest("hex"),
+        },
+      ],
+    };
+    const timer = setTimeout(() => writeDoc(path, "hand edit\n"), 0);
+    const applied = await applySyncWritePlan(root, plan);
+    clearTimeout(timer);
+    expect(applied).toBe(false);
+    expect(readDoc(path)).toBe("hand edit\n");
+  });
+
+  test("an index page edited between a text read and a byte read is treated as changed, not overwritten", async () => {
+    writeDoc("stories/a.md", "---\ntype: Story\ntitle: A\nsummary: A story.\n---\n\n# A\n");
+    const indexRel = "stories/index.md";
+    const indexPath = join(root, "docs", indexRel);
+    writeDoc(indexRel, "# Hand-written index\n");
+    const edited = "# Edited while sync was reading\n";
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    let triggered = false;
+    // biome-ignore lint/suspicious/noExplicitAny: forward the overloaded readFileSync call unchanged
+    const spy = spyOn(fs, "readFileSync").mockImplementation(((abs: any, options?: any) => {
+      if (!triggered && String(abs) === indexPath && new Error().stack?.includes("regenerateIndexAndLog")) {
+        triggered = true;
+        // The first read sees the old text; the edit lands immediately after it, as a concurrent
+        // writer would do between a text read and a byte read of the same page.
+        const old = (realReadFileSync as any)(abs, options);
+        writeFileSync(indexPath, edited);
+        return old;
+      }
+      return (realReadFileSync as any)(abs, options);
+    }) as typeof fs.readFileSync);
+    try {
+      const err = await expectSyncError([], fakeAdapter([]));
+      expect(triggered).toBe(true);
+      expect(err.type).toBe("conflict");
+      expect(err.message).toContain("docs/stories/index.md");
+      expect(readDoc(indexRel)).toBe(edited);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("an edit saved while rollback copies are prepared is refused, stays on disk, and writes no plan", async () => {
+    const path = "stories/x.md";
+    const original = storyDoc("X", ["lore-1"], "todo");
+    const edited = `${original}\nA hand edit saved during preparation.\n`;
+    writeDoc(path, original);
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);
+    const abs = join(root, "docs", path);
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    let triggered = false;
+    const spy = spyOn(fs, "readFileSync").mockImplementation(((a: any, options?: any) => {
+      if (!triggered && String(a) === abs && new Error().stack?.includes("readBytesIfPresent")) {
+        triggered = true;
+        const old = (realReadFileSync as any)(a, options);
+        writeFileSync(abs, edited);
+        return old;
+      }
+      return (realReadFileSync as any)(a, options);
+    }) as typeof fs.readFileSync);
+    const plans: SyncWritePlan[] = [];
+    try {
+      const err = await expectSyncError([], adapter, { planSink: (plan) => plans.push(plan) });
+      expect(triggered).toBe(true);
+      expect(err.type).toBe("conflict");
+      expect(err.message).toContain("docs/stories/x.md");
+      expect(readDoc(path)).toBe(edited);
+      expect(docExists("index.md")).toBe(false);
+      expect(plans).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("an edit saved while the plan is being built is refused, stays on disk, and writes no plan", async () => {
+    const path = "stories/x.md";
+    const original = storyDoc("X", ["lore-1"], "todo");
+    const edited = `${original}\nA hand edit saved while the plan was built.\n`;
+    writeDoc(path, original);
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done" })]);
+    const abs = join(root, "docs", path);
+    const realCreateHash = crypto.createHash.bind(crypto);
+    let triggered = false;
+    const spy = spyOn(crypto, "createHash").mockImplementation(((algorithm: any, options?: any) => {
+      if (!triggered && new Error().stack?.includes("digestOf")) {
+        triggered = true;
+        writeFileSync(abs, edited);
+      }
+      return (realCreateHash as any)(algorithm, options);
+    }) as typeof crypto.createHash);
+    const plans: SyncWritePlan[] = [];
+    try {
+      const err = await expectSyncError([], adapter, { planSink: (plan) => plans.push(plan) });
+      expect(triggered).toBe(true);
+      expect(err.type).toBe("conflict");
+      expect(EXIT_CODES[err.type]).toBe(5);
+      expect(err.message).toContain("docs/stories/x.md");
+      expect(readDoc(path)).toBe(edited);
+      expect(docExists("index.md")).toBe(false);
+      expect(plans).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("replaying a plan refuses an edit saved while its rollback copies are prepared, and the edit stays", async () => {
+    const path = "stories/x.md";
+    const original = "original\n";
+    const edited = "hand edit\n";
+    writeDoc(path, original);
+    const plan: SyncWritePlan = {
+      writes: [
+        {
+          path,
+          after: "planned\n",
+          beforeDigest: crypto.createHash("sha256").update(Buffer.from(original, "utf8")).digest("hex"),
+        },
+      ],
+    };
+    const abs = join(root, "docs", path);
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    let triggered = false;
+    const spy = spyOn(fs, "readFileSync").mockImplementation(((a: any, options?: any) => {
+      if (!triggered && String(a) === abs && new Error().stack?.includes("readBytesIfPresent")) {
+        triggered = true;
+        const old = (realReadFileSync as any)(a, options);
+        writeFileSync(abs, edited);
+        return old;
+      }
+      return (realReadFileSync as any)(a, options);
+    }) as typeof fs.readFileSync);
+    try {
+      const applied = await applySyncWritePlan(root, plan);
+      expect(triggered).toBe(true);
+      expect(applied).toBe(false);
+      expect(readDoc(path)).toBe(edited);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test.skipIf(!CASE_INSENSITIVE_FILESYSTEM)(
+    "a folder with Index.md is refused with a git mv line, and after the rename sync keeps the hand-written text",
+    async () => {
+      const page = "---\ntype: Story\ntitle: Page\n---\nBody.\n";
+      const hand = "# Guide\n\nA note kept by hand.\n";
+      writeDoc("guide/page.md", page);
+      writeDoc("guide/Index.md", hand);
+      const adapter = fakeAdapter([]);
+
+      const err = await expectSyncError([], adapter);
+
+      expect(err.type).toBe("conflict");
+      expect(err.message).toContain("docs/guide/Index.md stands in the place of index.md");
+      expect(`${err.message}\n${err.hint}`).toContain("git mv docs/guide/Index.md docs/guide/index.md");
+      expect(err.hint).toContain("sync again");
+      expect(readDoc("guide/Index.md")).toBe(hand);
+      expect(readDoc("guide/page.md")).toBe(page);
+      expect(docExists("index.md")).toBe(false);
+      expect(docExists("log.md")).toBe(false);
+      expect(readdirSync(join(root, "docs", "guide")).sort()).toEqual(["Index.md", "page.md"]);
+
+      renameSync(join(root, "docs", "guide", "Index.md"), join(root, "docs", "guide", "index.md"));
+      const { code } = await syncCmd([], adapter);
+      expect(code).toBe(EXIT_OK);
+      const final = readDoc("guide/index.md");
+      expect(final).toContain("A note kept by hand.");
+      expect(final).toContain("page.md");
+      expect(readdirSync(join(root, "docs", "guide")).sort()).toEqual(["index.md", "page.md"]);
+    },
+  );
+});
+
 // ── LORE-120: cross-file rollback on a mid-loop write failure ────────────────────
 
 describe("lore sync — LORE-120: no file is left in a mixed state after a mid-loop write failure", () => {
@@ -1365,5 +1669,29 @@ describe("lore sync — LCLI-713: a distinct entry sharing a timestamp is never 
     expect(countOccurrences(out, "carried-two")).toBe(1);
     // Two distinct commits, two entry lines — nothing collapsed.
     expect(out.split("\n").filter((line) => line.startsWith("- ")).length).toBe(2);
+  });
+});
+
+describe("OCTX-1013: a page that isn't valid UTF-8 text is never rewritten by sync", () => {
+  test("sync refuses it with validation before writing, leaves the bytes and the task alone, and says how to recover", async () => {
+    const path = "stories/x.md";
+    const base = Buffer.from(storyDoc("X", ["lore-1"], "todo"), "utf8");
+    const original = Buffer.concat([base, Buffer.from([0xff, 0x0a])]);
+    mkdirSync(join(root, "docs", "stories"), { recursive: true });
+    writeFileSync(join(root, "docs", path), original);
+    const adapter = fakeAdapter([makeTask("LORE-1", { status: "Done", title: "Ship it" })]);
+
+    const err = await expectSyncError([], adapter);
+
+    expect(err.type).toBe("validation");
+    expect(err.message).toContain("docs/stories/x.md");
+    expect(err.message).toContain("isn't UTF-8 text");
+    expect(err.message).toContain("nothing was written");
+    expect(err.hint).toContain("UTF-8");
+    expect(err.hint).toContain("run sync again");
+    expect(readFileSync(join(root, "docs", path))).toEqual(original);
+    expect(docExists("index.md")).toBe(false);
+    expect(docExists("log.md")).toBe(false);
+    expect(adapter.calls).toHaveLength(0);
   });
 });

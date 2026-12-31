@@ -24,6 +24,7 @@
 
 import type { SkillSource } from "../config";
 import { DETAIL_TOPICS } from "./instructions";
+import { JIRA_SUPPORT_END_SENTENCE } from "./jira-support";
 import { upsertManagedBlock } from "./managed-block";
 import { isUneditedOldAgentFile } from "./old-agent-files";
 
@@ -249,7 +250,7 @@ or verify docs in an Opum Context-managed bundle or an explicitly selected works
 coupling, managed blocks, provenance, and cross-links stay coherent.
 
 \`opum-context link\`, \`opum-context unlink\`, \`opum-context rename\`, and \`opum-context sync\` commit tracker files only when the
-configured tracker is Backlog; Quest and Jira keep their own storage. Check the repository's own
+configured tracker is Backlog; Quest and Jira keep their own storage. ${JIRA_SUPPORT_END_SENTENCE} Check the repository's own
 instructions (its CLAUDE.md or AGENTS.md) for any commit-authority rule before running them.
 ${paneSection}
 ## Find and read docs: query, then read

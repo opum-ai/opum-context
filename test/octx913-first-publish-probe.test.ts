@@ -722,10 +722,12 @@ function runProbeStep(scenario: Scenario): StepResult {
       `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FRESH_BINARY_LOG"
 if [ "$1" = "query" ]; then
-  printf '  healthy  [Reference]  (0.29)\\n'
-  if [ ! -f docs/broken.md ]; then exit 0; fi
-  printf "Incomplete: 1 page can't be read.\\n"
-  printf "error: the answer is incomplete: docs/broken.md can't be read (x)\\n" >&2
+  if [ "$3" = "--across-refs=healthy" ]; then
+    printf '  healthy  [Reference]  (0.29)\\n${ABSENT_SIGNATURE}\\n'; exit 0
+  fi
+  cat >&2 <<'PROBE_JSON'
+{"error_type":"drift","message":"cross-ref read no refs at all: stored","hint":"no answer is possible with nothing read; fix the refs named above","input":{"coverage":{"complete":false,"population":"explicit","discoveredAt":"2000-01-01T00:00:00Z","refsRead":[],"refsUnreadable":[{"ref":"stored","pullRequest":null,"reason":"docs/stored.md is kept in Git LFS's stored form at this ref, so it cannot be read here"}]}},"principal":null}
+PROBE_JSON
   exit 6
 fi
 exit 1
@@ -738,9 +740,8 @@ exit 1
       `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$PREVIOUS_BINARY_LOG"
 if [ "$1" = "query" ]; then
-  if [ ! -f docs/broken.md ]; then printf '  healthy  [Reference]  (0.29)\\n'; exit 0; fi
-  printf '%s\\n' '${ABSENT_SIGNATURE}' >&2
-  exit 6
+  printf '  healthy  [Reference]  (0.29)\\n%s\\n' '${ABSENT_SIGNATURE}'
+  exit 0
 fi
 exit 1
 `,

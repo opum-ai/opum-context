@@ -92,7 +92,7 @@ after a partial delete fills in only the missing pieces.
 
 **On a bare, interactive-terminal invocation, `init` also runs a guided
 wizard** that folds the rest of onboarding into this one command — a tracker
-backend choice (`quest`, `backlog`, or `jira`), independently detected Claude
+backend choice (`quest`, `backlog`, `none`; `jira` only when configured), independently detected Claude
 Code and Codex agent bridges, a downstream doc-site scaffold (mkdocs/docusaurus), an
 Obsidian vault config, and a backlog `--json`-capability check — instead of
 the older `init` → `agents` → external `lore-setup.sh` → manual-Obsidian
@@ -141,15 +141,16 @@ denied and the actorful lifecycle passes against the installed native artifact.
 An explicit wizard or `--tracker` choice also writes `backend` under
 `[tracker]` in `.opum/context/config.toml`.
 
-**The wizard shows what it found before it asks.** Before the tracker
-question, `init` reports one line per backend on stderr: whether `quest`,
-`backlog`, and `jira` are on PATH, and whether this repository is already
-initialized for each (`.opum/tasks/workspace.toml`, or an older repository's `.quest/workspace.toml`; `backlog/config.yml`; jira's
-readiness is credential-based and is checked only when selected). The summary's
-"not installed" line names the install command, **pinned to lore's own exact
-version for quest** (`npm install -g @opum-ai/quest@<lore's version>`): the pair
-lock accepts that version and refuses every other, so a bare `latest` can
-install a quest the next command will reject.
+**The wizard shows what it found first.** Before asking, `init` reports one line
+per offered backend on stderr: whether `quest`
+or `backlog` is on PATH and initialized here
+(`.opum/tasks/workspace.toml`, or an older repository's `.quest/workspace.toml`; `backlog/config.yml`).
+`jira` appears only when configuration selects it; its credential-based
+readiness is checked only when selected. The "not installed" line names
+the install command, **pinned to lore's own exact version for quest**
+(`npm install -g @opum-ai/tasks@<lore's version>`): the pair lock accepts only
+that version, so a bare `latest` can install a quest the next command rejects;
+missing `jira`: "the `jira` command is not on PATH", no package.
 
 **`opum-context init` detects, offers, and instructs. It never installs a tracker CLI,
 never runs another tool's init, and never migrates tracker data on the
@@ -168,14 +169,14 @@ return to the tracker question is bounded at two passes, so no answer can make
 it loop. Nothing the stop prints is ever executed by lore.
 
 **The tracker question is always asked, and a Backlog project raises one offer
-after it.** A Backlog project in the repository never removes a choice: `quest`,
-`backlog`, `jira`, and `none` are all offered regardless. Once the answer
-settles on `quest` or `backlog`, and only when a real Backlog project exists,
-`init` offers to stop and run the migration first: yes prints the exact commands
-below and writes nothing (exit `6`), no proceeds with the backend just chosen and
-leaves `backlog/` where it is. A deliberate `none` or `jira` selection is never
-interrupted by it, and the offer's default is yes for a Quest selection and no
-for Backlog. The commands it hands over carry the actor context Quest requires —
+after it.** A Backlog project removes no choice: `quest`, `backlog`, and
+`none` are always offered, `jira` only when already configured.
+Once it settles on `quest` or `backlog` with a real Backlog project,
+`init` offers to stop and run the migration first: yes prints the
+commands below and writes nothing (exit `6`), no proceeds with the chosen backend
+and leaves `backlog/` where it is. A deliberate `none` or `jira`
+selection is never interrupted; the offer defaults to yes for Quest, no for
+Backlog. The commands it hands over carry the actor context Quest requires —
 `OPUM_CONTEXT_QUEST_ACTOR=<you> OPUM_CONTEXT_QUEST_ACTOR_KIND=human` (a `delegated-agent` actor
 also sets `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN`; see `opum-context instructions linking`) —
 because a Quest write without one is refused.
@@ -200,14 +201,15 @@ with these commands instead.
 
 **After a migration, `backlog/` is kept unless the run says otherwise, and
 removal deletes it.** `--remove-backlog` writes a verified ZIP of every file to
-`.opum/context/archive/` and then **deletes** `backlog/` from the working tree. That
-archive is repository-local and gitignored (the directory carries its own
-`.gitignore`), never committed and never published, so it is a convenience copy
-rather than the safety net: **git is**, and until the deletion is committed
-`git checkout -- backlog/` restores every file. For that reason the removal is
-only performed when git can prove the recovery — `backlog/` must be tracked and
-clean. An untracked or modified `backlog/`, or a directory git cannot answer
-about at all, is reported and left alone rather than deleted.
+`.opum/context/archive/` and then **deletes** `backlog/` from the working tree.
+That archive is repository-local, gitignored (its directory carries
+`.gitignore`), never committed or published, so it is a convenience copy rather
+than the safety net: **git is**, and until the deletion is committed
+`git checkout -- backlog/` restores every file. Removal therefore needs
+`backlog/` tracked and clean under git's filters and attributes: a filtered or
+`eol=crlf` `backlog/` still reads clean, also in a fresh clone; an untracked,
+modified or staged file, or a directory git cannot answer for, is reported and
+left alone.
 
 A scripted run that passes neither flag keeps `backlog/` — the unchanged
 default — and says so on stderr naming both flags, so the outcome is never
@@ -234,20 +236,23 @@ are valid only with `--migrate-backlog` and never with `--adopt-manifest` (whose
 coordinated cutover already archives and deletes `backlog/` as a verified phase
 of its own).
 
-**Choosing `jira` configures it in the same run.** A jira selection is useless
-without a `[tracker.jira]` table — `createTrackerAdapter` refuses the backend
-without one — so `init` resolves that table before it persists the selection.
-It reads jira-cli's own credential profiles (`jira config list-profiles`),
-offers them with jira-cli's default pre-selected, takes the Jira project key,
-and validates it live with `jira project get <KEY> --profile <name>`. A key that
-does not resolve fails the run carrying jira-cli's own sentence, and nothing is
-written. The persisted table records `profile`, `project`, `issue_type` (read
-from the validated project's own issue types), `default_labels`, and
-`status_flow`; no credential ever reaches `.opum/context/config.toml`. With no profiles
-at all the run exits telling the operator to run `jira init` themselves — that
-command is interactive and handles credentials, so Lore never runs it.
-`--jira-profile <name>` and `--jira-project <KEY>` are the prompt-free
-equivalents and are rejected without `--tracker jira`.
+**Choosing `jira` configures it in the same run.** Jira support ends with Opum
+Context 1.1.0; Opum Tasks is the tracker from then on. A jira selection needs a
+`[tracker.jira]` table (`createTrackerAdapter` refuses without one),
+resolved before persisting. It lists jira-cli's profiles (`jira config
+list-profiles`), pre-selecting the default, takes the Jira project key and
+validates it live with `jira project get <KEY> --profile <name>`. An unresolved
+key fails the run with jira-cli's own sentence, writing nothing. The table records
+`profile`, `project`, `issue_type` (from the validated project's own issue types),
+`default_labels`, and `status_flow`; no credential reaches
+`.opum/context/config.toml`. With no profiles the run exits saying to run
+`jira init`; it is interactive and handles credentials, so Lore never runs it.
+`--jira-profile <name>` / `--jira-project <KEY>` answer without prompting; both
+require `--tracker jira`. Repeating `init --tracker jira` with the same profile
+and project keeps the whole `[tracker.jira]` table; a different one writes a new
+table. `init --tracker none` beside that table is refused
+before writing (exit `6`), naming `.opum/context/config.toml` and the lines from
+`[tracker.jira]` to the next table to delete before rerunning.
 
 **The git preflight runs before anything is written.** `init` requires a git
 worktree: `opum-context sync` shells `git rev-parse HEAD` and fails outright without a
@@ -276,68 +281,71 @@ whatever already succeeded rather than erroring or duplicating anything.
 | | |
 |---|---|
 | **Args** | none |
-| **Key flags** | `--yes` / `--non-interactive` (skip the wizard even on a TTY) · `--tracker <quest\|backlog\|jira>` (persist the tracker choice without prompting; a not-ready backend stops with instructions rather than persisting — ADR-0024) · `--migrate-backlog` (valid only with `--tracker quest` over a real Backlog.md project) · `--keep-backlog-tasks` (select Quest and deliberately leave an existing Backlog project in place) · `--preserve-source-ids` / `--source-family <PREFIX>` (valid only with `--migrate-backlog` and only as a pair: keep each task's own Backlog id instead of Quest's positional renumbering, avoiding the alias collision a dotted-subtask flattening can otherwise hit, and name the id family to import — e.g. `LCLI`, when a Backlog holds more than one) · `--remove-backlog` / `--no-remove-backlog` (after a successful `--migrate-backlog`: delete `backlog/` from the working tree behind a verified gitignored archive, or keep it explicitly — neither is valid without `--migrate-backlog`, and neither may be combined with `--adopt-manifest`) · `--claude` (Claude Code bridge; `--agents` alias) · `--codex` (Codex bridge: `AGENTS.md` + `.agents/skills/lore/`) · `--scaffold <target>` (repeatable; `mkdocs`\|`docusaurus`\|`obsidian`) · `--obsidian` (shorthand for `--scaffold obsidian`) · `--check-tracker` / `--no-tracker` (force/skip the selected tracker's capability check; `--check-backlog` / `--no-backlog` are aliases) · `--allow-no-git` (scaffold a docs-only bundle outside a git worktree) · `--install-tracker` / `--no-install-tracker` (**deprecated** — accepted for one release, installs nothing on any path, and prints a deprecation note; the two together are still a usage error, and both are removed in the next release) · `--jira-profile <name>` / `--jira-project <KEY>` (answer the jira configuration questions without prompting; both require `--tracker jira`) · `--skill-source <repo\|plugin>` (persist `[agents].skill_source`; `plugin` opts into the `opum-lore` marketplace plugin owning `.claude/skills/lore/SKILL.md` instead of this repository — see `agents` below) |
+| **Key flags** | `--yes` / `--non-interactive` (skip the wizard even on a TTY) · `--tracker <quest\|backlog\|none>` (persist the tracker choice; jira is accepted until 1.1.0; a not-ready backend stops with instructions instead — ADR-0024) · `--migrate-backlog` (valid only with `--tracker quest` over a real Backlog.md project) · `--keep-backlog-tasks` (select Quest and deliberately leave an existing Backlog project in place) · `--preserve-source-ids` / `--source-family <PREFIX>` (valid only with `--migrate-backlog` and only as a pair: keep each task's own Backlog id instead of Quest's positional renumbering, avoiding the alias collision a dotted-subtask flattening can otherwise hit, and name the id family to import — e.g. `LCLI`, when a Backlog holds more than one) · `--remove-backlog` / `--no-remove-backlog` (after a successful `--migrate-backlog`: delete `backlog/` from the working tree behind a verified gitignored archive, or keep it explicitly — neither is valid without `--migrate-backlog`, and neither may be combined with `--adopt-manifest`) · `--claude` (Claude Code bridge; `--agents` alias) · `--codex` (Codex bridge: `AGENTS.md` + `.agents/skills/lore/`) · `--scaffold <target>` (repeatable; `mkdocs`\|`docusaurus`\|`obsidian`) · `--obsidian` (shorthand for `--scaffold obsidian`) · `--check-tracker` / `--no-tracker` (force/skip the selected tracker's capability check; `--check-backlog` / `--no-backlog` are aliases) · `--allow-no-git` (scaffold a docs-only bundle outside a git worktree) · `--install-tracker` / `--no-install-tracker` (**deprecated** — accepted for one release, installs nothing on any path, and prints a deprecation note; the two together are still a usage error, and both are removed in the next release) · `--jira-profile <name>` / `--jira-project <KEY>` (answer the jira configuration questions without prompting; both require `--tracker jira`) · `--skill-source <repo\|plugin>` (persist `[agents].skill_source`; `plugin` opts into the `opum-lore` marketplace plugin owning `.claude/skills/lore/SKILL.md` instead of this repository — see `agents` below) |
 | **Output** | `kind: init.result` — created/skipped scaffold paths, plus `interactive`/`scaffolds` always present (`false`/`[]` on the default path); `tracker` is present after a wizard or explicit `--tracker` choice; `migration` reports the applied digest, source fingerprint, mappings, survivors, `excluded`, and task fingerprints after a successful Backlog-to-Quest migration — a rerun that recognises an existing receipt (its current preview digest matches the digest this repository last applied, and Quest's own `migration backlog status` still confirms it applied) reports the same fields plus an additive `alreadyApplied: true` and applies nothing, while a rerun whose preview digest differs refuses with `backlog.diverged-from-migration` (LCLI-699; the digest is option-sensitive, so a changed source and changed migration flags both produce it — LCLI-700); `survivors` is receipt idempotency bookkeeping (the target ids this apply resulted in, whether written this run or already present from an earlier resumed one), not "left behind"; `excluded` is the field that actually means that (LCLI-521): the `{sourceIdentifier, family}` records `--preserve-source-ids` did not import because they belong to a different id family than the one selected for this run (Quest imports one family per run), always present and empty (`[]`) outside preservation mode; `backlogRemoval` answers what then happened to `backlog/` on a plain `--migrate-backlog` run — `removed`, plus `zipRel`/`entryCount` when it was deleted, or `reason` when it was kept; `agents` (Claude), `codex`, and `trackerCheck` are present only when those steps ran; `trackerCheck` names whichever backend was probed and is the only capability field (the deprecated `backlog` field, which could only ever describe a Backlog bundle, was removed in 0.5.0 — LCLI-359); `trackerEnvironment` reports what each backend's CLI and this repository looked like, and `installed` is **deprecated and always absent since 0.12.0** — it named a package the run installed, and `opum-context init` installs nothing any more (ADR-0024); the field is retained for one release rather than removed from the envelope; `plugins` is present only when a Claude or Codex bridge was selected (flag or wizard), keyed by runtime (`plugins.claude`, `plugins.codex`), each the `opum-lore` marketplace plugin state `{runtime, id, state, version?, scope?, reason?, remedy?}` read before any bridge file is written — see `agents` below for the four states, and note `init` only reports it: it never installs, enables or updates the plugin, and the state never changes the exit code (LCLI-592) |
-| **Exit** | `0` ok (the tracker check is advisory-only and never changes this) · `2` usage (bad flag/unknown `--scaffold` target, an invalid migration-flag combination, `--install-tracker` with `--no-install-tracker`, a missing `--tracker`/`--skill-source` value, a jira flag without `--tracker jira`, a non-interactive `--tracker jira` missing `--jira-profile`/`--jira-project`, or the wizard's stdin closed before finishing) · `3` not found (the `quest` or `backlog` CLI is not on PATH — the accepted readiness stop in the wizard, and the `--tracker quest`/`--tracker backlog` stop on the flag path (N1/N5); jira-cli has no credential profiles; the `jira` binary is missing; or the Jira project key does not resolve) · `4` permission denied, or `--remove-backlog` refused because git cannot prove `backlog/` is recoverable (untracked, modified, or unanswerable) · `5` a non-regular entry (directory/symlink) blocks a scaffold path, a scaffold target collides with a differing hand-edited file, or Quest refuses a `--migrate-backlog` run over an id collision · `6` malformed configuration, unknown tracker backend or skill source, a `--jira-profile` jira-cli does not know, a `--tracker quest` selection over a real Backlog project with neither `--migrate-backlog` nor `--keep-backlog-tasks`, an accepted Backlog-migration offer (which stops with the commands and writes nothing), a `quest`/`backlog` selection whose repository marker is missing (`.opum/tasks/workspace.toml`, or an older repository's `.quest/workspace.toml`; `backlog/config.yml` — ADR-0024's N2/N6 and the wizard's O2/O5), lossless-migration preflight failure, a `--migrate-backlog` run against Quest with no actor declared (see `opum-context instructions linking`), or the directory is not a git worktree and `--allow-no-git` was not passed |
+| **Exit** | `0` ok (tracker check is advisory, never changes this) · `2` usage (bad flag or `--scaffold` target, invalid migration flags, `--install-tracker` with `--no-install-tracker`, a missing `--tracker`/`--skill-source` value, a jira flag without `--tracker jira`, a non-interactive `--tracker jira` missing `--jira-profile`/`--jira-project`, or stdin closed mid-wizard) · `3` not found (the `quest` or `backlog` CLI is not on PATH — the wizard readiness stop, and the `--tracker quest`/`--tracker backlog` flag-path stop (N1/N5); jira-cli has no credential profiles, the `jira` binary is missing, or the Jira project key does not resolve) · `4` permission denied, or `--remove-backlog` refused because git cannot prove `backlog/` is recoverable (untracked, modified, or unanswerable) · `5` a non-regular entry (directory/symlink) blocks a scaffold path, a scaffold target collides with a differing hand-edited file, or Quest refuses a `--migrate-backlog` run over an id collision · `6` malformed configuration, unknown tracker backend or skill source, a `--jira-profile` jira-cli does not know, a `--tracker none` selection with `[tracker.jira]` configured, a `--tracker quest` selection over a real Backlog project with neither `--migrate-backlog` nor `--keep-backlog-tasks`, an accepted Backlog-migration offer (which stops with the commands and writes nothing), a `quest`/`backlog` selection missing its repository marker (`.opum/tasks/workspace.toml`, or an older repository's `.quest/workspace.toml`; `backlog/config.yml` — ADR-0024's N2/N6 and the wizard's O2/O5), lossless-migration preflight failure, a `--migrate-backlog` run against Quest with no actor declared (see `opum-context instructions linking`), or outside a git worktree without `--allow-no-git` |
 
 ### `opum-context migrate`
 
 Move a repository's legacy `.lore/` data directory to `.opum/context/` (DEC-317
-Q3): the one command that must run on a repository the legacy-write guard
-refuses. It moves the directory, rewrites every `$schema` value that resolves
-into it — in the legacy directory, in the docs bundle's concept files (whose
-modelines `opum-context new` writes), and in the root instruction files — and rewrites
-the managed `lore:agents` blocks. It never commits.
+Q3), the one command the legacy-write guard allows: it moves it, rewrites
+`$schema` values resolving into it and managed `lore:agents` blocks, never
+commits. `$schema` changes: directory, docs concept files (`opum-context new`
+modelines) and root instruction files: in `.json` only a double-quoted
+`"$schema"` key and value; elsewhere only comment-line modelines;
+double-quoted colon keys/values anywhere on a line; TOML `=` only at line
+start; unquoted or single-quoted keys at line start, after `- ` or `{`.
 
-It refuses rather than merging: both directories present, a symbolic link at
-`.lore/`, `.opum/` or `.opum/context/`, a dirty tree under the paths it would
-touch, or a gitignored file it would have to rewrite (git cannot back that up
-and `git add` cannot stage it). In a worktree the directory is renamed and then
-one `git update-index` records the move and the rewrites, so the move is recorded
-or it is not; HEAD is untouched. Files that were ignored or untracked in the old
-folder stay unstaged. A file whose name differs from git's index only in case, or
-only in how an accent is stored, is the same file where git treats it so
-(`core.ignorecase`, and `core.precomposeunicode` on macOS); it keeps the index's
-spelling.
+It refuses both directories, a symlink at
+`.lore/`, `.opum/` or `.opum/context/`, a dirty tree under paths it touches, or a
+gitignored rewrite target (git cannot back it up or stage it). In a worktree one
+`git update-index` records the rename and rewrites or nothing; HEAD stays
+untouched, ignored or untracked old-folder files unstaged. A name differing from
+the index only in case or stored-accent form is the same file where git treats it
+so (`core.ignorecase`, `core.precomposeunicode` on macOS), keeping that spelling.
 
-Started in a subfolder that has neither `.lore/` nor `.opum/context/`, `migrate`
-looks at each parent up to and including the top of the git repository. If the
-nearest parent with either folder has `.lore/`, it writes nothing and exits `3`,
-naming that folder to run the command in, with or without `--dry-run`. Outside a
-git repository it looks at the current folder only.
+`migrate` refuses (exit `5`, nothing written) a `docs/` symlink and a tracked file
+whose filter would be lost at its new path. For `docs` it prints a copy command,
+says to look at the copy and commit it (`git add docs && git commit -- docs/.`),
+then rerun; outside a Git worktree, look at the copy and rerun.
+For a filter it names file, filter and `.gitattributes` beside the data
+folder, and prints on its own line: `.opum/context/** filter=<name> diff=<name>` only if all
+tracked old-folder files have it, else one exact line per affected file at its
+new path, one per line, however many.
+A symlinked instruction file stays linked; its target is rewritten there and staged if another instruction
+file or a page inside `docs/`; outside targets never change.
 
-Before writing anything, `migrate` exits `6` with the git command that ends the
-cause when git could not record the move: an entry under `.lore/`, or a docs or
-instruction file it would rewrite, flagged assume-unchanged or skip-worktree (so
-private edits behind the flag are never staged), a submodule inside `.lore/`, or a
-sparse checkout that does not include `.opum/context/` (git older than 2.41 cannot
-say, so any sparse checkout is refused there). Afterwards it reads the index, and
-reports "staged" (`staged: true`) only when the move is in it and every file it
-rewrote outside the folder stands there as written; an ignored `.lore/`
-is moved and reported as not tracked. Files or folders that were ignored under
-`.lore/` and are not under `.opum/context/` are named, to add to `.gitignore`.
-The printed commands use double quotes.
+Started in a subfolder with neither `.lore/` nor `.opum/context/`, `migrate`
+checks parents to the repository top.
+If the nearest such parent has `.lore/`, it writes nothing and exits `3`, naming
+that folder to run in, even with `--dry-run`. Outside git, only the current folder.
 
-Exit `6` means git does not record the move. If staging failed, or a run was
-killed after the rename, the message names the `git add` command that records
-it: the two folders and the docs or instruction files that hold exactly
-`migrate`'s rewrite. It also names files left out, moved files that differ from
-what git had, and files to check with `git status`. Once the old paths are gone
-from the index, a retry reports "already migrated". If git ignores
-`.opum/context/`, `migrate` names the rule, prints no command and, on a normal
-run, writes nothing: change the rule first.
+Before writing, `migrate` exits `6` naming the git command blocking recording:
+an entry under `.lore/`, a docs or instruction rewrite flagged assume-unchanged
+or skip-worktree (private edits not staged), a submodule inside `.lore/`, or a sparse checkout without `.opum/context/` (any
+sparse checkout on git before 2.41, which cannot say). Afterwards `staged: true`
+means the index holds the move and all external rewrites; an ignored `.lore/`
+moves untracked. Files or folders ignored under `.lore/` and not ignored under
+`.opum/context/` are named, to add to `.gitignore`. Printed commands use double
+quotes.
 
-A failed run restores every file it rewrote from bytes held in memory, removes
-the parent directory it created, and does not move anything. A run killed
-before the rename is finished by running it again: in git, a file that already
-holds the rewrite is not rewritten twice. Outside git there is nothing to
-compare with, so a relative `$schema` in a file inside `.lore/` that points
-outside `.lore/` can gain one more `..`. A legacy skill file found at a
-pre-rename path is reported, never deleted.
+Exit `6`: git did not record the move. If staging failed, or the run was
+killed after the rename, the message names the `git add` recording both folders
+and the docs or instruction files holding `migrate`'s rewrite; prints only after
+the filter check above. It also names omitted or differing moved files and those
+to check with `git status`. Once old paths leave the index, a retry says "already
+migrated". If git ignores `.opum/context/`, `migrate` names the rule, prints no
+command and normally writes nothing: change the rule first.
 
-`--dry-run` always prints the full plan and writes nothing; its `outcome` is
-`planned`, not `migrated`, and on a dirty or gitignored tree it also lists the
-offending entries and exits `5` — the code a real run's refusal carries.
+A failed run restores rewritten files from memory — completed writes only on
+exact match, the failed write also on its beginning — removes its created
+parent, moving nothing. A run killed before the rename is rerun; in git a file
+already holding the rewrite is not rewritten twice. Outside git nothing compares,
+so a relative `$schema` in a `.lore/` file pointing outside `.lore/` can gain one
+more `..`. A pre-rename legacy skill file is reported, never deleted.
+
+`--dry-run` prints the plan, writes nothing, reports `outcome:
+planned`; dirty or gitignored paths are listed, exit `5`.
 
 ```
 opum-context migrate --dry-run
@@ -349,7 +357,7 @@ opum-context migrate
 | **Args** | none |
 | **Key flags** | `--dry-run` (print the plan and write nothing) |
 | **Output** | `kind: context.migrated` — `outcome` (`migrated` · `planned` · `already-migrated` · `nothing-to-migrate`), `dryRun`, `from`/`to`, `moves`, `rewrites` (`schema-path` · `instruction-block`), `staged`, `leftovers`, `dirty`, `ignored`, `message` |
-| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` started in a subfolder while a parent in the repository holds `.lore/` (nothing written), or a path vanished between plan and write · `4` a read-only file, directory or filesystem · `5` a refusal that wrote nothing (both directories, a symbolic link, a dirty tree, a gitignored rewrite target, a rename conflict, a full disk or I/O fault) — and a `--dry-run` whose plan a real run would refuse · `6` the move and rewrites succeeded but staging with git failed, the index still lists paths under the old folder after a move, git ignores the new folder, or git could not be asked |
+| **Exit** | `0` ok, already migrated, or nothing to migrate · `2` usage · `3` started in a subfolder while a parent in the repository holds `.lore/` (nothing written), or a path vanished before write · `4` a read-only path or filesystem · `5` a refusal (wrote nothing: both directories, a symlink, a changing content filter, a dirty tree, a gitignored rewrite target, a rename conflict, full disk or I/O error) — or a `--dry-run` a real run would refuse · `6` move and rewrites succeeded but git staging failed, the index still lists old-folder paths after a move, git ignores the new folder, or git could not be asked |
 
 ### `opum-context new`
 
@@ -541,30 +549,33 @@ differs from the rules above in these points:
 
 ### `opum-context sync`
 
-The **write** counterpart to `check`. For every concept whose `tasks:` links
-Backlog tasks: recomputes `status` from each linked task's live status
-(`backlog task view <id> --json` per id) — honoring any `[reconcile.overrides]`
-in `.opum/context/config.toml` (ADR-0009 §3) — and rewrites it when changed; regenerates
-each `<!-- lore:tasks -->` managed region from the same data. Unless
-`--no-index`, also regenerates the root `index.md` / sub-index listings (each
-concept's `title`, falling back to its file name) and the git-history-derived
-`log.md`, pinned to the current `HEAD`. All edits are
-[remark/mdast-based](../adr/0008-managed-block-remark-ast.md) and idempotent —
-no upstream change yields a byte-identical file, and only files that actually
-changed are written, atomically. Touches **only** lore-managed regions and
-frontmatter fields; authored prose is never altered. Finally, `lore` commits
-whatever is currently uncommitted under `backlog/` — from an earlier
-`link`/`unlink`/`rename`, or a hand edit — in one `lore`-authored commit
-([ADR-0012](../adr/0012-backlog-coexistence-git-ownership.md): lore is the sole
-committer of `backlog/`); this is independent of whether `sync` changed
-anything in `docs/`, and skipped entirely under `--dry-run`.
+The **write** counterpart to `check`: for each concept linking Backlog tasks via
+`tasks:` it recomputes `status` from each task's live status
+(`backlog task view <id> --json` per id), honoring `[reconcile.overrides]` in
+`.opum/context/config.toml` (ADR-0009 §3), rewrites changes and regenerates each
+`<!-- lore:tasks -->` region from that data. Unless `--no-index`, it regenerates
+root/sub-index listings (each concept's `title`, else file name) and
+git-history `log.md` pinned to `HEAD`. Edits are
+[remark/mdast-based](../adr/0008-managed-block-remark-ast.md) and idempotent:
+no upstream change yields a byte-identical file; only changed files are written
+atomically, touching **only** managed regions and frontmatter, never authored
+prose. Finally, `lore` commits uncommitted `backlog/` files (earlier
+`link`/`unlink`/`rename`, or a hand edit) in one `lore`-authored commit
+([ADR-0012](../adr/0012-backlog-coexistence-git-ownership.md): sole committer),
+whether or not `docs/` changed, never under `--dry-run`.
+
+Before writing, `sync` compares every planned page and its rollback copy with the
+bytes read (before-image), also when a waiting run replays a stored plan
+(again after collecting copies). A page edited, deleted or created meanwhile is
+not overwritten: a normal run writes nothing, records no plan, exits `5`
+(`conflict`), names it and says to run `sync` again; a waiting run recomputes.
 
 | | |
 |---|---|
-| **Args** | optional `[paths…]` — scopes which concepts get status/managed-block reconciliation (default: every concept); `index.md`/`log.md` regeneration is always whole-bundle |
-| **Key flags** | `--dry-run` (report what would change, write nothing — to `docs/` or `backlog/`) · `--no-index` (skip index/log regeneration) · `--fail-on-drop` (refuse **before any write** when `log.md` regeneration would drop unrecognized lines, instead of warning and proceeding — for unattended runs, which have no reader for a warning; rejected with `--no-index`, which regenerates nothing and so could never refuse) |
+| **Args** | optional `[paths…]` — scopes status/managed-block reconciliation (default: every concept); `index.md`/`log.md` regeneration is always whole-bundle |
+| **Key flags** | `--dry-run` (report changes, write nothing) · `--no-index` (skip index/log regeneration) · `--fail-on-drop` (refuse **before any write** if regenerating `log.md` would drop unrecognized lines instead of warning; refused with `--no-index`, which regenerates nothing) |
 | **Output** | `kind: sync.result` — per-file diff summary of what changed, plus the `backlog/` commit outcome |
-| **Exit** | `0` ok (changed or already clean) · `2` `--fail-on-drop` combined with `--no-index` · `3` a linked task id no longer exists · `6` could not reconcile (e.g. Backlog probe failed), could not commit `backlog/`, or `--fail-on-drop` refused a run that would drop unrecognized `log.md` content |
+| **Exit** | `0` ok (changed or already clean) · `2` `--fail-on-drop` with `--no-index` · `3` linked task id missing · `5` page changed while `sync` computed (nothing written; run `sync` again) · `6` could not reconcile (e.g. Backlog probe failed), commit `backlog/`, `--fail-on-drop` refused a run dropping unrecognized `log.md`, or a page to rewrite isn't UTF-8 text (nothing written; save as UTF-8 in your editor, rerun `sync`) |
 
 ---
 
@@ -598,20 +609,17 @@ managed blocks, indexes, or graph state directly.
 
 ### `opum-context link`
 
-Add one or more Backlog task ids to a concept's `tasks:` frontmatter list
-(doc → task), and record the back-reference on each task (task → doc) by adding
-the queryable label `doc:<conceptId>` via `backlog task edit` (display via
-`--doc`). Idempotent: re-linking an already-linked task is a no-op. After writing
-the back-reference, `lore` commits the `backlog/` change it made in one
+Add Backlog task ids to a concept's `tasks:` frontmatter (doc → task), and
+record each task's back-reference (task → doc) by adding queryable label
+`doc:<conceptId>` via `backlog task edit` (display via `--doc`). Idempotent:
+re-linking is a no-op. After writing it, `lore` commits the change in one
 `lore`-authored commit ([ADR-0012](../adr/0012-backlog-coexistence-git-ownership.md):
-lore is the sole committer of `backlog/`), so it is never left uncommitted for the
-next `opum-context sync` to sweep up; a `--no-back-ref` link or a no-op re-link writes
-nothing to Backlog and so commits nothing.
+sole `backlog/` committer), never left for the next `opum-context sync` to sweep
+up; `--no-back-ref` or a no-op link writes and commits nothing to Backlog.
 
 `opum-context link` also links DECISION ids (LCLI-670; DEC-192 (2), (5)): `--decision <id…>` adds
-repository-qualified ids to `decisions:` (mirroring `tasks:`), document-side only — `--no-back-ref`
-is refused with it. A bare `DEC-N` takes `--repo`, else the `origin` remote's name, else the command
-refuses.
+repository-qualified ids to `decisions:` (mirroring `tasks:`), document-side only, and refuses
+`--no-back-ref`. A bare `DEC-N` takes `--repo`, else `origin` remote's name, else it refuses.
 
 ```
 opum-context link stories/bulk-archive-orders task-42 task-57
@@ -621,28 +629,26 @@ opum-context link adr/0012-new-decision --decision DEC-192
 | | |
 |---|---|
 | **Args** | `<id>` `<taskId…>`, or `<id>` with `--decision <decisionId…>` |
-| **Key flags** | `--no-back-ref` (skip the `doc:` label write to the task) · `--decision <id…>` (link decision ids, document-side only) · `--repo <name>` (a bare decision id's qualifier; overrides the remote) |
-| **Output** | `kind: link.result` — links added / already present, plus the `backlog/` commit outcome. Emitted **only on exit `0`**; if any task's back-reference edit (or the `backlog/` commit) fails, stdout stays empty and the same per-task detail moves into the standard `--json` error envelope's `input` on stderr (cli-contract §4/§5) — never a partial-success envelope on stdout (LCLI-58). On the `--decision` arm the payload carries `decisions` instead and `tasks` is `[]`. |
-| **Exit** | `0` ok · `2` usage (bad flag, comma-bearing id) · `3` concept or task id not found · `4` writing into a managed region denied · `5` `<id>` collides case-insensitively with another concept · `6` a task's back-reference edit failed, or the `backlog/` commit failed (drift); against a Quest-backed bundle, a missing/invalid actor declaration fails the same way but reports `validation` instead (see `opum-context instructions linking`) |
+| **Key flags** | `--no-back-ref` (skip the task `doc:` label) · `--decision <id…>` (link decision ids, document-side only) · `--repo <name>` (bare decision id qualifier; overrides remote) |
+| **Output** | `kind: link.result` — links added or present plus the `backlog/` commit outcome. Emitted **only on exit `0`**; if a task back-reference edit or `backlog/` commit fails, stdout stays empty and per-task detail moves into the `--json` error `input` on stderr (cli-contract §4/§5) — no partial-success envelope (LCLI-58). On the `--decision` arm the payload carries `decisions` instead and `tasks` is `[]`. |
+| **Exit** | `0` ok · `2` usage (bad flag, comma-bearing id) · `3` concept or task id not found · `4` writing into a managed region denied · `5` `<id>` collides ignoring case with another concept, or a page changed mid-run (nothing written; rerun `link`) · `6` task back-reference edit or `backlog/` commit failed (drift), or a page to rewrite isn't UTF-8 text (nothing written; save as UTF-8 in your editor, rerun `link`); on Quest, missing/invalid actor gives `validation` instead (see `opum-context instructions linking`) |
 
 ### `opum-context unlink`
 
-Remove task ids from a concept's `tasks:` frontmatter and remove the matching
+Remove task ids from a concept's `tasks:` frontmatter and matching
 `doc:<conceptId>` label from each task. Idempotent. Like [`link`](#opum-context-link), it
-commits the `backlog/` change it made in one `lore`-authored commit (ADR-0012),
-so a `--no-back-ref` unlink or a no-op (already-absent) removal writes and commits
-nothing.
+commits its `backlog/` change in one `lore`-authored commit (ADR-0012), so
+`--no-back-ref` or a no-op (already-absent) removal writes and commits nothing.
 
 ```
 opum-context unlink stories/bulk-archive-orders task-42
 ```
 
-With `--allow-missing`, `<id>` may not resolve to a live concept — the recovery
-path for a concept relocated **outside** `opum-context rename` (`git mv`, an IDE
-refactor), which would otherwise leave its `doc:<id>` label permanently
-un-cleanable (`opum-context link` on the new id only ever adds; it has no notion of a
-previous id to remove). Only the Backlog-side label/`--doc` are touched; there
-is no concept file to update `tasks:` on.
+With `--allow-missing`, `<id>` may not resolve to a live concept — recovery for a
+concept moved **outside** `opum-context rename` (`git mv`, IDE refactor), which
+would otherwise leave `doc:<id>` permanently un-cleanable (`opum-context link`
+only adds; no notion of a previous id to remove). Only the Backlog label/`--doc`
+are touched; no concept file updates `tasks:`.
 
 ```
 opum-context unlink stories/bulk-archive-orders task-42 --allow-missing
@@ -652,8 +658,8 @@ opum-context unlink stories/bulk-archive-orders task-42 --allow-missing
 |---|---|
 | **Args** | `<id>` `<taskId…>` |
 | **Key flags** | `--no-back-ref` (leave the `doc:` label on the task) · `--allow-missing` (tolerate `<id>` not resolving to a live concept) |
-| **Output** | `kind: unlink.result` — links removed / already absent, plus the `backlog/` commit outcome. Emitted **only on exit `0`**; if any task's back-reference edit (or the `backlog/` commit) fails, stdout stays empty and the same per-task detail moves into the standard `--json` error envelope's `input` on stderr (cli-contract §4/§5) — never a partial-success envelope on stdout (LCLI-58). |
-| **Exit** | `0` ok · `2` usage (bad flag, comma-bearing id) · `3` concept not found (unless `--allow-missing`) · `5` `<id>` collides case-insensitively with a live concept · `6` a task's back-reference edit failed, or the `backlog/` commit failed (drift); against a Quest-backed bundle, a missing/invalid actor declaration fails the same way but reports `validation` instead (see `opum-context instructions linking`) |
+| **Output** | `kind: unlink.result` — links removed or absent plus the `backlog/` commit outcome. Emitted **only on exit `0`**; if a task back-reference edit or `backlog/` commit fails, stdout stays empty and per-task detail moves into the `--json` error `input` on stderr (cli-contract §4/§5) — no partial-success envelope (LCLI-58). |
+| **Exit** | `0` ok · `2` usage (bad flag, comma-bearing id) · `3` concept not found (unless `--allow-missing`) · `5` `<id>` collides ignoring case with a live concept, or a page changed mid-run (nothing written; rerun `unlink`) · `6` task back-reference edit or `backlog/` commit failed (drift), or a page to rewrite isn't UTF-8 text (nothing written; save as UTF-8 in your editor, rerun `unlink`); on Quest, missing/invalid actor gives `validation` instead (see `opum-context instructions linking`) |
 
 ### `opum-context rollup`
 
@@ -968,15 +974,11 @@ opum-context query "retention" --across-refs                      # origin/dev +
 opum-context query --type ADR --across-refs=origin/dev --across-refs=refs/pull/42/head
 ```
 
-Bare, the population is `origin/dev` plus every open pull request into `dev`, discovered through
-the `gh` CLI. With one or more ref names it is exactly those refs, resolved **locally** — no forge,
-no fetch, which is the offline/git-only path. `--across-refs` cannot be combined with `--workspace`.
+Bare, `origin/dev` plus open PRs into `dev` (via `gh`). Named refs: searched as given, resolved **locally**;
+no ref fetch, though a partial clone may fetch files it lacks. `--across-refs` cannot combine with
+`--workspace`. `export-ignore` pages are not archived or searched, and `coverage` omits them but still counts the ref as read; remove the attribute to search a page.
 
-**Nothing is written.** Other refs are read through a destination-less `git fetch` (objects only —
-no branch, remote-tracking or tag ref moves) and `git archive`, materialized into a temporary
-directory and loaded with the same loader every other read uses. The working tree and the index are
-never touched, and `opum-context sync` — which regenerates a branch's managed blocks from that branch's own
-records — refuses the flag.
+**Nothing is written.** Other refs are read through a destination-less `git fetch` (objects only — no ref moves) and `git archive`, materialized into a temporary directory and loaded with the same loader. The working tree and index are never touched, and `opum-context sync` — which regenerates a branch's managed blocks from its own records — refuses the flag.
 
 **Every row carries its provenance.** Each hit gains `refProvenance`
 `{ref, pullRequest, sha}`: the ref read (`origin/dev`, `refs/pull/<N>/head`, or the name given),
@@ -985,30 +987,28 @@ commit actually read. It is a **separate key from `provenance`**, which in `--wo
 a locator-free workspace identity — two unrelated shapes never share a key.
 
 **Each ref is read with its own vocabulary.** A ref's `.opum/context/profile.toml` (or `profile.json`) is
-read from that ref, not from the working tree, and it governs both the loader and the query — so a
-branch that declares a type or an alias resolves it there. `--type` is therefore ref-local for the
-same reason `score` is: the same value can select different documents on two refs, and the view
-reports both rather than deciding which vocabulary is right.
+read from that ref, not the working tree, and governs the loader and query — a branch declaring a
+type or alias resolves it there. `--type` is therefore ref-local like `score`: the same value can
+select different documents on two refs, and the view reports both rather than picking one.
 
 **Conflicts are shown, never merged.** An id on `origin/dev` always emits dev's row; another ref's
 copy of that id emits a row only when its file bytes differ from dev's; an id absent from dev emits
 one row per ref carrying it. A document edited on two branches therefore appears as several rows
 with the same id, and nothing picks a winner. Rows are ordered dev first, then pull requests by
-ascending number, and `score` is the engine's **ref-local** BM25 score — not comparable across
-refs, which is why ordering never interleaves by score.
+ascending number, and `score` is the engine's **ref-local** BM25 score, not comparable across refs —
+so ordering never interleaves by score.
 
 **`coverage` is always reported**, as an envelope key after `data` (§2 of the
 [CLI contract](cli-contract.md)): `{complete, population, discoveredAt, refsRead[], refsUnreadable[]}`.
-When `refsUnreadable` is not empty, the envelope also carries `warnings`, one message per entry; the
-key is absent when nothing was unreadable.
-An empty listing therefore never claims "nothing documented" when a ref could not be read. Without
-`--allow-partial` an incomplete read is a `drift` error at exit `6`, naming the unreadable refs and
-carrying the coverage object in the error's `input`, with **nothing on stdout**; `--allow-partial`
-answers the same run at exit `0` with `complete: false` — **except when nothing was read at all**,
-which exits `6` whatever the flag says, because an empty listing with an empty `refsRead` cannot be
-told apart from "nothing is documented". With no `gh` on PATH, or an `origin` that
-is not a GitHub remote, the run degrades to `population: "dev-only"` the same way — incomplete
-coverage, never an uncaught failure.
+When `refsUnreadable` is not empty, the envelope also carries `warnings`, one per entry; the key is
+absent when nothing was unreadable. An empty listing therefore never claims "nothing documented"
+when a ref is unreadable. Without `--allow-partial` an incomplete read is a `drift` error at
+exit `6`, naming the unreadable refs and carrying coverage in the error's `input`, with
+**nothing on stdout**; `--allow-partial` answers at exit `0` with `complete: false` — **except when
+nothing was read at all**, which exits `6` whatever the flag says, because an empty listing with an
+empty `refsRead` cannot be told from "nothing is documented". With no `gh` on PATH or a non-GitHub
+`origin`, the run degrades to `population: "dev-only"` — incomplete coverage, never an uncaught
+failure.
 
 ### `opum-context pack`
 
@@ -1262,17 +1262,16 @@ opum-context replace --regex "v0\.1" "v0.2" --dry-run
 ### `opum-context rename`
 
 Graph-aware concept rename: move a concept to a new id/path **and rewrite every
-inbound cross-link and frontmatter ref** across the bundle using the link
-graph, then update sub-indexes. Links remain
+inbound cross-link and frontmatter ref** across the bundle using the link graph,
+then update sub-indexes. Links stay
 [portable](./portable-markdown.md) (relative, URL-encoded, `.md`-suffixed).
 
 If the renamed concept has `tasks:` entries, every linked task's `doc:<id>`
-label and `--doc` path are moved to the new id/path too (LCLI-24, ADR-0009
-§2) — the file move commits first, then the Backlog-side move runs, so a
-Backlog failure never strands an already-renamed file. That Backlog-side move is
-then committed in one `lore`-authored commit (ADR-0012: lore is the sole committer
-of `backlog/`). Unlinked concepts — and `--dry-run` — never touch Backlog or
-`git` at all.
+label and `--doc` path move to the new id/path too (LCLI-24, ADR-0009 §2) — the
+file move commits first, then the Backlog-side move, so a Backlog failure never
+strands an already-renamed file. That move is then committed in one `lore`-authored
+commit (ADR-0012: sole `backlog/` committer). Unlinked concepts and `--dry-run`
+never touch Backlog or `git`.
 
 ```
 opum-context rename stories/bulk-archive-orders stories/order-archival
@@ -1281,11 +1280,11 @@ opum-context rename stories/bulk-archive-orders stories/order-archival
 | | |
 |---|---|
 | **Args** | `<oldId>` `<newId>` |
-| **Key flags** | `--dry-run` (report rewrites, move nothing — never attempts the Backlog-side move or its commit) |
-| **Output** | `kind: rename.result` — moved path + every link rewrite applied + every linked task's back-reference move outcome + the `backlog/` commit outcome |
-| **Exit** | `0` ok · `3` `<oldId>` not found · `5` `<newId>` already exists, or (a linked concept only) collides case-insensitively with another concept · `6` a linked task's back-reference move failed, or the `backlog/` commit failed (drift) |
+| **Key flags** | `--dry-run` (report rewrites, move nothing, never attempts the Backlog-side move or commit) |
+| **Output** | `kind: rename.result` — moved path, link rewrites, linked task back-reference moves, and `backlog/` commit outcome |
+| **Exit** | `0` ok · `3` `<oldId>` not found · `5` `<newId>` exists, or (linked concept only) collides ignoring case with another concept, or a page changed mid-run (nothing written; rerun `rename`) · `6` linked task back-reference move or `backlog/` commit failed (drift), or a page to rewrite isn't UTF-8 text (nothing written; save as UTF-8 in your editor, rerun `rename`) |
 
-`rename.result` also carries `tasksStillNamingOldId`: the tasks that still name the old id after the run (all linked tasks when the tracker backend is `none`, or the tasks whose back-reference move failed).
+`rename.result` also carries `tasksStillNamingOldId`: tasks still naming the old id after the run (all linked tasks when backend is `none`, or tasks whose back-reference move failed).
 
 ### `opum-context supersede`
 

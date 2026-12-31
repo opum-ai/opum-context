@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { type ChildAnswer, childAnswer, TempFolderError } from "../adapters/child-answer";
+import { isDeepStrictEqual } from "node:util";
+import { type ChildAnswer, type childAnswer, TempFolderError } from "../adapters/child-answer";
 import { assertMinimumVersion } from "../adapters/data-directory";
-import { gitQuestionEnv } from "../adapters/git";
+import { gitQuestion, gitWrite } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { composesNames, gitComposed } from "../adapters/git-names";
 import { LoreError, throwRefusal } from "../errors";
@@ -178,9 +179,10 @@ export interface MigrateOptions {
 export class MigrationConflict extends Error {
   constructor(
     message: string,
-    /** The hint, `input` and printed lines of a refusal that has them (OCTX-991: both folders);
-     * the command layer hands all three on. */
-    readonly refusal?: Pick<LeftoverRefusal, "printed" | "hint" | "input" | "removable">,
+    /** The hint, `input` and printed lines of a refusal that have them (OCTX-991: both folders);
+     * the command layer hands all three on when present. */
+    readonly refusal?: Pick<LeftoverRefusal, "printed"> &
+      Partial<Pick<LeftoverRefusal, "hint" | "input" | "removable">>,
   ) {
     super(message);
   }
@@ -291,26 +293,85 @@ export function rewriteSchemaPathValue(value: string, location: SchemaRewriteLoc
  * {@link rewriteSchemaPathValue}. Passes are ordered so a value is rewritten once: the TOML form
  * needs `=`, and the modeline form needs an unquoted `=`, so neither can re-match a value the
  * colon pass just rewrote.
+ *
+ * `filePath` is the file whose text this is. JSON is parsed data, so only a real `"$schema"` key
+ * with a double-quoted value is rewritten there — text strings holding a modeline or a YAML-like
+ * `$schema:` must survive — and the parsed result is checked against the old value with only its
+ * `$schema` values mapped. Every other file adjusts a double-quoted `"$schema"` key with a
+ * double-quoted value wherever it stands on a line; the unquoted and single-quoted key forms run
+ * only where the key starts a line (after blanks, `- ` or `{`), and the modeline only on a comment
+ * line, so prose and double-quoted strings holding `\n` are left alone (OCTX-1013).
  */
-export function rewriteSchemaPaths(text: string, location: SchemaRewriteLocation): string {
-  return (
-    text
-      // JSON / YAML key form. The quoted alternative comes first so a JSON key is not re-read as a
-      // bare YAML key; the unquoted alternative stops at whitespace, a quote, or a YAML comment.
-      .replace(
-        /("\$schema"|\$schema(?![\w-]))(\s*:\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'#]+)/gu,
-        (_all, key: string, separator: string, raw: string) => `${key}${separator}${rewriteSchemaValue(raw, location)}`,
-      )
-      // TOML quoted-key form.
-      .replace(
-        /("\$schema"|'\$schema')(\s*=\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')/gu,
-        (_all, key: string, separator: string, raw: string) => `${key}${separator}${rewriteSchemaValue(raw, location)}`,
-      )
-      // The yaml-language-server modeline lore writes: `$schema=<path>`, unquoted.
-      .replace(
+export function rewriteSchemaPaths(text: string, location: SchemaRewriteLocation, filePath = ""): string {
+  if (/\.json$/iu.test(filePath)) {
+    const next = text.replace(
+      /("\$schema"\s*:\s*)("(?:[^"\\\n]|\\.)*")/gu,
+      (_all, key: string, raw: string) => `${key}${rewriteSchemaValue(raw, location)}`,
+    );
+    const refuse = (): never => {
+      const name = filePath === "" ? "The JSON file" : filePath;
+      throw new MigrationConflict(
+        `Rewriting $schema paths in ${name} would change its parsed JSON content. Nothing was written; fix its $schema value and run migrate again.`,
+      );
+    };
+    let oldParsed: unknown;
+    try {
+      oldParsed = JSON.parse(text);
+    } catch {
+      // A .json file that doesn't parse is rewritten without the comparison, as before.
+      return next;
+    }
+    let nextParsed: unknown;
+    try {
+      nextParsed = JSON.parse(next);
+    } catch {
+      refuse();
+    }
+    if (!isDeepStrictEqual(nextParsed, rewriteSchemaInParsedValue(oldParsed, location))) refuse();
+    return next;
+  }
+  const lineKey = "[ \\t]*(?:-[ \\t]+|\\{[ \\t]*)?";
+  return text
+    .replace(
+      new RegExp(
+        `^(${lineKey})("\\$schema"|'\\$schema'|\\$schema(?![\\w-]))([ \\t]*:[ \\t]*)("(?:[^"\\\\\\n]|\\\\.)*"|'[^'\\n]*'|[^\\s"'#]+)`,
+        "gmu",
+      ),
+      (_all, prefix: string, key: string, separator: string, raw: string) =>
+        // A double-quoted key with a double-quoted value is left to the anywhere-on-a-line pass
+        // below, which rewrites it once; adjusting it here too would apply the path twice.
+        key === '"$schema"' && raw.startsWith('"')
+          ? `${prefix}${key}${separator}${raw}`
+          : `${prefix}${key}${separator}${rewriteSchemaValue(raw, location)}`,
+    )
+    .replace(
+      new RegExp(`^(${lineKey})("\\$schema"|'\\$schema')([ \\t]*=[ \\t]*)("(?:[^"\\\\\\n]|\\\\.)*"|'[^'\\n]*')`, "gmu"),
+      (_all, prefix: string, key: string, separator: string, raw: string) =>
+        `${prefix}${key}${separator}${rewriteSchemaValue(raw, location)}`,
+    )
+    .replace(
+      /("\$schema"[ \t]*:[ \t]*)("(?:[^"\\\n]|\\.)*")/gu,
+      (_all, key: string, raw: string) => `${key}${rewriteSchemaValue(raw, location)}`,
+    )
+    .replace(/^[ \t]*#.*$/gmu, (line) =>
+      line.replace(
         /(\$schema=)(\S*)/gu,
         (_all, key: string, value: string) => `${key}${rewriteSchemaPathValue(value, location)}`,
-      )
+      ),
+    );
+}
+
+/** The parsed JSON with only the string values of `$schema` keys mapped, for the OCTX-1013 check. */
+function rewriteSchemaInParsedValue(value: unknown, location: SchemaRewriteLocation): unknown {
+  if (Array.isArray(value)) return value.map((item) => rewriteSchemaInParsedValue(item, location));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+      key,
+      key === "$schema" && typeof entry === "string"
+        ? rewriteSchemaPathValue(entry, location)
+        : rewriteSchemaInParsedValue(entry, location),
+    ]),
   );
 }
 
@@ -389,7 +450,7 @@ function movedPath(relPath: string): string {
  */
 function rewriteFile(root: string, relPath: string, text: string): string {
   const from = dirname(join(root, relPath));
-  const schema = rewriteSchemaPaths(text, { root, from, to: dirname(join(root, movedPath(relPath))) });
+  const schema = rewriteSchemaPaths(text, { root, from, to: dirname(join(root, movedPath(relPath))) }, relPath);
   return isInstructionFile(relPath) ? rewriteManagedBlock(schema) : schema;
 }
 
@@ -416,14 +477,22 @@ const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 function git(root: string, args: readonly string[], input?: string): GitResult {
   try {
-    // Questions get the question environment (OCTX-970): no optional locks (a stale index must stay
-    // byte-identical), and English for the stderr the refusals quote. `update-index` writes and runs
-    // the user's clean filters, so it gets the user's environment untouched.
-    const result = childAnswer("git", ["-C", root, ...args], {
-      maxBuffer: GIT_MAX_BUFFER,
-      env: args[0] === "update-index" ? process.env : gitQuestionEnv(),
-      ...(input === undefined ? {} : { input }),
-    });
+    // Migrate is the one exception to the fixed question settings (OCTX-1008): it changes a project
+    // on its owner's order, and its answers have to match what `git add` will store, so the
+    // repository's filters stay as they are (`keepFilters`) — the fixed settings still keep hooks,
+    // fsmonitor, signature programs and transports from starting. `update-index` writes and runs
+    // the user's clean filters, so it gets the user's environment untouched (OCTX-970).
+    const result =
+      args[0] === "update-index"
+        ? gitWrite(root, ["-C", root, ...args], {
+            maxBuffer: GIT_MAX_BUFFER,
+            ...(input === undefined ? {} : { input }),
+          })
+        : gitQuestion(root, ["-C", root, ...args], {
+            keepFilters: true,
+            maxBuffer: GIT_MAX_BUFFER,
+            ...(input === undefined ? {} : { input }),
+          });
     return {
       code: result.exitCode ?? 1,
       stdout: result.stdout.toString("utf8"),
@@ -468,6 +537,78 @@ function askList(root: string, args: readonly string[], question: string): strin
   judgeAnswer(result, `git ${args[0]}`, question, true);
   if (!gitSucceeded(result)) throw unreadable(question, result);
   return result.stdout.split("\0").filter((entry) => entry.length > 0);
+}
+
+/**
+ * The content filter Git applies to each of `paths`, asked in one `git check-attr` call. A value of
+ * `null` means no filter: `unspecified` and `unset` both read that way, so a rule that merely
+ * unsets the attribute is not mistaken for one that filters.
+ */
+function filterAttributes(root: string, paths: readonly string[]): Map<string, string | null> {
+  const question = "which content filters apply under the legacy data directory";
+  const result = git(root, ["check-attr", "-z", "--stdin", "filter"], `${paths.join("\0")}\0`);
+  judgeAnswer(result, "git check-attr -z --stdin filter", question);
+  if (!gitSucceeded(result)) throw unreadable(question, result);
+  const fields = result.stdout.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  if (fields.length !== paths.length * 3) throw unreadable(question, result);
+  const filters = new Map<string, string | null>();
+  for (let i = 0; i < fields.length; i += 3) {
+    const value = fields[i + 2] as string;
+    filters.set(fields[i] as string, value === "unspecified" || value === "unset" ? null : value);
+  }
+  return filters;
+}
+
+/** A literal path as a .gitattributes pattern: glob characters escaped and quoted where needed. */
+function gitattributesPattern(path: string): string {
+  const escaped = path.replace(/[\\*?[]/gu, (ch) => `\\${ch}`);
+  if (!/[\s"\\]/u.test(path) && !path.startsWith("#")) return escaped;
+  return `"${escaped.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"')}"`;
+}
+
+/**
+ * The refusal when tracked files would be filtered differently at their new paths, else null. A
+ * single filter covers them with one wildcard line; several filters get one exact line per file,
+ * because wildcard lines for different filters would override one another. The file to edit is
+ * named from the top of the repository.
+ */
+function filterRefusal(root: string, prefix: string, tracked: readonly string[]): MigrationConflict | null {
+  if (tracked.length === 0) return null;
+  const filters = filterAttributes(
+    root,
+    tracked.flatMap((path) => [path, movedPath(path)]),
+  );
+  const affected: { readonly path: string; readonly before: string; readonly after: string | null }[] = [];
+  for (const path of tracked) {
+    const before = filters.get(path) ?? null;
+    const after = filters.get(movedPath(path)) ?? null;
+    if (before === null || before === after) continue;
+    affected.push({ path, before, after });
+  }
+  if (affected.length === 0) return null;
+  const attrFile = `${prefix}.gitattributes`;
+  const distinct = new Set(affected.map(({ before }) => before));
+  const first = affected[0] as (typeof affected)[number];
+  if (distinct.size === 1 && tracked.every((path) => filters.get(path) === first.before)) {
+    const line = `.opum/context/** filter=${first.before} diff=${first.before}`;
+    const message = `${first.path} uses content filter \`${first.before}\` under ${LEGACY_DATA_DIRECTORY}/ but would use ${first.after === null ? "no filter" : `\`${first.after}\``} at ${movedPath(first.path)}, so staging the move would store different content. Add this line to ${attrFile} and commit it, then run migrate again; nothing was written:\n${line}`;
+    return new MigrationConflict(message, { printed: message });
+  }
+  const lines = affected
+    .map(({ path, before }) => `${gitattributesPattern(movedPath(path))} filter=${before} diff=${before}`)
+    .join("\n");
+  if (distinct.size === 1) {
+    if (affected.length === 1) {
+      const exact = `${gitattributesPattern(movedPath(first.path))} filter=${first.before} diff=${first.before}`;
+      const message = `${first.path} uses content filter \`${first.before}\` under ${LEGACY_DATA_DIRECTORY}/ but would use ${first.after === null ? "no filter" : `\`${first.after}\``} at ${movedPath(first.path)}, so staging the move would store different content. Add this line to ${attrFile} and commit it, then run migrate again; nothing was written:\n${exact}`;
+      return new MigrationConflict(message, { printed: message });
+    }
+    const message = `${affected.length} files under ${LEGACY_DATA_DIRECTORY}/ use content filter \`${first.before}\`, so one \`.opum/context/**\` line would also cover files that have none. Add these lines to ${attrFile} and commit them, then run migrate again; nothing was written:\n${lines}`;
+    return new MigrationConflict(message, { printed: message });
+  }
+  const message = `${affected.length} files under ${LEGACY_DATA_DIRECTORY}/ use different content filters, so one \`.opum/context/**\` line cannot cover them all. Add these lines to ${attrFile} and commit them, then run migrate again; nothing was written:\n${lines}`;
+  return new MigrationConflict(message, { printed: message });
 }
 
 /**
@@ -666,10 +807,12 @@ function readPortion(
   // The headers need room too: well under 128 bytes each.
   let result: ReturnType<typeof childAnswer>;
   try {
-    result = childAnswer("git", ["-C", root, "cat-file", "--batch"], {
+    // The ONE question, with the filters kept: migrate's answers have to match what `git add`
+    // will store (OCTX-1008).
+    result = gitQuestion(root, ["-C", root, "cat-file", "--batch"], {
+      keepFilters: true,
       input,
       maxBuffer: total + asked.length * 128 + 1024,
-      env: gitQuestionEnv(),
     });
   } catch (error) {
     if (error instanceof LoreError) throw error;
@@ -1087,6 +1230,11 @@ async function completion(
       `Could not ask git whether ${LEGACY_DATA_DIRECTORY}/ is still in its index: \`git ls-files -s\` gave no answer for files it holds. Nothing was written.`,
     );
   }
+  // The command records the move by new path, where a filter rule naming only the old folder would
+  // stage the plain bytes. Ask the same filter question before printing any command, and refuse
+  // with the same line to add when the answer still differs.
+  const refusal = filterRefusal(root, prefix, [...new Set([...old.keys(), ...listed.keys()])]);
+  if (refusal !== null) throw refusal;
   const edited: string[] = [];
   for (const [path, mode] of listed) {
     if (!mode.startsWith("100")) continue;
@@ -1226,6 +1374,16 @@ async function pathExists(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** A free name in the workspace root for the copy of a linked docs directory, starting at `docs.new`. */
+async function freeCopyName(root: string): Promise<string> {
+  const base = `${DOCS_DIR}.new`;
+  if (!(await pathExists(join(root, base)))) return base;
+  for (let n = 1; ; n++) {
+    const candidate = `${base}.${n}`;
+    if (!(await pathExists(join(root, candidate)))) return candidate;
   }
 }
 
@@ -1413,6 +1571,27 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
         : `Nothing to migrate: neither ${LEGACY_DATA_DIRECTORY}/ nor ${NEW_DATA_DIRECTORY}/ exists. Nothing was written.`,
     };
   }
+  if (await isSymlink(join(root, DOCS_DIR))) {
+    let targetExists = true;
+    try {
+      await stat(join(root, DOCS_DIR));
+    } catch {
+      targetExists = false;
+    }
+    if (!targetExists)
+      throw new MigrationConflict(
+        `${DOCS_DIR} in this workspace is a symbolic link that points to nothing, and migrate will not rewrite files through it. Remove the link (\`rm ${DOCS_DIR}\`), create the directory, then run migrate again; nothing was written.`,
+      );
+    const copyName = await freeCopyName(root);
+    const copyLine = `cp -R ${DOCS_DIR}/. ${copyName} && rm ${DOCS_DIR} && mv ${copyName} ${DOCS_DIR}`;
+    // `docs/.` and not `docs`: Git refuses the plain name while the last commit still holds it as a link.
+    const commitStep = (await inGitWorktree(root))
+      ? ` and commit it (\`git add ${DOCS_DIR} && git commit -- ${DOCS_DIR}/.\`)`
+      : "";
+    throw new MigrationConflict(
+      `${DOCS_DIR} in this workspace is a symbolic link, and migrate will not rewrite files through it: the files it points at would be changed where they lie. Replace the link with a copy of the directory it points at (\`${copyLine}\`), look at the copy${commitStep}, then run migrate again; nothing was written.`,
+    );
+  }
   // OCTX-994: before the first write and before the both-folders refusal. A dry run goes on and
   // says what the real run would answer.
   let tooOld = "";
@@ -1452,6 +1631,13 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   if (inWorktree && old.size === 0) confirmUntracked(root, names);
   const setup = await unrecordableSetup(root, prefix, names, old);
   if (setup !== null) throw new MigrationStagingFailure(setup);
+  // The move changes every path under the old folder, and Git chooses a content filter by path:
+  // a file filtered at `.lore/...` that would be staged unfiltered at `.opum/context/...` would
+  // put its plain content in the index. Ask Git before anything is written or moved.
+  if (inWorktree) {
+    const refusal = filterRefusal(root, prefix, [...old.keys()]);
+    if (refusal !== null) throw refusal;
+  }
   // Every file outside the data directory that migrate may rewrite and git tracks. From here on a
   // file goes by the spelling git accepts for it: its index entry's, else its name as git reads it.
   const outsideSpecs = names.pathspecs([DOCS_DIR, ...INSTRUCTION_FILES]);
@@ -1532,8 +1718,9 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   // modelines name do (OCTX-834 F2), and so it is with the root instruction files.
   const candidates = await walk(legacyPath);
   const docsRoot = join(root, DOCS_DIR);
-  if (await isDirectory(docsRoot)) candidates.push(...(await walk(docsRoot)));
-  candidates.push(...INSTRUCTION_FILES.map((name) => join(root, name)).filter((file) => existsSync(file)));
+  if (!(await isSymlink(docsRoot)) && (await isDirectory(docsRoot))) candidates.push(...(await walk(docsRoot)));
+  for (const file of INSTRUCTION_FILES.map((name) => join(root, name)))
+    if (existsSync(file) && !(await isSymlink(file))) candidates.push(file);
   const rewrites: MigrationRewrite[] = [];
   const edits: {
     readonly write: string;
@@ -1637,32 +1824,67 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
   // created is removed, and the move does not happen. Not a moved directory whose rewrites never
   // ran, and not a legacy tree migrate itself made dirty, which the next run would refuse.
   const parentExisted = await pathExists(newParent);
+  const shown = (path: string): string => relative(root, path).replaceAll("\\", "/");
   const write = options.writeFile ?? ((path: string, content: string) => writeFile(path, content, "utf8"));
-  const written: { readonly path: string; readonly before: string }[] = [];
+  const written: { readonly path: string; readonly before: string; readonly after: string }[] = [];
+  let failedWrite: (typeof written)[number] | undefined;
   try {
     for (const edit of edits) {
+      // A save made after planning must not be overwritten: read the file again immediately before
+      // writing it, and stop with the conflict exit code when it no longer holds the planned text.
+      let current: string | null = null;
+      try {
+        current = await readUtf8(edit.write);
+      } catch {
+        current = null;
+      }
+      if (current !== edit.before)
+        throw new MigrationConflict(
+          `${shown(edit.write)} changed while migrate was running. Nothing was moved; run migrate again.`,
+        );
       // Pushed BEFORE the write (OCTX-834 F3): a failing write can leave the file truncated
       // (ENOSPC after a short write, EIO), and the bytes in hand are the only copy this run has.
-      written.push({ path: edit.write, before: edit.before });
-      await write(edit.write, edit.content);
+      const entry = { path: edit.write, before: edit.before, after: edit.content };
+      written.push(entry);
+      try {
+        await write(edit.write, edit.content);
+      } catch (writeError) {
+        failedWrite = entry;
+        throw writeError;
+      }
     }
     await mkdir(newParent, { recursive: true });
     await (options.move ?? rename)(legacyPath, newPath);
   } catch (error) {
     const unrestored: string[] = [];
+    const changed: string[] = [];
     for (const undo of written.reverse()) {
       // A failed write may have truncated the file or not touched it at all (a permission denial
-      // happens before the truncate). Comparing the bytes in hand first means a file this run
-      // never changed is not reported as unrestorable when it also cannot be written back.
+      // happens before the truncate); before that, a file left exactly as it was is already put
+      // back. Only the write that threw may hold a beginning of what migrate wrote; a completed
+      // write must hold exactly what was written. An edit saved by somebody else meanwhile is left
+      // alone and named (OCTX-1013).
+      let current: Buffer;
       try {
-        if ((await readUtf8(undo.path)) === undo.before) continue;
+        current = await readFile(undo.path);
       } catch {
-        // Fall through to the restore attempt, whose own failure is what gets reported.
+        changed.push(shown(undo.path));
+        continue;
+      }
+      if (current.equals(Buffer.from(undo.before, "utf8"))) continue;
+      const after = Buffer.from(undo.after, "utf8");
+      const restorable =
+        undo === failedWrite
+          ? current.length <= after.length && after.subarray(0, current.length).equals(current)
+          : current.equals(after);
+      if (!restorable) {
+        changed.push(shown(undo.path));
+        continue;
       }
       try {
         await writeFile(undo.path, undo.before, "utf8");
       } catch {
-        unrestored.push(relative(root, undo.path).replaceAll("\\", "/"));
+        unrestored.push(shown(undo.path));
       }
     }
     // The parent directory is migrate's own (`<root>/.opum`), so when this run created it and it
@@ -1676,9 +1898,17 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
       } catch {
         // Not empty, or not ours to remove: leaving it changes nothing.
       }
+    const reason = error instanceof Error ? error.message : String(error);
+    if (changed.length > 0) {
+      const left = changed.length === 1 ? "it" : "them";
+      const also = unrestored.length > 0 ? ` ${unrestored.join(", ")} could not be put back.` : "";
+      throw new MigrationConflict(
+        `A rewrite failed (${reason}). ${changed.join(", ")} changed by somebody else while migrate was running, so migrate left ${left} alone.${also} Nothing was moved. Compare ${left} with git diff, then run migrate again.`,
+      );
+    }
     if (unrestored.length > 0)
       throw new MigrationConflict(
-        `A rewrite failed (${error instanceof Error ? error.message : String(error)}) and ${unrestored.join(", ")} could not be put back, so the workspace is partly rewritten. Nothing was moved. Restore those files from git, then re-run.`,
+        `A rewrite failed (${reason}) and ${unrestored.join(", ")} could not be put back, so the workspace is partly rewritten. Nothing was moved. Restore those files from git, then re-run.`,
       );
     throw error;
   }
@@ -1741,7 +1971,9 @@ export async function migrateDataDirectory(root: string, options: MigrateOptions
             : error instanceof MigrationStagingFailure && !failure.includes(error.message)
               ? // The move is done: a "Nothing was written." claim can never be true here (OCTX-970).
                 ` The command that records the move could not be prepared: ${withoutClosing(error.message)}.`
-              : "";
+              : error instanceof MigrationConflict && !failure.includes(error.message)
+                ? ` The command that records the move could not be prepared: ${error.message.replace(/; nothing was written/iu, "")}.`
+                : "";
         remedy = `${why} Look at git status.`;
       }
       // Deliberately NOT rolled back: the workspace is migrated and correct on disk.

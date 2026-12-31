@@ -120,7 +120,7 @@ and is this repository initialized for it (a single marker file). It never spawn
 |---|---|---|---|
 | quest | `quest` | `@opum-ai/quest` | `.quest/workspace.toml` |
 | backlog | `backlog` | `backlog.md` | `backlog/config.yml` (a bare `backlog/` directory is deliberately not a project, LCLI-358.5) |
-| jira | `jira` | `@salient-ai/jira-cli` | none — readiness is credential-profile state jira-cli owns, so lore reports it as unknown until jira-cli is asked (LCLI-358.4) |
+| jira | `jira` | the `jira` command | none — readiness is credential-profile state jira-cli owns, so lore reports it as unknown until jira-cli is asked (LCLI-358.4) |
 
 **What is wrong is what `lore init` does with a missing binary.** The wizard's `offerInstall`
 (`src/commands/init.ts`, prompted as "`<binary>` is not installed. Run `npm install -g <package>`?",
@@ -241,7 +241,7 @@ first write (LCLI-358.1), so a yes-stop leaves the directory exactly as it was f
 | O5 | `backlog` on `PATH`, no `backlog/config.yml` | backlog | none | — | stop: run `backlog init`, then rerun `lore init` | 6 |
 | O6 | backlog ready **and** `backlog/config.yml` exists | backlog | same offer text as O3 | **yes** | stop with the same migration commands | 6 |
 | O6b | as O6 | backlog | — | **no** | proceed with Backlog as the tracker; the version floor still applies (LCLI-370) | 0 on success |
-| O7 | `jira` not on `PATH` | jira | none | — | stop: install `@salient-ai/jira-cli` with your own package manager, run `jira init`, then rerun `lore init --tracker jira` | 3 |
+| O7 | `jira` not on `PATH` | jira | none | — | stop: install the `jira` command with your own package manager, run `jira init`, then rerun `lore init --tracker jira` | 3 |
 | O8 | `jira` on `PATH`, no credential profile | jira | none | — | stop — today's text, unchanged: jira-cli has no credential profiles; run `jira init` (interactive; it handles credentials — lore never does) | 3 |
 | O9 | jira configured | jira | **none — the JIRA→Quest migration offer is not included**; see the JIRA section for why and what it would take | — | proceed as today | 0 on success |
 | O10 | — | none | none | — | nothing detected, nothing printed | 0 |

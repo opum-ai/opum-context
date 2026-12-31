@@ -1927,3 +1927,192 @@ describe("lore rename — backlog/ commit (LORE-49)", () => {
     expect(envelope.data.backlogCommit).toEqual({ committed: false, files: [] });
   });
 });
+
+describe("OCTX-1013: an edit saved while the tracker is asked is never overwritten", () => {
+  const task = () =>
+    fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] }),
+    ]);
+
+  test("rename refuses with conflict, keeps the edit and leaves the task untouched; the second run succeeds with both", async () => {
+    const original = "---\ntype: Reference\ntasks:\n  - lore-1\n---\nOrders.\n";
+    const human = `${original}\nEdited while the tracker was asked.\n`;
+    writeDoc("reference/orders.md", original);
+    const base = task();
+    let once = false;
+    const racing = {
+      ...base,
+      async viewTask(id: string) {
+        if (!once) {
+          once = true;
+          writeDoc("reference/orders.md", human);
+        }
+        return base.viewTask(id);
+      },
+    };
+
+    let caught: LoreError | undefined;
+    try {
+      await runRename({
+        root,
+        output: JSON_CTX,
+        args: ["reference/orders", "reference/sales-orders"],
+        stdout: capture(),
+        stderr: capture(),
+        adapter: racing,
+        gitSpawn: cleanGitSpawn(),
+        backend: "backlog" as const,
+      });
+    } catch (err) {
+      caught = err as LoreError;
+    }
+
+    expect(caught).toBeInstanceOf(LoreError);
+    expect(caught?.type).toBe("conflict");
+    expect(caught?.message ?? "").toContain("docs/reference/orders.md");
+    expect(caught?.hint ?? "").toContain("run rename again");
+    expect(readDoc("reference/orders.md")).toBe(human);
+    expect(existsSync(join(root, "docs/reference/sales-orders.md"))).toBe(false);
+    expect(racing.calls).toHaveLength(0);
+
+    const adapter = task();
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders", "reference/sales-orders"],
+      stdout: capture(),
+      stderr: capture(),
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+      backend: "backlog" as const,
+    });
+    expect(code).toBe(EXIT_OK);
+    const moved = readDoc("reference/sales-orders.md");
+    expect(moved).toContain("Edited while the tracker was asked.");
+    expect(moved).toContain("  - lore-1");
+    expect(existsSync(join(root, "docs/reference/orders.md"))).toBe(false);
+    expect(adapter.calls).toHaveLength(1);
+  });
+
+  test("control: without an edit rename moves the page and edits the task as before", async () => {
+    writeDoc("reference/orders.md", "---\ntype: Reference\ntasks:\n  - lore-1\n---\nOrders.\n");
+    const adapter = task();
+
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders", "reference/sales-orders"],
+      stdout: capture(),
+      stderr: capture(),
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+      backend: "backlog" as const,
+    });
+
+    expect(code).toBe(EXIT_OK);
+    expect(existsSync(join(root, "docs/reference/sales-orders.md"))).toBe(true);
+    expect(existsSync(join(root, "docs/reference/orders.md"))).toBe(false);
+    expect(adapter.calls).toHaveLength(1);
+  });
+});
+
+describe("OCTX-1013: an edit saved right after the bundle load is never overwritten by rename", () => {
+  const task = () =>
+    fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] }),
+    ]);
+
+  test("rename refuses with conflict, keeps the edit and leaves the task untouched; the second run succeeds with both", async () => {
+    const original = "---\ntype: Reference\ntasks:\n  - lore-1\n---\nOrders.\n";
+    const human = `${original}\nEdited right after load.\n`;
+    writeDoc("reference/orders.md", original);
+    const racing = task();
+    let edited = false;
+
+    let caught: LoreError | undefined;
+    try {
+      await runRename({
+        root,
+        output: JSON_CTX,
+        args: ["reference/orders", "reference/sales-orders"],
+        stdout: capture(),
+        stderr: capture(),
+        adapter: racing,
+        gitSpawn: cleanGitSpawn(),
+        backend: "backlog" as const,
+        afterLoad: () => {
+          if (edited) return;
+          edited = true;
+          writeDoc("reference/orders.md", human);
+        },
+      });
+    } catch (err) {
+      caught = err as LoreError;
+    }
+
+    expect(caught).toBeInstanceOf(LoreError);
+    expect(caught?.type).toBe("conflict");
+    expect(caught?.message ?? "").toContain("docs/reference/orders.md");
+    expect(caught?.hint ?? "").toContain("run rename again");
+    expect(readDoc("reference/orders.md")).toBe(human);
+    expect(existsSync(join(root, "docs/reference/sales-orders.md"))).toBe(false);
+    expect(racing.calls).toHaveLength(0);
+
+    const adapter = task();
+    const code = await runRename({
+      root,
+      output: JSON_CTX,
+      args: ["reference/orders", "reference/sales-orders"],
+      stdout: capture(),
+      stderr: capture(),
+      adapter,
+      gitSpawn: cleanGitSpawn(),
+      backend: "backlog" as const,
+    });
+    expect(code).toBe(EXIT_OK);
+    const moved = readDoc("reference/sales-orders.md");
+    expect(moved).toContain("Edited right after load.");
+    expect(moved).toContain("  - lore-1");
+    expect(existsSync(join(root, "docs/reference/orders.md"))).toBe(false);
+    expect(adapter.calls).toHaveLength(1);
+  });
+});
+
+describe("OCTX-1013: a page that isn't valid UTF-8 text is never rewritten by rename", () => {
+  test("rename refuses it with validation, leaves the bytes and the task alone, and says how to recover", async () => {
+    const base = Buffer.from("---\ntype: Reference\ntasks:\n  - lore-1\n---\nOrders.\n", "utf8");
+    const original = Buffer.concat([base, Buffer.from([0xff, 0x0a])]);
+    mkdirSync(join(root, "docs", "reference"), { recursive: true });
+    writeFileSync(join(root, "docs", "reference", "orders.md"), original);
+    const adapter = fakeAdapter([
+      makeTask("LORE-1", { labels: ["doc:reference/orders"], documentation: ["docs/reference/orders.md"] }),
+    ]);
+
+    let caught: LoreError | undefined;
+    try {
+      await runRename({
+        root,
+        output: JSON_CTX,
+        args: ["reference/orders", "reference/sales-orders"],
+        stdout: capture(),
+        stderr: capture(),
+        adapter,
+        gitSpawn: cleanGitSpawn(),
+        backend: "backlog" as const,
+      });
+    } catch (err) {
+      caught = err as LoreError;
+    }
+
+    expect(caught).toBeInstanceOf(LoreError);
+    expect(caught?.type).toBe("validation");
+    expect(caught?.message ?? "").toContain("docs/reference/orders.md");
+    expect(caught?.message ?? "").toContain("isn't UTF-8 text");
+    expect(caught?.message ?? "").toContain("nothing was written");
+    expect(caught?.hint ?? "").toContain("UTF-8");
+    expect(caught?.hint ?? "").toContain("run rename again");
+    expect(readFileSync(join(root, "docs/reference/orders.md"))).toEqual(original);
+    expect(existsSync(join(root, "docs/reference/sales-orders.md"))).toBe(false);
+    expect(adapter.calls).toHaveLength(0);
+  });
+});

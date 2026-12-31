@@ -15,6 +15,9 @@ const DOCUMENTED_SLUG = "opum-ai/lore-cli";
 const CANONICAL_REPOSITORY_URL = `git+https://github.com/${CANONICAL_SLUG}.git`;
 const STALE_OPERATIONAL_SLUGS = ["jeremy-newhouse/lore"];
 
+/** Put together from two parts, so that this file does not carry the name it looks for. */
+const FORMER_OWNER = ["sali", "ent-data"].join("");
+
 /**
  * Slugs left behind by the move of the Opum product family to `opum-ai` — both
  * CLI repositories on 2026-08-01, the remaining seven on 2026-08-09. The former
@@ -23,23 +26,23 @@ const STALE_OPERATIONAL_SLUGS = ["jeremy-newhouse/lore"];
  * provenance value — unlike `jeremy-newhouse/lore`, which ADR-0001 legitimately
  * records — so they must appear in no documentation file at all.
  *
- * A **pattern, not a list**. This was `["salient-data/lore-cli",
- * "salient-data/quest-cli"]`: an enumeration correct on the day it was written,
+ * A **pattern, not a list**. This was a list of the two CLI repositories under
+ * their former owner, correct on the day it was written,
  * which the seven repositories that moved on 2026-08-09 would each have passed
  * unexamined. Matching the family by prefix covers a repository created after
- * this line was last read. `salient-data` still legitimately owns unrelated
+ * this line was last read. The former owner still has unrelated
  * repositories — `jira-cli`, `conf-cli`, `skadi` — which this deliberately
  * spares, so the pattern is scoped to the four family prefixes rather than to
  * the owner alone.
  */
-const ORG_MOVE_STALE_SLUG = /salient-data\/(?:lore|quest|opum|glyph)-[a-z0-9-]+/;
+const ORG_MOVE_STALE_SLUG = new RegExp(`${FORMER_OWNER}\\/(?:lore|quest|opum|glyph)-[a-z0-9-]+`);
 
 /** All matches of the family pattern in `body`, as concrete slugs for reporting. */
 function staleFamilySlugs(body: string): string[] {
   return body.match(new RegExp(ORG_MOVE_STALE_SLUG, "g")) ?? [];
 }
 const CANONICAL_NPM_PACKAGE = "@opum-ai/context";
-const STALE_NPM_PACKAGE = "@salient-data/lore";
+const STALE_NPM_PACKAGE = `@${FORMER_OWNER}/lore`;
 /**
  * DEC-317 Q2: the module is `@opum-ai/context` and `@opum-ai/lore` becomes its alias package
  * (P7, OCTX-835). After P3 both are canonical product names, so a routing file may name either;
@@ -48,7 +51,7 @@ const STALE_NPM_PACKAGE = "@salient-data/lore";
 const CANONICAL_NPM_NAMES = [CANONICAL_NPM_PACKAGE, "@opum-ai/lore"];
 /** P3b renamed release.yml's tarballs (OCTX-831 machinery); this is now the only prefix release tooling emits. */
 const CANONICAL_NPM_TARBALL_PREFIX = "opum-ai-context";
-const STALE_NPM_TARBALL_PREFIX = "salient-data-lore";
+const STALE_NPM_TARBALL_PREFIX = `${FORMER_OWNER}-lore`;
 
 const PLATFORM_PACKAGES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
 /**
@@ -97,13 +100,8 @@ function text(path: string): string {
  * fails on, whereas a file omitted from a scan list is simply never examined.
  */
 const PROVENANCE_EXEMPT = new Map([
-  ["CHANGELOG.md", "records the superseded @salient-data/lore package family as release history"],
   ["docs/adr/0001-runtime-build-distribution.md", "records jeremy-newhouse/lore as its decision-time repository"],
   ["test/repository-location.test.ts", "defines the superseded identifiers this gate searches for"],
-  [
-    "test/fixtures/lcli680/LCLI-289.json",
-    "a byte-for-byte copy of an archived tracker record (DEC-322 L4), provenance rather than routing",
-  ],
   [
     "test/fixtures/lcli680/LCLI-380.json",
     "a byte-for-byte copy of an archived tracker record (DEC-322 L4), provenance rather than routing",
@@ -247,7 +245,7 @@ describe("canonical npm package family", () => {
     }
   });
 
-  test("active package routing names the module or its alias, with no legacy @salient-data identity", () => {
+  test("active package routing names the module or its alias, with no identity under the former owner", () => {
     for (const path of PACKAGE_OPERATIONAL_FILES) {
       const body = text(path);
       expect(CANONICAL_NPM_NAMES.some((name) => body.includes(name))).toBe(true);
@@ -263,9 +261,7 @@ describe("canonical npm package family", () => {
 
     // A silently widened exemption set would hide real offenders, so pin it exactly.
     expect([...PROVENANCE_EXEMPT.keys()].sort()).toEqual([
-      "CHANGELOG.md",
       "docs/adr/0001-runtime-build-distribution.md",
-      "test/fixtures/lcli680/LCLI-289.json",
       "test/fixtures/lcli680/LCLI-380.json",
       "test/repository-location.test.ts",
     ]);

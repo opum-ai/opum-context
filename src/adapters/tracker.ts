@@ -179,7 +179,7 @@ export function createConfiguredTrackerAdapter(root: string, options: TrackerAda
     throw new LoreError(
       "validation",
       "this bundle has issue-tracker coupling disabled",
-      `select a tracker with \`${startedName()} init --tracker quest\`, \`${startedName()} init --tracker backlog\`, or \`${startedName()} init --tracker jira\``,
+      `select a tracker with \`${startedName()} init --tracker quest\`, or \`${startedName()} init --tracker backlog\``,
       { backend: "none" },
     );
   }
@@ -352,7 +352,7 @@ export function createTrackerAdapter(
       throw new LoreError(
         "validation",
         "tracker.jira configuration is required when the tracker backend is jira",
-        `configure [tracker.jira] in ${dataPath(root, CONFIG_REL_PATH)} and run \`jira init --yes\``,
+        `configure [tracker.jira] in ${dataPath(root, CONFIG_REL_PATH)} and run \`jira init\``,
         { backend },
       );
     }
@@ -362,7 +362,7 @@ export function createTrackerAdapter(
     throw new LoreError(
       "validation",
       "this bundle has issue-tracker coupling disabled",
-      `select a tracker with \`${startedName()} init --tracker quest\`, \`${startedName()} init --tracker backlog\`, or \`${startedName()} init --tracker jira\``,
+      `select a tracker with \`${startedName()} init --tracker quest\`, or \`${startedName()} init --tracker backlog\``,
       { backend },
     );
   }

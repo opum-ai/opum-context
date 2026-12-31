@@ -140,8 +140,8 @@ function printedCommands(hint: string): string[] {
 }
 
 /**
- * Follow every printed Context command literally. `jira init --yes` may also be printed (the
- * tracker row), but it configures a credential profile outside this hermetic test and is not run.
+ * Follow every printed Context command literally. `jira init` may also be printed (the tracker
+ * row), but it configures a credential profile outside this hermetic test and is not run.
  */
 async function followPrintedCommands(root: string, hint: string): Promise<void> {
   for (const command of printedCommands(hint)) {
@@ -865,7 +865,7 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
       "649fd9f94ca3fb7f",
       "25613b96a0d46a4c",
       "ad8bcd054916792d",
-      "2023ae842e8ec454",
+      "68b70ac59d9a65fe",
       "3a6953ffce33a3ea",
     ],
   },
@@ -896,7 +896,7 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
   {
     file: "src/core/codex-bridge.ts",
     reason: "generated files (Codex skill and AGENTS.md nudge), read by whoever opens them, whoever generated them",
-    hashes: ["3045509844fcec9e", "6240e6102690d820", "3781ff128c75594a"],
+    hashes: ["3045509844fcec9e", "60cdc97705534c25", "3781ff128c75594a"],
   },
   {
     file: "src/core/explorer.ts",
@@ -910,7 +910,7 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
       "30ad909d444e23db",
       "8482092081d9ad28",
       "992818661ed7b70c",
-      "197340f581ecef98",
+      "3defe2d82f2fb392",
       "276ca69c33a0be11",
       "48738e09f5f5c8c8",
       "e4e6b796314e7db3",
@@ -945,7 +945,6 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
       "ff249bf0cb2627d1",
       "11a86a9acc5bd0cd",
       "a1e6ae0f1829942e",
-      "b2919806ddc530ea",
       "be40d4dcc5ed1849",
       "374b22147acbbd4f",
       "07a308a35038d01d",
@@ -1030,7 +1029,7 @@ const ALLOWED_FIXED_COMMANDS: readonly AllowEntry[] = [
     file: "src/core/scaffold.ts",
     reason:
       "generated files (root index, config.toml, profile.toml), read by whoever opens them, whoever generated them",
-    hashes: ["c8a9d759fad4bbd9", "15132ae33ffe9949", "d2382197f0d95eb5", "6b476e19958a91f1"],
+    hashes: ["c8a9d759fad4bbd9", "15132ae33ffe9949", "4982803a5b2ee5a6", "6b476e19958a91f1"],
   },
   {
     file: "src/core/template.ts",

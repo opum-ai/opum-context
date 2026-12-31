@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Jira still works in this version, and `init` no longer offers it.** Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on. `--tracker jira`, `--jira-profile` and `--jira-project` still work, a repository configured for Jira still shows it in the wizard, and a run that uses the Jira backend prints "Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on." once on stderr. In the JSON answer of `init`, `package` is empty for Jira, because no package is recommended anymore; an empty value means there is nothing to install.
+- Context asks Git with fixed settings: monitors, hooks, signature checks and content filters stay off while it reads. `migrate`, `sync` when it commits `backlog/`, and `init --migrate-backlog --remove-backlog` when it checks that `backlog/` is clean keep the filters and attributes in effect, so their answers match what Git stores and reports. A clean `backlog/` under a content filter or an `eol=crlf` rule is therefore still clean and is archived and removed, also in a fresh clone; an edited, staged or untracked file is still refused with exit `4`, with the migration left applied and `backlog/` kept — commit the change and run the command again to complete the removal. `query --across-refs` reads files as Git stores them, so a ref with documents under a filter such as Git LFS is reported as unread; pages marked `export-ignore` are not archived or searched, and `coverage` omits them while still reporting the ref as read, so remove the attribute from a page that should be searched. In a clone without older folders (`--filter=tree:0`), `sync` names the command that fetches them. `opum-context help --json` names this as `git: {"settings": "fixed"}`.
+
+### Fixed
+
+- **`migrate` leaves linked instruction files alone and refuses a linked `docs/` folder.** An instruction file that is itself a symbolic link (`CLAUDE.md`, `AGENTS.md` and the others) is left as a link. If it points at another regular instruction file inside the project, as in the common `CLAUDE.md -> AGENTS.md` layout, or at a page inside `docs/`, that file is rewritten there and the run stages the move and the rewrite; a link to a file outside the project never changes the outside file. When `docs/` is a symbolic link, `migrate` refuses before writing anything, exits `5` (`conflict`), names `docs`, and gives `cp -R docs/. docs.new && rm docs && mv docs.new docs` (or another free name) to replace the link with a copy of the directory it points at, and says to look at the copy and commit it (`git add docs && git commit -- docs/.`, which leaves other staged changes alone), then run `migrate` again; outside a Git worktree there is no commit step, and it says to look at the copy, then run `migrate` again; a link that points to nothing is named without a copy command.
+- **`migrate` stops before a content filter would drop out.** If a tracked file under `.lore/` has a Git content filter that would not apply at the same file's new path under `.opum/context/`, `migrate` refuses before writing or moving anything, exits `5` (`conflict`), and names the file, the filter and the line to add to the `.gitattributes` beside the data folder, by its path from the repository top (`packages/x/.gitattributes`; at the top `.gitattributes`), such as `.opum/context/** filter=<name> diff=<name>`. It prints each line on a line of its own, for one affected file and the wildcard too: it prints that wildcard line only when every tracked file under `.lore/` has that one filter; otherwise it lists all of them, one exact line per affected file with its new path, quoted as needed, each on a line of its own, however many there are. A move by hand or a run cut off after the rename asks the same question before printing its `git add -A -- .lore .opum/context` command, and refuses the same way when a line is missing. Add the line or lines, commit them, and run `migrate` again; the migration then goes through and the index holds the filtered content. A `.gitattributes` file inside `.lore/` moves with the folder; files with no filter, or with `unset` or `unspecified` at both paths, are unchanged.
+- **`sync`, `link`, `unlink` and `rename` do not overwrite a page that changed while they were running.** Before writing, each compares every page it will write with the raw bytes it was computed from (and `rename` checks the target is still free), also when a waiting `sync` run replays a stored write plan. If a page was edited, deleted or created in the meantime, the change is not overwritten: nothing is written, no task changes, the run exits `5` (`conflict`) and names the page, saying to run the command again; a waiting `sync` run whose stored plan no longer matches computes again instead. Raw bytes are compared, so a change that decodes to the same text is still seen; the next run keeps both the edit and the generated content. `sync` records the bytes it read for each page, then compares every page and its rollback copy with those bytes directly before writing; a waiting run compares again after collecting its rollback copies and computes again if anything differs. A difference writes nothing and records no plan for a waiting run.
+- **`sync`, `link`, `unlink` and `rename` refuse to rewrite a page that isn't UTF-8 text.** Before writing anything, a page that would be rewritten whose bytes aren't valid UTF-8 is named; the run exits `6` (`validation`), says it isn't UTF-8 text and nothing was written, and says to save it as UTF-8 in your editor, then run the command again. Pages that are only read are not refused; `rename` writes page text, so it refuses such a page even when only its path changes.
+- **`check` and `sync` name a lock file they cannot read and stop waiting at the usual limit.** A regular file at `<git-common-dir>/lore/advisory/check-sync.lock` that exists but cannot be read counts as held by an unknown run: it is never judged stale or deleted, the waiting line names its path and says to delete it when no other run is active, and at the 11-minute limit the run continues unlocked with one notice. A folder or symbolic link at that path is not a lock, so the run continues unlocked at once with one notice; remove it to restore the lock. A lock that could not be read and becomes readable again is handled like any other lock.
+- **A result from another worktree is used only when the pages Git ignores under `docs/` are the same.** `sync` and `check` compare those pages when the run starts; if they differ, the run computes for itself instead of replaying the other worktree's result or write plan.
+- **`init` adds its line to a `.gitattributes` in any encoding without changing the rest.** A file that isn't UTF-8 text keeps every byte.
+- **`init` keeps Jira settings and handles `none` beside them clearly.** Running `init --tracker jira` again with the same profile and project — given as flags or taken from the stored table — keeps the whole `[tracker.jira]` table, including board, labels, issue type, workflow and comments. A first Jira setup writes the table as before, and a different profile or project writes a new one. `init --tracker none` while a `[tracker.jira]` table exists is refused before anything is written, with the validation exit code `6`; the message names `.opum/context/config.toml` and says to delete the lines from `[tracker.jira]` to the next table and run the command again. Selecting `quest` or `backlog` beside the table works as before.
+- **`migrate` rewrites only real `$schema` values.** In a `.json` file, only a `"$schema"` key with a double-quoted value changes; a text string holding `$schema=…` or `$schema: …` stays as written and the file stays valid JSON. In `.yaml`, `.yml`, `.toml` and `.md` files the modeline changes only on a comment line; a double-quoted `"$schema"` key with a double-quoted value changes wherever it stands on a line when written with a colon, and only at the start of a line when written with `=` (TOML); the unquoted and single-quoted key forms change only at the start of a line, after `- ` or `{`. Text without such a double-quoted key and value, and a double-quoted YAML text holding `\n`, stay as they are. Opum Context 1.0.2 and older could leave a JSON file below `docs/` invalid when a text in it held such a line; `git diff` after the move shows it.
+- **`migrate` keeps edits saved while it runs.** Before rewriting a file it reads the file again; if it changed since planning, `migrate` stops with exit `5`, puts back the files it already rewrote, and says to run `migrate` again. If a rewrite or the move fails, a completed write is put back only when it still holds exactly what `migrate` wrote; only the write that failed may still hold the beginning of it. A file changed by somebody else is left alone and named, with advice to compare it with `git diff`.
+
 ## [1.0.2] - 2026-12-28
 
 ### Added
@@ -2362,7 +2380,7 @@ two independently-numbered CLIs that happen to be tested together.
   (LCLI-315.1/315.2/315.3). A backend-neutral adapter owns task reads,
   writes, search, creation, and status flow; the Jira backend delegates
   credentials, HTTP, timeouts, transitions, and ADF conversion to
-  `@salient-ai/jira-cli`. `lore init --tracker backlog|jira` provides a
+  the separately installed `jira-cli`. `lore init --tracker backlog|jira` provides a
   prompt-free selection equivalent to the interactive wizard, while existing
   zero-config repositories remain byte-stable Backlog projects.
 - **OKF 0.2 Attested Computations are a first-class, representation-only
@@ -2467,8 +2485,8 @@ two independently-numbered CLIs that happen to be tested together.
 - **The unpublished npm package family now uses the canonical `@opum-ai` scope** (LCLI-295).
   The user-facing launcher is `@opum-ai/lore`; its five OS/CPU-specific optional packages,
   Node launcher resolution, release tarball names, package qualification, install examples,
-  tests, and Trusted Publisher instructions use the same scope. The earlier `@salient-data/lore`
-  names remain only in historical changelog and completed-task evidence; no published package
+  tests, and Trusted Publisher instructions use the same scope. The names under
+  the earlier scope remain only in historical records; no published package
   migration is required because both the old and new six-name families were unpublished.
 
 ### Fixed
@@ -2838,7 +2856,7 @@ two independently-numbered CLIs that happen to be tested together.
   anything, the job installs `npm@^11` and fails closed if the resolved CLI version is below the
   `>= 11.5.1` floor OIDC trusted publishing requires. The five platform packages are published
   **before** the root launcher (`optionalDependencies` on the root pin the platform packages at an
-  exact version, and publishing root first would open a window where `npx @salient-data/lore`
+  exact version, and publishing root first would open a window where `npx` with the root name
   resolves a launcher whose platform deps 404); the publish loop is **resumable** — `publish_or_skip`
   checks the registry (`npm view`) before each publish and skips anything already there, so
   re-dispatching after a partial failure (`run:` steps execute under `bash -e`) completes the rest
@@ -2949,8 +2967,8 @@ two independently-numbered CLIs that happen to be tested together.
 - **Release pipeline mechanics: compiled binaries + dual-artifact npm packaging** (LCLI-9,
   ADR-0001). `bin/lore.cjs` is the published package's future launcher — plain, dependency-free
   Node CommonJS that resolves the current platform's compiled binary via `require.resolve`
-  against five `optionalDependencies` (`@salient-data/lore-{darwin,linux}-{arm64,x64}` and
-  `-win32-x64`, each npm `os`/`cpu`-gated) and execs it, forwarding argv/stdio/exit code verbatim.
+  against five `optionalDependencies` (`lore-{darwin,linux}-{arm64,x64}` and
+  `lore-win32-x64` under an earlier scope, each npm `os`/`cpu`-gated) and execs it, forwarding argv/stdio/exit code verbatim.
   `package.json`'s `bin.lore` deliberately still points at `src/cli.ts`, not `bin/lore.cjs` —
   flipping it any earlier would break every pre-publish install path (git dependency, `npm`/`bun
   link`), since the platform packages it resolves don't exist until a real publish ships them;
@@ -3598,8 +3616,8 @@ two independently-numbered CLIs that happen to be tested together.
   `bun test` harness with coverage (`bunfig.toml`, text + lcov reporters). Scripts:
   `format`, `lint`, `lint:fix`, `test`, `test:coverage`. (Biome was chosen over the
   task's original ESLint+Prettier to satisfy the *thin* and *match Backlog.md* rules.)
-- Bun + TypeScript toolchain scaffold (LCLI-6): `package.json` (`@salient-data/lore`,
-  bin `lore`), strict `tsconfig.json`, Bun pinned to `1.2.23` (`.bun-version` +
+- Bun + TypeScript toolchain scaffold (LCLI-6): `package.json` (`lore` under an
+  earlier scope, bin `lore`), strict `tsconfig.json`, Bun pinned to `1.2.23` (`.bun-version` +
   `packageManager`/`engines`) with rationale and bump procedure in `DEVELOPMENT.md`,
   and a stub `lore` CLI (`src/cli.ts`).
 - Project bootstrap: repository, MIT license, `.gitignore`/`.editorconfig`, community files.

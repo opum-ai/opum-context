@@ -479,3 +479,53 @@ describe("originRepositoryName: 'no git to run' is an ordinary 'no remote' (LCLI
     expect(originRepositoryName(root, () => ({ exitCode: 0, stdout: `${ORIGIN}\n`, stderr: "" }))).toBe("lore-cli");
   });
 });
+
+describe("OCTX-1013: an edit saved while the remote is asked is never overwritten", () => {
+  const REMOTE = `${ORIGIN}\n`;
+
+  test("link --decision refuses with conflict, keeps the edit and writes no decision; the second run succeeds with both", async () => {
+    adr("0012-new-decision");
+    const path = join(root, "docs", "adr", "0012-new-decision.md");
+    const human = `${readFileSync(path, "utf8")}\nEdited while the remote was asked.\n`;
+    let once = false;
+    const racing = (): { exitCode: number; stdout: string; stderr: string } => {
+      if (!once) {
+        once = true;
+        writeFileSync(path, human);
+      }
+      return { exitCode: 0, stdout: REMOTE, stderr: "" };
+    };
+    let caught: { type?: string; message?: string; hint?: string } = {};
+    try {
+      await runLink({
+        root,
+        args: ["adr/0012-new-decision", "--decision", "DEC-192"],
+        stdout: capture(),
+        stderr: capture(),
+        output: PLAIN_OUTPUT,
+        qualifierSpawn: racing,
+      });
+    } catch (cause) {
+      caught = cause as { type?: string; message?: string; hint?: string };
+    }
+
+    expect(caught.type).toBe("conflict");
+    expect(caught.message ?? "").toContain("docs/adr/0012-new-decision.md");
+    expect(caught.hint ?? "").toContain("run link again");
+    expect(readFileSync(path, "utf8")).toBe(human);
+    expect(decisionsOf("0012-new-decision")).toEqual([]);
+
+    initRepoWithOrigin(root, ORIGIN);
+    expect((await link(["adr/0012-new-decision", "--decision", "DEC-192"])).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toContain("Edited while the remote was asked.");
+    expect(decisionsOf("0012-new-decision")).toEqual(["lore-cli:DEC-192"]);
+  });
+
+  test("control: without an edit link --decision writes the decision as before", async () => {
+    initRepoWithOrigin(root, ORIGIN);
+    adr("0012-new-decision");
+
+    expect((await link(["adr/0012-new-decision", "--decision", "DEC-192"])).code).toBe(0);
+    expect(decisionsOf("0012-new-decision")).toEqual(["lore-cli:DEC-192"]);
+  });
+});

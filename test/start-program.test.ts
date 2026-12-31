@@ -532,7 +532,9 @@ describe("start-program source scan", () => {
             ? node.right
             : undefined;
         if (!target || !value || !ts.isIdentifier(target)) return;
-        if (ts.isCallExpression(value) && value.expression.getText(source) === "planStart") plans.add(target.text);
+        // gitPlan is planStart with git as the program (src/adapters/git.ts).
+        if (ts.isCallExpression(value) && /^(?:planStart|gitPlan)$/.test(value.expression.getText(source)))
+          plans.add(target.text);
       });
     }
     walk(source, (node) => {
