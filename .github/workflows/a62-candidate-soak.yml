@@ -1,6 +1,6 @@
 # DEC-317 (a62) / OCTX-953: measurement only. This branch never merges and
 # this workflow changes no shipped code. It measures the two unpublished
-# 1.0.2 candidates on Linux x64, idle and under load, and asserts DEC-282
+# 1.0.3 candidates on Linux x64, idle and under load, and asserts DEC-282
 # (a2) item 2 directly: a SIGKILL of native lore leaves no native quest.
 name: A62 candidate soak (measurement only, never merges)
 
@@ -15,21 +15,21 @@ permissions: { actions: read, contents: read }
 # case only the receipt's integrity is checked.
 env:
   CONTEXT_REPO: opum-ai/opum-context
-  CONTEXT_RUN_ID: "52332394228"
-  CONTEXT_SHA: "62b53e0f4a84175571bba5ff674b37c305bbb443"
+  CONTEXT_RUN_ID: "53166399559"
+  CONTEXT_SHA: "cd27373a93d8a9c48c3d2eef008cadab1256352a"
   CONTEXT_BUN_VERSION: "1.3.14" # .bun-version at CONTEXT_SHA
   CONTEXT_BUN_TARGET: "bun-linux-x64-baseline" # linux-x64 in release.yml's matrix
-  CONTEXT_TARBALL: "opum-ai-context-1.0.2.tgz"
-  CONTEXT_TARBALL_SHA512: "sha512-tSWGAS/Ybn4B+iQ1xnb+BgiUmmoF2Q6V2LqmQUyOW9LVg7yftozRr5smS5JN6LZp3TQOlbnMFqihKkW9kR0qag=="
-  CONTEXT_PLATFORM_TARBALL: "opum-ai-context-linux-x64-1.0.2.tgz"
-  CONTEXT_PLATFORM_SHA512: "sha512-OXWsc9Yhm8kETPTNaFsm5WsPzeEA6lUWA+nAsQsrNPT8rElYNvdVrs+we1WIgIEamgf+kzRbwqxJRklNjxD5eg=="
+  CONTEXT_TARBALL: "opum-ai-context-1.0.3.tgz"
+  CONTEXT_TARBALL_SHA512: "sha512-5VcNaELnZQJxxmuhvV9WTeD3cV3ui/6+HeeDqNOz7gT9aCC4OWBhOi7PzvQjfpOxWNL984PvKApm8LjTRfmyQA=="
+  CONTEXT_PLATFORM_TARBALL: "opum-ai-context-linux-x64-1.0.3.tgz"
+  CONTEXT_PLATFORM_SHA512: "sha512-pAm4z/jGOQae4R0lXsDSFqCvaN2lHaiH3nhxvq6k7U3rwQH6Yvkof6iIj79kaUkxQM3CwIJnVFA1K+UnMKBD8A=="
   TASKS_REPO: opum-ai/opum-tasks
-  TASKS_RUN_ID: "52358067587"
-  TASKS_SHA: "b385dd1892362eb17c3934d432ac4e9c3a45a2c2"
-  TASKS_TARBALL: "opum-ai-tasks-1.0.2.tgz"
-  TASKS_TARBALL_SHA512: "sha512-CyioMAlp2P3wHg7yhu/YuNEeicWZnElYKDYXUGH1UpyvehqYcWzdgSwQB8ny9MuLOMhb2eD9IGMMOPm9CzpHTg=="
-  TASKS_PLATFORM_TARBALL: "opum-ai-tasks-linux-x64-1.0.2.tgz"
-  TASKS_PLATFORM_SHA512: "sha512-RLBcAPrOzSeJ2ichw1gCbFpm6WdGikNQ3DIJMogMPku83+cIVD9V4Gm6s96NIiJYSRtEZG/26sHRw5GniUCPDg=="
+  TASKS_RUN_ID: "53166396225"
+  TASKS_SHA: "b150e9b84e077bf13314497dd1fd0c0dafb77e0f"
+  TASKS_TARBALL: "opum-ai-tasks-1.0.3.tgz"
+  TASKS_TARBALL_SHA512: "sha512-MebQ2Gi6mRE0Ggjrgf0A6jUMiwqQ1/G9cm6Fg97BXwl0knKD+q8GAd2Vni/H2XHuZgm7PxinnUQjqW4RGqtFPg=="
+  TASKS_PLATFORM_TARBALL: "opum-ai-tasks-linux-x64-1.0.3.tgz"
+  TASKS_PLATFORM_SHA512: "sha512-KsSZhuKNUw48jW9gbRc/nBQLa7MjAdufz1bTtjlaQEpf2Caj4sF1oml/h4tl4QG+eyCVjMnhJfFoDYA4nLXsCQ=="
 
 jobs:
   probe:
