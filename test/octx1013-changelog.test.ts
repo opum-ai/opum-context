@@ -47,7 +47,9 @@ describe("OCTX-1013: the changelog and reference state the 1.0.3 repairs for poi
       "one exact line per affected file with its new path, quoted as needed, each on a line of its own, however many there are",
     );
     expect(surfaceText).toContain("on its own line");
-    expect(surfaceText).toContain("`.opum/context/** filter=<name> diff=<name>` only if all tracked old-folder files have it");
+    expect(surfaceText).toContain(
+      "`.opum/context/** filter=<name> diff=<name>` only if all tracked old-folder files have it",
+    );
     expect(surfaceText).toContain("else one exact line per affected file at its new path, one per line, however many");
     expect(unreleasedText).not.toContain("up to 20");
     expect(surfaceText).not.toContain("up to 20");

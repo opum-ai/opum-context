@@ -10,7 +10,7 @@ kind = "specialist"
 # ADR-0025) the measurement reserves the bundle-wide query section's worst case and renders score
 # annotations at full width. No number is written here on purpose: it moves with
 # every edit to a declared source. `lore check` prints the current requirement when it is exceeded.
-max_tokens = 111000
+max_tokens = 114000
 pinned = [
   "reference/cli-contract#1-output-modes-and-precedence",
   "reference/cli-contract#22-relationship-to-the-backlogmd-envelope",
