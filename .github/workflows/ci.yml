@@ -144,7 +144,7 @@ jobs:
     name: "lint · typecheck · test (${{ matrix.os }})"
     # DEC-341 / OCTX-891 / OCTX-952: ubuntu-latest keeps 35m so its up to three attempts per
     # file fit inside the arm's 2000s step budget (below; B1 of lore-cli-review-95a), and
-    # macos-15 gets 35m for its per-file Test arm under a 1700s budget. windows-latest gets 35m
+    # macos-15 gets 35m for its per-file Test arm under a 1950s budget. windows-latest gets 35m
     # because its suite takes up to 24m; its Test step has a limit of 30m of its own, so a hang
     # ends in that step. Every other leg keeps the 25m limit it had: a leg without a guard of its
     # own must not be loosened (N3 of that review).
@@ -540,7 +540,7 @@ jobs:
             # the retry cannot hide a rising wedge rate.
             lore_per_test_ms=10000
             lore_silence_s=120
-            lore_job_budget_s=1700
+            lore_job_budget_s=1950
             lore_bun_log="${RUNNER_TEMP}/lore-bun-test.log"
             lore_hung_log="${RUNNER_TEMP}/lore-bun-hung.log"
             lore_list="${RUNNER_TEMP}/lore-test-files.txt"

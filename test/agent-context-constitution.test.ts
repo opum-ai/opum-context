@@ -453,13 +453,18 @@ describe("AC2 — only lore's own built-in Constitution is auto-pinned, and neve
 });
 
 describe("the auto-pin respects the token budget exactly as a profile pin does", () => {
-  /** The smallest `--max-tokens` at which `name` compiles, scanning up from 1. */
+  /** The smallest `--max-tokens` at which `name` compiles, found by halving the range. */
   async function floor(name: string): Promise<number> {
-    for (let budget = 1; budget < 4000; budget++) {
-      const result = await run(["context", name, "--task", TASK, "--max-tokens", String(budget)]);
-      if (result.code === 0) return budget;
+    const compiles = async (budget: number) =>
+      (await run(["context", name, "--task", TASK, "--max-tokens", String(budget)])).code === 0;
+    let [tooSmall, enough] = [0, 3999];
+    if (!(await compiles(enough))) throw new Error("no budget below 4000 compiled");
+    while (enough - tooSmall > 1) {
+      const middle = Math.floor((tooSmall + enough) / 2);
+      if (await compiles(middle)) enough = middle;
+      else tooSmall = middle;
     }
-    throw new Error("no budget below 4000 compiled");
+    return enough;
   }
 
   test("budget: a Constitution the budget cannot hold fails exit 6, and the hint names it", async () => {

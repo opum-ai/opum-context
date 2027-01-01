@@ -386,10 +386,14 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", "backlog");
       // A stale stat makes the clean question re-read the file through the driver's program.
-      const now = new Date();
-      utimesSync(join(cwd, "backlog", "task.md"), now, now);
+      // A set time, and a control that leaves the index as it is: the product's question after it has to re-read too.
+      utimesSync(join(cwd, "backlog", "task.md"), 1_700_000_000, 1_700_000_000);
       // Control: a plain git status in the same repository starts the driver's program.
-      const control = spawnSync("git", ["status", "--porcelain=v1"], { cwd, encoding: "utf8", env: process.env });
+      const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
       expect(control.status).toBe(0);
       expect(markers(marker)).toContain("process");
       rmSync(marker, { force: true });
@@ -405,10 +409,14 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       writeFileSync(join(cwd, "backlog", "task.md"), "task\n");
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", "backlog");
-      const now = new Date();
-      utimesSync(join(cwd, "backlog", "task.md"), now, now);
+      // A set time, and a control that leaves the index as it is: the product's question after it has to re-read too.
+      utimesSync(join(cwd, "backlog", "task.md"), 1_700_000_000, 1_700_000_000);
       // Control: a plain git status in the same repository starts the driver's program.
-      const control = spawnSync("git", ["status", "--porcelain=v1"], { cwd, encoding: "utf8", env: process.env });
+      const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
       expect(control.status).toBe(0);
       expect(markers(marker)).toContain("process");
       rmSync(marker, { force: true });
@@ -463,9 +471,16 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       writeFileSync(join(cwd, "tracked.txt"), "tracked\n");
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", "c");
-      writeFileSync(join(cwd, "tracked.txt"), "tracked changed\n");
+      writeFileSync(join(cwd, "tracked.txt"), "changed\n");
+      // A set time, and a control that leaves the index as it is: the control has to re-read the file through the filter.
+      utimesSync(join(cwd, "tracked.txt"), 1_700_000_000, 1_700_000_000);
+      rmSync(join(root, "names-marker.txt"), { force: true }); // the setup's own git add ran the program too
       // Control: a plain git status in the same repository starts the dotted driver's program.
-      const control = spawnSync("git", ["status", "--porcelain=v1"], { cwd, encoding: "utf8", env: process.env });
+      const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
       expect(control.status).toBe(0);
       expect(markers(join(root, "names-marker.txt"))).toContain("dotted");
       rmSync(join(root, "names-marker.txt"), { force: true });
@@ -492,14 +507,23 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       writeFileSync(join(cwd, ".lore", "schemas", "story.schema.json"), "{}\n");
       writeFileSync(
         join(cwd, ".lore", "stories", "one.md"),
-        "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+        "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\nfirst\n",
       );
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", "bundle");
       // A changed file under the legacy folder: the plan's questions re-read it through the filter.
-      writeFileSync(join(cwd, ".lore", "stories", "one.md"), "changed\n");
+      writeFileSync(
+        join(cwd, ".lore", "stories", "one.md"),
+        "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\nother\n",
+      );
+      // A set time, and a control that leaves the index as it is: the plan's questions after it have to re-read too.
+      utimesSync(join(cwd, ".lore", "stories", "one.md"), 1_700_000_000, 1_700_000_000);
       // Control: a plain git status in the same repository starts the driver's program.
-      const control = spawnSync("git", ["status", "--porcelain=v1"], { cwd, encoding: "utf8", env: process.env });
+      const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
       expect(control.status).toBe(0);
       expect(markers(marker)).toContain("process");
       rmSync(marker, { force: true });

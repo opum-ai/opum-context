@@ -150,11 +150,13 @@ describe("OCTX-1013: migrate does not overwrite edits saved while it runs", () =
 
     expect(error).toBeInstanceOf(MigrationConflict);
     const message = (error as Error).message;
-    const rel = firstWritten.slice(root.length + 1);
+    const rel = firstWritten.slice(root.length + 1).replaceAll("\\", "/");
     expect(message).toContain(rel);
     expect(message).toContain("changed by somebody else");
     expect(read(root, rel)).toBe("");
-    expect(read(root, ".lore/b/two.md")).toBe(`${modeline}two\n`);
+    // The system decides which file comes first; the other one is as before.
+    const [other, text] = rel === ".lore/a/one.md" ? [".lore/b/two.md", "two"] : [".lore/a/one.md", "one"];
+    expect(read(root, other)).toBe(`${modeline}${text}\n`);
     expect(existsSync(join(root, ".opum"))).toBe(false);
     expect(existsSync(join(root, ".lore"))).toBe(true);
   });

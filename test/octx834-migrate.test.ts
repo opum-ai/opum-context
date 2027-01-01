@@ -1455,7 +1455,8 @@ describe("migrate — symbolic links to instruction files and docs (OCTX-1013)",
         cwd: root,
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, GIT_EDITOR: editor },
+        // Git hands the editor to sh, which eats backslashes.
+        env: { ...process.env, GIT_EDITOR: editor.replaceAll("\\", "/") },
       });
       if (proc.exitCode !== 0) throw new Error(`printed step failed: ${proc.stderr.toString("utf8")}`);
     }

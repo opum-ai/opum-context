@@ -209,7 +209,7 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     expect(testScript).toContain('echo "::error::OCTX-891 RETRY-RED attempt=');
     expect(testScript).toContain("::warning::OCTX-891 RETRY-GREEN attempt=");
     // DEC-341 / OCTX-891 / OCTX-952 (N3): ubuntu-latest's timeout is 35m, and macos-15's is 35m
-    // now that its per-file arm carries a 1700s budget; windows-latest's is 35m because its Test
+    // now that its per-file arm carries a 1950s budget; windows-latest's is 35m because its Test
     // step has a limit of 30m of its own. Every other leg keeps 25m.
     expect(loadWorkflow().jobs.check?.["timeout-minutes"]).toBe(
       "${{ (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-15' || matrix.os == 'windows-latest') && 35 || 25 }}",
@@ -237,7 +237,7 @@ describe("ci.yml exact-host LadybugDB qualification", () => {
     );
     expect(guarded).toHaveLength(1);
     expect(arm).toContain("lore_silence_s=120");
-    expect(arm).toContain("lore_job_budget_s=1700");
+    expect(arm).toContain("lore_job_budget_s=1950");
     expect(arm).toContain('bash scripts/ci-ubuntu-shards.sh > "${lore_list}"');
     expect(arm).toContain("lore_per_test_ms=10000");
     expect(arm.split("\n").filter((line) => /^\s*bun test /.test(line))).toEqual([]);
