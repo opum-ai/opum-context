@@ -474,6 +474,7 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       writeFileSync(join(cwd, "tracked.txt"), "changed\n");
       // A set time, and a control that leaves the index as it is: the control has to re-read the file through the filter.
       utimesSync(join(cwd, "tracked.txt"), 1_700_000_000, 1_700_000_000);
+      rmSync(join(root, "names-marker.txt"), { force: true }); // the setup's own git add ran the program too
       // Control: a plain git status in the same repository starts the dotted driver's program.
       const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
         cwd,
