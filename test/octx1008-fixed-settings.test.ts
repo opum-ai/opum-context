@@ -386,10 +386,14 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", "backlog");
       // A stale stat makes the clean question re-read the file through the driver's program.
-      const now = new Date();
-      utimesSync(join(cwd, "backlog", "task.md"), now, now);
+      // A set time, and a control that leaves the index as it is: the product's question after it has to re-read too.
+      utimesSync(join(cwd, "backlog", "task.md"), 1_700_000_000, 1_700_000_000);
       // Control: a plain git status in the same repository starts the driver's program.
-      const control = spawnSync("git", ["status", "--porcelain=v1"], { cwd, encoding: "utf8", env: process.env });
+      const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
       expect(control.status).toBe(0);
       expect(markers(marker)).toContain("process");
       rmSync(marker, { force: true });
@@ -405,10 +409,14 @@ describe.skipIf(process.platform === "win32")("asks with fixed settings", () => 
       writeFileSync(join(cwd, "backlog", "task.md"), "task\n");
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", "backlog");
-      const now = new Date();
-      utimesSync(join(cwd, "backlog", "task.md"), now, now);
+      // A set time, and a control that leaves the index as it is: the product's question after it has to re-read too.
+      utimesSync(join(cwd, "backlog", "task.md"), 1_700_000_000, 1_700_000_000);
       // Control: a plain git status in the same repository starts the driver's program.
-      const control = spawnSync("git", ["status", "--porcelain=v1"], { cwd, encoding: "utf8", env: process.env });
+      const control = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1"], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
       expect(control.status).toBe(0);
       expect(markers(marker)).toContain("process");
       rmSync(marker, { force: true });
