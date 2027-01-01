@@ -453,7 +453,7 @@ describe("AC2 — only lore's own built-in Constitution is auto-pinned, and neve
 });
 
 describe("the auto-pin respects the token budget exactly as a profile pin does", () => {
-  /** The smallest `--max-tokens` at which `name` compiles, scanning up from 1. */
+  /** The smallest `--max-tokens` at which `name` compiles, found by halving the range. */
   async function floor(name: string): Promise<number> {
     const compiles = async (budget: number) =>
       (await run(["context", name, "--task", TASK, "--max-tokens", String(budget)])).code === 0;
