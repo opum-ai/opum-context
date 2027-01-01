@@ -126,10 +126,7 @@ describe("OCTX-1013: the case-twin refusal quotes the printed git mv command", (
     expect(err.input).toEqual({ path: "docs/my guide/index.md" });
   });
 
-  test.each([
-    ["single quote", "docs/it's/Index.md", "docs/it's/index.md"],
-    ["line break", "docs/a\nb/Index.md", "docs/a\nb/index.md"],
-  ])("the refusal for a %s prints the rename sentence in message and hint and no command", (_name, twin, exact) => {
+  const sentenceOnly = (_name: string, twin: string, exact: string) => {
     const root = fixture();
     placeTwin(root, twin, exact);
     const err = refusal(root, exact);
@@ -140,7 +137,14 @@ describe("OCTX-1013: the case-twin refusal quotes the printed git mv command", (
     expect(err.hint).toContain(sentence);
     expect(`${err.message}\n${err.hint}`).not.toContain("git mv");
     expect(err.input).toEqual({ path: `docs/${exact}` });
-  });
+  };
+  const title = "the refusal for a %s prints the rename sentence in message and hint and no command";
+  test.each([["single quote", "docs/it's/Index.md", "docs/it's/index.md"]])(title, sentenceOnly);
+  // Windows allows no line break in a file name.
+  test.skipIf(process.platform === "win32").each([["line break", "docs/a\nb/Index.md", "docs/a\nb/index.md"]])(
+    title,
+    sentenceOnly,
+  );
 
   test("the printed command runs in sh with three arguments and does not evaluate the folder name", () => {
     const root = fixture();

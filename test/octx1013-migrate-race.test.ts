@@ -150,7 +150,7 @@ describe("OCTX-1013: migrate does not overwrite edits saved while it runs", () =
 
     expect(error).toBeInstanceOf(MigrationConflict);
     const message = (error as Error).message;
-    const rel = firstWritten.slice(root.length + 1);
+    const rel = firstWritten.slice(root.length + 1).replaceAll("\\", "/");
     expect(message).toContain(rel);
     expect(message).toContain("changed by somebody else");
     expect(read(root, rel)).toBe("");
