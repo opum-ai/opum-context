@@ -13,24 +13,25 @@
 //   PREVIOUS — the platform package at npm's `latest` (deliberately NOT the release-candidate
 //              dist-tag), run with --expect absent.
 //
-// THE PROBE FEATURE (OCTX-1000) is OCTX-993, new in 1.0.2: one page that cannot be read does not
-// block `query`. The probe runs `query` for a word of a healthy page in two bundles in a scratch
-// directory: one with only that page, and one with a second page whose frontmatter is not valid
-// YAML. The healthy bundle is the control for the control: BOTH binaries must print the hit there.
-// On the other one 1.0.2 prints the hit on stdout, names the broken page and exits 6; 1.0.1 exits
-// 6 too, but prints nothing on stdout. The exit status alone therefore cannot tell them apart, and
-// stdout and stderr are read separately. The expected 1.0.1 line was captured from the published
-// 1.0.1 program on darwin-arm64 on 2026-12-27. Both pages lie directly under `docs/`, and the
-// programs print that path with `/` everywhere.
+// THE PROBE FEATURE is new since 1.0.2: `query --across-refs` reports a ref whose documents are
+// kept in a stored form (Git LFS pointer text) as unread. The probe builds a Git repository in a
+// scratch directory with two branches: `healthy` holds one page, and `stored` holds in addition a
+// page that is only the three lines of an LFS pointer, committed as plain text. No attributes file,
+// no filter setting and no Git LFS are involved. It runs `query` for a word of the healthy page
+// with `--across-refs=<branch>`. The `healthy` branch is the control for the control: BOTH binaries
+// must exit 0, print the hit and report complete coverage there. On `stored` the fresh binary is
+// asked with `--json`: it exits 6, prints nothing on stdout, and its stderr error envelope names
+// `docs/stored.md` and `Git LFS` in `coverage.refsUnreadable`; 1.0.2 exits 0, prints the hit and
+// reports the coverage as complete. The expected 1.0.2 line was measured with the published 1.0.2
+// program on darwin-arm64 on 2026-12-30.
 //
-// THE NEGATIVE CONTROL ASSERTS A SIGNATURE, NOT MERELY A NONZERO EXIT. Any crash satisfies
-// "nonzero" with an empty stdout; only output carrying the EXACT line shows the PREVIOUS release
-// failed for the reason the gate is about. An unrelated breakage (a bad install, a crash on
-// startup) therefore fails the gate rather than masquerading as the control — and so does a
-// process killed by a signal, which has no exit status to read.
+// THE NEGATIVE CONTROL ASSERTS A SIGNATURE, NOT MERELY AN EXIT STATUS. The previous release must
+// exit 0, print the hit and print the EXACT coverage line, all on the `stored` branch. An unrelated
+// breakage (a bad install, a crash on startup) therefore fails the gate rather than masquerading as
+// the control, and so does a process killed by a signal, which has no exit status to read.
 //
 // THE PROBE IS DELIBERATELY SELF-OBSOLESCING. Once the previous release has the probed feature,
-// the control can no longer fail for the asserted reason: the gate goes red and the release
+// the control can no longer answer as asserted: the gate goes red and the release
 // author must move the probe to a feature new in THAT release. The failure message says so.
 //
 // FIRST PUBLISH (DEC-317 (a23), DEC-317 (a36)(2) / OCTX-933). On the first @opum-ai/context
@@ -60,16 +61,17 @@
 // NO SHELL, NO PLUGIN DETECTION. Binaries are spawned as argv arrays with no shell string, so a
 // path with spaces is one argument. `OPUM_CONTEXT_AGENT_PLUGINS=off` (and the legacy
 // `LORE_AGENT_PLUGINS=off`, for pre-rebrand binaries) is set so that no run of this probe starts a
-// runtime's `plugin list`. The scratch directory is created under the OS temp dir and removed
-// afterwards; nothing is written to the checkout.
+// runtime's `plugin list`. Git runs the same way, with no user or system settings and no hooks,
+// both for building the scratch repository and inside the probed binaries. The scratch directory
+// is created under the OS temp dir and removed afterwards; nothing is written to the checkout.
 //
 // EXIT CODES
 //   0  the expectation held
-//   1  it did not: the fresh binary did not answer with the healthy hit and the named broken
-//      page, the previous binary printed something on stdout, exited 0 or failed without the
-//      exact signature, or either binary did not print the hit on the healthy bundle
-//   2  usage error, a binary could not be run, or a process ended without an exit status
-//      (killed by a signal) — nothing was measured, which is never a pass
+//   1  it did not: the fresh binary did not report the stored branch as unread, the previous binary
+//      did not answer it with the hit and the exact coverage line, or either binary did not answer
+//      the healthy branch
+//   2  usage error, a binary or a Git command could not be run, or a process ended without an exit
+//      status (killed by a signal): nothing was measured, which is never a pass
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -78,7 +80,7 @@ import { join, resolve } from "node:path";
 import { isMain } from "./is-main.mjs";
 
 /** The feature the probe measures, named in the operator-facing messages. */
-const PROBED_FEATURE = "an unreadable page does not block `query`";
+const PROBED_FEATURE = "documents in a stored form are reported as unread";
 
 /** The word of the healthy page that `query` searches for. */
 export const PROBE_WORD = "zzreleaseprobeword";
@@ -86,27 +88,29 @@ export const PROBE_WORD = "zzreleaseprobeword";
 /** A hit line for the healthy page starts with this (the score that follows may change). */
 const HIT = "healthy  [Reference]";
 
-/** What `query` prints for the broken bundle from OCTX-993 on: on stdout, then on stderr. */
-const INCOMPLETE_LINE = "Incomplete: 1 page can't be read.";
-const BROKEN_PAGE_NAMED = "error: the answer is incomplete: docs/broken.md can't be read (";
+/** The page and filter the `stored` branch's refusal must name in its `--json` envelope. */
+const STORED_DOC_PATH = "docs/stored.md";
+const STORED_FILTER = "Git LFS";
 
-/** The two bundles inside the scratch directory. `healthy` is the control. */
-const BUNDLES = ["healthy", "broken"];
+/** The two branches of the scratch repository. `healthy` is the control. */
+const REFS = ["healthy", "stored"];
+
+/** A document in Git LFS's stored form: the pointer text that stands in for the content. */
+const STORED_PAGE = `version https://git-lfs.github.com/spec/v1\noid sha256:${"0123456789abcdef".repeat(4)}\nsize 12345\n`;
 
 /**
- * The EXACT line 1.0.1 prints on stderr for the broken bundle (captured from the published 1.0.1
- * program on darwin-arm64 on 2026-12-27). Matched as a WHOLE LINE (output split on LF or CRLF,
- * each line trimmed), never as a substring and never as a regular expression built from a
- * variable — a pattern can silently widen, and this string cannot. If the previous release starts
- * saying something else, the absence arm goes red for the operator to look at, which is the
- * self-obsolescence this gate is meant to surface rather than paper over.
+ * The EXACT line 1.0.2 prints on stdout for the `stored` branch (measured with the published 1.0.2
+ * program on darwin-arm64 on 2026-12-30), and both releases print for the `healthy` branch.
+ * Matched as a WHOLE LINE (output split on LF or CRLF, each line trimmed), never as a substring and
+ * never as a regular expression built from a variable: a pattern can silently widen, and this
+ * string cannot. If the previous release starts saying something else, the absence arm goes red for
+ * the operator to look at, which is the self-obsolescence this gate is meant to surface.
  */
-export const ABSENT_SIGNATURE =
-  "error: frontmatter in broken.md is not valid YAML: unexpected end of the stream within a flow collection (1:16) 1 | type: [unclosed --------------------^";
+export const ABSENT_SIGNATURE = "coverage: complete — 1 ref read";
 
 /** Printed whenever a failed `absent` arm needs the release author to move the probe forward. */
 export const STALE_CONTROL_GUIDANCE =
-  "The release probe is SELF-OBSOLESCING: the previous release is expected to FAIL at the feature this release added. If it has it, the probe has aged out and no longer distinguishes a fresh build from the previous one. Update scripts/release-gate-probe.mjs and the release-gate-probe job to probe a feature that is NEW in this release, then re-run.";
+  "The release probe is SELF-OBSOLESCING: the previous release is expected to LACK the feature this release added. If it has it, the probe has aged out and no longer distinguishes a fresh build from the previous one. Update scripts/release-gate-probe.mjs and the release-gate-probe job to probe a feature that is NEW in this release, then re-run.";
 
 /**
  * opum-context's release tag pattern (DEC-317 (a23)): a release tag is exactly `v<X.Y.Z>`, the tag
@@ -476,27 +480,129 @@ export function hasLine(output, line) {
 
 const hasLineStarting = (output, prefix) => linesOf(output).some((line) => line.startsWith(prefix));
 
-/** The options every call shares: no shell and plugin detection off. */
-const spawnOptions = (cwd) => ({
+/**
+ * Inherited variables that point Git at another repository (`git rev-parse --local-env-vars`, plus
+ * the namespace, template and attribute-source overrides) or hand it settings.
+ */
+const INHERITED_GIT = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_ATTR_SOURCE",
+  "GIT_COMMON_DIR",
+  "GIT_CONFIG",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_NAMESPACE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_PREFIX",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_SHALLOW_FILE",
+  "GIT_TEMPLATE_DIR",
+  "GIT_WORK_TREE",
+];
+
+/** The environment of every call: plugin detection off, and Git without user or system settings. */
+function probeEnv(dir) {
+  const env = { ...process.env };
+  for (const name of INHERITED_GIT) delete env[name];
+  return {
+    ...env,
+    OPUM_CONTEXT_AGENT_PLUGINS: "off",
+    LORE_AGENT_PLUGINS: "off",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(dir, "no-settings"),
+    GIT_ATTR_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "release probe",
+    GIT_AUTHOR_EMAIL: "probe@example.invalid",
+    GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
+    GIT_COMMITTER_NAME: "release probe",
+    GIT_COMMITTER_EMAIL: "probe@example.invalid",
+    GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
+  };
+}
+
+/** The options every call shares: no shell. */
+const spawnOptions = (cwd, env) => ({
   cwd,
   encoding: /** @type {"utf8"} */ ("utf8"),
   windowsHide: true,
-  env: { ...process.env, OPUM_CONTEXT_AGENT_PLUGINS: "off", LORE_AGENT_PLUGINS: "off" },
+  env,
 });
 
 const page = (frontmatter, body) => `---\n${frontmatter}\n---\n\n${body}\n`;
 
-/** A bundle with one healthy page; `broken` adds a page whose frontmatter is not valid YAML. */
-function writeBundle(root, kind) {
+/** Build the Git repository in `dir`: branch `healthy`, and branch `stored` with one more page. */
+function writeProject(dir, env) {
+  const root = join(dir, "project");
+  const noSettings = join(dir, "no-settings");
+  const noHooks = join(dir, "no-hooks");
   mkdirSync(join(root, ".opum", "context"), { recursive: true });
   mkdirSync(join(root, "docs"), { recursive: true });
+  mkdirSync(noHooks);
+  writeFileSync(noSettings, "");
+  const git = (...args) => {
+    const settings = [
+      "user.name=release probe",
+      "user.email=probe@example.invalid",
+      "commit.gpgsign=false",
+      "core.autocrlf=false",
+      `core.hooksPath=${noHooks}`,
+      `core.attributesFile=${noSettings}`,
+      `core.excludesFile=${noSettings}`,
+    ].flatMap((setting) => ["-c", setting]);
+    const result = spawnSync("git", [...settings, ...args], spawnOptions(root, env));
+    if (result.error || result.status !== 0) {
+      const detail = result.error ? messageOf(result.error) : `exit ${result.status}: ${streamsOf(result)}`;
+      throw new Error(`git ${args.join(" ")} failed (${detail})`);
+    }
+  };
+  const commit = (message) => {
+    git("add", "--all");
+    git("commit", "--quiet", "-m", message);
+  };
   writeFileSync(join(root, ".opum", "context", "config.toml"), 'root = "docs"\n');
   writeFileSync(join(root, "docs", "index.md"), "# Docs\n");
   writeFileSync(
     join(root, "docs", "healthy.md"),
     page("type: Reference\ntitle: Healthy\nsummary: Healthy page.", `# Healthy\n\n${PROBE_WORD} lives here.`),
   );
-  if (kind === "broken") writeFileSync(join(root, "docs", "broken.md"), page("type: [unclosed", "# Broken"));
+  git("init", "--quiet", `--template=${noHooks}`);
+  git("symbolic-ref", "HEAD", "refs/heads/healthy");
+  commit("healthy");
+  git("checkout", "--quiet", "-b", "stored");
+  writeFileSync(join(root, "docs", "stored.md"), STORED_PAGE);
+  commit("stored");
+  git("checkout", "--quiet", "healthy");
+  return root;
+}
+
+const queryArgs = (ref, json = false) => ["query", PROBE_WORD, `--across-refs=${ref}`, ...(json ? ["--json"] : [])];
+
+/**
+ * Whether `stderr` is the `--json` drift envelope for the `stored` branch whose unread reason names
+ * the stored page and Git LFS. Any other reason — an archive that cannot be read, a missing page,
+ * a plain-text diagnostic — is not this feature.
+ */
+function namesStoredPageAndLfs(stderr) {
+  let envelope;
+  try {
+    envelope = JSON.parse(stderr);
+  } catch {
+    return false;
+  }
+  const entries = envelope?.input?.coverage?.refsUnreadable;
+  if (!Array.isArray(entries)) return false;
+  return entries.some(
+    (entry) =>
+      typeof entry?.reason === "string" &&
+      entry.reason.includes(STORED_DOC_PATH) &&
+      entry.reason.includes(STORED_FILTER),
+  );
 }
 
 export function runProbe({
@@ -504,16 +610,17 @@ export function runProbe({
   expect,
   spawn = spawnSync,
   makeDir = () => mkdtempSync(join(tmpdir(), "lore-release-gate-probe-")),
-  removeDir = (dir) => rmSync(dir, { recursive: true, force: true }),
+  removeDir = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
 }) {
   const dir = makeDir();
   try {
-    /** @type {any} set by the first pass of the loop, which always has two bundles */
+    const env = probeEnv(dir);
+    const root = writeProject(dir, env);
+    /** @type {any} set by the first pass of the loop, which always has two refs */
     let checked;
-    for (const kind of BUNDLES) {
-      const root = join(dir, kind);
-      writeBundle(root, kind);
-      const result = spawn(binary, ["query", PROBE_WORD], spawnOptions(root));
+    for (const ref of REFS) {
+      const json = expect === "present" && ref === "stored";
+      const result = spawn(binary, queryArgs(ref, json), spawnOptions(root, env));
       const output = streamsOf(result);
       if (result.error) {
         const detail = messageOf(result.error);
@@ -521,26 +628,23 @@ export function runProbe({
       }
       const exitCode = result.status;
       const stdout = textOf(result.stdout);
-      const signature = hasLine(textOf(result.stderr), ABSENT_SIGNATURE);
+      const signature = hasLine(stdout, ABSENT_SIGNATURE);
       if (!Number.isInteger(exitCode)) {
-        // Killed by a signal, or otherwise ended without a status. NOT a nonzero exit: the
+        // Killed by a signal, or otherwise ended without a status. NOT an exit status: the
         // process may well have printed the signature before it died, and accepting that would
-        // let the negative control pass without ever having measured a rejection.
+        // let the negative control pass without ever having measured an answer.
         return { ok: false, kind: "no-status", exitCode: null, signal: result.signal ?? null, signature, output };
       }
       checked = { exitCode, signature, output, stdout, stderr: textOf(result.stderr) };
-      if (kind === "healthy" && !(exitCode === 0 && hasLineStarting(stdout, HIT))) {
+      if (ref === "healthy" && !(exitCode === 0 && hasLineStarting(stdout, HIT) && signature)) {
         return { ok: false, kind: "control-failed", exitCode, signature, output };
       }
     }
     const { exitCode, signature, output, stdout, stderr } = checked;
     const ok =
       expect === "present"
-        ? exitCode === 6 &&
-          hasLineStarting(stdout, HIT) &&
-          hasLine(stdout, INCOMPLETE_LINE) &&
-          hasLineStarting(stderr, BROKEN_PAGE_NAMED)
-        : exitCode !== 0 && stdout.trim() === "" && signature;
+        ? exitCode === 6 && stdout.trim() === "" && namesStoredPageAndLfs(stderr)
+        : exitCode === 0 && hasLineStarting(stdout, HIT) && signature;
     return { ok, kind: "ran", exitCode, signature, output };
   } finally {
     removeDir(dir);
@@ -584,7 +688,7 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
   try {
     result = runProbe({ ...args, ...seams });
   } catch (error) {
-    err(`::error::release gate probe could not run ${args.binary}: ${messageOf(error)}`);
+    err(`::error::release gate probe measured nothing for ${args.binary}: ${messageOf(error)}`);
     return 2;
   }
 
@@ -593,7 +697,7 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
     return 2;
   }
 
-  const command = `${args.binary} query ${PROBE_WORD}`;
+  const command = (ref, json = false) => `${args.binary} ${queryArgs(ref, json).join(" ")}`;
   const fail = (code, message, ...rest) => {
     err(`::error::release gate probe: ${message}`);
     if (result.output !== "") err(result.output);
@@ -603,9 +707,9 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
 
   // On the present arm the build under release is at fault, so no advice to move the probe.
   if (result.kind === "control-failed") {
-    const failed = `${command} ${describeExit(result.exitCode)} on the bundle with only healthy pages, where both releases must exit 0 and print the hit.`;
+    const failed = `${command("healthy")} ${describeExit(result.exitCode)} on the branch with only healthy pages, where both releases must exit 0, print the hit and the line \`${ABSENT_SIGNATURE}\`.`;
     return args.expect === "present"
-      ? fail(1, `${failed} The binary this release qualified cannot search a bundle of healthy pages.`)
+      ? fail(1, `${failed} The binary this release qualified cannot search a branch of healthy pages.`)
       : fail(
           1,
           `${failed} A previous release that fails there too proves nothing about the probed feature.`,
@@ -616,31 +720,31 @@ export function main(argv, { out = console.log, err = console.error, ...seams } 
   if (result.kind === "no-status") {
     return fail(
       2,
-      `${command} was terminated by ${result.signal ?? "a signal"} without an exit status. Nothing was measured — a process that never exited cannot satisfy either expectation, so this is never a pass.`,
+      `${command("stored")} or the control before it was terminated by ${result.signal ?? "a signal"} without an exit status. Nothing was measured — a process that never exited cannot satisfy either expectation, so this is never a pass.`,
     );
   }
 
   if (args.expect === "present") {
     if (result.ok) {
-      out(`release gate probe: ${command} printed the healthy hit and named the broken page (${PROBED_FEATURE})`);
+      out(`release gate probe: ${command("stored", true)} reported the branch as unread (${PROBED_FEATURE})`);
       return 0;
     }
     return fail(
       1,
-      `${command} ${describeExit(result.exitCode)}; --expect present requires exit 6, the healthy hit and \`${INCOMPLETE_LINE}\` on stdout, and the broken page named on stderr (${PROBED_FEATURE}). The release tree or its qualified artifact is not the code this gate was written against.`,
+      `${command("stored", true)} ${describeExit(result.exitCode)}; --expect present requires exit 6, nothing on stdout and a --json error envelope whose coverage.refsUnreadable reason names \`${STORED_DOC_PATH}\` and \`${STORED_FILTER}\` (${PROBED_FEATURE}). The release tree or its qualified artifact is not the code this gate was written against.`,
     );
   }
 
   if (result.ok) {
     out(
-      `release gate probe: ${command} ${describeExit(result.exitCode)} with nothing on stdout and the exact line of the previous release, as required`,
+      `release gate probe: ${command("stored")} ${describeExit(result.exitCode)} with the hit and the exact line of the previous release, as required`,
     );
     return 0;
   }
 
   return fail(
     1,
-    `${command} ${describeExit(result.exitCode)}, but --expect absent requires a nonzero exit, nothing on stdout and the exact stderr line \`${ABSENT_SIGNATURE}\`. A release that answers has the feature; a failure for an UNRELATED reason — a crash or a bad install — cannot serve as the negative control.`,
+    `${command("stored")} ${describeExit(result.exitCode)}, but --expect absent requires exit 0, the hit and the exact stdout line \`${ABSENT_SIGNATURE}\`. A release that reports the branch as unread has the feature; a failure for an UNRELATED reason (a crash or a bad install) cannot serve as the negative control.`,
     STALE_CONTROL_GUIDANCE,
   );
 }

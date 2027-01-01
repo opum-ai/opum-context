@@ -48,6 +48,7 @@
 import { EXIT_CODES, EXIT_OK, EXIT_UNCAUGHT } from "../errors";
 import { KIND_SCHEMA_VERSIONS, SCHEMA_VERSION } from "../output";
 import { inStartedName, startedName } from "./command-name";
+import { JIRA_SUPPORT_END_SENTENCE } from "./jira-support";
 import { LEGACY_ONLY_COMMANDS, LEGACY_VERB_TARGETS } from "./legacy-alias";
 import { PROJECTION_SCHEMA_VERSION } from "./projection";
 
@@ -202,6 +203,12 @@ export interface Manifest {
   readonly globalFlags: readonly ManifestFlag[];
   /** Every shipped command, in `cli.ts` handler-registry order. */
   readonly commands: readonly ManifestCommand[];
+  /**
+   * A capability other programs can recognise without the version number: `settings: "fixed"` says
+   * Context's questions to git run with fixed settings (`migrate` and the `backlog/` commit keep
+   * the project's content filters) (OCTX-1008). Additive.
+   */
+  readonly git: { readonly settings: "fixed" };
 }
 
 /** A shared error "seam" a command's call chain can reach; each maps to a fixed set of exit codes. */
@@ -332,7 +339,7 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
       {
         name: "tracker",
         takesValue: true,
-        summary: "Select the task tracker backend without prompting (quest|backlog|jira|none)",
+        summary: "Select the task tracker backend without prompting (quest|backlog|none); jira is accepted until 1.1.0",
       },
       {
         name: "migrate-backlog",
@@ -410,12 +417,12 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
       {
         name: "jira-profile",
         takesValue: true,
-        summary: "jira-cli credential profile to record for --tracker jira (never a credential)",
+        summary: `jira-cli credential profile to record for --tracker jira (never a credential). ${JIRA_SUPPORT_END_SENTENCE}`,
       },
       {
         name: "jira-project",
         takesValue: true,
-        summary: "Jira project key to validate and record for --tracker jira",
+        summary: `Jira project key to validate and record for --tracker jira. ${JIRA_SUPPORT_END_SENTENCE}`,
       },
       {
         name: "skill-source",
@@ -434,7 +441,6 @@ const LORE_MANIFEST: readonly ManifestCommand[] = deepFreeze([
       "opum-context init",
       "opum-tasks init && opum-context init --tracker quest --migrate-backlog",
       "opum-context init --tracker quest",
-      "opum-context init --tracker jira --jira-profile <profile> --jira-project <KEY>",
       "opum-context init --tracker none",
       "opum-context init --hermes",
       "opum-context init --claude --codex",
@@ -1165,6 +1171,7 @@ export function buildManifest(legacy = false): Manifest {
     exitCodes: exitCodeTaxonomy(),
     globalFlags: GLOBAL_FLAGS.map(renderFlag),
     commands: source.map(renderCommand),
+    git: { settings: "fixed" },
   });
 }
 

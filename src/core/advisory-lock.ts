@@ -29,11 +29,14 @@
  *   different bundle),
  * - `HEAD`'s commit id and committer date (`check --external` aside, `stale_after` and `log.md` are
  *   derived from them),
- * - the working tree's difference from `HEAD` (`git diff HEAD --binary --exit-code`; on an unborn
- *   branch, the staged diff against the empty tree),
- * - every untracked non-ignored file's path and bytes (the `? ` records of
- *   `git status --porcelain=v2 --branch --untracked-files=all --no-renames -z`, the same set and
- *   order `git ls-files --others --exclude-standard` named),
+ * - the staged difference from `HEAD` (`git diff-index --cached --raw -z --no-renames --full-index
+ *   HEAD`, or `git ls-files -s -z` on an unborn branch),
+ * - the working tree's difference (`git diff-files --raw -z --no-renames --ignore-submodules=dirty
+ *   --full-index`, which compares no contents: each named file's raw bytes are hashed here as the
+ *   git blob of the repository's object format, and a file whose bytes already ARE the index's
+ *   object id stays out, so a new time alone never changes the key — OCTX-1008),
+ * - every untracked non-ignored file's path and bytes (`git ls-files -z --others
+ *   --exclude-standard`, the same set and order the earlier porcelain-v2 status list named),
  * - the environment inputs that change a run but are not on disk — `OPUM_CONTEXT_QUEST_TIMEOUT_MS`,
  *   `OPUM_CONTEXT_QUEST_ACTOR`, `OPUM_CONTEXT_QUEST_ACTOR_KIND`, `OPUM_CONTEXT_QUEST_ACCOUNTABLE_HUMAN` and
  *   `OPUM_CONTEXT_BACKLOG_TIMEOUT_MS` — and lore's own version.
@@ -80,8 +83,10 @@
  *   old, so a create interrupted before its body lands is treated as mid-write, not abandoned.
  * - {@link ADVISORY_STALE_MS} = 10 min — a lock from ANOTHER host, or one whose owner this host
  *   cannot prove anything about (an unprovable pid), is stale past this age alone. It is
- *   quest-cli's `staleAfterMs`, kept equal on purpose. A lock whose body cannot be READ at all is
- *   judged sooner, by its mtime against the 30 s floor above.
+ *   quest-cli's `staleAfterMs`, kept equal on purpose. A REGULAR lock file that exists but cannot
+ *   be READ has no known owner: it is never judged stale and is left in place until the wait bound
+ *   below expires and the waiter runs unlocked. A folder or symbolic link at the lock path is an
+ *   unusable mechanism instead, so the run proceeds unlocked at once (DEC-282 (a8) rule 2).
  * - {@link ADVISORY_MAX_WAIT_MS} = stale + 60 s (11 min) — the longest a waiter waits on ONE
  *   holder before it runs unlocked. The invariant it serves (DEC-282 (a14) Q2): **a waiter never
  *   runs unlocked against a holder that is alive and making progress.** It expires only against a
@@ -101,7 +106,8 @@
  * event loop as the work, and a synchronous stretch (a schema pass, a bundle load, a synchronous
  * child process)
  * can starve it far past any stale bound. Age is therefore consulted only for a record this host
- * cannot prove anything about — another host, an unreadable body, or a pid that cannot be probed.
+ * cannot prove anything about — another host, a readable body that is not a record, or a pid that
+ * cannot be probed. A regular lock file that cannot be read at all is never judged stale.
  * A live-but-wedged holder is left to the wait bound (a8's pathological expiry), never stolen from.
  * The recorded `processStartIdentity` is diagnostic only: it is never compared against the live
  * process, so a reused pid reads alive and is treated as a live holder.
@@ -184,27 +190,24 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
-  copyFileSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
-  rmSync,
-  statSync,
   unlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { hostname as osHostname, tmpdir } from "node:os";
+import { hostname as osHostname } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
-import { gitQuestionEnv } from "../adapters/git";
-import { GitAnswerError, judgedGitOutput } from "../adapters/git-answer";
+import type { ChildAnswer } from "../adapters/child-answer";
+import { filterOffArgs, gitQuestion, parseFilterDriverNames } from "../adapters/git";
+import { judgedGitOutput } from "../adapters/git-answer";
 import { errnoCode, LoreError, throwRefusal } from "../errors";
 import { VERSION } from "../meta";
 import { readModuleEnv } from "./env";
@@ -300,19 +303,17 @@ export interface GitResult {
 export type GitRunner = (root: string, args: readonly string[]) => GitResult;
 
 /**
- * The real transport: the synchronous child seam, the same sync shell `core/cross-ref.ts` and
- * `adapters/git.ts` use. Never throws for a missing `git` or a non-zero exit — that is
- * `{ ok: false }`, which callers treat as "cannot lock this run" / "cannot compute a tree hash",
- * never as a command error. A temp-folder failure is not swallowed. The finished child answer is
- * recorded so callers can judge it through {@link judgedGitOutput} (OCTX-970);
- * `GIT_OPTIONAL_LOCKS=0` keeps a status question from refreshing the index.
+ * The real transport: the ONE question seam {@link gitQuestion} — the same sync shell
+ * `core/cross-ref.ts` and `adapters/git.ts` use, with the fixed settings (OCTX-1008) so no question
+ * can start a program the project's own settings name. Never throws for a missing `git` or a
+ * non-zero exit — that is `{ ok: false }`, which callers treat as "cannot lock this run" / "cannot
+ * compute a tree hash", never as a command error. A temp-folder failure is not swallowed. The
+ * finished child answer is recorded so callers can judge it through {@link judgedGitOutput}
+ * (OCTX-970); `GIT_OPTIONAL_LOCKS=0` keeps a status question from refreshing the index.
  */
 export const realGitRunner: GitRunner = (root, args) => {
   try {
-    // The ONE shared question environment (OCTX-970 part 2): no optional locks for the status
-    // questions (a stale index must keep its bytes), and English for the stderr that decides
-    // "not a git repository".
-    const proc = childAnswer("git", args, { cwd: root, env: gitQuestionEnv() });
+    const proc = gitQuestion(root, args);
     return {
       ok: (proc.exitCode ?? 1) === 0,
       stdout: proc.stdout.toString(),
@@ -446,11 +447,22 @@ export interface CommandInputOptions {
  *
  * Every question whose answer goes INTO the key is judged (OCTX-970): a killed child throws the
  * `drift` error (exit 6), an exit-0 empty answer is legitimate only where it is a real answer,
- * and an ordinary failure keeps "do not reuse" `null`. The diff question is asked with
- * `--exit-code`: exit 0 makes the empty output the real answer "no differences", exit 1
- * (differences) makes an empty output an error, any other exit keeps `null`. The untracked
- * question is the porcelain-v2 status list, whose `# branch.…` header must be present; only its
- * `? ` records name the untracked paths.
+ * and an ordinary failure keeps "do not reuse" `null`.
+ *
+ * No question may make git COMPARE FILE CONTENTS (OCTX-1008): no clean/smudge/process filter can
+ * start, and the index is never written, so the private index copy of OCTX-970 is gone. The tree
+ * is described in three questions that read no file bytes:
+ *
+ * - the STAGED difference from `HEAD` — `git diff-index --cached --raw -z --no-renames
+ *   --full-index HEAD`, whose records carry the modes and object ids; without a `HEAD` (an unborn
+ *   branch), `git ls-files -s -z` carries the same;
+ * - the WORKTREE part — `git diff-files --raw -z --no-renames --ignore-submodules=dirty
+ *   --full-index`, which names files whose time or size differ and does not read them. For each
+ *   named file the raw bytes are hashed HERE (in pieces, as the git blob the repository's object
+ *   format defines — mode, a deletion and a link's target included); where that blob equals the
+ *   index's object id only the stat differed, and the file stays out of the key;
+ * - the untracked files — `git ls-files -z --others --exclude-standard`, whose paths and bytes
+ *   are hashed as before.
  */
 export function commandInputHash(options: CommandInputOptions): string | null {
   const git = options.git ?? realGitRunner;
@@ -486,102 +498,106 @@ export function commandInputHash(options: CommandInputOptions): string | null {
     emptyIsLegitimate: false,
   });
   const headDate = date.ok ? dateOutput.trim() : "";
-  // `HEAD` absent on an unborn branch: diff against the empty tree is what `git diff HEAD` refuses,
-  // so treat "no HEAD" as "every tracked file is the tree" by hashing the index instead.
-  const diffArgs =
-    headSha === ""
-      ? ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"]
-      : ["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--exit-code"];
-  const diffQuestion = `git ${diffArgs.join(" ")}`;
-  // With the user's `diff.autoRefreshIndex=false`, a file with a new time but the same content
-  // gives exit 1 and no output; refreshing makes git answer "no differences" (exit 0). Git
-  // performs that forced refresh by REWRITING the index even under GIT_OPTIONAL_LOCKS=0
-  // (measured) — the tree hash is a read-only question, so the refresh is pointed at a private
-  // COPY of the index: the answer is byte-identical and `.git/index` keeps its bytes (OCTX-970
-  // part 2). A temp-copy failure falls back to the plain diff (same answer, the index side
-  // effect is all that differs).
-  const indexPathResult = git(toplevel, ["rev-parse", "--git-path", "index"]);
-  const indexPathOutput = judgedGitOutput(indexPathResult, {
-    command: "git rev-parse --git-path index",
+  // The repository's object format decides how the worktree bytes are hashed as a git blob. The
+  // question exists since git 2.29 — the same minimum a sha256 repository itself needs — so a git
+  // without the option cannot hold a sha256 repository and the fallback is sha1.
+  const format = git(toplevel, ["rev-parse", "--show-object-format"]);
+  const formatOutput = judgedGitOutput(format, {
+    command: "git rev-parse --show-object-format",
     consequence,
     hint: hashHint,
     emptyIsLegitimate: false,
   });
-  const diff = diffAgainstPrivateIndex(() => (indexPathResult.ok ? resolve(toplevel, indexPathOutput.trim()) : null));
-  function diffAgainstPrivateIndex(indexPath: () => string | null): ReturnType<GitRunner> {
-    let tempRoot: string | null = null;
-    let privateIndex: string | null = null;
-    try {
-      const index = indexPath();
-      if (index !== null) {
-        tempRoot = mkdtempSync(join(tmpdir(), "opum-context-diff-index-"));
-        privateIndex = join(tempRoot, "index");
-        copyIndexKeepingAge(index, privateIndex);
-      }
-      const previous = process.env.GIT_INDEX_FILE;
-      try {
-        if (privateIndex !== null) process.env.GIT_INDEX_FILE = privateIndex;
-        return git(toplevel, ["-c", "diff.autoRefreshIndex=true", ...diffArgs]);
-      } finally {
-        if (previous === undefined) delete process.env.GIT_INDEX_FILE;
-        else process.env.GIT_INDEX_FILE = previous;
-      }
-    } catch {
-      // The copy failed: answer without the private index (the refresh may then write the real
-      // one, exactly as before this protection existed).
-      return git(toplevel, ["-c", "diff.autoRefreshIndex=true", ...diffArgs]);
-    } finally {
-      if (tempRoot !== null) {
-        try {
-          rmSync(tempRoot, { recursive: true, force: true });
-        } catch {
-          // Best effort.
-        }
-      }
-    }
-  }
-  // A killed child throws here. Exit 0 with no output IS the answer ("no differences"), so the
-  // judge lets it pass and the exit code below decides what the output means.
-  const diffOutput = judgedGitOutput(diff, {
-    command: diffQuestion,
+  const objectFormat = format.ok && formatOutput.trim() === "sha256" ? "sha256" : "sha1";
+
+  // A diff-files question on a repository with a WORKING clean/process filter runs that filter to
+  // compute the worktree side's object id, so every filter driver the project configured is
+  // switched off by name first (OCTX-1008): no filter program may start, and the key never depends
+  // on what a filter would make of the bytes. Exit 1 with an empty answer is the real answer "no
+  // filters are configured". A driver name that cannot be written safely as `-c` means the
+  // worktree cannot be described: no reuse, exactly as any failed key question; a lost (killed or
+  // empty) answer is judged like every other key question and throws.
+  const drivers = git(toplevel, ["config", "--null", "--name-only", "--get-regexp", "^filter\\."]);
+  const driversOutput = judgedGitOutput(drivers, {
+    command: "git config --null --name-only --get-regexp ^filter\\.",
     consequence,
     hint: hashHint,
     emptyIsLegitimate: true,
   });
-  const diffExit = diff.answer?.exitCode ?? (diff.ok ? 0 : null);
-  if (diffExit === null) return null; // an injected seam that carried a non-zero status without an answer
-  if (diffExit === 1 && diffOutput.trim() === "") {
-    // Differences (exit 1) with no output: the diff was lost, never "clean".
-    throw new GitAnswerError(diffQuestion, { kind: "lost-differences" }, consequence, hashHint);
-  }
-  if (diffExit !== 0 && diffExit !== 1) return null; // a git error: cannot describe the tree
-  const untrackedQuestion = "git status --porcelain=v2 --branch --untracked-files=all --no-renames -z";
-  const untracked = git(toplevel, [
-    "status",
-    "--porcelain=v2",
-    "--branch",
-    "--untracked-files=all",
-    "--no-renames",
+  const driversExit = drivers.answer?.exitCode ?? (drivers.ok ? 0 : null);
+  if (driversExit === null || (driversExit !== 0 && driversExit !== 1)) return null;
+  const parsedDrivers = parseFilterDriverNames(driversOutput);
+  if (parsedDrivers.kind === "unsafe") return null;
+  const filterOff = filterOffArgs(parsedDrivers.names);
+
+  // A submodule's files are read by the commands but described by no question asked here, so a tree
+  // that holds one is never reused.
+  const entries = git(toplevel, ["ls-files", "-s", "-z"]);
+  const entriesOutput = judgedGitOutput(entries, {
+    command: "git ls-files -s -z",
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: true, // exit 0 with no output IS the answer "nothing in the index"
+  });
+  if (!entries.ok) return null;
+  if (entriesOutput.split("\0").some((entry) => entry.startsWith("160000 "))) return null;
+
+  // The staged part. Without a HEAD the diff-index cannot name an endpoint, and the index IS the
+  // staged tree; both answers are NUL-separated records, empty with exit 0 for "nothing staged".
+  const stagedArgs =
+    headSha === ""
+      ? ["ls-files", "-s", "-z"]
+      : ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--full-index", "HEAD"];
+  const stagedQuestion = `git ${stagedArgs.join(" ")}`;
+  const staged = git(toplevel, stagedArgs);
+  const stagedOutput = judgedGitOutput(staged, {
+    command: stagedQuestion,
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: true, // exit 0 with no output IS the answer "nothing staged"
+  });
+  if (!staged.ok) return null;
+
+  // The worktree part: only files whose time or size differs are named, none is READ by the key
+  // itself — with every filter off by name, git's own content hash is of the raw bytes.
+  const worktreeArgs = [
+    ...filterOff,
+    "diff-files",
+    "--raw",
     "-z",
-  ]);
+    "--no-renames",
+    "--ignore-submodules=dirty",
+    "--full-index",
+  ];
+  const worktreeQuestion = `git ${worktreeArgs.join(" ")}`;
+  const worktree = git(toplevel, worktreeArgs);
+  const worktreeOutput = judgedGitOutput(worktree, {
+    command: worktreeQuestion,
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: true, // exit 0 with no output IS the answer "no differences"
+  });
+  if (!worktree.ok) return null;
+
+  // The untracked files: the same set and order the old porcelain-v2 status list named, asked in
+  // a form that compares no contents.
+  const untrackedQuestion = "git ls-files --others --exclude-standard -z";
+  const untracked = git(toplevel, ["ls-files", "--others", "--exclude-standard", "-z"]);
   const untrackedOutput = judgedGitOutput(untracked, {
     command: untrackedQuestion,
     consequence,
     hint: hashHint,
-    emptyIsLegitimate: false, // the branch header is always part of the answer
+    emptyIsLegitimate: true, // exit 0 with no output IS the answer "no untracked files"
   });
   if (!untracked.ok) return null;
-  const untrackedRecords = untrackedOutput.split("\0").filter((record) => record !== "");
-  if (!untrackedRecords.some((record) => record.startsWith("#"))) {
-    // A status list always begins with `# branch.…` headers; without one the answer was lost.
-    throw new GitAnswerError(untrackedQuestion, { kind: "empty" }, consequence, hashHint);
-  }
 
   const hash = createHash("sha256");
   const field = (name: string, value: string): void => {
     hash.update(`${name}\0${value}\0`);
   };
-  field("domain", "lore-advisory-input/2");
+  // The key's version: the input set changed shape with OCTX-1008, so an old saved result must
+  // never be replayed under a new key (and the other way around).
+  field("domain", "lore-advisory-input/4");
   field("lore", VERSION);
   field("command", options.command);
   field("args", options.args.join("\0"));
@@ -591,13 +607,49 @@ export function commandInputHash(options: CommandInputOptions): string | null {
   field("root", relRoot);
   field("head", headSha);
   field("date", headDate);
-  field("diff", diffOutput);
+  field("staged", stagedOutput); // whole: the unborn branch's `ls-files -s` records have no leading `:`
+  for (const { meta, path } of rawRecords(worktreeOutput)) {
+    const { oldMode, newMode, oldSha, status } = parseRawMeta(meta);
+    if (status === "D" || newMode === "160000" || oldMode === "160000") {
+      field("worktree", `${meta} ${path}`); // a deletion / gitlink: the record alone carries it
+      continue;
+    }
+    // Hash the raw bytes as the git blob of the repository's object format; a file whose bytes
+    // already ARE the index's object id and whose mode is unchanged differs only in its stat and
+    // stays out of the key, so a new time alone never changes it (a mode change does).
+    const digest = gitBlobDigest(join(toplevel, path), objectFormat);
+    if (digest !== null && digest === oldSha && newMode === oldMode) continue;
+    field("worktree", `${meta} ${path}`);
+    field("worktree-bytes", digest ?? "unreadable");
+  }
   for (const name of ADVISORY_ENV_INPUTS) {
     field(`env:${name}`, readModuleEnv(name, env) ?? "");
   }
-  for (const path of untrackedPaths(untrackedRecords)) {
+  for (const path of untrackedOutput.split("\0")) {
+    if (path === "") continue;
     field("untracked-path", path);
     field("untracked-bytes", fileDigest(join(toplevel, path)));
+  }
+  const ignored = git(toplevel, [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    `:(glob)${relRoot === "" || relRoot === "." ? "" : `${relRoot}/`}docs/**/*.md`,
+  ]);
+  const ignoredOutput = judgedGitOutput(ignored, {
+    command: "git ls-files --others --ignored",
+    consequence,
+    hint: hashHint,
+    emptyIsLegitimate: true,
+  });
+  if (!ignored.ok) return null;
+  for (const path of ignoredOutput.split("\0")) {
+    if (path === "") continue;
+    field("ignored-path", path);
+    field("ignored-bytes", fileDigest(join(toplevel, path)));
   }
   // OCTX-992: a `--json` result carries `bothFolders`, and the advisory lock replays a stored
   // result whose hash matched. Files git IGNORES never reach the tree inputs above, so the key is
@@ -608,33 +660,92 @@ export function commandInputHash(options: CommandInputOptions): string | null {
 }
 
 /**
- * Copy the index file so that the copy is never NEWER than the original. Git reads a tracked file
- * again when the file's time is not older than the index's time (an edit of the same length within
- * the same second looks unchanged to `stat`); a copy with a new time loses that protection, and the
- * run would reuse a result computed before the edit (OCTX-970). The time is set to the microsecond
- * below the original's, the finest `utimes` keeps; where the file system still reports a later time,
- * to the whole second before. Throws when neither holds, and the caller then does not use the copy.
+ * The NUL-separated records of a `--raw -z` answer: each record is its meta field (which starts
+ * with `:`), then the path. `--no-renames` keeps it one path per record. An answer is empty
+ * exactly when git reported nothing, so no record may appear without a path after it.
  */
-function copyIndexKeepingAge(source: string, target: string): void {
-  // Read BEFORE the copy: an index replaced in between then gets an older time, never a newer one.
-  const original = statSync(source, { bigint: true });
-  copyFileSync(source, target);
-  const microseconds = original.mtimeNs / 1000n - 2n;
-  const atime = Number(original.atimeNs / 1_000_000_000n);
-  utimesSync(target, atime, Number(microseconds) / 1e6);
-  if (statSync(target, { bigint: true }).mtimeNs <= original.mtimeNs) return;
-  utimesSync(target, atime, Number(original.mtimeNs / 1_000_000_000n) - 1);
-  if (statSync(target, { bigint: true }).mtimeNs > original.mtimeNs) {
-    throw new Error("could not give the index copy the age of the index");
+function rawRecords(output: string): { meta: string; path: string }[] {
+  const tokens = output.split("\0");
+  const records: { meta: string; path: string }[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const meta = tokens[i];
+    if (meta === undefined || !meta.startsWith(":")) continue;
+    const path = tokens[++i];
+    if (path === undefined) continue; // defensive: a record without its path cannot be hashed
+    records.push({ meta, path });
   }
+  return records;
+}
+
+/** The fields of one `--raw` meta: `:oldMode newMode oldSha newSha status`. */
+function parseRawMeta(meta: string): {
+  oldMode: string;
+  newMode: string;
+  oldSha: string;
+  newSha: string;
+  status: string;
+} {
+  const [oldMode, newMode, oldSha, newSha, status] = meta.slice(1).split(" ");
+  return {
+    oldMode: oldMode ?? "",
+    newMode: newMode ?? "",
+    oldSha: oldSha ?? "",
+    newSha: newSha ?? "",
+    status: status ?? "",
+  };
 }
 
 /**
- * The untracked paths in a `git status --porcelain=v2 -z` answer: the `? ` records, in git's
- * order — the same set and order `git ls-files --others --exclude-standard -z` named.
+ * A worktree file's bytes as the git BLOB its repository's object format defines — the header git
+ * hashes plus the raw bytes, never through a filter — read in pieces, so a large file never sits
+ * in memory whole. A link's content is its target; anything not a regular file or link reads as
+ * `null` (callers hash the record, never the bytes).
  */
-function untrackedPaths(records: readonly string[]): string[] {
-  return records.filter((record) => record.startsWith("? ")).map((record) => record.slice(2));
+function gitBlobDigest(path: string, objectFormat: "sha1" | "sha256"): string | null {
+  let size: number;
+  let target: string | null = null;
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) {
+      target = readlinkSync(path);
+      size = Buffer.byteLength(target);
+    } else if (stat.isFile()) {
+      size = stat.size;
+    } else {
+      return null;
+    }
+  } catch {
+    return null; // vanished between the question and the read: the record alone is hashed
+  }
+  const hash = createHash(objectFormat);
+  hash.update(`blob ${size}\0`);
+  if (target !== null) {
+    hash.update(target);
+    return hash.digest("hex");
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const buffer = Buffer.alloc(256 * 1024);
+    for (;;) {
+      const count = readSync(fd, buffer, 0, buffer.length, null);
+      if (count <= 0) break;
+      hash.update(buffer.subarray(0, count));
+    }
+    return hash.digest("hex");
+  } catch {
+    return null;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // Closing is cleanup; the digest or the error already decides the outcome.
+    }
+  }
 }
 
 /** A file's content digest, or a stable marker when it is missing / not a regular file. */
@@ -642,9 +753,26 @@ function fileDigest(path: string): string {
   try {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink()) return stat.isSymbolicLink() ? "symlink" : "not-a-file";
-    return createHash("sha256").update(readFileSync(path)).digest("hex");
+    return digestFileBytes(path, "sha256");
   } catch {
     return "missing";
+  }
+}
+
+/** The raw bytes of a regular file, hashed in pieces so a large file never sits in memory whole. */
+function digestFileBytes(path: string, algorithm: string): string {
+  const hash = createHash(algorithm);
+  const fd = openSync(path, "r");
+  try {
+    const buffer = Buffer.alloc(256 * 1024);
+    for (;;) {
+      const count = readSync(fd, buffer, 0, buffer.length, null);
+      if (count <= 0) break;
+      hash.update(buffer.subarray(0, count));
+    }
+    return hash.digest("hex");
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -681,6 +809,8 @@ interface LockSnapshot {
   readonly record: LockRecord | null;
   /** Modification time, the age fallback for an unparseable (partial) file. */
   readonly mtimeMs: number;
+  /** True when a regular file exists at the path but cannot be read. */
+  readonly unreadable: boolean;
 }
 
 export interface AdvisoryResultOptions<T> {
@@ -794,7 +924,9 @@ interface CallContext {
  *
  * The call returns `{ value, reused, waited, forced }`; it never throws for lock contention (only
  * what `compute` or a supplied `rehash` throws; a throwing `rehash` still releases the lock). A crashed holder is recovered by dead-pid detection; a holder on
- * another host (or one whose record cannot be read) by the age backstop; a same-host live holder is
+ * another host (or a readable body that is not a record) by the age backstop; a regular lock file
+ * that cannot be read is held by an unknown owner and left in place to the wait bound; a
+ * same-host live holder is
  * never stolen from and is left to the wait bound, after which this caller computes unlocked
  * (DEC-282 (a8)). A broken lock mechanism likewise proceeds unlocked.
  */
@@ -1036,6 +1168,9 @@ function describeCause(cause: unknown): string {
 
 /** The cause named by the expiry line, including the break file's state and the remedy. */
 function expiryCause(ctx: CallContext, snapshot: LockSnapshot): string {
+  if (snapshot.unreadable) {
+    return `waited ${seconds(ctx.bounds.maxWaitMs)} and the lock at ${ctx.lockPath} cannot be read, so it is treated as held by another run; ${describeBreakState(ctx)}; delete ${ctx.lockPath} when no other run is active`;
+  }
   return `waited ${seconds(ctx.bounds.maxWaitMs)} and ${describeHolder(snapshot, ctx)} still holds the lock; ${describeBreakState(ctx)}`;
 }
 
@@ -1044,6 +1179,9 @@ function expiryCause(ctx: CallContext, snapshot: LockSnapshot): string {
  * record is readable, and the longest wait that applies to this case by this module's own rules.
  */
 function waitingMessage(ctx: CallContext, snapshot: LockSnapshot): string {
+  if (snapshot.unreadable) {
+    return `waiting for the lock at ${ctx.lockPath}, which cannot be read and is treated as held by another run; waiting at most ${seconds(waitLimitMs(ctx, snapshot))}; delete ${ctx.lockPath} when no other run is active`;
+  }
   const holder = describeWaitingHolder(snapshot);
   return `waiting for another run that holds ${ctx.lockPath}${holder}; waiting at most ${seconds(waitLimitMs(ctx, snapshot))}`;
 }
@@ -1163,7 +1301,8 @@ interface BreakHandle {
  *
  * Same host with a probeable pid: alive is ALWAYS active, whatever the age (F2); dead is stale once
  * the record is past {@link ADVISORY_PID_GONE_FLOOR_MS}. Anything this host cannot prove — another
- * host's record, an unreadable body — is judged by age alone against `staleMs`.
+ * host's record, a readable body that is not a record — is judged by age alone against `staleMs`.
+ * A regular lock file that cannot be read is active: its owner is unknown, so it is never stale.
  */
 export function inspectLock(
   path: string,
@@ -1197,6 +1336,7 @@ function isLockSnapshotStale(
     readonly bounds: Pick<AdvisoryBounds, "staleMs" | "pidGoneFloorMs">;
   },
 ): boolean {
+  if (snapshot.unreadable) return false;
   const age = snapshotAge(snapshot, ctx.now());
   const record = snapshot.record;
   if (
@@ -1209,7 +1349,8 @@ function isLockSnapshotStale(
     if (ctx.isAlive(record.pid)) return false;
     return age > ctx.bounds.pidGoneFloorMs;
   }
-  // Another host, an unprovable identity, or an unreadable body: the only signal is age.
+  // Another host, an unprovable identity, or a body that is not a record (including a folder or
+  // symlink at the path): the only signal is age.
   return age > (record === null ? ctx.bounds.pidGoneFloorMs : ctx.bounds.staleMs);
 }
 
@@ -1251,24 +1392,25 @@ function isUnusableLockPath(path: string): boolean {
 
 /** Read a lock or break file and then its stat; `null` when it is absent. */
 function readLockSnapshot(path: string): LockSnapshot | null {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(path);
+  } catch (cause) {
+    if (errnoCode(cause) === "ENOENT") return null;
+    return { raw: "", record: null, mtimeMs: 0, unreadable: true };
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    // Not a regular file (a directory or a symlink): treat its age as its mtime and its body as unreadable.
+    return { raw: "", record: null, mtimeMs: stat.mtimeMs, unreadable: false };
+  }
   let raw: string;
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink()) {
-      // Not a regular file: treat its age as its mtime and its body as unreadable.
-      return { raw: "", record: null, mtimeMs: stat.mtimeMs };
-    }
     raw = readFileSync(path, "utf8");
-  } catch {
-    return null;
+  } catch (cause) {
+    if (errnoCode(cause) === "ENOENT") return null;
+    return { raw: "", record: null, mtimeMs: stat.mtimeMs, unreadable: true };
   }
-  let mtimeMs: number;
-  try {
-    mtimeMs = lstatSync(path).mtimeMs;
-  } catch {
-    return null;
-  }
-  return { raw, record: parseLockRecord(raw), mtimeMs };
+  return { raw, record: parseLockRecord(raw), mtimeMs: stat.mtimeMs, unreadable: false };
 }
 
 /** The age of a snapshot: its last heartbeat, or the file's mtime when the body is unreadable. */
@@ -1363,7 +1505,7 @@ async function breakStaleLockUnderBreak(ctx: CallContext, observed: LockSnapshot
   if (mine === null) return "wait";
   try {
     const current = readLockSnapshot(ctx.lockPath);
-    if (current === null || current.raw !== observed.raw) return "wait";
+    if (current === null || current.unreadable || current.raw !== observed.raw) return "wait";
     await ctx.afterLockedReread?.();
     try {
       unlinkSync(ctx.lockPath);

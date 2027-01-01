@@ -93,19 +93,19 @@ const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
   },
   {
     page: "docs/reference/cli-contract.md",
-    line: 551,
+    line: 558,
     reason: "the both-folders refusal, describing the state (OCTX-991)",
     anchor: "When both `.lore/` and `.opum/context/`",
   },
   {
     page: "docs/reference/cli-contract.md",
-    line: 556,
+    line: 563,
     reason: "the refusal's onlyInOld key (OCTX-991)",
     anchor: "what exists only in `.lore/`",
   },
   {
     page: "docs/reference/cli-contract.md",
-    line: 563,
+    line: 570,
     reason: "the refusal's linksNotFollowed key (OCTX-991)",
     anchor: "links in `.lore/`",
   },
@@ -118,67 +118,67 @@ const LEGACY_PATH_EXCEPTIONS: readonly LegacyPathException[] = [
   { page: "docs/reference/cli-surface.md", line: 24, reason: "the legacy-folder note", anchor: LEGACY_FOLDER_NOTE },
   {
     page: "docs/reference/cli-surface.md",
-    line: 285,
+    line: 290,
     reason: "the migrate section, describing the legacy folder",
     anchor: "Move a repository's legacy `.lore/` data directory to `.opum/context/`",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 293,
+    line: 300,
     reason: "the migrate section, naming both folders",
     anchor: "`.lore/`, `.opum/` or `.opum/context/`, a dirty tree",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 303,
+    line: 318,
     reason: "the migrate section, started in a subfolder",
-    anchor: "Started in a subfolder that has neither `.lore/` nor `.opum/context/`",
+    anchor: "Started in a subfolder with neither `.lore/` nor `.opum/context/`",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 305,
+    line: 320,
     reason: "the migrate section, started in a subfolder",
-    anchor: "nearest parent with either folder has `.lore/`, it writes nothing",
+    anchor: "If the nearest such parent has `.lore/`, it writes nothing",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 310,
+    line: 324,
     reason: "the migrate section, git could not record the move",
-    anchor: "cause when git could not record the move: an entry under `.lore/`",
+    anchor: "an entry under `.lore/`",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 312,
+    line: 325,
     reason: "the migrate section, a submodule in the legacy folder",
     anchor: "a submodule inside `.lore/`",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 316,
+    line: 327,
     reason: "the migrate section, an ignored legacy folder",
     anchor: "an ignored `.lore/`",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 318,
+    line: 328,
     reason: "the migrate section, ignored entries under the legacy folder",
-    anchor: "`.lore/` and are not under `.opum/context/` are named",
+    anchor: "Files or folders ignored under `.lore/` and not ignored under",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 334,
+    line: 344,
     reason: "the migrate section, a relative $schema inside the legacy folder",
-    anchor: "relative `$schema` in a file inside `.lore/` that points",
+    anchor: "relative `$schema` in a `.lore/` file pointing",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 335,
+    line: 344,
     reason: "the migrate section, a relative $schema pointing outside the legacy folder",
-    anchor: "outside `.lore/` can gain one more `..`",
+    anchor: "pointing outside `.lore/` can gain one",
   },
   {
     page: "docs/reference/cli-surface.md",
-    line: 352,
+    line: 360,
     reason: "the migrate section exit codes, a parent holding the legacy folder",
     anchor: "parent in the repository holds `.lore/` (nothing written)",
   },
@@ -230,7 +230,7 @@ interface FormerVerbException {
 const FORMER_VERB_EXCEPTIONS: readonly FormerVerbException[] = [
   {
     page: "docs/reference/cli-surface.md",
-    line: 625,
+    line: 633,
     span: "tasks",
     reason: "the JSON field in link.result",
     anchor: "payload carries `decisions` instead and `tasks` is `[]`",
@@ -733,6 +733,47 @@ describe("OCTX-958: the pages write .opum/context and name .lore/ only where lis
       expect(line).toContain(exception.anchor);
     });
   }
+});
+
+describe("OCTX-1013: the migrate reference and changelog state the 1.0.3 repairs", () => {
+  const surface = readFileSync(join(ROOT, "docs/reference/cli-surface.md"), "utf8");
+  const changelog = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
+  const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("## [1.0.2]"));
+
+  test("cli-surface migrate text", () => {
+    expect(surface).toContain("Context 1.1.0; Opum Tasks is the tracker from then on.");
+    expect(surface).not.toContain("Opum Tasks follows");
+    expect(surface).toContain(
+      "a sparse checkout without `.opum/context/` (any\nsparse checkout on git before 2.41, which cannot say)",
+    );
+    expect(surface).not.toContain("git before 2.41 refuses any");
+    expect(surface).toContain(
+      "Files or folders ignored under `.lore/` and not ignored under\n`.opum/context/` are named, to add to `.gitignore`.",
+    );
+    expect(surface).not.toContain("Ignored files or folders under");
+    expect(surface).toContain("killed after the rename");
+    expect(surface).not.toContain("a rename was\ninterrupted");
+    expect(surface).toContain(
+      "its target is rewritten there and staged if another instruction\nfile or a page inside `docs/`",
+    );
+    for (const verb of ["link", "unlink", "rename"]) {
+      expect(surface).toContain(`a page changed mid-run (nothing written; rerun \`${verb}\`)`);
+    }
+  });
+
+  test("changelog Unreleased entries", () => {
+    expect(unreleased).toContain(
+      "`sync`, `link`, `unlink` and `rename` do not overwrite a page that changed while they were running.",
+    );
+    expect(unreleased).toContain("or at a page inside `docs/`, that file is rewritten there");
+    expect(unreleased).toContain(
+      "`cp -R docs/. docs.new && rm docs && mv docs.new docs` (or another free name) to replace the link with a copy of the directory it points at",
+    );
+    expect(unreleased).toContain(
+      "`.gitattributes` beside the data folder, by its path from the repository top (`packages/x/.gitattributes`; at the top `.gitattributes`)",
+    );
+    expect(unreleased).toContain("A move by hand or a run cut off after the rename asks the same question");
+  });
 });
 
 describe("OCTX-958: README.md itself names opum-context", () => {

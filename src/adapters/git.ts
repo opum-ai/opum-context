@@ -8,6 +8,10 @@
  * (which commits `backlog/`): this module only ever *reads* history to build `docs/`'s `log.md`,
  * and never writes.
  *
+ * Since OCTX-1008 this module is also the ONE module that starts `git` at all (see
+ * {@link gitQuestion}): every question — here and everywhere else in `src/` — goes through it with
+ * fixed settings, and the writes go through {@link gitWrite}/{@link gitPlan}.
+ *
  * Parsing strategy: git's `--name-only` output separates a commit's file list from the next
  * commit's header with a blank line, which is a reliable, well-documented convention — but rather
  * than lean on that alone, each commit's formatted header is prefixed with a control-character
@@ -22,37 +26,111 @@
 import type { GitAdapter, GitCommit, GitLogRange } from "../core/log";
 import { DOCS_DIR } from "../core/scaffold";
 import { LoreError, stderrHint, throwRefusal } from "../errors";
-import { type ChildAnswer, childAnswer } from "./child-answer";
+import { type ChildAnswer, type ChildAnswerOptions, childAnswer } from "./child-answer";
 import { judgeGitAnswer } from "./git-answer";
+import { planStart, type StartEnvironment, type StartOptions, type StartPlan } from "./start-program";
 
 /**
- * A control-character line prefixing every commit's formatted header — practically never a
- * legitimate subject or file path, but NOT provably impossible (see this module's own doc comment
- * and {@link parseHistory}); `history()`'s `git rev-list --count` cross-check is what actually
- * guards against a collision instead of silently trusting this string is unique.
+ * The fixed settings of a git QUESTION (OCTX-1008): Context fixes `core.fsmonitor`,
+ * `core.hooksPath`, `log.showSignature`, `safe.bareRepository`, `core.attributesFile`, the
+ * configured filter drivers and the transport settings on every question it asks, so asking one
+ * starts no monitor, hook, signature, filter or transport program. Every question therefore runs
+ * with these `-c` overrides in front of its arguments (never `GIT_CONFIG_COUNT`, which git before
+ * 2.31 ignores silently):
+ *
+ * - `core.fsmonitor=` — no fsmonitor program is asked (empty: Git before 2.36 reads a word here as a program);
+ * - `core.hooksPath=/dev/null` — no hook of the repository runs;
+ * - `log.showSignature=false` — `gpg.program` is never started to check a signature;
+ * - `safe.bareRepository=explicit` — a folder that only looks like a bare repository isn't taken for one (Git 2.38 and later);
+ * - `core.attributesFile=/dev/null` — git consults an empty file besides `$GIT_DIR/info/attributes`;
+ *
+ * and these environment settings beside {@link gitQuestionEnv}'s:
+ *
+ * - `GIT_NO_LAZY_FETCH=1` — a missing object of a partial clone is a failed question, never a
+ *   transport; a question that must reach a remote (fetch, ls-remote) keeps lazy fetching;
+ * - `GIT_ATTR_NOSYSTEM=1` — the system-wide attributes file is not read.
+ *
+ * A question that COMPARES contents ({@link gitQuestionArgs} with filter names off) additionally
+ * switches every configured filter driver off by name (`-c filter.<name>.clean=` and so on), so no
+ * clean/smudge/process program of the project can start. `gitQuestionEnv`'s `GIT_OPTIONAL_LOCKS=0`
+ * already keeps such a question from rewriting the index.
+ *
+ * Calls that WRITE on the user's order — `add`, `commit`, `update-index`, `worktree` — keep the
+ * user's settings, as before: {@link gitWrite} starts them with the user's environment untouched,
+ * and {@link gitPlan} is the one start plan for every other `git` start.
  */
-const SENTINEL = "\x01lore:log-entry\x01";
+export interface GitQuestionOptions {
+  /** A question that must reach a remote keeps lazy fetching and its transports. */
+  readonly reachRemote?: boolean;
+  /**
+   * Keep the repository's filters applying: the attributes files are read, so a filtered file's
+   * answer stays true (migrate, whose answers have to match what `git add` will store).
+   */
+  readonly keepFilters?: boolean;
+  /** Filter driver names to switch off by name; see {@link gitFilterDrivers}. */
+  readonly filterOff?: readonly string[];
+  /** The most this question accepts on either stream (see {@link ChildAnswerOptions.maxBuffer}). */
+  readonly maxBuffer?: number;
+  /** Bytes delivered to the child's stdin through a file, never a pipe. */
+  readonly input?: string | Buffer;
+}
+
+/** The `-c` settings every question carries, in front of its arguments. */
+export const FIXED_QUESTION_CONFIG: readonly string[] = Object.freeze([
+  "-c",
+  "core.fsmonitor=",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "log.showSignature=false",
+  "-c",
+  "safe.bareRepository=explicit",
+  "-c",
+  "core.attributesFile=/dev/null",
+]);
+
+/** {@link FIXED_QUESTION_CONFIG} minus the attributes-file override: the filters stay the user's. */
+const FIXED_QUESTION_CONFIG_KEEPING_FILTERS: readonly string[] = FIXED_QUESTION_CONFIG.slice(0, 8);
+
+/** The `-c` pairs that switch one filter driver off by name: an empty command is no filter. */
+export function filterOffArgs(names: readonly string[]): string[] {
+  const args: string[] = [];
+  for (const name of names) {
+    args.push(
+      "-c",
+      `filter.${name}.clean=`,
+      "-c",
+      `filter.${name}.smudge=`,
+      "-c",
+      `filter.${name}.process=`,
+      "-c",
+      `filter.${name}.required=false`,
+    );
+  }
+  return args;
+}
 
 /**
- * The environment for a git question whose answer or message a decision reads (OCTX-970):
- *
- * - `GIT_OPTIONAL_LOCKS=0`: a `git status` (and any other question git may answer by refreshing
- *   the index) must not take the index lock or rewrite the index. Without it, a `check` could
- *   steal the lock from a concurrent `git commit`, and a status killed while holding the lock
- *   would leave `.git/index.lock` behind.
- * - English messages: git translates them (`not a git repository`, `detected dubious ownership`,
- *   the fetch/archive classifications), and no decision may depend on a translated wording.
- *
- * The character set stays the user's. A question can still start the user's own programs (a clean
- * filter on `status`, a credential helper on `fetch`), and `LC_ALL=C` would make them read UTF-8 as
- * ASCII. So only the message language changes: `LC_MESSAGES=C` with `LANGUAGE` removed. `LC_ALL`
- * would override that, so a set `LC_ALL` is carried over as `LANG` and `LC_CTYPE` instead, and the
- * other `LC_*` variables it was hiding are removed.
- *
- * Git calls that write (`add`, `commit`, `update-index`) read no message and get the user's
- * environment untouched.
+ * The arguments of a git question: the fixed `-c` settings, then the caller's arguments. With
+ * {@link GitQuestionOptions.keepFilters} the attributes override stays out, so the repository's
+ * own filters keep applying and the answer stays true for a filtered file.
  */
-export function gitQuestionEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function gitQuestionArgs(args: readonly string[], options: GitQuestionOptions = {}): string[] {
+  const config =
+    options.keepFilters === true
+      ? FIXED_QUESTION_CONFIG_KEEPING_FILTERS
+      : [...FIXED_QUESTION_CONFIG, ...(options.filterOff === undefined ? [] : filterOffArgs(options.filterOff))];
+  return [...config, ...args];
+}
+
+/**
+ * The environment of a git question: {@link gitQuestionEnv} plus the two fixed settings. With
+ * `keepFilters` the system attributes file keeps applying too (see {@link gitQuestionArgs}).
+ */
+export function gitQuestionEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: GitQuestionOptions = {},
+): NodeJS.ProcessEnv {
   const question: NodeJS.ProcessEnv = { ...env };
   const all = question.LC_ALL;
   if (all !== undefined && all !== "") {
@@ -64,9 +142,146 @@ export function gitQuestionEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   }
   delete question.LC_ALL;
   delete question.LANGUAGE;
+  // Only `git config` reads GIT_CONFIG: the filter names would come from another file than the one
+  // the next question uses. Windows compares names without case.
+  for (const name of Object.keys(question)) {
+    if (name.toUpperCase() === "GIT_CONFIG") delete question[name];
+  }
   question.LC_MESSAGES = "C";
   question.GIT_OPTIONAL_LOCKS = "0";
+  if (options.reachRemote !== true) question.GIT_NO_LAZY_FETCH = "1";
+  if (options.keepFilters !== true) question.GIT_ATTR_NOSYSTEM = "1";
   return question;
+}
+
+/**
+ * The ONE question through which every QUESTION to git goes (OCTX-1008): the synchronous child seam
+ * with {@link gitQuestionArgs} in front of the arguments and {@link gitQuestionEnv} for the
+ * environment. Every read of git — here and in `advisory-lock`, `discover`, `migrate`, `state`,
+ * `cross-ref` and the adapters — asks through this function, so every question runs with the fixed
+ * settings named above. Calls that write on the user's order use {@link gitWrite} instead.
+ */
+export function gitQuestion(cwd: string, args: readonly string[], options: GitQuestionOptions = {}): ChildAnswer {
+  return childAnswer("git", gitQuestionArgs(args, options), {
+    cwd,
+    env: gitQuestionEnv(process.env, options),
+    ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),
+    ...(options.input === undefined ? {} : { input: options.input }),
+  });
+}
+
+/**
+ * The one start for a git call that WRITES on the user's order (`add`, `commit`, `update-index`,
+ * `worktree`): the user's environment untouched, no fixed settings. A write runs the user's hooks
+ * and filters, and nothing reads its messages.
+ */
+export function gitWrite(cwd: string, args: readonly string[], options: ChildAnswerOptions = {}): ChildAnswer {
+  return childAnswer("git", args, { cwd, env: process.env, ...options });
+}
+
+/**
+ * The one start plan for an ASYNC `git` start ({@link planStart} with `git` bound) — `state.ts`
+ * plans its `add`/`commit` writes with the user's environment and its questions with
+ * {@link gitQuestionArgs}/{@link gitQuestionEnv} through this single entry, so no module outside
+ * this one starts `git` itself.
+ */
+export function gitPlan(args: readonly string[], env: StartEnvironment | undefined, options: StartOptions): StartPlan {
+  return planStart("git", args, env, options);
+}
+
+/** The filter driver names of a repository's question answer; see {@link gitFilterDrivers}. */
+export type GitFilterDrivers =
+  /** Every driver name, safe to switch off with `-c`; empty when none is configured. */
+  | { readonly kind: "names"; readonly names: readonly string[] }
+  /** A driver name that cannot be written safely as a `-c` key: the question must not be asked. */
+  | { readonly kind: "unsafe"; readonly name: string };
+
+/**
+ * The filter driver names of a `git config --null --name-only --get-regexp '^filter\.'` answer.
+ *
+ * A name that cannot be written safely as a `-c` key is reported as `unsafe`: one containing `=`
+ * (git ends the key at the first `=`), a line break, or bytes that are not UTF-8 (they arrive here
+ * as U+FFFD, so the name is no longer the configured one). The caller must NOT ask the question, and
+ * says so in the way it reports a failed git question. A dot is fine: git takes everything between
+ * the first and the last dot of the key as the name.
+ */
+export function parseFilterDriverNames(output: string): GitFilterDrivers {
+  const names = new Set<string>();
+  for (const key of output.split("\0")) {
+    if (key === "" || !key.startsWith("filter.")) continue;
+    const rest = key.slice("filter.".length);
+    const dot = rest.lastIndexOf(".");
+    if (dot < 0) continue; // a two-part `filter.<name>` key configures no driver
+    const name = rest.slice(0, dot); // may be empty: `[filter ""]` is a driver like any other
+    if (/[=\n\r\uFFFD]/u.test(name)) {
+      return { kind: "unsafe", name };
+    }
+    names.add(name);
+  }
+  return { kind: "names", names: [...names].sort() };
+}
+
+/**
+ * The configured filter driver names (`git config --null --name-only --get-regexp '^filter\.'`), so
+ * a content-comparing question can switch every driver off by name and start none of the project's
+ * filter programs. Exit 1 with an empty answer is the real answer "no filters are configured".
+ *
+ * @throws LoreError `drift` when the config question itself fails: the answer was lost, never "no
+ *   filters" — which would let the project's filter programs run.
+ */
+export function gitFilterDrivers(cwd: string): GitFilterDrivers {
+  const proc = gitQuestion(cwd, ["config", "--null", "--name-only", "--get-regexp", "^filter\\."]);
+  const output = judgeGitAnswer(proc, {
+    command: "git config --null --name-only --get-regexp ^filter\\.",
+    consequence: "could not tell which filter programs the repository configured",
+    hint: "check that git is healthy and rerun the command",
+    emptyIsLegitimate: true, // exit 1 with nothing is the real answer "no filters"
+  });
+  if (proc.exitCode !== 0 && proc.exitCode !== 1) {
+    throw new LoreError(
+      "drift",
+      `\`git config --get-regexp '^filter\\.'\` exited ${proc.exitCode}: could not tell which filter programs the repository configured`,
+      stderrHint(proc.stderr.toString("utf8")) ?? "check that git is healthy and rerun the command",
+      { exitCode: proc.exitCode },
+    );
+  }
+  return parseFilterDriverNames(output);
+}
+
+/**
+ * A control-character line prefixing every commit's formatted header — practically never a
+ * legitimate subject or file path, but NOT provably impossible (see this module's own doc comment
+ * and {@link parseHistory}); `history()`'s `git rev-list --count` cross-check is what actually
+ * guards against a collision instead of silently trusting this string is unique.
+ */
+const SENTINEL = "\x01lore:log-entry\x01";
+
+/**
+ * The name of the remote a partial clone fetches its missing objects from (the configured promisor
+ * remote), or `origin` when none is configured. A clone whose remote has another name gets that
+ * name in the hint, so the command the hint prints works. Only a name of letters, digits, dots,
+ * underscores, slashes and hyphens is printed. For any other name, and when the question itself
+ * fails, the hint says `origin`: it only helps with the error the caller is about to report.
+ */
+function partialCloneRemote(cwd: string): string {
+  let output: string;
+  try {
+    const proc = gitQuestion(cwd, ["config", "--null", "--name-only", "--get-regexp", "^remote\\..*\\.promisor$"]);
+    if (proc.exitCode !== 0) return "origin";
+    output = proc.stdout.toString("utf8");
+  } catch {
+    return "origin";
+  }
+  const key = output.split("\0")[0] ?? "";
+  const name =
+    key.startsWith("remote.") && key.endsWith(".promisor") ? key.slice("remote.".length, -".promisor".length) : "";
+  return /^[\p{L}\p{N}._/][\p{L}\p{N}._/-]*$/u.test(name) ? name : "origin";
+}
+
+/** The way out when a partial clone holds the commits but not their folders; questions never fetch them. */
+function missingHistoryHint(cwd: string, stderr: Buffer): string | undefined {
+  if (!/unable to read tree|from promisor remote/i.test(stderr.toString("utf8"))) return undefined;
+  return `this clone was made without its older folders; run \`git fetch --refetch --filter=blob:none ${partialCloneRemote(cwd)}\`, then retry`;
 }
 
 /** `git log --pretty=format:` string: one sentinel line, then hash/committer-date/subject each on their own line. */
@@ -116,9 +331,11 @@ export function realGitAdapter(cwd: string): GitAdapter {
         "--",
         literalPathspec(root),
       ];
-      const proc = childAnswer("git", args, { cwd });
+      const proc = gitQuestion(cwd, args);
       const hint =
-        stderrHint(proc.stderr.toString("utf8")) ?? "check that this is a git repository and the given range is valid";
+        missingHistoryHint(cwd, proc.stderr) ??
+        stderrHint(proc.stderr.toString("utf8")) ??
+        "check that this is a git repository and the given range is valid";
       // An empty `git log` with exit 0 is legitimate only for a range with no commits at all; the
       // `git rev-list --count` cross-check below catches every other lost answer (OCTX-970).
       const output = judgeGitAnswer(proc, {
@@ -185,7 +402,7 @@ export function realGitAdapter(cwd: string): GitAdapter {
  *   the unborn-branch `null` and must never be published as an empty sha).
  */
 export function resolveHeadSha(cwd: string): string | null {
-  const head = childAnswer("git", ["rev-parse", "HEAD"], { cwd });
+  const head = gitQuestion(cwd, ["rev-parse", "HEAD"]);
   const headOutput = judgeGitAnswer(head, {
     command: "git rev-parse HEAD",
     consequence: "could not resolve the repository's history",
@@ -195,7 +412,7 @@ export function resolveHeadSha(cwd: string): string | null {
   if (head.exitCode === 0) {
     return headOutput.trim();
   }
-  const symbolicRef = childAnswer("git", ["symbolic-ref", "-q", "HEAD"], { cwd });
+  const symbolicRef = gitQuestion(cwd, ["symbolic-ref", "-q", "HEAD"]);
   // The exit code decides, the output is never read: an empty answer with exit 0 still answers
   // "a real repository whose HEAD is a well-formed symbolic ref with no commits yet" (OCTX-970).
   judgeGitAnswer(symbolicRef, {
@@ -229,7 +446,7 @@ export function resolveHeadCommitDate(cwd: string): string | null {
   if (headSha === null) {
     return null;
   }
-  const proc = childAnswer("git", ["show", "-s", "--format=%cI", headSha], { cwd });
+  const proc = gitQuestion(cwd, ["show", "-s", "--format=%cI", headSha]);
   const output = judgeGitAnswer(proc, {
     command: "git show -s --format=%cI <HEAD>",
     consequence: "could not resolve HEAD's commit date",
@@ -271,9 +488,7 @@ function rangeArgs(range: GitLogRange): string[] {
  * is the identical class of failure (git itself rejecting the range/repository).
  */
 function countCommits(cwd: string, range: GitLogRange, root: string): number {
-  const proc = childAnswer("git", ["rev-list", "--count", ...rangeArgs(range), "--", literalPathspec(root)], {
-    cwd,
-  });
+  const proc = gitQuestion(cwd, ["rev-list", "--count", ...rangeArgs(range), "--", literalPathspec(root)]);
   const output = judgeGitAnswer(proc, {
     command: "git rev-list --count",
     consequence: "could not build log.md",
@@ -342,10 +557,7 @@ export type GitTrackedState = "tracked" | "untracked" | "no-repository";
 export function gitTrackedState(cwd: string, path: string): GitTrackedState {
   let proc: ChildAnswer;
   try {
-    proc = childAnswer("git", ["ls-files", "--error-unmatch", "--", literalPathspec(path)], {
-      cwd,
-      env: gitQuestionEnv(),
-    });
+    proc = gitQuestion(cwd, ["ls-files", "--error-unmatch", "--", literalPathspec(path)]);
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     throwRefusal(cause);

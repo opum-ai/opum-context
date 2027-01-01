@@ -52,9 +52,11 @@ import { applySyncWritePlan, runSync, type SyncWritePlan } from "./commands/sync
 import { runTasks } from "./commands/tasks";
 import { runTypes } from "./commands/types";
 import { runValidate } from "./commands/validate";
+import { loadConfig } from "./config";
 import type { AgentPluginPort } from "./core/agent-plugins";
 import { inStartedName, setStartedName } from "./core/command-name";
 import { readModuleEnv } from "./core/env";
+import { JIRA_SUPPORT_END_SENTENCE } from "./core/jira-support";
 import { leftoverReadKey, leftoverReadWarning, surveyLeftoverFolders } from "./core/leftover-folder";
 import { consumeLegacyMarker, MODULE_PACKAGE_NAME } from "./core/legacy-alias";
 import {
@@ -264,6 +266,8 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
   // output — or, in text mode, after its error (OCTX-992). Declared here so the outer catch can
   // see it even when its own computation was what threw.
   let notice: string | null = null;
+  const commandRoot = context.cwd || process.cwd();
+  const jiraNoticeForRun = (): string | null => (parsed === undefined ? null : jiraNoticeFor(commandRoot, parsed));
   try {
     if (parseError !== undefined) {
       const unknownCommand = commanderUnknownCommand(parseError);
@@ -320,7 +324,6 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     // dispatch in an async block made `run()` a Promise for every command, which is not this
     // router's contract. `help` and `instructions` are not classified at all: the probe throws on an
     // unreadable data folder, and they must never fail because of one (OCTX-958).
-    const commandRoot = context.cwd || process.cwd();
     const leftover =
       LEGACY_WRITE_GUARD_ACTIVE && !readsNoRepository(parsed.command)
         ? (() => {
@@ -337,19 +340,23 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
     noteReadingRun(commandRoot, parsed.command, parsed.commandArgs);
     const result = dispatch(parsed, { ...context, stdout, stderr, stdinIsTTY, stderrIsTTY }, dispatchOutput, legacy);
     const withNotice = (code: number): number => {
+      const jiraNotice = jiraNoticeForRun();
       writeSettingsWarning(stderr, output.mode === "json", false);
       if (notice !== null) stderr.write(`${notice}\n`);
+      if (jiraNotice !== null) stderr.write(`${jiraNotice}\n`);
       return code;
     };
     // OCTX-992: after a FAILED read, text mode prints the warning too, after the error; under
     // `--json` stderr stays one error object.
     const withFailureNotice = (err: unknown): number => {
+      const jiraNotice = output.mode === "json" ? null : jiraNoticeForRun();
       const code = reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
       writeSettingsWarning(stderr, output.mode === "json", true, err);
       // OCTX-991: `migrate`'s refusal compared the contents. After its "can be removed", the
       // names-only line ("remove nothing because of this") would contradict it.
       const removable = err instanceof LoreError && err.saidRemovable;
       if (notice !== null && !removable && output.mode !== "json") stderr.write(`${notice}\n`);
+      if (jiraNotice !== null) stderr.write(`${jiraNotice}\n`);
       return code;
     };
     // Async command paths (external checks, Backlog mutations, and indexed
@@ -365,11 +372,41 @@ export function run(argv: readonly string[], context: RunContext = {}): number |
   } catch (err) {
     // The failure path cannot use `withFailureNotice` here: a throw from the notice computation
     // itself would find the closure not yet defined. Same behavior, spelled out.
+    const jiraNotice = output.mode === "json" ? null : jiraNoticeForRun();
     const code = reportError(err, { ...errorRenderOpts(output, stderrIsTTY), stderr });
     writeSettingsWarning(stderr, output.mode === "json", true, err);
     if (notice !== null && output.mode !== "json") stderr.write(`${notice}\n`);
+    if (jiraNotice !== null) stderr.write(`${jiraNotice}\n`);
     return code;
   }
+}
+
+/**
+ * The end-of-Jira notice for a run that uses the Jira backend: `backend = "jira"` in this
+ * repository's configuration, or an explicit `init --tracker jira`. Resolved synchronously at the
+ * notice seam, before the settings-run cache closes, so it reuses any configuration read the
+ * command already made; an unreadable or invalid configuration is swallowed (the command reports
+ * its own error) and never becomes a new failure. `help` and `instructions` never print it.
+ */
+function jiraNoticeFor(root: string, parsed: ParsedArgs): string | null {
+  if (parsed.command === "help" || parsed.command === "instructions") return null;
+  if (parsed.command === "init" && initSelectsJira(parsed.commandArgs)) return JIRA_SUPPORT_END_SENTENCE;
+  try {
+    return loadConfig({ root }).tracker.backend === "jira" ? JIRA_SUPPORT_END_SENTENCE : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether normalized `init` command-local tokens explicitly select `--tracker jira`. */
+function initSelectsJira(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--") break;
+    if (arg === "--tracker=jira") return true;
+    if (arg === "--tracker" && args[index + 1] === "jira") return true;
+  }
+  return false;
 }
 
 /** OCTX-994: the settings warning of a run that only reads. It never fails the run. */

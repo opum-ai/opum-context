@@ -32,7 +32,7 @@ copying mutable cross-repository contracts.
 | Historical Lore CLI task and campaign evidence | Live Backlog tasks plus tracked historical capsules in this repository | Preserve status and provenance, but remove executable old cursors |
 
 GitHub owners are not uniform across the estate, and both CLI repositories'
-former `salient-data` routes still redirect. A link that resolves is therefore
+routes under their former owner still redirect. A link that resolves is therefore
 not evidence that a citation names the current owner, and neither is an
 existence check: `gh api repos/<old-org>/<repo>` returns 200 through the
 redirect. Read the owner back with `gh api repos/<owner>/<repo> --jq .full_name`

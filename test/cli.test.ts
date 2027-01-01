@@ -5,10 +5,14 @@ import { join } from "node:path";
 import type { TrackerEnvironment } from "../src/adapters/tracker-environment";
 import { coerceRealTTY, type RunContext, run } from "../src/cli";
 import type { InitPrompter } from "../src/commands/init";
+import { JIRA_SUPPORT_END_SENTENCE } from "../src/core/jira-support";
 import { buildManifest } from "../src/core/manifest";
 import { EXIT_CODES } from "../src/errors";
 import { VERSION } from "../src/meta";
 import { capture, fakeAdapter, gitRun } from "./helpers";
+
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+const onWindows = process.platform === "win32";
 
 /** Build an argv (`["bun", "lore", ...args]`) the way `run` slices it. */
 function argv(...args: string[]): string[] {
@@ -46,7 +50,7 @@ const DETECTED_ENVIRONMENT: TrackerEnvironment = [
     backend: "jira",
     binary: "jira",
     binaries: ["jira"],
-    package: "@salient-ai/jira-cli",
+    package: "",
     installed: true,
     initialized: undefined,
     marker: undefined,
@@ -689,4 +693,168 @@ describe("cli — schema dispatch", () => {
     expect(run(argv("--help"), c)).toBe(0);
     expect(c.stdout.text()).toContain("schema");
   });
+});
+
+/** Write a tracker backend selection into a fresh repository's context configuration. */
+function writeTrackerBackend(root: string, backend: string): void {
+  mkdirSync(join(root, ".opum/context"), { recursive: true });
+  writeFileSync(join(root, ".opum/context/config.toml"), `[tracker]\nbackend = "${backend}"\n`);
+}
+
+describe("cli — Jira end-of-support notice", () => {
+  let cwd: string;
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), "lore-cli-jira-notice-"));
+    gitRun(cwd, ["init"]);
+  });
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  test("a synchronous command on a jira-configured repository prints the sentence once on stderr and stays synchronous", () => {
+    writeTrackerBackend(cwd, "jira");
+    const c = ctx({ cwd });
+    const result = run(argv("types"), c);
+    expect(typeof result).toBe("number");
+    expect(result).toBe(0);
+    expect(c.stdout.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+    expect(c.stderr.text()).toBe(`${JIRA_SUPPORT_END_SENTENCE}\n`);
+  });
+
+  test("an asynchronous command on a jira-configured repository prints the sentence once on stderr", async () => {
+    writeTrackerBackend(cwd, "jira");
+    mkdirSync(join(cwd, "docs"), { recursive: true });
+    writeFileSync(join(cwd, "docs/index.md"), '---\ntype: Index\nokf_version: "0.2"\n---\n\n# Index\n');
+    const c = ctx({ cwd });
+    const result = run(argv("sync", "--dry-run", "--json"), c);
+    expect(result).toBeInstanceOf(Promise);
+    expect(await result).toBe(0);
+    expect(c.stdout.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+    expect(JSON.parse(c.stdout.text())).toBeDefined();
+    expect(c.stderr.text().split(JIRA_SUPPORT_END_SENTENCE)).toHaveLength(2);
+    expect(c.stderr.text()).toBe(`${JIRA_SUPPORT_END_SENTENCE}\n`);
+  });
+
+  test.each(["quest", "backlog", "none"])("no notice is printed with backend %s", (backend) => {
+    writeTrackerBackend(cwd, backend);
+    const c = ctx({ cwd });
+    expect(run(argv("types"), c)).toBe(0);
+    expect(c.stderr.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+    expect(c.stdout.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+  });
+
+  test("--json success leaves stdout parseable and the notice only on stderr", () => {
+    writeTrackerBackend(cwd, "jira");
+    const c = ctx({ cwd });
+    expect(run(argv("types", "--json"), c)).toBe(0);
+    const envelope = JSON.parse(c.stdout.text()) as { kind: string };
+    expect(envelope.kind).toBe("types.report");
+    expect(c.stdout.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+    expect(c.stderr.text()).toBe(`${JIRA_SUPPORT_END_SENTENCE}\n`);
+  });
+
+  test("--json failure leaves stderr as exactly one error object and no notice", () => {
+    writeTrackerBackend(cwd, "jira");
+    const c = ctx({ cwd });
+    expect(run(argv("types", "--type", "NoSuchType", "--json"), c)).toBe(EXIT_CODES.usage);
+    expect(c.stdout.text()).toBe("");
+    const lines = c.stderr
+      .text()
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(lines).toHaveLength(1);
+    const envelope = JSON.parse(lines[0] as string) as { error_type: string };
+    expect(envelope.error_type).toBe("usage");
+    expect(c.stderr.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+  });
+
+  test("an asynchronous --json failure leaves stderr as exactly one error object and no notice", async () => {
+    writeTrackerBackend(cwd, "jira");
+    const c = ctx({ cwd });
+    const result = run(argv("sync", "--fail-on-drop", "--no-index", "--json"), c);
+    expect(result).toBeInstanceOf(Promise);
+    expect(await result).toBe(EXIT_CODES.usage);
+    expect(c.stdout.text()).toBe("");
+    const lines = c.stderr
+      .text()
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(lines).toHaveLength(1);
+    const envelope = JSON.parse(lines[0] as string) as { error_type: string };
+    expect(envelope.error_type).toBe("usage");
+    expect(c.stderr.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+  });
+
+  test("help and instructions do not print the notice", () => {
+    writeTrackerBackend(cwd, "jira");
+    for (const args of [["help"], ["instructions"]]) {
+      const c = ctx({ cwd });
+      expect(run(argv(...args), c)).toBe(0);
+      expect(c.stderr.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+    }
+  });
+
+  test("init --tracker jira prints the sentence once on stderr and never on stdout", async () => {
+    const c = ctx({ cwd });
+    const result = run(
+      argv("init", "--tracker", "jira", "--jira-profile", "__octx1011_absent_profile__", "--jira-project", "ENG"),
+      c,
+    );
+    await result;
+    expect(c.stdout.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+    expect(c.stderr.text().split(JIRA_SUPPORT_END_SENTENCE)).toHaveLength(2);
+  });
+
+  test("init --json keeps the package key as empty text for jira in trackerEnvironment", () => {
+    const c = ctx({ cwd, trackerEnvironment: () => DETECTED_ENVIRONMENT });
+    expect(run(argv("init", "--json"), c)).toBe(0);
+    const envelope = JSON.parse(c.stdout.text()) as {
+      data: { trackerEnvironment: { backend: string; package: string }[] };
+    };
+    const jira = envelope.data.trackerEnvironment.find((entry) => entry.backend === "jira");
+    expect(jira).toBeDefined();
+    expect(Object.hasOwn(jira as object, "package")).toBe(true);
+    expect(jira?.package).toBe("");
+  });
+
+  test("an unreadable configuration never turns into a new failure", () => {
+    mkdirSync(join(cwd, ".opum/context"), { recursive: true });
+    writeFileSync(join(cwd, ".opum/context/config.toml"), "[tracker\nbackend = ");
+    const c = ctx({ cwd });
+    const result = run(argv("types"), c);
+    expect(typeof result).toBe("number");
+    expect(result).toBe(0);
+    expect(c.stderr.text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+  });
+
+  test.skipIf(onWindows)(
+    "a jira-configured run reads the configuration file once",
+    async () => {
+      mkdirSync(join(cwd, "docs"), { recursive: true });
+      writeFileSync(join(cwd, "docs/index.md"), '---\ntype: Index\nokf_version: "0.2"\n---\n\n# Index\n');
+      mkdirSync(join(cwd, ".opum/context"), { recursive: true });
+      const pipe = join(cwd, ".opum/context/config.toml");
+      expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+      const writer = Bun.spawn([
+        process.execPath,
+        "-e",
+        'require("node:fs").writeFileSync(process.argv[1], process.argv[2])',
+        pipe,
+        '[tracker]\nbackend = "jira"\n',
+      ]);
+      const runProcess = Bun.spawn([process.execPath, CLI, "sync"], {
+        cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const stop = setTimeout(() => runProcess.kill(), 20_000);
+      const exit = await runProcess.exited;
+      clearTimeout(stop);
+      writer.kill();
+      expect(exit).toBe(0);
+      expect(await new Response(runProcess.stdout).text()).not.toContain(JIRA_SUPPORT_END_SENTENCE);
+      expect(await new Response(runProcess.stderr).text()).toBe(`${JIRA_SUPPORT_END_SENTENCE}\n`);
+    },
+    40_000,
+  );
 });

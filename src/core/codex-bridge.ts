@@ -6,6 +6,7 @@ import {
   OLD_NAME_FALLBACK,
   withGovernance,
 } from "./agent-bridge";
+import { JIRA_SUPPORT_END_SENTENCE } from "./jira-support";
 import { upsertManagedBlock } from "./managed-block";
 import { isUneditedOldAgentFile } from "./old-agent-files";
 
@@ -43,7 +44,7 @@ Use \`opum-context\` as this repository's deterministic, CLI-first documentation
 \`opum-context instructions\` as the source of truth; this skill is the Codex discovery bridge.
 
 \`opum-context link\`, \`opum-context unlink\`, \`opum-context rename\`, and \`opum-context sync\` commit tracker files only when the
-configured tracker is Backlog; Quest and Jira keep their own storage. Check the repository's own
+configured tracker is Backlog; Quest and Jira keep their own storage. ${JIRA_SUPPORT_END_SENTENCE} Check the repository's own
 instructions for any commit-authority rule before running them.
 
 ## Start

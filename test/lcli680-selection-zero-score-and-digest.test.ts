@@ -16,8 +16,9 @@
  *            changed profile input (the spec names both among the invalidating inputs).
  *
  * It measures the repository's own bundle, never a synthetic one: both task texts are read verbatim
- * from fixtures of the two records' exact frozen bytes (LCLI-289 and LCLI-380; the records themselves
- * stay in opum-ai/lore-cli with the other Done records), and both packs compile the real
+ * from fixtures of the two records' exact frozen bytes (LCLI-289 and LCLI-380; in LCLI-289 one owner's
+ * name is replaced by another of the same length; the records themselves stay in opum-ai/lore-cli with
+ * the other Done records), and both packs compile the real
  * `.opum/context/agents/implementation.toml` profile against the real `docs/` bundle. The two tasks are
  * unrelated — one is about the agent-context subsystem, the other about the LadybugDB indexing
  * subsystem — yet share that profile's required policy (LCLI-722 reshaped implementation's pin from
@@ -70,10 +71,12 @@ const TASK_B_ID = "LCLI-380"; // "Adopt LadybugDB for persistent local indexing"
 /**
  * The verbatim `title` of a real tracker record, read from a fixture holding the record's exact
  * frozen bytes. The records stay in opum-ai/lore-cli with the other Done records (DEC-322), so
- * `test/fixtures/lcli680/<id>.json` is a byte-for-byte copy of
- * `daab2eb45febe9dec511c9161ff3cccdd8e89b21:.quest/tasks/<id>.json`. The test fails loud if the
- * fixture is missing rather than falling back to an invented string — a task text that is not the
- * repository's own would not measure what CTX-01 asks about.
+ * `test/fixtures/lcli680/LCLI-380.json` is a byte-for-byte copy of
+ * `daab2eb45febe9dec511c9161ff3cccdd8e89b21:.quest/tasks/LCLI-380.json`. `LCLI-289.json` is the
+ * same record with one owner's name replaced by another of the same length, so it is no longer a
+ * literal byte-for-byte copy. The test fails loud if the fixture is missing rather than falling
+ * back to an invented string — a task text that is not the repository's own would not measure what
+ * CTX-01 asks about.
  */
 function realTaskTitle(id: string): string {
   const record = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "lcli680", `${id}.json`), "utf8")) as {

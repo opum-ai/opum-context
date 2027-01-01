@@ -35,9 +35,8 @@ import { CONFIG_REL_PATH } from "../config";
 import { readModuleEnv } from "../core/env";
 import { BACKLOG_STATUS_FLOW_HINTS } from "../core/reconcile";
 import { deriveMessage, errnoCode, LoreError, readFileIfPresent, stderrHint } from "../errors";
-import { childAnswer } from "./child-answer";
 import { dataPath } from "./data-directory";
-import { gitQuestionEnv } from "./git";
+import { filterOffArgs, gitFilterDrivers, gitQuestion } from "./git";
 import { judgeGitAnswer } from "./git-answer";
 import { type GitPreflight, realGitPreflight } from "./git-preflight";
 import { compareSemver, parseSemver } from "./semver";
@@ -992,11 +991,28 @@ export function createBacklogAdapter(
           { root },
         );
       }
-      const status = childAnswer(
-        "git",
-        ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ":(literal)backlog/"],
-        { cwd: root, env: gitQuestionEnv() },
-      );
+      // The status compares contents, so every filter driver the project configured is switched off
+      // by name first (OCTX-1008): the backlog/ check must see the same "changed" a clean checkout
+      // gives, and no filter program may start. A driver name that cannot be written safely as `-c`
+      // is a failed git question, reported below as the drift error.
+      const drivers = gitFilterDrivers(root);
+      if (drivers.kind === "unsafe") {
+        throw new LoreError(
+          "drift",
+          `cannot switch the repository's filter driver "${drivers.name}" off by name: lore could not commit backlog/ changes`,
+          "rename the filter driver so its name has only letters, digits, dots and dashes, or commit backlog/ changes by hand",
+          { filter: drivers.name },
+        );
+      }
+      const status = gitQuestion(root, [
+        ...filterOffArgs(drivers.names),
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        ":(literal)backlog/",
+      ]);
       // The output is not read and the exit code decides, so an exit-0 empty answer IS "clean";
       // a child ended by a signal is never an answer at all, and the error names it (OCTX-970).
       judgeGitAnswer(status, {

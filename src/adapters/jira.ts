@@ -16,7 +16,7 @@ import { dataPath } from "./data-directory";
 import { planStart, startRefusal } from "./start-program";
 import type { TrackerAdapter, TrackerCapability } from "./tracker";
 
-const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init --yes` in the project root";
+const INSTALL_HINT = "the `jira` command must be on PATH, then run `jira init` in the project root";
 const MANAGED_BEGIN = "LORE-JIRA-METADATA-BEGIN";
 const MANAGED_END = "LORE-JIRA-METADATA-END";
 const SEARCH_FIELDS = "key,summary,status,assignee,priority,labels,issuetype,parent,subtasks,fixVersions";
@@ -725,10 +725,5 @@ function numberAt(record: Record<string, unknown>, key: string, label: string): 
 }
 
 function drift(message: string, input?: Record<string, unknown>): never {
-  throw new LoreError(
-    "drift",
-    message,
-    "upgrade @salient-ai/jira-cli or adjust the Jira adapter to its current JSON contract",
-    input,
-  );
+  throw new LoreError("drift", message, "the `jira` command answered in a form that this version doesn't know", input);
 }

@@ -2193,3 +2193,223 @@ describe("guarded tracker edits: review fixes (LCLI-614)", () => {
     expect(backoffDelays).toEqual([10, 20, 40]);
   });
 });
+
+describe("OCTX-1013: an edit saved while the tracker is asked is never overwritten", () => {
+  function editOnFirstView(base: ReturnType<typeof fakeAdapter>, rel: string, contents: string) {
+    let once = false;
+    return {
+      ...base,
+      async viewTask(id: string) {
+        if (!once) {
+          once = true;
+          writeDoc(rel, contents);
+        }
+        return base.viewTask(id);
+      },
+    };
+  }
+
+  test("link refuses with conflict, keeps the edit and leaves the task untouched; the second run succeeds with both", async () => {
+    const original = "---\ntype: Story\ntitle: X\n---\nBody.\n";
+    const human = `${original}\nEdited while the tracker was asked.\n`;
+    writeDoc("stories/x.md", original);
+    const racing = editOnFirstView(fakeAdapter([makeTask("LORE-42")]), "stories/x.md", human);
+
+    const error = await expectLinkError(["stories/x", "lore-42"], racing);
+
+    expect(error.type).toBe("conflict");
+    expect(error.message).toContain("docs/stories/x.md");
+    expect(error.hint).toContain("run link again");
+    expect(readDoc("stories/x.md")).toBe(human);
+    expect(racing.calls).toHaveLength(0);
+
+    const adapter = fakeAdapter([makeTask("LORE-42")]);
+    const { code, report } = await linkCmd(["stories/x", "lore-42"], adapter);
+    expect(code).toBe(EXIT_OK);
+    expect(report.changed).toBe(true);
+    const after = readDoc("stories/x.md");
+    expect(after).toContain("Edited while the tracker was asked.");
+    expect(parseConcept("stories/x.md", after).frontmatter.tasks).toEqual(["lore-42"]);
+    expect(adapter.calls).toHaveLength(1);
+  });
+
+  test("control: without an edit link writes the doc and edits the task as before", async () => {
+    writeDoc("stories/x.md", "---\ntype: Story\ntitle: X\n---\nBody.\n");
+    const adapter = fakeAdapter([makeTask("LORE-42")]);
+
+    const { code, report } = await linkCmd(["stories/x", "lore-42"], adapter);
+
+    expect(code).toBe(EXIT_OK);
+    expect(report.changed).toBe(true);
+    expect(parseConcept("stories/x.md", readDoc("stories/x.md")).frontmatter.tasks).toEqual(["lore-42"]);
+    expect(adapter.calls).toHaveLength(1);
+  });
+
+  test("unlink refuses with conflict, keeps the edit and leaves the task untouched; the second run succeeds with both", async () => {
+    const original = "---\ntype: Story\ntitle: X\ntasks:\n  - lore-42\n---\nBody.\n";
+    const human = `${original}\nEdited while the tracker was asked.\n`;
+    writeDoc("stories/x.md", original);
+    const task = () =>
+      fakeAdapter([makeTask("LORE-42", { labels: ["doc:stories/x"], documentation: ["docs/stories/x.md"] })]);
+    const racing = editOnFirstView(task(), "stories/x.md", human);
+
+    const error = await expectUnlinkError(["stories/x", "lore-42"], racing);
+
+    expect(error.type).toBe("conflict");
+    expect(error.message).toContain("docs/stories/x.md");
+    expect(error.hint).toContain("run unlink again");
+    expect(readDoc("stories/x.md")).toBe(human);
+    expect(racing.calls).toHaveLength(0);
+
+    const adapter = task();
+    const { code, report } = await unlinkCmd(["stories/x", "lore-42"], adapter);
+    expect(code).toBe(EXIT_OK);
+    expect(report.changed).toBe(true);
+    const after = readDoc("stories/x.md");
+    expect(after).toContain("Edited while the tracker was asked.");
+    expect(parseConcept("stories/x.md", after).frontmatter.tasks ?? []).not.toContain("lore-42");
+    expect(adapter.calls).toHaveLength(1);
+  });
+
+  test("control: without an edit unlink clears tasks and edits the task as before", async () => {
+    writeDoc("stories/x.md", "---\ntype: Story\ntitle: X\ntasks:\n  - lore-42\n---\nBody.\n");
+    const adapter = fakeAdapter([
+      makeTask("LORE-42", { labels: ["doc:stories/x"], documentation: ["docs/stories/x.md"] }),
+    ]);
+
+    const { code, report } = await unlinkCmd(["stories/x", "lore-42"], adapter);
+
+    expect(code).toBe(EXIT_OK);
+    expect(report.changed).toBe(true);
+    expect(parseConcept("stories/x.md", readDoc("stories/x.md")).frontmatter.tasks ?? []).not.toContain("lore-42");
+    expect(adapter.calls).toHaveLength(1);
+  });
+});
+
+describe("OCTX-1013: an edit saved right after the bundle load is never overwritten", () => {
+  test("link refuses with conflict, keeps the edit and leaves the task untouched; the second run succeeds with both", async () => {
+    const original = "---\ntype: Story\ntitle: X\n---\nBody.\n";
+    const human = `${original}\nEdited right after load.\n`;
+    writeDoc("stories/x.md", original);
+    const adapter = fakeAdapter([makeTask("LORE-42")]);
+    const stdout = capture();
+    let edited = false;
+
+    let caught: LoreError | undefined;
+    try {
+      await runLink({
+        ...opts(["stories/x", "lore-42"], adapter),
+        stdout,
+        afterLoad: () => {
+          if (edited) return;
+          edited = true;
+          writeDoc("stories/x.md", human);
+        },
+      });
+    } catch (err) {
+      caught = err as LoreError;
+    }
+
+    expect(caught).toBeInstanceOf(LoreError);
+    expect(caught?.type).toBe("conflict");
+    expect(caught?.message ?? "").toContain("docs/stories/x.md");
+    expect(caught?.hint ?? "").toContain("run link again");
+    expect(readDoc("stories/x.md")).toBe(human);
+    expect(adapter.calls).toHaveLength(0);
+    expect(stdout.text()).toBe("");
+
+    const second = fakeAdapter([makeTask("LORE-42")]);
+    const { code, report } = await linkCmd(["stories/x", "lore-42"], second);
+    expect(code).toBe(EXIT_OK);
+    expect(report.changed).toBe(true);
+    const after = readDoc("stories/x.md");
+    expect(after).toContain("Edited right after load.");
+    expect(parseConcept("stories/x.md", after).frontmatter.tasks).toEqual(["lore-42"]);
+    expect(second.calls).toHaveLength(1);
+  });
+
+  test("unlink refuses with conflict, keeps the edit and leaves the task untouched; the second run succeeds with both", async () => {
+    const original = "---\ntype: Story\ntitle: X\ntasks:\n  - lore-42\n---\nBody.\n";
+    const human = `${original}\nEdited right after load.\n`;
+    writeDoc("stories/x.md", original);
+    const task = () =>
+      fakeAdapter([makeTask("LORE-42", { labels: ["doc:stories/x"], documentation: ["docs/stories/x.md"] })]);
+    const adapter = task();
+    const stdout = capture();
+    let edited = false;
+
+    let caught: LoreError | undefined;
+    try {
+      await runUnlink({
+        ...opts(["stories/x", "lore-42"], adapter),
+        stdout,
+        afterLoad: () => {
+          if (edited) return;
+          edited = true;
+          writeDoc("stories/x.md", human);
+        },
+      });
+    } catch (err) {
+      caught = err as LoreError;
+    }
+
+    expect(caught).toBeInstanceOf(LoreError);
+    expect(caught?.type).toBe("conflict");
+    expect(caught?.message ?? "").toContain("docs/stories/x.md");
+    expect(caught?.hint ?? "").toContain("run unlink again");
+    expect(readDoc("stories/x.md")).toBe(human);
+    expect(adapter.calls).toHaveLength(0);
+    expect(stdout.text()).toBe("");
+
+    const second = task();
+    const { code, report } = await unlinkCmd(["stories/x", "lore-42"], second);
+    expect(code).toBe(EXIT_OK);
+    expect(report.changed).toBe(true);
+    const after = readDoc("stories/x.md");
+    expect(after).toContain("Edited right after load.");
+    expect(parseConcept("stories/x.md", after).frontmatter.tasks ?? []).not.toContain("lore-42");
+    expect(second.calls).toHaveLength(1);
+  });
+});
+
+describe("OCTX-1013: a page that isn't valid UTF-8 text is never rewritten", () => {
+  test("link refuses it with validation, leaves the bytes and the task alone, and says how to recover", async () => {
+    const base = Buffer.from("---\ntype: Story\ntitle: X\n---\nBody.\n", "utf8");
+    const original = Buffer.concat([base, Buffer.from([0xff, 0x0a])]);
+    mkdirSync(join(root, "docs", "stories"), { recursive: true });
+    writeFileSync(join(root, "docs", "stories", "x.md"), original);
+    const adapter = fakeAdapter([makeTask("LORE-42")]);
+
+    const err = await expectLinkError(["stories/x", "lore-42"], adapter);
+
+    expect(err.type).toBe("validation");
+    expect(err.message).toContain("docs/stories/x.md");
+    expect(err.message).toContain("isn't UTF-8 text");
+    expect(err.message).toContain("nothing was written");
+    expect(err.hint).toContain("UTF-8");
+    expect(err.hint).toContain("run link again");
+    expect(readFileSync(join(root, "docs", "stories", "x.md"))).toEqual(original);
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  test("unlink refuses it with validation, leaves the bytes and the task alone, and says how to recover", async () => {
+    const base = Buffer.from("---\ntype: Story\ntitle: X\ntasks:\n  - lore-42\n---\nBody.\n", "utf8");
+    const original = Buffer.concat([base, Buffer.from([0xff, 0x0a])]);
+    mkdirSync(join(root, "docs", "stories"), { recursive: true });
+    writeFileSync(join(root, "docs", "stories", "x.md"), original);
+    const adapter = fakeAdapter([
+      makeTask("LORE-42", { labels: ["doc:stories/x"], documentation: ["docs/stories/x.md"] }),
+    ]);
+
+    const err = await expectUnlinkError(["stories/x", "lore-42"], adapter);
+
+    expect(err.type).toBe("validation");
+    expect(err.message).toContain("docs/stories/x.md");
+    expect(err.message).toContain("isn't UTF-8 text");
+    expect(err.message).toContain("nothing was written");
+    expect(err.hint).toContain("UTF-8");
+    expect(err.hint).toContain("run unlink again");
+    expect(readFileSync(join(root, "docs", "stories", "x.md"))).toEqual(original);
+    expect(adapter.calls).toHaveLength(0);
+  });
+});

@@ -112,16 +112,16 @@ env:
   # without a source build the cycle never closes. (Measured: run 41314948217 failed all six probe
   # legs at setup-quest with notarget @opum-ai/quest@0.15.0.) 0.14.1 crossed the same way (LCLI-714)
   # and LCLI-750 dropped the pin afterwards; LCLI-781 would drop this one, with ci.yml's, once quest's
-  # declared version is on npm latest. The OCTX-1003 pair bump keeps it until quest 1.0.2 publishes.
+  # declared version is on npm latest. The OCTX-1003 pair bump keeps it until quest 1.0.3 publishes.
   #
   # This file carries its own copy because a workflow_dispatch run executes THIS file from the
   # dispatch ref's tree and cannot read ci.yml's env. The two may name different commits; both must
   # carry the declared version, and setup-quest asserts the built quest reports it, so a ref that
   # does not fails loudly as a ref problem.
   #
-  # OCTX-1003: for the paired 1.0.2 bump it names the 1.0.2 version commit of opum-tasks on
-  # hold/1.0.2-pair-source, whose package.json reads @opum-ai/tasks 1.0.2.
-  QUEST_SOURCE_REF: 75810f370af5bac0af71699e52674dfe066ea3e6
+  # OCTX-1003: for the paired 1.0.3 bump it names the 1.0.3 version commit of opum-tasks on
+  # hold/1.0.3-pair-source, whose package.json reads @opum-ai/tasks 1.0.3.
+  QUEST_SOURCE_REF: 3080290f4ff335bb6fe6987d1293d718b13e269f
 
 jobs:
   # OCTX-883 (DEC-317 Q11 and (a13)): the mode, ref, X and N resolver. Every job that can reach a
@@ -1732,11 +1732,10 @@ jobs:
 
   # LCLI-738, DEC-204 (b). Prove that the host binary this release QUALIFIED can do something the
   # previous published release cannot, on every platform in the matrix. The probe feature is
-  # OCTX-993 (OCTX-1000): one unreadable page does not block `query`; 1.0.1 answers it with
-  # nothing on stdout. The
+  # new since 1.0.2: `query --across-refs` reports documents in a stored form as unread. The
   # job NAME below still says `[targets]` because scripts/promote-latest.mjs and its tests match
   # job names; it is a label, not the feature. scripts/release-gate-probe.mjs owns both
-  # expectations, the failure messages and the scratch bundles; this job only supplies the two
+  # expectations, the failure messages and the scratch repository; this job only supplies the two
   # binaries.
   #
   # THE FRESH BINARY IS THE QUALIFIED ARTIFACT, never a rebuild: it is unpacked from the matching
@@ -1746,7 +1745,7 @@ jobs:
   #
   # stage-plan lists this job in `needs:`, and the credential job needs stage-plan, so no real
   # publish can start without the probe: the fresh binary accepts the feature and, whenever a
-  # previous release exists, the previous one rejects it with the exact rejection it prints.
+  # previous release exists, the previous one gives exactly the answer it is known to give without it.
   # The job itself has no `if:`, so a publish:false rehearsal runs it too.
   #
   # FIRST PUBLISH (DEC-317 (a23), DEC-317 (a36)(2) / OCTX-933). On the first @opum-ai/context
@@ -1770,7 +1769,7 @@ jobs:
   # LCLI-751). The probe used to run `lore check`, which drives `quest` and exits 3 ("the `quest`
   # CLI is not installed or not on PATH") before the `[targets]` schema was reached; that is what
   # reddened all six jobs on the v0.14.0 dispatch (run 39347496150). It now runs
-  # `query` in scratch bundles with no task folder, which needs no `quest` on PATH, and the CLI
+  # `query` in a scratch Git repository with no task folder, which needs no `quest` on PATH, and the CLI
   # start-up does not touch quest, so the step is probably dead weight here. It stays because
   # test/release-workflow.test.ts pins it and promote-latest.mjs's DEC-204 (a4) Windows excuse
   # keys on its residual refusal (DEC-317 (a36)(3)/(a43)). The step is the same composite action
@@ -1945,8 +1944,8 @@ jobs:
 
           # BOTH ARMS IN THE SAME JOB AND CHECKOUT (a previous release exists — with no release
           # tag the first-publish branch above exited after the present arm). `present` runs the
-          # fresh, qualified binary; `absent` runs the previous release and requires a nonzero
-          # exit, nothing on stdout and the exact stderr line in release-gate-probe.mjs
+          # fresh, qualified binary; `absent` runs the previous release and requires exit
+          # 0, the hit and the exact coverage line in release-gate-probe.mjs
           # ABSENT_SIGNATURE, so an unrelated breakage cannot stand in for the control.
           node scripts/release-gate-probe.mjs --binary "$fresh_binary" --expect present
           node scripts/release-gate-probe.mjs --binary "$previous_binary" --expect absent

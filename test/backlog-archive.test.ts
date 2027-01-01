@@ -6,6 +6,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -395,12 +397,14 @@ describe("backlogRemovalReadiness — git must prove the deletion is recoverable
       const readiness = backlogRemovalReadiness(root, (args) =>
         args.includes("ls-files")
           ? { exitCode: 0, stdout: "backlog/config.yml\nbacklog/tasks/a.md\n", stderr: "" }
-          : {
-              exitCode: 1,
-              stdout: "",
-              stderr: "",
-              answer: { exitCode: null, signal: "SIGKILL", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 },
-            },
+          : args.includes("config")
+            ? { exitCode: 1, stdout: "", stderr: "" } // the real answer "no filter drivers configured"
+            : {
+                exitCode: 1,
+                stdout: "",
+                stderr: "",
+                answer: { exitCode: null, signal: "SIGKILL", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), pid: 1 },
+              },
       );
       expect(readiness.ready).toBe(false);
       expect(readiness.ready === false && readiness.reason).toContain("`git status` was terminated by SIGKILL");
@@ -621,5 +625,164 @@ describe("backlogRemovalReadiness — git must prove the deletion is recoverable
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe.skipIf(process.platform === "win32")("against REAL git with content filters and user attributes", () => {
+    function gitIn(cwd: string, ...args: string[]): string {
+      const proc = Bun.spawnSync(["git", "-c", "user.email=t@example.test", "-c", "user.name=T", ...args], {
+        cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: process.env,
+      });
+      if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString("utf8")}`);
+      return proc.stdout.toString("utf8");
+    }
+
+    function withTestHome<T>(home: string, work: () => T): T {
+      const names = ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
+      const saved: Record<string, string | undefined> = {};
+      for (const name of names) saved[name] = process.env[name];
+      process.env.HOME = home;
+      delete process.env.XDG_CONFIG_HOME;
+      process.env.GIT_CONFIG_GLOBAL = join(home, ".gitconfig");
+      process.env.GIT_CONFIG_NOSYSTEM = "1";
+      try {
+        return work();
+      } finally {
+        for (const name of names) {
+          if (saved[name] === undefined) delete process.env[name];
+          else process.env[name] = saved[name];
+        }
+      }
+    }
+
+    function shoutScripts(base: string): { clean: string; smudge: string } {
+      const bin = join(base, "bin");
+      mkdirSync(bin, { recursive: true });
+      const clean = join(bin, "shout-clean.sh");
+      const smudge = join(bin, "shout-smudge.sh");
+      writeFileSync(clean, "#!/bin/sh\nexec tr 'a-z' 'A-Z'\n");
+      writeFileSync(smudge, "#!/bin/sh\nexec tr 'A-Z' 'a-z'\n");
+      chmodSync(clean, 0o755);
+      chmodSync(smudge, 0o755);
+      return { clean, smudge };
+    }
+
+    function filteredRepo(base: string, home: string): string {
+      const scripts = shoutScripts(base);
+      const repo = join(base, "repo");
+      mkdirSync(join(repo, "backlog", "tasks"), { recursive: true });
+      mkdirSync(home, { recursive: true });
+      withTestHome(home, () => {
+        gitIn(repo, "init");
+        gitIn(repo, "config", "filter.shout.clean", JSON.stringify(scripts.clean));
+        gitIn(repo, "config", "filter.shout.smudge", JSON.stringify(scripts.smudge));
+        gitIn(repo, "config", "filter.shout.required", "true");
+        writeFileSync(join(repo, ".gitattributes"), "backlog/** filter=shout\n");
+        writeFileSync(join(repo, "backlog", "config.yml"), "auto_commit: false\n");
+        writeFileSync(join(repo, "backlog", "tasks", "a.md"), "alpha\n");
+        gitIn(repo, "add", "backlog", ".gitattributes");
+        gitIn(repo, "commit", "-m", "backlog");
+      });
+      return repo;
+    }
+
+    test("a clean backlog through a clean/smudge filter stays ready after a changed timestamp", () => {
+      const base = mkdtempSync(join(tmpdir(), "lcli-archive-filter-"));
+      const home = join(base, "home");
+      try {
+        const repo = filteredRepo(base, home);
+        withTestHome(home, () => {
+          expect(readFileSync(join(repo, "backlog", "tasks", "a.md"), "utf8")).toBe("alpha\n");
+          expect(gitIn(repo, "show", "HEAD:backlog/tasks/a.md")).toBe("ALPHA\n");
+          const now = new Date();
+          utimesSync(join(repo, "backlog", "tasks", "a.md"), now, now);
+          expect(backlogRemovalReadiness(repo, bunGitPreflightSpawn(repo))).toEqual({ ready: true });
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    test("a small fresh clone of a filtered backlog is ready without touching it", () => {
+      const base = mkdtempSync(join(tmpdir(), "lcli-archive-filter-clone-"));
+      const home = join(base, "home");
+      try {
+        const scripts = shoutScripts(base);
+        mkdirSync(home, { recursive: true });
+        writeFileSync(
+          join(home, ".gitconfig"),
+          `[filter "shout"]\n\tclean = ${JSON.stringify(scripts.clean)}\n\tsmudge = ${JSON.stringify(scripts.smudge)}\n\trequired = true\n`,
+        );
+        const origin = join(base, "origin");
+        mkdirSync(join(origin, "backlog", "tasks"), { recursive: true });
+        withTestHome(home, () => {
+          gitIn(origin, "init");
+          writeFileSync(join(origin, ".gitattributes"), "backlog/** filter=shout\n");
+          writeFileSync(join(origin, "backlog", "config.yml"), "auto_commit: false\n");
+          writeFileSync(join(origin, "backlog", "tasks", "a.md"), "alpha\n");
+          gitIn(origin, "add", "backlog", ".gitattributes");
+          gitIn(origin, "commit", "-m", "backlog");
+          const clone = join(base, "clone");
+          gitIn(base, "clone", "--quiet", origin, clone);
+          expect(readFileSync(join(clone, "backlog", "tasks", "a.md"), "utf8")).toBe("alpha\n");
+          expect(backlogRemovalReadiness(clone, bunGitPreflightSpawn(clone))).toEqual({ ready: true });
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    test("a filtered backlog with an edited, staged or untracked file is still refused", () => {
+      const base = mkdtempSync(join(tmpdir(), "lcli-archive-filter-dirty-"));
+      const home = join(base, "home");
+      try {
+        const repo = filteredRepo(base, home);
+        withTestHome(home, () => {
+          const spawn = bunGitPreflightSpawn(repo);
+          const task = join(repo, "backlog", "tasks", "a.md");
+          expect(backlogRemovalReadiness(repo, spawn)).toEqual({ ready: true });
+          writeFileSync(task, "beta\n");
+          expect(backlogRemovalReadiness(repo, spawn).ready).toBe(false);
+          gitIn(repo, "checkout", "--", "backlog/tasks/a.md");
+          expect(backlogRemovalReadiness(repo, spawn)).toEqual({ ready: true });
+          writeFileSync(task, "beta\n");
+          gitIn(repo, "add", "backlog/tasks/a.md");
+          expect(backlogRemovalReadiness(repo, spawn).ready).toBe(false);
+          gitIn(repo, "reset", "--hard", "HEAD");
+          expect(backlogRemovalReadiness(repo, spawn)).toEqual({ ready: true });
+          writeFileSync(join(repo, "backlog", "tasks", "new.md"), "new\n");
+          expect(backlogRemovalReadiness(repo, spawn).ready).toBe(false);
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    test("eol=crlf in the user's own attributes file keeps a clean backlog ready after a changed timestamp", () => {
+      const base = mkdtempSync(join(tmpdir(), "lcli-archive-user-attrs-"));
+      const home = join(base, "home");
+      try {
+        mkdirSync(join(home, ".config", "git"), { recursive: true });
+        writeFileSync(join(home, ".config", "git", "attributes"), "backlog/** eol=crlf\n");
+        const repo = join(base, "repo");
+        mkdirSync(join(repo, "backlog", "tasks"), { recursive: true });
+        withTestHome(home, () => {
+          gitIn(repo, "init");
+          writeFileSync(join(repo, "backlog", "config.yml"), "auto_commit: false\n");
+          writeFileSync(join(repo, "backlog", "tasks", "a.md"), "alpha\r\n");
+          gitIn(repo, "add", "backlog");
+          gitIn(repo, "commit", "-m", "backlog");
+          expect(gitIn(repo, "show", "HEAD:backlog/tasks/a.md")).toBe("alpha\n");
+          expect(readFileSync(join(repo, "backlog", "tasks", "a.md"), "utf8")).toBe("alpha\r\n");
+          const now = new Date();
+          utimesSync(join(repo, "backlog", "tasks", "a.md"), now, now);
+          expect(backlogRemovalReadiness(repo, bunGitPreflightSpawn(repo))).toEqual({ ready: true });
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
   });
 });

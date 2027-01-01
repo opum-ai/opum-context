@@ -132,6 +132,7 @@ import {
 } from "../core/agent-plugins";
 import { profileForSchemas } from "../core/bundle";
 import { inStartedName, startedName, tasksName, tasksRunAdvice } from "../core/command-name";
+import { JIRA_SUPPORT_END_SENTENCE } from "../core/jira-support";
 import { loadProfile } from "../core/profile";
 import { buildScaffold, DOCS_DIR } from "../core/scaffold";
 import { forgetSettingsTexts } from "../core/settings-run";
@@ -270,7 +271,7 @@ export interface InitPrompter {
    * Distinct from {@link choose}, which lower-cases the answer before matching it — correct for
    * Lore's own fixed vocabularies (`quest`/`backlog`/`jira`, `mkdocs`/`none`) and wrong for anything
    * named by someone else. A jira-cli profile or a Jira project key is that second kind: `choose`
-   * could never select a profile named `Salient` (LCLI-358.4).
+   * could never select a profile named `Acme` (LCLI-358.4).
    */
   ask(question: string, defaultValue: string): Promise<string>;
   /**
@@ -427,7 +428,7 @@ interface InitArgs {
   noTracker: boolean;
   /** `--check-tracker` (alias `--check-backlog`): run the tracker-coupling capability check even with no other flag requesting it. */
   checkTracker: boolean;
-  /** `--tracker <quest|backlog|jira>`: persist the selected task backend without prompting. */
+  /** `--tracker <quest|backlog|none>` (jira accepted until 1.1.0): persist the selected backend without prompting. */
   tracker?: TrackerBackend;
   /** `--migrate-backlog`: preflight and preserve compatible Backlog ids while selecting Quest. */
   migrateBacklog: boolean;
@@ -547,6 +548,7 @@ export function runInit(options: InitOptions): number | Promise<number> {
   // about a migration it cannot run.
   assertSelectedBackendReady(parsed, options);
   assertBacklogProjectChoice(parsed, options.root);
+  if (parsed.tracker === "none") assertNoJiraTableForNone(options.root);
 
   const git = options.git ?? realGitPreflight(options.root, undefined, { acceptsAllowNoGit: true });
 
@@ -824,12 +826,13 @@ const LOG_MERGE_UNION_LINE = `${DOCS_DIR}/log.md merge=union`;
 function ensureLogMergeUnionAttribute(root: string): "created" | "updated" | "unchanged" {
   assertNoSymlinkInPath(root, GITATTRIBUTES_PATH);
   const abs = join(root, GITATTRIBUTES_PATH);
-  const current = existsSync(abs) ? readFileSync(abs, "utf8") : undefined;
+  // Read and written as latin1, one character for each byte: a file in another encoding keeps its bytes.
+  const current = existsSync(abs) ? readFileSync(abs, "latin1") : undefined;
   if (current !== undefined && hasLogMergeUnionLine(current)) {
     return "unchanged";
   }
   const next = current === undefined ? `${LOG_MERGE_UNION_LINE}\n` : appendManagedLine(current, LOG_MERGE_UNION_LINE);
-  writeFileOverwriting(abs, next, GITATTRIBUTES_PATH);
+  writeFileOverwriting(abs, Buffer.from(next, "latin1"), GITATTRIBUTES_PATH);
   return current === undefined ? "created" : "updated";
 }
 
@@ -1428,6 +1431,16 @@ async function runInteractiveWizard(
   // (ADR-0024). Three PATH lookups and three `existsSync` calls — no backend is spawned, which is
   // what makes it affordable to describe every choice rather than only the one taken.
   const environment = trackerEnvironmentFor(options);
+  // Jira is no longer advertised to a new project: the wizard lists and offers it only when this
+  // repository's configuration already selected it. `--tracker jira` stays available explicitly.
+  let jiraConfigured = false;
+  try {
+    jiraConfigured = loadConfig({ root: options.root }).tracker.backend === "jira";
+  } catch {
+    // An unreadable configuration is the command's own error to report, not a reason to offer Jira.
+  }
+  const trackerChoices = jiraConfigured ? TRACKER_BACKENDS : TRACKER_BACKENDS.filter((backend) => backend !== "jira");
+  const offeredEnvironment = jiraConfigured ? environment : environment.filter((entry) => entry.backend !== "jira");
   const questEntry = trackerEntry(environment, "quest");
   // The environment's name, not a second fallback: with neither command installed it is the same
   // `opum-tasks` the readiness stop names below (it is what the install remedy installs).
@@ -1457,8 +1470,9 @@ async function runInteractiveWizard(
     //
     // ADR-0024: the selection is now gated on readiness INSIDE `chooseTracker` (O1/O2/O4/O5, and
     // O12 for a re-selected unready backend), and a "yes" there throws before this line returns.
-    const chosen = await chooseTracker(options, prompter, environment);
+    const chosen = await chooseTracker(options, prompter, offeredEnvironment, trackerChoices);
     tracker = chosen.backend;
+    if (tracker === "none") assertNoJiraTableForNone(options.root);
     // The Backlog-takeover offer (O3/O6), in the position today's migrate/keep/backlog prompt
     // occupied. It fires when the backend is settled and a real Backlog project exists — for a
     // quest or backlog selection only, so a deliberate `none`/`jira` choice is never interrupted
@@ -1641,9 +1655,11 @@ function renderTrackerEnvironment(environment: TrackerEnvironment): string {
         : entry.initialized
           ? "initialized in this repository"
           : "not initialized in this repository";
-    lines.push(
-      `  ${entry.backend}: ${entry.installed ? `installed — ${setup}` : `not installed (${installCommandFor(entry)})`}`,
-    );
+    const missing =
+      entry.package === ""
+        ? `the \`${entry.binary}\` command is not on PATH`
+        : `not installed (${installCommandFor(entry)})`;
+    lines.push(`  ${entry.backend}: ${entry.installed ? `installed — ${setup}` : missing}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1679,17 +1695,24 @@ async function chooseTracker(
   options: InitOptions,
   prompter: InitPrompter,
   environment: TrackerEnvironment,
+  choices: readonly TrackerBackend[],
 ): Promise<{ backend: TrackerBackend }> {
   (options.stderr ?? process.stderr).write(renderTrackerEnvironment(environment));
   // Backends whose readiness offer the operator has already declined in THIS run (O12).
   const declined = new Set<TrackerBackend>();
   for (let attempt = 1; attempt <= MAX_TRACKER_ATTEMPTS; attempt += 1) {
-    const choice = await prompter.choose("Which tracker backend should Lore use?", TRACKER_BACKENDS, "quest");
-    if (!TRACKER_BACKENDS.includes(choice as TrackerBackend)) {
+    const choice = await prompter.choose("Which tracker backend should Lore use?", choices, "quest");
+    if (choice === "jira" && !choices.includes("jira")) {
+      (options.stderr ?? process.stderr).write(
+        `${JIRA_SUPPORT_END_SENTENCE} Use \`${inStartedName("opum-context init --tracker jira")}\` until then.\n`,
+      );
+      continue;
+    }
+    if (!choices.includes(choice as TrackerBackend)) {
       throw new LoreError(
         "validation",
         `unsupported tracker backend ${JSON.stringify(choice)}`,
-        `use one of: ${TRACKER_BACKENDS.join(", ")}`,
+        `use one of: ${choices.join(", ")}`,
         { backend: choice },
       );
     }
@@ -1714,7 +1737,7 @@ async function chooseTracker(
   throw new LoreError(
     "usage",
     "no tracker backend was selected",
-    inStartedName(`run \`opum-context init --tracker ${TRACKER_BACKENDS.join("|")}\``),
+    inStartedName(`run \`opum-context init --tracker ${choices.join("|")}\``),
   );
 }
 
@@ -1785,9 +1808,7 @@ function readinessOfferQuestion(entry: TrackerEnvironmentEntry): string {
 function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
   const label = BACKEND_LABELS[entry.backend];
   const readyAction = trackerReadyAction(entry);
-  const chooseAnother = inStartedName(
-    "choose another backend with `opum-context init --tracker <quest|backlog|jira|none>`",
-  );
+  const chooseAnother = inStartedName("choose another backend with `opum-context init --tracker <quest|backlog|none>`");
   const input = { backend: entry.backend, binary: entry.binary, package: entry.package };
   if (!entry.installed) {
     for (const name of entry.binaries ?? [entry.binary]) {
@@ -1800,10 +1821,16 @@ function trackerNotReady(entry: TrackerEnvironmentEntry): LoreError {
     // F1: the quest remedy is ADR 4's core-then-add sentence, which already names what to install;
     // wrapping it in "install <package> with your own package manager" would say it twice, and the
     // package is the module now, not the alias.
-    const how =
-      entry.backend === "quest"
-        ? installCommandFor(entry)
-        : `install ${entry.package}${requirement} with your own package manager (\`${installCommandFor(entry)}\`)`;
+    let how: string;
+    if (entry.backend === "quest") {
+      how = installCommandFor(entry);
+    } else if (entry.package === "") {
+      // No package is recommended for this backend, so there is nothing to install; the caller
+      // already handles the only such backend (jira) before reaching here.
+      throw new Error(`no install command is defined for the ${entry.backend} backend`);
+    } else {
+      how = `install ${entry.package}${requirement} with your own package manager (\`${installCommandFor(entry)}\`)`;
+    }
     const steps =
       entry.initialized === true
         ? `${how}, then rerun \`${startedName()} init\``
@@ -1984,7 +2011,10 @@ export function createRealPrompter(
     },
     async choose(question, choices, defaultValue) {
       const raw = (await ask(`${question} (${choices.join("/")}) [${defaultValue}] `)).trim().toLowerCase();
-      return choices.includes(raw) ? raw : defaultValue;
+      if (choices.includes(raw)) return raw;
+      // The tracker question no longer lists jira for a new project; the caller answers it with a sentence.
+      if (raw === "jira" && choices.includes("quest")) return raw;
+      return defaultValue;
     },
     async ask(question, defaultValue) {
       const suffix = defaultValue === "" ? "" : ` [${defaultValue}]`;
@@ -2143,7 +2173,7 @@ export function resolveWizardGate(inputs: WizardGateInputs): { interactive: bool
  * `--claude` (LCLI-358.2), so naming it here wrote `.claude/` and `CLAUDE.md` too (LCLI-774).
  */
 export function wizardSkippedNotice(stdinIsTTY: boolean, stderrIsTTY: boolean): string {
-  return `${startedName()} init: no interactive terminal was detected (stdin is a TTY: ${stdinIsTTY}, stderr is a TTY: ${stderrIsTTY}), so the wizard did not run and no agent instructions or skill were written. Re-run in a terminal, or pass the flags: --codex --yes --tracker <quest|backlog|jira|none> (add --claude for the Claude bridge).\n`;
+  return `${startedName()} init: no interactive terminal was detected (stdin is a TTY: ${stdinIsTTY}, stderr is a TTY: ${stderrIsTTY}), so the wizard did not run and no agent instructions or skill were written. Re-run in a terminal, or pass the flags: --codex --yes --tracker <quest|backlog|none> (add --claude for the Claude bridge).\n`;
 }
 
 /**
@@ -2222,13 +2252,14 @@ function parseInitArgs(args: readonly string[]): InitArgs {
   }
   const trackerValue = singleOptionValue(parsed, "tracker");
   if (trackerValue === "") {
-    throw usage("--tracker needs a value", `pass --tracker ${TRACKER_BACKENDS.join(" or --tracker ")}`);
+    const listed = TRACKER_BACKENDS.filter((backend) => backend !== "jira");
+    throw usage("--tracker needs a value", `pass --tracker ${listed.join(" or --tracker ")}`);
   }
   if (trackerValue !== undefined && !TRACKER_BACKENDS.includes(trackerValue as TrackerBackend)) {
     throw new LoreError(
       "validation",
       `unsupported tracker backend ${JSON.stringify(trackerValue)}`,
-      `use one of: ${TRACKER_BACKENDS.join(", ")}`,
+      `use one of: ${TRACKER_BACKENDS.filter((backend) => backend !== "jira").join(", ")}`,
       { backend: trackerValue },
     );
   }
@@ -2361,10 +2392,15 @@ async function configureJira(
   const names = profiles.map((profile) => profile.name);
   const fallback = profiles.find((profile) => profile.isDefault) ?? profiles[0];
   const defaultProfile = (fallback as (typeof profiles)[number]).name;
+  const stored = loadConfig({ root: options.root }).tracker.jira;
+  const storedProfile = stored?.profile !== undefined && stored.profile !== "" ? stored.profile : undefined;
+  const storedProject = stored?.project !== undefined && stored.project !== "" ? stored.project : undefined;
 
   let profile: string;
   if (parsed.jiraProfile !== undefined) {
     profile = parsed.jiraProfile;
+  } else if (prompter === undefined && storedProfile !== undefined) {
+    profile = storedProfile;
   } else if (prompter === undefined) {
     throw usage(
       "--tracker jira needs --jira-profile to know which jira-cli profile to record",
@@ -2373,7 +2409,9 @@ async function configureJira(
     );
   } else {
     (options.stderr ?? process.stderr).write(renderJiraProfiles(profiles));
-    profile = await prompter.ask("Which jira-cli profile should Lore use?", defaultProfile);
+    const profileDefault =
+      storedProfile !== undefined && names.includes(storedProfile) ? storedProfile : defaultProfile;
+    profile = await prompter.ask("Which jira-cli profile should Lore use?", profileDefault);
   }
   if (!names.includes(profile)) {
     throw new LoreError(
@@ -2387,6 +2425,8 @@ async function configureJira(
   let project: string;
   if (parsed.jiraProject !== undefined) {
     project = parsed.jiraProject;
+  } else if (prompter === undefined && storedProject !== undefined) {
+    project = storedProject;
   } else if (prompter === undefined) {
     throw usage(
       "--tracker jira needs --jira-project to know which Jira project to record",
@@ -2394,7 +2434,7 @@ async function configureJira(
       { backend: "jira" },
     );
   } else {
-    project = (await prompter.ask("Jira project key (e.g. ENG)?", "")).trim();
+    project = (await prompter.ask("Jira project key (e.g. ENG)?", storedProject ?? "")).trim();
   }
   if (project === "") {
     throw usage("no Jira project key was given", "pass --jira-project <KEY>, or answer the project-key prompt");
@@ -2467,19 +2507,64 @@ function withJiraTracker(current: string, config: JiraTrackerConfig): string {
 
 /** Persist one explicit tracker choice while preserving every unrelated config byte. */
 /** Upsert `[tracker].backend` in the bundle's config, validating the current file first. Exported for `tracker-cutover.ts`, whose final irreversible step is exactly this selection. */
+/** The refusal for selecting `none` while a `[tracker.jira]` table is still in the settings file. */
+function noneWithJiraTableError(configRel: string): LoreError {
+  const command = `${startedName()} init --tracker none`;
+  const remedy = `delete the lines from [tracker.jira] to the next table in ${configRel}, then run \`${command}\` again`;
+  return new LoreError(
+    "validation",
+    `${configRel} has a [tracker.jira] table, which tracker.backend = "none" does not allow; nothing was written. To continue, ${remedy}.`,
+    remedy,
+    { key: "tracker.jira", backend: "none" },
+  );
+}
+
+/**
+ * Refuse `--tracker none` before a run writes anything while `[tracker.jira]` is still configured.
+ * A config already carrying `backend = "none"` beside that table fails validation on read; its
+ * table still exists, so the same removal remedy is reported.
+ */
+function assertNoJiraTableForNone(root: string): void {
+  const configRel = dataPath(root, CONFIG_REL_PATH);
+  let configured: boolean;
+  try {
+    configured = loadConfig({ root }).tracker.jira !== undefined;
+  } catch (err) {
+    const input =
+      err instanceof LoreError ? (err.input as { key?: unknown; backend?: unknown } | undefined) : undefined;
+    if (
+      err instanceof LoreError &&
+      err.type === "validation" &&
+      input?.key === "tracker.jira" &&
+      input.backend === "none"
+    ) {
+      configured = true;
+    } else {
+      throw err;
+    }
+  }
+  if (configured) throw noneWithJiraTableError(configRel);
+}
+
 export function persistTrackerBackend(root: string, backend: TrackerBackend, jira?: JiraTrackerConfig): void {
   const configRel = dataPath(root, CONFIG_REL_PATH);
   assertNoSymlinkInPath(root, configRel);
   // Validate the complete current file first, including credential guards and
   // unknown-value diagnostics. The base init scaffold guarantees it exists.
-  loadConfig({ root });
+  const set = loadConfig({ root }).tracker.jira;
+  if (backend === "none" && set !== undefined) throw noneWithJiraTableError(configRel);
+  const same =
+    jira !== undefined &&
+    set !== undefined &&
+    (set.profile ?? "") === (jira.profile ?? "") &&
+    (set.project ?? "") === (jira.project ?? "");
   const absPath = join(root, configRel);
   const current = readFileSync(absPath, "utf8");
   // One write for both (LCLI-358.4): the selection and the configuration it needs are a single
   // commitment, so they must never be observable apart — a bundle carrying `backend = "jira"` with
   // no `[tracker.jira]` table is exactly the broken state this parameter exists to prevent.
   const withBackend = withTrackerBackend(current, backend, configRel);
-  const next = jira === undefined ? withBackend : withJiraTracker(withBackend, jira);
+  const next = jira === undefined || same ? withBackend : withJiraTracker(withBackend, jira);
   if (next !== current) {
     writeFileAtomic(absPath, next, configRel);
     forgetSettingsTexts();
@@ -2517,7 +2602,7 @@ function withTrackerBackend(current: string, backend: TrackerBackend, configRel:
     throw new LoreError(
       "validation",
       `${configRel}: inline tracker tables cannot be updated safely by ${startedName()} init`,
-      `rewrite tracker as a [tracker] table, then rerun ${startedName()} init --tracker <quest|backlog|jira>`,
+      `rewrite tracker as a [tracker] table, then rerun ${startedName()} init --tracker <quest|backlog|none>`,
       { key: "tracker" },
     );
   }

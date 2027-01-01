@@ -123,7 +123,7 @@ describe.skipIf(!supportsLadybugNative())("workspace retrieval names the lost gi
           const stderr = capture();
           let code = -1;
           await losing(
-            (args) => args[0] === "symbolic-ref",
+            (args) => args.includes("symbolic-ref"),
             loss.answer,
             async () => {
               const common = { root, output: { mode, color: false }, stdout, stderr };
@@ -210,15 +210,15 @@ describe("interrupted migrate prints no command after a lost answer", () => {
       // Which files are new, and which differ from the index: one status answer for both.
       slug: "new and changed files",
       match: (args: readonly string[]) =>
-        (args[2] === "status" && !args.includes("--ignored=matching")) ||
-        (args[2] === "ls-files" && args[3] === "--others") ||
-        (args[2] === "diff" && args[3] === "--name-only"),
+        (args.includes("status") && !args.includes("--ignored=matching")) ||
+        (args.includes("ls-files") && args.includes("--others")) ||
+        (args.includes("diff") && args.includes("--name-only")),
       nth: undefined,
     },
     {
       // The second listing of the old folder, the one the command is built from.
       slug: "old folder's entries",
-      match: (args: readonly string[]) => args[2] === "ls-files" && args[3] === "-s",
+      match: (args: readonly string[]) => args.includes("ls-files") && args.includes("-s"),
       nth: 2,
     },
   ];
@@ -277,7 +277,7 @@ describe("migrate's other questions", () => {
         const message = await refusedBeforeWriting(
           root,
           root,
-          (args) => args[2] === "cat-file" && args[3] === flag,
+          (args) => args.includes("cat-file") && args.includes(flag),
           loss.answer,
         );
         expect(message).toContain(`git cat-file ${flag}`);
@@ -327,7 +327,7 @@ describe("migrate's other questions", () => {
     return repo;
   }
 
-  const isCheckRules = (args: readonly string[]) => args[3] === "check-rules";
+  const isCheckRules = (args: readonly string[]) => args.includes("check-rules");
 
   test("check-rules, killed: named, and no advice to switch the sparse checkout off", async () => {
     const { top, root } = sparse([".lore", "docs", ".opum/context"]);
@@ -349,7 +349,7 @@ describe("migrate's other questions", () => {
       const message = await refusedBeforeWriting(
         top,
         root,
-        (args) => args[2] === "rev-parse" && args[3] === "--show-toplevel",
+        (args) => args.includes("rev-parse") && args.includes("--show-toplevel"),
         loss.answer,
       );
       expect(message).toContain("`git rev-parse --show-toplevel`");
@@ -360,7 +360,7 @@ describe("migrate's other questions", () => {
 
   test("the worktree question, killed: named with its signal", async () => {
     const { root } = migrateRepo();
-    const message = await refusedBeforeWriting(root, root, (args) => args[3] === "--is-inside-work-tree", killed);
+    const message = await refusedBeforeWriting(root, root, (args) => args.includes("--is-inside-work-tree"), killed);
     expect(message).toContain("`git rev-parse --is-inside-work-tree` was terminated by SIGKILL");
     expect(message).not.toContain("status 1");
   });

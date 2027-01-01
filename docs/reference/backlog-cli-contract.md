@@ -371,8 +371,8 @@ their selected backend. A bundle with no explicit selection and a real
 `backlog/` directory is classified as legacy Backlog; its first tracker command
 fails loud with exact migration and pin commands instead of silently switching.
 An omitted selection without that legacy artifact resolves to Quest. Jira
-Cloud is reachable through the installed `@salient-ai/jira-cli` executable
-when the backend is `jira`; Lore
+Cloud is reachable through the installed `jira` command (jira-cli)
+when the backend is `jira`; Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on. Lore
 does not call Jira REST or read Jira credentials. Quest is reached through the
 installed `@opum-ai/quest` package's schema-versioned subprocess contract; Lore does
 not read Quest storage directly. An unknown selection fails loud instead of
@@ -472,8 +472,8 @@ knowledge records and is not a tracker-task migration command.
 ## Jira Cloud via jira-cli
 
 The Jira backend is a subprocess adapter over the separately installed
-`@salient-ai/jira-cli`; it is not a second HTTP client. Before Lore uses this
-backend, install the `jira` command and run `jira init --yes` from the project
+`jira-cli`; it is not a second HTTP client. Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on. Before Lore uses this
+backend, the `jira` command must be on PATH, then run `jira init` in the project
 root. jira-cli remains the sole owner of the Jira URL, account email, API token,
 Basic authentication, request deadline, REST v3 calls, and Markdown/ADF
 conversion. Lore neither reads nor persists those credentials. A missing CLI,
@@ -497,8 +497,9 @@ status_flow = ["To Do", "In Progress", "Done"]
 
 Run `lore init --tracker jira --jira-profile <name> --jira-project <KEY>` to
 write the selection and this table without prompts, or choose Jira in a bare
-interactive `lore init` wizard, which asks the same two questions and validates
-the key live before writing anything. `init` never writes a credential; `board`
+interactive `lore init` wizard in a repository whose configuration already
+selects Jira; the wizard asks the same two questions and validates the key live
+before writing anything. `init` never writes a credential; `board`
 is left to the operator. `quest`, `backlog`, and `jira`
 are accepted. Legacy zero-config bundles are offered only an explicit Quest
 migration or Backlog pin. Unknown keys remain tolerated for forward compatibility.

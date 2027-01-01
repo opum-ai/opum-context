@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1265,5 +1267,575 @@ describe("migrate — the command surface", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("Dry run: would move .lore/ to .opum/context/");
     expect(result.stdout).toContain("schema-path: .opum/context/stories/one.md");
+  });
+});
+
+describe("migrate — symbolic links to instruction files and docs (OCTX-1013)", () => {
+  const managed =
+    "# CLAUDE\n\n<!-- lore:agents:begin -->\nThe data directory is .lore/ today.\n<!-- lore:agents:end -->\n";
+
+  function gitCached(root: string): string[] {
+    const proc = Bun.spawnSync(["git", "diff", "--cached", "--name-only"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return proc.stdout
+      .toString("utf8")
+      .split("\n")
+      .filter((line) => line.length > 0);
+  }
+
+  test("a CLAUDE.md link to AGENTS.md inside the repository is left a link; AGENTS.md is rewritten and everything is staged", async () => {
+    const root = fixture();
+    write(root, ".gitignore", "node_modules/\n");
+    write(root, "AGENTS.md", managed);
+    symlinkSync("AGENTS.md", join(root, "CLAUDE.md"));
+    write(
+      root,
+      ".lore/stories/one.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+    );
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    gitCommitAll(root);
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(lstatSync(join(root, "CLAUDE.md")).isSymbolicLink()).toBe(true);
+    expect(read(root, "AGENTS.md")).toContain(".opum/context/");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/stories/one.md")).toContain("$schema=../schemas/story.schema.json");
+    const cached = gitCached(root);
+    expect(cached).toContain("AGENTS.md");
+    expect(cached).toContain(".opum/context/config.toml");
+    expect(cached).toContain(".opum/context/stories/one.md");
+    expect(cached).not.toContain("CLAUDE.md");
+    for (const line of porcelain(root)
+      .split("\n")
+      .filter((entry) => entry.length > 0))
+      expect(line[1]).toBe(" ");
+    expect(diffNameOnly(root)).toEqual([]);
+  });
+
+  test("a symlinked instruction file pointing outside the repository is left alone and its target is never changed", async () => {
+    const outside = fixture();
+    const target = join(outside, "CLAUDE.md");
+    writeFileSync(target, managed);
+    const root = fixture();
+    write(root, ".gitignore", "node_modules/\n");
+    symlinkSync(target, join(root, "CLAUDE.md"));
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    gitCommitAll(root);
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(readFileSync(target, "utf8")).toBe(managed);
+    expect(lstatSync(join(root, "CLAUDE.md")).isSymbolicLink()).toBe(true);
+    expect(report.rewrites).toEqual([]);
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/config.toml")).toBe('root = "docs"\n');
+    expect(gitCached(root)).not.toContain("CLAUDE.md");
+    expect(porcelain(root)).not.toContain("CLAUDE.md");
+  });
+
+  test("a docs symbolic link is refused before any write, names docs, and says how to go on", async () => {
+    const root = fixture();
+    const outside = fixture();
+    write(outside, "page.md", "---\n# yaml-language-server: $schema=../.lore/schemas/page.schema.json\n---\n");
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    symlinkSync(outside, join(root, "docs"));
+    const pageBefore = read(outside, "page.md");
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain("docs");
+    expect(message).toMatch(/symbolic link/);
+    expect(message).toContain("a copy of the directory it points at");
+    expect(message).toContain("cp -R docs/. docs.new && rm docs && mv docs.new docs");
+    expect(message).toContain("look at the copy, then run migrate again");
+    expect(message).not.toContain("commit");
+    expect(message).toContain("nothing was written");
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+    expect(read(root, ".lore/config.toml")).toBe('root = "docs"\n');
+    expect(read(outside, "page.md")).toBe(pageBefore);
+
+    const copy = /`([^`]*cp -R [^`]*)`/.exec(message);
+    expect(copy).not.toBeNull();
+    const proc = Bun.spawnSync(["sh", "-c", (copy as RegExpExecArray)[1] as string], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(0);
+    expect(lstatSync(join(root, "docs")).isSymbolicLink()).toBe(false);
+    const report = await migrateDataDirectory(root, { dryRun: false });
+    expect(report.outcome).toBe("migrated");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/config.toml")).toBe('root = "docs"\n');
+    expect(read(root, "docs/page.md")).toContain("$schema=../.opum/context/schemas/page.schema.json");
+    expect(read(outside, "page.md")).toBe(pageBefore);
+  });
+
+  test("the printed copy line chooses a free name, leaves the linked directory unchanged, and migrate goes through after a commit", async () => {
+    const root = fixture();
+    const outside = fixture();
+    const page = "---\n# yaml-language-server: $schema=../.lore/schemas/page.schema.json\n---\n";
+    write(outside, "page.md", page);
+    write(root, ".gitignore", "node_modules/\n");
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    write(root, ".lore/schemas/page.schema.json", "{}\n");
+    symlinkSync(outside, join(root, "docs"));
+    write(root, "docs.new", "already here\n");
+    gitCommitAll(root);
+    const outsideBefore = readdirSync(outside).sort();
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain("a copy of the directory it points at");
+    const match = /`([^`]*cp -R [^`]*)`/.exec(message);
+    expect(match).not.toBeNull();
+    const command = (match as RegExpExecArray)[1] as string;
+    expect(command).not.toBe("cp -R docs/. docs.new && rm docs && mv docs.new docs");
+    expect(command.startsWith("cp -R docs/. docs.new.")).toBe(true);
+
+    const proc = Bun.spawnSync(["sh", "-c", command], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    expect(proc.exitCode).toBe(0);
+    expect(lstatSync(join(root, "docs")).isSymbolicLink()).toBe(false);
+    expect(read(root, "docs/page.md")).toBe(page);
+    expect(read(root, "docs.new")).toBe("already here\n");
+    expect(read(outside, "page.md")).toBe(page);
+    expect(readdirSync(outside).sort()).toEqual(outsideBefore);
+
+    gitCommitAll(root);
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/config.toml")).toBe('root = "docs"\n');
+    expect(read(root, "docs/page.md")).toContain("$schema=../.opum/context/schemas/page.schema.json");
+    expect(read(outside, "page.md")).toBe(page);
+    expect(readdirSync(outside).sort()).toEqual(outsideBefore);
+  });
+
+  test("following only the printed steps replaces the link, commits the copy, and lets migrate run", async () => {
+    const root = fixture();
+    const outside = fixture();
+    const page = "---\n# yaml-language-server: $schema=../.lore/schemas/page.schema.json\n---\n";
+    write(outside, "page.md", page);
+    write(root, ".gitignore", "node_modules/\n");
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    write(root, ".lore/schemas/page.schema.json", "{}\n");
+    symlinkSync(outside, join(root, "docs"));
+    gitCommitAll(root);
+    gitRun(root, ["config", "user.name", "T"]);
+    gitRun(root, ["config", "user.email", "t@example.com"]);
+    const editor = join(outside, "editor.sh");
+    writeFileSync(editor, '#!/bin/sh\necho "copy docs" > "$1"\n');
+    chmodSync(editor, 0o755);
+    write(root, "unrelated.txt", "staged before\n");
+    gitRun(root, ["add", "unrelated.txt"]);
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    const copy = /`([^`]*cp -R [^`]*)`/.exec(message);
+    const commit = /`(git add docs && git commit -- docs\/\.)`/.exec(message);
+    expect(copy).not.toBeNull();
+    expect(commit).not.toBeNull();
+    for (const command of [(copy as RegExpExecArray)[1] as string, (commit as RegExpExecArray)[1] as string]) {
+      const proc = Bun.spawnSync(["sh", "-c", command], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+        // Git hands the editor to sh, which eats backslashes.
+        env: { ...process.env, GIT_EDITOR: editor.replaceAll("\\", "/") },
+      });
+      if (proc.exitCode !== 0) throw new Error(`printed step failed: ${proc.stderr.toString("utf8")}`);
+    }
+    expect(lstatSync(join(root, "docs")).isSymbolicLink()).toBe(false);
+    // The commit holds the copy only; what was staged before stays staged.
+    expect(porcelain(root).trim()).toBe("A  unrelated.txt");
+
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/config.toml")).toBe('root = "docs"\n');
+    expect(read(root, "docs/page.md")).toContain("$schema=../.opum/context/schemas/page.schema.json");
+    expect(read(outside, "page.md")).toBe(page);
+  });
+
+  test("a docs symbolic link that points to nothing says so and prints no copy line", async () => {
+    const root = fixture();
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    symlinkSync(join(root, "no-such-dir"), join(root, "docs"));
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain("points to nothing");
+    expect(message).not.toContain("cp -R");
+    expect(message).toContain("nothing was written");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("migrate — content filters (OCTX-1013)", () => {
+  function gitShow(root: string, spec: string): string {
+    const proc = Bun.spawnSync(["git", "show", spec], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (proc.exitCode !== 0) throw new Error(`git show ${spec}: ${proc.stderr.toString("utf8")}`);
+    return proc.stdout.toString("utf8");
+  }
+
+  function gitListed(root: string): string[] {
+    const proc = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (proc.exitCode !== 0) throw new Error(`git ls-files: ${proc.stderr.toString("utf8")}`);
+    return proc.stdout
+      .toString("utf8")
+      .split("\0")
+      .filter((path) => path.length > 0);
+  }
+
+  function filterRepo(root: string, attrs: { root?: string; legacy?: string }): void {
+    const scripts = fixture();
+    const clean = join(scripts, "clean.sh");
+    const smudge = join(scripts, "smudge.sh");
+    writeFileSync(clean, "#!/bin/sh\nexec tr 'a-z' 'A-Z'\n");
+    writeFileSync(smudge, "#!/bin/sh\nexec tr 'A-Z' 'a-z'\n");
+    chmodSync(clean, 0o755);
+    chmodSync(smudge, 0o755);
+    gitRun(root, ["init", "-q"]);
+    gitRun(root, ["config", "filter.enc.clean", JSON.stringify(clean)]);
+    gitRun(root, ["config", "filter.enc.smudge", JSON.stringify(smudge)]);
+    gitRun(root, ["config", "filter.enc.required", "true"]);
+    if (attrs.root !== undefined) write(root, ".gitattributes", attrs.root);
+    if (attrs.legacy !== undefined) write(root, ".lore/.gitattributes", attrs.legacy);
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    write(root, ".lore/notes.txt", "hello\n");
+    write(
+      root,
+      ".lore/stories/one.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+    );
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", "-A"]);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "base"]);
+  }
+
+  test("a filter on the old paths that would not apply at the new path is refused before anything moves", async () => {
+    const root = fixture();
+    filterRepo(root, { root: ".lore/** filter=enc\n" });
+    expect(gitShow(root, "HEAD:.lore/notes.txt")).toBe("HELLO\n");
+
+    const printed = await cli(root, "--plain");
+
+    expect(printed.code).toBe(5);
+    expect(printed.stdout).toBe("");
+    const stderr = printed.stderr.trimEnd();
+    expect(stderr).toMatch(/\.lore\/[^ ]+ uses content filter `enc`/u);
+    expect(stderr).toContain(
+      "Add this line to .gitattributes and commit it, then run migrate again; nothing was written:",
+    );
+    const lastLine = stderr.split("\n").at(-1);
+    expect(lastLine).toBe(".opum/context/** filter=enc diff=enc");
+    expect(read(root, ".lore/notes.txt")).toBe("hello\n");
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+    expect(gitListed(root).sort()).toEqual([
+      ".gitattributes",
+      ".lore/config.toml",
+      ".lore/notes.txt",
+      ".lore/stories/one.md",
+    ]);
+
+    write(root, ".gitattributes", `.lore/** filter=enc\n${lastLine}\n`);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", ".gitattributes"]);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "rules"]);
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/notes.txt")).toBe("hello\n");
+    expect(gitShow(root, ":./.opum/context/notes.txt")).toBe("HELLO\n");
+    expect(gitShow(root, ":./.opum/context/stories/one.md")).toContain("$SCHEMA=../SCHEMAS/STORY.SCHEMA.JSON");
+  });
+
+  test("a rule file inside .lore/ moves along and is refused until the root line covers the new path", async () => {
+    const root = fixture();
+    filterRepo(root, { legacy: "* filter=enc\n" });
+    expect(gitShow(root, "HEAD:.lore/.gitattributes")).toBe("* FILTER=ENC\n");
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain("filter=enc");
+    expect(message).toContain(".opum/context/** filter=enc diff=enc");
+    expect(message).toContain("run migrate again");
+    expect(existsSync(join(root, ".lore/.gitattributes"))).toBe(true);
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+
+    write(root, ".gitattributes", ".opum/context/** filter=enc diff=enc\n");
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(read(root, ".opum/context/.gitattributes")).toBe("* filter=enc\n");
+    expect(read(root, ".opum/context/notes.txt")).toBe("hello\n");
+    expect(gitShow(root, ":./.opum/context/notes.txt")).toBe("HELLO\n");
+    expect(gitShow(root, ":./.opum/context/.gitattributes")).toBe("* FILTER=ENC\n");
+  });
+
+  test("no filter, or unset and unspecified in both places, changes nothing", async () => {
+    for (const attrs of [{}, { root: ".lore/** -filter\n" }]) {
+      const root = fixture();
+      filterRepo(root, attrs);
+
+      const report = await migrateDataDirectory(root, { dryRun: false });
+
+      expect(report.outcome).toBe("migrated");
+      expect(existsSync(join(root, ".opum/context/notes.txt"))).toBe(true);
+      expect(gitShow(root, ":./.opum/context/notes.txt")).toBe("hello\n");
+    }
+  });
+
+  test("in a subfolder workspace the message names packages/x/.gitattributes and adding the line there stores filtered content", async () => {
+    const repo = fixture();
+    const workspace = join(repo, "packages", "x");
+    const scripts = fixture();
+    const clean = join(scripts, "clean.sh");
+    const smudge = join(scripts, "smudge.sh");
+    writeFileSync(clean, "#!/bin/sh\nexec tr 'a-z' 'A-Z'\n");
+    writeFileSync(smudge, "#!/bin/sh\nexec tr 'A-Z' 'a-z'\n");
+    chmodSync(clean, 0o755);
+    chmodSync(smudge, 0o755);
+    gitRun(repo, ["init", "-q"]);
+    gitRun(repo, ["config", "filter.enc.clean", JSON.stringify(clean)]);
+    gitRun(repo, ["config", "filter.enc.smudge", JSON.stringify(smudge)]);
+    gitRun(repo, ["config", "filter.enc.required", "true"]);
+    write(workspace, ".gitattributes", ".lore/** filter=enc\n");
+    write(workspace, ".lore/config.toml", 'root = "docs"\n');
+    write(workspace, ".lore/notes.txt", "hello\n");
+    write(
+      workspace,
+      ".lore/stories/one.md",
+      "---\n# yaml-language-server: $schema=../../.lore/schemas/story.schema.json\n---\n",
+    );
+    gitRun(repo, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", "-A"]);
+    gitRun(repo, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "base"]);
+
+    const error = await failureOf(migrateDataDirectory(workspace, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain("packages/x/.gitattributes");
+    expect(message).toContain(".opum/context/** filter=enc diff=enc");
+    expect(message).not.toContain("root .gitattributes");
+    expect(existsSync(join(workspace, ".lore"))).toBe(true);
+    expect(existsSync(join(workspace, ".opum"))).toBe(false);
+
+    write(workspace, ".gitattributes", ".lore/** filter=enc\n.opum/context/** filter=enc diff=enc\n");
+    const report = await migrateDataDirectory(workspace, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(existsSync(join(workspace, ".lore"))).toBe(false);
+    expect(read(workspace, ".opum/context/notes.txt")).toBe("hello\n");
+    expect(gitShow(repo, ":./packages/x/.opum/context/notes.txt")).toBe("HELLO\n");
+  });
+
+  test("two different filters get one exact line per affected file, quoted where needed, and migrating after adding them stores each filtered", async () => {
+    const root = fixture();
+    const scripts = fixture();
+    const cleanEnc = join(scripts, "clean-enc.sh");
+    const smudgeEnc = join(scripts, "smudge-enc.sh");
+    const cleanTag = join(scripts, "clean-tag.sh");
+    const smudgeTag = join(scripts, "smudge-tag.sh");
+    writeFileSync(cleanEnc, "#!/bin/sh\nexec tr 'a-z' 'A-Z'\n");
+    writeFileSync(smudgeEnc, "#!/bin/sh\nexec tr 'A-Z' 'a-z'\n");
+    writeFileSync(cleanTag, "#!/bin/sh\nexec sed 's/^/tag:/'\n");
+    writeFileSync(smudgeTag, "#!/bin/sh\nexec sed 's/^tag://'\n");
+    for (const script of [cleanEnc, smudgeEnc, cleanTag, smudgeTag]) chmodSync(script, 0o755);
+    gitRun(root, ["init", "-q"]);
+    gitRun(root, ["config", "filter.enc.clean", JSON.stringify(cleanEnc)]);
+    gitRun(root, ["config", "filter.enc.smudge", JSON.stringify(smudgeEnc)]);
+    gitRun(root, ["config", "filter.enc.required", "true"]);
+    gitRun(root, ["config", "filter.tag.clean", JSON.stringify(cleanTag)]);
+    gitRun(root, ["config", "filter.tag.smudge", JSON.stringify(smudgeTag)]);
+    gitRun(root, ["config", "filter.tag.required", "true"]);
+    write(
+      root,
+      ".gitattributes",
+      '.lore/enc.txt filter=enc\n.lore/tag.txt filter=tag\n".lore/my enc.txt" filter=enc\n',
+    );
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    write(root, ".lore/enc.txt", "enc\n");
+    write(root, ".lore/tag.txt", "tag\n");
+    write(root, ".lore/my enc.txt", "space\n");
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", "-A"]);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "base"]);
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain("use different content filters");
+    expect(message).toContain("to .gitattributes and commit them, then run migrate again");
+    expect(message).toContain(".opum/context/enc.txt filter=enc diff=enc");
+    expect(message).toContain(".opum/context/tag.txt filter=tag diff=tag");
+    expect(message).toContain('".opum/context/my enc.txt" filter=enc diff=enc');
+    expect(message).not.toContain(".opum/context/** filter=");
+    expect(existsSync(join(root, ".lore"))).toBe(true);
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+
+    write(
+      root,
+      ".gitattributes",
+      [
+        ".lore/enc.txt filter=enc",
+        ".lore/tag.txt filter=tag",
+        '".lore/my enc.txt" filter=enc',
+        ".opum/context/enc.txt filter=enc diff=enc",
+        ".opum/context/tag.txt filter=tag diff=tag",
+        '".opum/context/my enc.txt" filter=enc diff=enc',
+        "",
+      ].join("\n"),
+    );
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(existsSync(join(root, ".lore"))).toBe(false);
+    expect(read(root, ".opum/context/enc.txt")).toBe("enc\n");
+    expect(read(root, ".opum/context/tag.txt")).toBe("tag\n");
+    expect(read(root, ".opum/context/my enc.txt")).toBe("space\n");
+    expect(gitShow(root, ":./.opum/context/enc.txt")).toBe("ENC\n");
+    expect(gitShow(root, ":./.opum/context/tag.txt")).toBe("tag:tag\n");
+    expect(gitShow(root, ":./.opum/context/my enc.txt")).toBe("SPACE\n");
+  });
+
+  test("a move by hand with a filter rule naming only .lore/ refuses the git add command until the line is added, and the printed command stores filtered content", async () => {
+    const root = fixture();
+    filterRepo(root, { root: ".lore/** filter=enc\n" });
+    // A run cut off after the rename, or a move done by hand: the old folder is gone and the new
+    // one is on disk, while git's index still lists the old paths.
+    mkdirSync(join(root, ".opum"));
+    renameSync(join(root, ".lore"), join(root, ".opum/context"));
+
+    const error = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(error).toBeInstanceOf(MigrationConflict);
+    const message = (error as Error).message;
+    expect(message).toContain(".opum/context/** filter=enc diff=enc");
+    expect(message).toContain(".gitattributes");
+    expect(message).toContain("run migrate again");
+    expect(message).not.toContain("git add");
+    expect(message).not.toContain("Run:");
+
+    write(root, ".gitattributes", ".lore/** filter=enc\n.opum/context/** filter=enc diff=enc\n");
+    const retry = await failureOf(migrateDataDirectory(root, { dryRun: false }));
+
+    expect(retry).toBeInstanceOf(MigrationStagingFailure);
+    const retryMessage = (retry as Error).message;
+    expect(retryMessage).toContain("Run: git add");
+    const argv = printedAddCommand(retryMessage);
+    expect(argv.slice(0, 4)).toEqual(["git", "add", "-A", "--"]);
+    expect(argv).toContain(".lore");
+    expect(argv).toContain(".opum/context");
+    await runPrintedCommand(root, retryMessage);
+
+    expect(read(root, ".opum/context/notes.txt")).toBe("hello\n");
+    expect(gitShow(root, ":./.opum/context/notes.txt")).toBe("HELLO\n");
+  });
+
+  test("one protected file beside an unprotected one gets an exact line, and adding it leaves the other file's stored content unchanged", async () => {
+    const root = fixture();
+    filterRepo(root, { root: ".lore/notes.txt filter=enc\n" });
+    expect(gitShow(root, "HEAD:.lore/notes.txt")).toBe("HELLO\n");
+
+    const printed = await cli(root, "--plain");
+
+    expect(printed.code).toBe(5);
+    expect(printed.stdout).toBe("");
+    const stderr = printed.stderr.trimEnd();
+    expect(stderr).toContain(
+      "Add this line to .gitattributes and commit it, then run migrate again; nothing was written:",
+    );
+    expect(stderr).not.toContain(".opum/context/** filter=");
+    const lastLine = stderr.split("\n").at(-1);
+    expect(lastLine).toBe(".opum/context/notes.txt filter=enc diff=enc");
+    expect(read(root, ".lore/notes.txt")).toBe("hello\n");
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+
+    write(root, ".gitattributes", `.lore/notes.txt filter=enc\n${lastLine}\n`);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", ".gitattributes"]);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "rules"]);
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(read(root, ".opum/context/notes.txt")).toBe("hello\n");
+    expect(gitShow(root, ":./.opum/context/notes.txt")).toBe("HELLO\n");
+    expect(read(root, ".opum/context/config.toml")).toBe('root = "docs"\n');
+    expect(gitShow(root, ":./.opum/context/config.toml")).toBe('root = "docs"\n');
+  });
+
+  test("25 affected files with two filters print every exact line on its own line in CLI output, and adding and committing them lets migrate run", async () => {
+    const root = fixture();
+    const scripts = fixture();
+    const cleanEnc = join(scripts, "clean-enc.sh");
+    const smudgeEnc = join(scripts, "smudge-enc.sh");
+    const cleanTag = join(scripts, "clean-tag.sh");
+    const smudgeTag = join(scripts, "smudge-tag.sh");
+    writeFileSync(cleanEnc, "#!/bin/sh\nexec tr 'a-z' 'A-Z'\n");
+    writeFileSync(smudgeEnc, "#!/bin/sh\nexec tr 'A-Z' 'a-z'\n");
+    writeFileSync(cleanTag, "#!/bin/sh\nexec sed 's/^/tag:/'\n");
+    writeFileSync(smudgeTag, "#!/bin/sh\nexec sed 's/^tag://'\n");
+    for (const script of [cleanEnc, smudgeEnc, cleanTag, smudgeTag]) chmodSync(script, 0o755);
+    gitRun(root, ["init", "-q"]);
+    gitRun(root, ["config", "filter.enc.clean", JSON.stringify(cleanEnc)]);
+    gitRun(root, ["config", "filter.enc.smudge", JSON.stringify(smudgeEnc)]);
+    gitRun(root, ["config", "filter.enc.required", "true"]);
+    gitRun(root, ["config", "filter.tag.clean", JSON.stringify(cleanTag)]);
+    gitRun(root, ["config", "filter.tag.smudge", JSON.stringify(smudgeTag)]);
+    gitRun(root, ["config", "filter.tag.required", "true"]);
+    const attrs: string[] = [];
+    const expected: string[] = [];
+    for (let i = 1; i <= 25; i++) {
+      const name = `f${String(i).padStart(2, "0")}.txt`;
+      const filter = i % 2 === 0 ? "tag" : "enc";
+      write(root, `.lore/${name}`, `content ${i}\n`);
+      attrs.push(`.lore/${name} filter=${filter}`);
+      expected.push(`.opum/context/${name} filter=${filter} diff=${filter}`);
+    }
+    write(root, ".lore/config.toml", 'root = "docs"\n');
+    write(root, ".gitattributes", `${attrs.join("\n")}\n`);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", "-A"]);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "base"]);
+
+    const printed = await cli(root, "--plain");
+
+    expect(printed.code).toBe(5);
+    expect(printed.stdout).toBe("");
+    expect(printed.stderr).not.toContain("and 5 more");
+    const stderrLines = printed.stderr.split("\n");
+    for (const line of expected) expect(stderrLines).toContain(line);
+    expect(read(root, ".lore/f01.txt")).toBe("content 1\n");
+    expect(existsSync(join(root, ".opum"))).toBe(false);
+
+    const appended = stderrLines.filter((line) => line.startsWith(".opum/context/"));
+    expect(appended).toEqual(expected);
+    write(root, ".gitattributes", `${attrs.join("\n")}\n${appended.join("\n")}\n`);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "add", ".gitattributes"]);
+    gitRun(root, ["-c", "user.email=t@example.test", "-c", "user.name=T", "commit", "-qm", "rules"]);
+    const report = await migrateDataDirectory(root, { dryRun: false });
+
+    expect(report.outcome).toBe("migrated");
+    expect(read(root, ".opum/context/f01.txt")).toBe("content 1\n");
+    expect(gitShow(root, ":./.opum/context/f01.txt")).toBe("CONTENT 1\n");
+    expect(gitShow(root, ":./.opum/context/f02.txt")).toBe("tag:content 2\n");
+    expect(gitShow(root, ":./.opum/context/f25.txt")).toBe("CONTENT 25\n");
   });
 });

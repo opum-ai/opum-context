@@ -181,7 +181,7 @@ describe("Ladybug benchmark report contract", () => {
       "fixtures",
       "gates",
     ]);
-    expect(benchmarkDigest(json)).toBe("sha256:6442e4a47920d44911b9c35d5d1dc72f32b056e5950c880e6d871c5744402a0e");
+    expect(benchmarkDigest(json)).toBe("sha256:caece8271e22af2f241af47984cd20d442dbdf4f428e745a022259e665bef91e");
     expect(() => parseLadybugBenchmarkReport({ ...report, unexpected: true })).toThrow();
 
     const noisySmoke = {

@@ -110,6 +110,15 @@ function clockFrom(start = 1_000_000) {
   return { now: () => clock.value++, value: () => clock.value };
 }
 
+/** A monotonic elapsed seam that advances `step` on each read, for bounded wait tests. */
+function steppingElapsed(step: number) {
+  let value = 0;
+  return () => {
+    value += step;
+    return value;
+  };
+}
+
 /** Give other microtasks/timers a turn without burning a real poll interval. */
 const yieldTurn = () => new Promise<void>((done) => setTimeout(done, 0));
 
@@ -956,6 +965,102 @@ describe("a broken mechanism runs unlocked with exactly one line (DEC-282 (a8) r
   });
 });
 
+describe("a regular lock file that exists but cannot be read counts as held by an unknown run", () => {
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a lock file without read permission is never stale, waits, reports its path and is never cleared",
+    async () => {
+      const lockPath = seedLock(lockRecord({ owner: "locked-out", updatedAt: 1_000_000 }));
+      const before = readFileSync(lockPath, "utf8");
+      chmodSync(lockPath, 0o000);
+      expect(
+        inspectLock(lockPath, {
+          now: Date.now() + ADVISORY_STALE_MS + ADVISORY_PID_GONE_FLOOR_MS + 60_000,
+          hostname: hostname(),
+          isAlive: () => false,
+          staleMs: ADVISORY_STALE_MS,
+        }),
+      ).toBe("active");
+      const notices: AdvisoryNotice[] = [];
+      let computes = 0;
+      const outcome = await withAdvisoryResult({
+        ...reader(),
+        inputHash: "h",
+        reusable: false,
+        now: () => 1_000_000,
+        elapsed: steppingElapsed(3_000),
+        bounds: { maxWaitMs: 5_000 },
+        onNotice: (notice) => notices.push(notice),
+        compute: () => {
+          computes += 1;
+          return "computed-unlocked";
+        },
+        sleep: yieldTurn,
+      });
+      expect(computes).toBe(1);
+      expect(outcome.forced).toBe(true);
+      expect(outcome.waited).toBe(true);
+      expect(outcome.value).toBe("computed-unlocked");
+      const waiting = notices.filter((notice) => notice.kind === "waiting");
+      expect(waiting).toHaveLength(1);
+      expect(waiting[0]?.message).toContain("cannot be read");
+      expect(waiting[0]?.message).toContain(lockPath);
+      expect(waiting[0]?.message).toContain(`delete ${lockPath} when no other run is active`);
+      const unlocked = notices.filter((notice) => notice.kind === "unlocked");
+      expect(unlocked).toHaveLength(1);
+      expect(unlocked[0]?.message).toContain("cannot be read");
+      expect(unlocked[0]?.message).toContain(lockPath);
+      expect(unlocked[0]?.message).toContain(`delete ${lockPath} when no other run is active`);
+      expect(unlocked[0]?.message).toContain("unlocked");
+      expect(existsSync(lockPath)).toBe(true);
+      expect(statSync(lockPath).mode & 0o777).toBe(0o000);
+      chmodSync(lockPath, 0o600);
+      expect(readFileSync(lockPath, "utf8")).toBe(before);
+    },
+  );
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a lock file that cannot be read for a moment is handled like any other once it is readable",
+    async () => {
+      const deadPid = 2_147_483_000;
+      const lockPath = seedLock(
+        lockRecord({
+          owner: "dead-after-block",
+          pid: deadPid,
+          processStartIdentity: VALID_IDENTITY(deadPid),
+          updatedAt: 1_000_000 - 60_000,
+        }),
+      );
+      chmodSync(lockPath, 0o000);
+      let computes = 0;
+      let sleeps = 0;
+      const outcome = await withAdvisoryResult({
+        ...reader(),
+        inputHash: "h",
+        reusable: false,
+        now: () => 1_000_000,
+        elapsed: steppingElapsed(1_000),
+        isProcessAlive: () => false,
+        bounds: { maxWaitMs: 5_000 },
+        compute: () => {
+          computes += 1;
+          return "computed-after-read";
+        },
+        sleep: async () => {
+          sleeps += 1;
+          if (sleeps === 1) chmodSync(lockPath, 0o600);
+          await yieldTurn();
+        },
+      });
+      expect(computes).toBe(1);
+      expect(outcome.value).toBe("computed-after-read");
+      expect(outcome.forced).toBe(false);
+      expect(outcome.waited).toBe(true);
+      expect(sleeps).toBe(1);
+      expect(existsSync(lockPath)).toBe(false);
+    },
+  );
+});
+
 describe("a routine wait is silent; only expiry or a broken mechanism writes a line (F4, (a8), (a14) Q3)", () => {
   test("a wait that ends when the holder releases prints NOTHING", async () => {
     const path = seedLock(lockRecord({ owner: "live", updatedAt: 1_000_000 }));
@@ -1054,6 +1159,23 @@ describe("commandInputHash covers the inputs that decide a check/sync result", (
     writeFileSync(join(root, "README.md"), "temporary\n");
     expect(commandInputHash(base())).not.toBe(initial);
     writeFileSync(join(root, "README.md"), "hello\n");
+    expect(commandInputHash(base())).toBe(initial);
+  });
+
+  test("an ignored page below docs/ changes the hash, and removing it restores the hash", () => {
+    gitRepo(root);
+    writeFileSync(join(root, ".gitignore"), "docs/private.md\ndocs/nested/\n");
+    expect(git(root, "add", ".gitignore").exitCode).toBe(0);
+    expect(git(root, "commit", "-m", "ignore docs pages").exitCode).toBe(0);
+    const initial = commandInputHash(base()) as string;
+    mkdirSync(join(root, "docs", "nested"), { recursive: true });
+    writeFileSync(join(root, "docs", "private.md"), "# Private\n");
+    const direct = commandInputHash(base()) as string;
+    expect(direct).not.toBe(initial);
+    writeFileSync(join(root, "docs", "nested", "page.md"), "# Nested\n");
+    const nested = commandInputHash(base()) as string;
+    expect(nested).not.toBe(direct);
+    rmSync(join(root, "docs"), { recursive: true, force: true });
     expect(commandInputHash(base())).toBe(initial);
   });
 
@@ -1405,7 +1527,7 @@ describe("round-3 fixes (LCLI-792, DEC-282 (a14))", () => {
     "S1: a caller that finds the lock vanished after EEXIST still rehashes once it owns it",
     async () => {
       const path = seedLock(lockRecord({ owner: "gone-soon", updatedAt: 1_000_000 }));
-      chmodSync(path, 0o000); // exists (EEXIST) but its read fails, i.e. the "snapshot === null" branch
+      chmodSync(path, 0o000); // exists (EEXIST) but its read fails; the holder releases it while we sleep
       let rehashes = 0;
       const outcome = await withAdvisoryResult({
         ...reader(),

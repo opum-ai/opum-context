@@ -273,7 +273,7 @@ describe("jira-cli tracker adapter — fail-loud boundaries", () => {
     expect(projectCalls).toBe(1);
   });
 
-  test("a missing executable points to jira init and never asks Lore for credentials", async () => {
+  test("a missing executable points to jira init and never names a package", async () => {
     const missing = Object.assign(new Error("spawn jira ENOENT"), { code: "ENOENT" });
     const adapter = makeAdapter(async () => Promise.reject(missing));
     try {
@@ -281,7 +281,29 @@ describe("jira-cli tracker adapter — fail-loud boundaries", () => {
       throw new Error("expected missing executable");
     } catch (error) {
       expect(error).toBeInstanceOf(LoreError);
-      expect(error).toMatchObject({ type: "not_found", hint: expect.stringContaining("jira init --yes") });
+      expect(error).toMatchObject({ type: "not_found" });
+      const hint = (error as LoreError).hint ?? "";
+      expect(hint).toContain("the `jira` command must be on PATH, then run `jira init` in the project root");
+      expect(hint).not.toMatch(/@[a-z0-9-]+\/[a-z0-9-]+|npm|install/iu);
+    }
+  });
+
+  test("a malformed jira-cli answer is drift with a package-free hint", async () => {
+    const spawn: JiraSpawn = async (args) => {
+      if (args[0] === "--version") return { exitCode: 0, stdout: "1.0.2\n", stderr: "" };
+      if (args.join(" ") === "project get JT") return ok({ project: {} });
+      if (args.join(" ") === "metadata priorities") return prioritiesData();
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    };
+    try {
+      await makeAdapter(spawn).probe();
+      throw new Error("expected drift");
+    } catch (error) {
+      expect(error).toBeInstanceOf(LoreError);
+      expect(error).toMatchObject({ type: "drift" });
+      const hint = (error as LoreError).hint ?? "";
+      expect(hint).toBe("the `jira` command answered in a form that this version doesn't know");
+      expect(hint).not.toMatch(/@[a-z0-9-]+\/[a-z0-9-]+|npm|install/iu);
     }
   });
 });

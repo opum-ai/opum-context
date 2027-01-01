@@ -69,7 +69,7 @@ import { emit, type OutputContext, type Renderable } from "../output";
 import { type BacklogCommitResult, type GitSpawn, renderBacklogCommitLine } from "../state";
 import { persistTrackerWrites, resolveSelectedBackend, type TrackerWriteRef } from "../tracker-persistence";
 import { assertNotReservedStem, parseCommandArgs, usage } from "./args";
-import { canonicalIdentity, readIndexBytes } from "./discover";
+import { canonicalIdentity, readIndexRawBytes } from "./discover";
 import {
   type AtomicRollbackWrite,
   assertFileWritable,
@@ -90,6 +90,7 @@ import {
   moveState,
   preflightBackRefs,
 } from "./link";
+import { assertPageIsUtf8Text, assertPagesUnchanged, rawBytesIfPresent } from "./page-guard";
 import { assertWriterSeesCheckVersion } from "./writer-version";
 
 /** The reserved index file name, regenerated from the post-rename graph rather than spliced as a link. */
@@ -115,6 +116,8 @@ export interface RenameOptions {
   backend?: TrackerBackend;
   /** Test/CI bundle-state override; production resolves it from the bundle-root index. */
   readonly bundleState?: BundleState;
+  /** Test seam: runs once immediately after the bundle load, before the loaded bytes are used. */
+  afterLoad?: () => void;
 }
 
 /** The parsed form of `lore rename`'s arguments. */
@@ -199,12 +202,15 @@ export async function runRename(options: RenameOptions): Promise<number> {
   // own schema.
   const producerProfile = loadProfile({ root: options.root });
   const lintByPath = new Map<string, readonly string[]>();
+  const rawBytes = new Map<string, Buffer>();
   const graph = loadBundle(docsRoot, {
     warnings: advisories,
     frontmatterLintByPath: lintByPath,
     profile: producerProfile,
     ...(options.bundleState !== undefined ? { state: options.bundleState } : {}),
+    rawBytes,
   });
+  options.afterLoad?.();
   const profile = profileForBundle(producerProfile, graph.state);
   // Flushed immediately (not at the end, as this command previously did) so a skipped-directory
   // warning naming the exact path/reason survives on the fail-loud path below it feeds (LORE-82),
@@ -267,6 +273,19 @@ export async function runRename(options: RenameOptions): Promise<number> {
   }
   planWarnings.flush({ color: options.output.color, stderr: options.stderr });
 
+  // The raw bytes every planned write was computed from, captured before any tracker question.
+  const expected = new Map<string, Buffer | undefined>();
+  const movedTo = plan.rename?.to;
+  const plannedPaths = new Set(plan.writes.map((w) => w.path));
+  for (const path of writes.keys()) {
+    if (path === movedTo) continue;
+    expected.set(path, plannedPaths.has(path) ? rawBytes.get(path) : merged.diskIndexRaw.get(path));
+  }
+  if (plan.rename !== null) {
+    const from = plan.rename.from;
+    expected.set(from, rawBytes.get(from));
+  }
+
   let adapter: BacklogAdapter | undefined;
   if (plan.rename !== null && linkedTasks.length > 0 && !parsed.dryRun && backend !== "none") {
     const oldDocPath = `${DOCS_DIR}/${plan.rename.from}`;
@@ -285,6 +304,8 @@ export async function runRename(options: RenameOptions): Promise<number> {
   }
 
   if (!parsed.dryRun) {
+    assertPagesUnchanged(docsRoot, expected, "rename");
+    assertTargetFree(plan, docsRoot);
     commitWrites(writes, plan, docsRoot, options.root);
     // DEC-171/LCLI-691: the frontmatter lint for the documents this run WRITES — the moved file
     // (captured at its SOURCE path by the load) and every inbound rewrite — and for no other
@@ -447,6 +468,9 @@ function commitWrites(writes: Map<string, string>, plan: RewritePlan, docsRoot: 
       after: writes.get(plan.rename.to) ?? "",
     });
   }
+  for (const { abs, relPath } of pending) {
+    assertPageIsUtf8Text(relPath, rawBytesIfPresent(abs), "rename");
+  }
   // `ensureDir` runs before the first read (OCTX-961): a regular file where a new directory must
   // go raises the clear conflict here instead of a raw ENOTDIR from reading a child path.
   for (const { relPath } of pending) {
@@ -499,13 +523,19 @@ function mergeIndexWrites(
   profile: Profile,
   oldId: string,
   newId: string,
-): { readonly writes: Map<string, string>; readonly textMismatches: readonly LinkTextMismatch[] } {
+): {
+  readonly writes: Map<string, string>;
+  readonly textMismatches: readonly LinkTextMismatch[];
+  readonly diskIndexRaw: ReadonlyMap<string, Buffer>;
+} {
   const planByPath = new Map(plan.writes.map((w) => [w.path, w.bytes] as const));
 
   // Current on-disk bytes of every index file, the determinism seam generateIndexes splices into —
   // overridden by the plan's rewritten bytes where a (concept) index was already repointed.
   const caps = okfCapabilities(graph.state.okfVersion);
-  const diskIndexBytes = readIndexBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
+  const diskIndexRaw = readIndexRawBytes(docsRoot, caps.dotPathsAreBundle, graph.state.okfVersion);
+  const diskIndexBytes = new Map<string, string>();
+  for (const [path, raw] of diskIndexRaw) diskIndexBytes.set(path, raw.toString("utf8"));
   const existing = new Map(diskIndexBytes);
   const writes = new Map(planByPath);
   const textMismatches: LinkTextMismatch[] = [];
@@ -560,6 +590,7 @@ function mergeIndexWrites(
   return {
     writes: new Map([...writes].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))),
     textMismatches,
+    diskIndexRaw,
   };
 }
 

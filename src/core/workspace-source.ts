@@ -3,8 +3,8 @@
 import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { BacklogAdapter } from "../adapters/backlog";
-import { childAnswer, TempFolderError } from "../adapters/child-answer";
-import { resolveHeadSha } from "../adapters/git";
+import { TempFolderError } from "../adapters/child-answer";
+import { gitQuestion, resolveHeadSha } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { startRefusal } from "../adapters/start-program";
 import { isRefusedStart, LoreError, WarningCollector } from "../errors";
@@ -257,7 +257,7 @@ function memberValidationFailure(memberId: string, cause: unknown): LoreError {
 }
 
 function resolveCurrentGitRef(root: string): string | null {
-  const result = childAnswer("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root });
+  const result = gitQuestion(root, ["symbolic-ref", "-q", "HEAD"]);
   // A symbolic HEAD always prints its target on success, so an empty answer is a lost one, never
   // "a detached HEAD" the caller may read as a wrong-checkout conflict (OCTX-970).
   const output = judgeGitAnswer(result, {

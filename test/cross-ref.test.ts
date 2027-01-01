@@ -12,14 +12,16 @@
  * The forge is injected everywhere the open-PR population is exercised, so no test dials a network.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ForgeAdapter, type ForgeDiscovery, realForgeAdapter } from "../src/adapters/forge";
+import * as gitAdapter from "../src/adapters/git";
 import { run } from "../src/cli";
 import { runQuery } from "../src/commands/query";
 import type { CrossRefCoverage, CrossRefGit, RefProvenance } from "../src/core/cross-ref";
+import { realCrossRefGit } from "../src/core/cross-ref";
 import type { OutputContext } from "../src/output";
 import { capture } from "./helpers";
 
@@ -365,6 +367,207 @@ describe("cross-ref — explicit refs", () => {
     expect(unlimited.data.total).toBeGreaterThan(2);
     expect(capped.data).toMatchObject({ shown: 2, truncated: true });
     expect(capped.data.total).toBe(unlimited.data.total);
+  }, 30_000);
+});
+
+// ── documents in a filter's stored form ───────────────────────────────────────
+
+describe("cross-ref — documents in a filter's stored form", () => {
+  // The stored bytes a filter leaves behind, committed directly — no git-lfs or git-crypt
+  // installation is needed to make the archive hand these back, which is what the view reads.
+  const LFS_POINTER =
+    "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
+  const GITCRYPT_PAYLOAD = "\0GITCRYPT\0encrypted payload bytes";
+
+  test("a document kept in Git LFS's stored form makes its ref unreadable, naming the file and the filter", async () => {
+    writeBundle();
+    commit("base");
+    git(root, ["checkout", "-qb", "lfs"]);
+    write("docs/stories/retention.md", LFS_POINTER);
+    commit("the branch keeps the story in Git LFS");
+
+    // The unreadable ref follows the rule the other unreadable refs have: exit 6, nothing on
+    // stdout, unless --allow-partial answers it.
+    const refused = await queryViaCli(["retention", "--across-refs=dev", "--across-refs=lfs", "--json"]);
+    expect(refused.code).toBe(6);
+    expect(refused.stdout).toBe("");
+
+    const { code, stdout } = await queryAt(["retention", "--across-refs=dev", "--across-refs=lfs", "--allow-partial"]);
+    expect(code).toBe(0);
+    const { data, coverage } = parseEnvelope(stdout);
+    expect(coverage.complete).toBe(false);
+    expect(coverage.refsRead.map((entry) => entry.ref)).toEqual(["dev"]);
+    expect(coverage.refsUnreadable.map((entry) => entry.ref)).toEqual(["lfs"]);
+    expect(coverage.refsUnreadable[0]?.reason).toContain("docs/stories/retention.md");
+    expect(coverage.refsUnreadable[0]?.reason).toContain("Git LFS");
+    expect(data.hits.map((hit) => hit.refProvenance?.ref)).toEqual(["dev"]);
+  }, 30_000);
+
+  test("a ref whose documents are ALL in Git LFS's stored form is unreadable, never '0 rows, complete'", async () => {
+    writeBundle();
+    commit("base");
+    git(root, ["checkout", "-qb", "all-lfs"]);
+    write("docs/index.md", LFS_POINTER);
+    write("docs/stories/retention.md", LFS_POINTER);
+    commit("the branch keeps every document in Git LFS");
+
+    const { code, stdout } = await queryAt([
+      "retention",
+      "--across-refs=dev",
+      "--across-refs=all-lfs",
+      "--allow-partial",
+    ]);
+    expect(code).toBe(0);
+    const { data, coverage } = parseEnvelope(stdout);
+    expect(coverage.complete).toBe(false);
+    expect(coverage.refsUnreadable.map((entry) => entry.ref)).toEqual(["all-lfs"]);
+    expect(coverage.refsUnreadable[0]?.reason).toContain("Git LFS");
+    expect(data.hits.map((hit) => hit.refProvenance?.ref)).toEqual(["dev"]);
+  }, 30_000);
+
+  test("a document kept in git-crypt's stored form makes its ref unreadable, naming the filter", async () => {
+    writeBundle();
+    commit("base");
+    git(root, ["checkout", "-qb", "crypt"]);
+    write("docs/stories/retention.md", GITCRYPT_PAYLOAD);
+    commit("the branch keeps the story in git-crypt");
+
+    const { code, stdout } = await queryAt([
+      "retention",
+      "--across-refs=dev",
+      "--across-refs=crypt",
+      "--allow-partial",
+    ]);
+    expect(code).toBe(0);
+    const { coverage } = parseEnvelope(stdout);
+    expect(coverage.complete).toBe(false);
+    expect(coverage.refsUnreadable.map((entry) => entry.ref)).toEqual(["crypt"]);
+    expect(coverage.refsUnreadable[0]?.reason).toContain("docs/stories/retention.md");
+    expect(coverage.refsUnreadable[0]?.reason).toContain("git-crypt");
+  }, 30_000);
+
+  test("a profile file in a filter's stored form makes its ref unreadable, naming the file", async () => {
+    writeBundle();
+    commit("base");
+    git(root, ["checkout", "-qb", "profile-lfs"]);
+    write(".lore/profile.toml", LFS_POINTER);
+    commit("the branch keeps its profile in Git LFS");
+
+    const { code, stdout } = await queryAt([
+      "retention",
+      "--across-refs=dev",
+      "--across-refs=profile-lfs",
+      "--allow-partial",
+    ]);
+    expect(code).toBe(0);
+    const { coverage } = parseEnvelope(stdout);
+    expect(coverage.complete).toBe(false);
+    expect(coverage.refsUnreadable.map((entry) => entry.ref)).toEqual(["profile-lfs"]);
+    expect(coverage.refsUnreadable[0]?.reason).toContain(".lore/profile.toml");
+    expect(coverage.refsUnreadable[0]?.reason).toContain("Git LFS");
+  }, 30_000);
+
+  test("an image in Git LFS's stored form below docs/ is not read, and the ref stays complete", async () => {
+    writeBundle();
+    commit("base");
+    git(root, ["checkout", "-qb", "image-lfs"]);
+    write("docs/image.png", LFS_POINTER);
+    commit("the branch keeps an image in Git LFS");
+
+    const { code, stdout } = await queryAt([
+      "retention",
+      "--across-refs=dev",
+      "--across-refs=image-lfs",
+      "--allow-partial",
+    ]);
+    expect(code).toBe(0);
+    const { data, coverage } = parseEnvelope(stdout);
+    expect(coverage.complete).toBe(true);
+    expect(coverage.refsUnreadable).toEqual([]);
+    expect(coverage.refsRead.map((entry) => entry.ref)).toEqual(["dev", "image-lfs"]);
+    expect(data.hits.map((hit) => hit.refProvenance?.ref)).toEqual(["dev"]);
+  }, 30_000);
+
+  test("a filter whose stored text is a normal document keeps answering", async () => {
+    writeBundle();
+    // A driver that is configured and applied — with an EMPTY clean command, so the stored bytes
+    // are the plain document, exactly what a harmless filter leaves behind. The view answers, and
+    // no git-lfs is anywhere in the fixture.
+    git(root, ["config", "filter.plain.clean", ""]);
+    write(".gitattributes", "docs/** filter=plain\n");
+    commit("base with a harmless filter");
+    git(root, ["checkout", "-qb", "filtered"]);
+    write(
+      "docs/adr-filtered.md",
+      "---\ntype: ADR\ntitle: Filtered\nsummary: retention filtered.\n---\nretention, filtered.\n",
+    );
+    commit("a branch whose document is stored through a harmless filter");
+
+    const { code, stdout } = await queryAt(["filtered", "--across-refs=dev", "--across-refs=filtered"]);
+    expect(code).toBe(0);
+    const { data, coverage } = parseEnvelope(stdout);
+    expect(coverage.complete).toBe(true);
+    expect(coverage.refsUnreadable).toEqual([]);
+    expect(data.hits.map((hit) => [hit.id, hit.refProvenance?.ref])).toEqual([["adr-filtered", "filtered"]]);
+  }, 30_000);
+});
+
+// ── the archive's config questions ────────────────────────────────────────────
+
+describe("cross-ref — the archive's config questions", () => {
+  test("asked once per command and repository, not once per archive call", async () => {
+    writeBundle();
+    commit("base");
+    git(root, ["checkout", "-qb", "feature"]);
+    write(
+      "docs/adr-feature.md",
+      "---\ntype: ADR\ntitle: Feature\nsummary: retention feature.\n---\nretention, feature.\n",
+    );
+    commit("feature adds a doc");
+
+    const realDrivers = gitAdapter.gitFilterDrivers;
+    const realQuestion = gitAdapter.gitQuestion;
+    const driversSpy = spyOn(gitAdapter, "gitFilterDrivers").mockImplementation((cwd) => realDrivers(cwd));
+    const questionSpy = spyOn(gitAdapter, "gitQuestion").mockImplementation((cwd, args, options) =>
+      realQuestion(cwd, args, options),
+    );
+    const configStarts = () => questionSpy.mock.calls.filter(([, args]) => args[0] === "config").length;
+    try {
+      // Two refs: each ref is archived five times (docs/ plus the four profile paths), and the
+      // two `git config` questions — the filter drivers, and `tar.zip.command` — are asked once
+      // for the command and repository, not once per call. The driver question shows in both
+      // spies (it asks through `gitQuestion` too), so the two counts split as 1 + 1.
+      await queryAt(["retention", "--across-refs=dev", "--across-refs=feature"]);
+      expect(driversSpy).toHaveBeenCalledTimes(1);
+      expect(configStarts()).toBe(2);
+
+      // A second command asks them again: nothing is kept between two commands.
+      await queryAt(["retention", "--across-refs=dev", "--across-refs=feature"]);
+      expect(driversSpy).toHaveBeenCalledTimes(2);
+      expect(configStarts()).toBe(4);
+
+      // Another repository asks them again: nothing is kept between two repositories.
+      const other = mkdtempSync(join(tmpdir(), "lore-cross-ref-other-"));
+      try {
+        git(other, ["init", "-q", "-b", "dev"]);
+        git(other, ["config", "user.email", "other@example.invalid"]);
+        git(other, ["config", "user.name", "other"]);
+        mkdirSync(join(other, "docs"), { recursive: true });
+        writeFileSync(join(other, "docs", "index.md"), "---\ntype: Reference\nsummary: Other.\n---\nOther.\n");
+        git(other, ["add", "-A"]);
+        git(other, ["commit", "-qm", "other"]);
+        const otherSha = git(other, ["rev-parse", "HEAD"]);
+        const third = realCrossRefGit();
+        expect(third.archive(other, otherSha, "docs").ok).toBe(true);
+        expect(driversSpy).toHaveBeenCalledTimes(3);
+        expect(configStarts()).toBe(6);
+      } finally {
+        rmSync(other, { recursive: true, force: true });
+      }
+    } finally {
+      driversSpy.mockRestore();
+      questionSpy.mockRestore();
+    }
   }, 30_000);
 });
 

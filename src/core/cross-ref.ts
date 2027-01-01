@@ -41,9 +41,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type ChildAnswer, childAnswer } from "../adapters/child-answer";
+import type { ChildAnswer } from "../adapters/child-answer";
 import { type ForgeAdapter, realForgeAdapter } from "../adapters/forge";
-import { gitQuestionEnv } from "../adapters/git";
+import { filterOffArgs, type GitFilterDrivers, gitFilterDrivers, gitQuestion } from "../adapters/git";
 import { GitAnswerError, judgeGitAnswer } from "../adapters/git-answer";
 import { startRefusal } from "../adapters/start-program";
 import { LoreError, singleLine, stripAnsiAndControls, throwRefusal, type WarningCollector } from "../errors";
@@ -187,6 +187,17 @@ type PlannedRef =
 
 /** The spellings of the dev ref the view will anchor an explicit population on. */
 const DEV_REF_NAMES: ReadonlySet<string> = Object.freeze(new Set(["origin/dev", "dev"]));
+
+/**
+ * The profile files the view reads at a ref, in both data-directory spellings (OCTX-833): a ref
+ * may predate the rename or follow it, so each is asked for and an absent one is skipped.
+ */
+export const PROFILE_REL_PATHS: readonly string[] = Object.freeze([
+  ".lore/profile.toml",
+  ".lore/profile.json",
+  ".opum/context/profile.toml",
+  ".opum/context/profile.json",
+]);
 
 /** A ref that was read: its provenance, its hits, and a content digest per hit id. */
 interface RefRead {
@@ -413,19 +424,21 @@ function readOneRef(
     };
   }
 
+  // A document that comes out of the archive in a content filter's stored form — Git LFS's
+  // pointer text, git-crypt's magic — is not the document: the loader would read the stored
+  // bytes as a frontmatter-less page and drop it, silently answering "0 rows, coverage:
+  // complete". The ref is unreadable instead, and the reason names the file and the filter. The
+  // bytes are checked before any text is decoded, so a stored form is recognized even when it is
+  // not valid text.
+  const filteredBundle = firstFilteredEntry(archive.value, true);
+  if (filteredBundle !== null) return unreadable(filteredBundle);
+
   // The ref's OWN profile is used, not the working tree's: a branch can add a type, and reading it
   // through a stale vocabulary would misreport exactly the documents this view exists to show.
   // BOTH profile forms are archived — `profile.json` is the lower-precedence sibling
   // (`loadProfile`'s PROFILE_REL_PATH pair), and a repository that only ships the JSON form would
   // otherwise be read with the built-in default profile on every ref, dev included.
-  // The ref may predate the data-directory rename or follow it (OCTX-833), so both locations are
-  // asked for; an absent one is skipped below, and `loadProfile` reads whichever one landed.
-  const profileArchives = [
-    ".lore/profile.toml",
-    ".lore/profile.json",
-    ".opum/context/profile.toml",
-    ".opum/context/profile.json",
-  ].map((path) => git.archive(options.root, sha.value, path));
+  const profileArchives = PROFILE_REL_PATHS.map((path) => git.archive(options.root, sha.value, path));
 
   let tempRoot: string;
   try {
@@ -445,6 +458,10 @@ function readOneRef(
       // (OCTX-970); a profile simply absent at the ref is an EMPTY archive, which stays a skip.
       if (!profileArchive.ok) return unreadable(profileArchive.reason);
       if (profileArchive.value.size === 0) continue;
+      // A profile file in a filter's stored form is unreadable like a filtered document, with a
+      // reason naming the file and the filter instead of a parse failure deep in `loadProfile`.
+      const filteredProfile = firstFilteredEntry(profileArchive.value, false);
+      if (filteredProfile !== null) return unreadable(filteredProfile);
       const written = materialize(profileArchive.value, tempRoot);
       if (!written.ok) return unreadable(written.reason);
     }
@@ -512,6 +529,50 @@ function resolveRefSha(planned: PlannedRef, cwd: string, git: CrossRefGit): GitS
   // dev is always re-read from the remote: a stale remote-tracking ref would answer for a
   // superseded commit, which is the staleness the ADR's own context names.
   return git.fetch(cwd, "dev");
+}
+
+/** The first bytes of Git LFS's stored form: every LFS pointer file starts with this header. */
+const LFS_POINTER_HEADER: Uint8Array = new TextEncoder().encode("version https://git-lfs.github.com/spec/");
+/** The first bytes of git-crypt's stored form: its file magic. */
+const GITCRYPT_MAGIC: Uint8Array = new TextEncoder().encode("\0GITCRYPT\0");
+
+/** Whether `bytes` start with `prefix`, compared byte for byte before any text decoding. */
+function startsWithBytes(bytes: Uint8Array, prefix: Uint8Array): boolean {
+  if (bytes.length < prefix.length) return false;
+  for (let index = 0; index < prefix.length; index += 1) {
+    if (bytes[index] !== prefix[index]) return false;
+  }
+  return true;
+}
+
+/**
+ * The content filter a file's stored form belongs to, recognized by its FIRST bytes only, before
+ * the text is decoded: the LFS pointer header, or git-crypt's magic. `null` for plain bytes — a
+ * filter whose stored text is a normal document keeps answering, and is not this check's business.
+ */
+function storedFilterKind(bytes: Uint8Array): "Git LFS" | "git-crypt" | null {
+  if (startsWithBytes(bytes, LFS_POINTER_HEADER)) return "Git LFS";
+  if (startsWithBytes(bytes, GITCRYPT_MAGIC)) return "git-crypt";
+  return null;
+}
+
+/**
+ * The first entry of one archive that the view would read but cannot, because it is kept in a
+ * content filter's stored form. With `documents`, only the files the document loader reads — the
+ * `.md` files below `docs/` — are checked, so an image in the same stored form stays out of it
+ * (the view does not read the image, and the ref keeps answering); without it, every entry is
+ * checked (a profile archive holds the one profile file). The reason names the file and the
+ * filter, or the answer is `null` when every such file has plain bytes.
+ */
+function firstFilteredEntry(entries: ReadonlyMap<string, Uint8Array>, documents: boolean): string | null {
+  for (const [name, bytes] of entries) {
+    if (documents && !(name.startsWith(`${DOCS_DIR}/`) && name.endsWith(".md"))) continue;
+    const kind = storedFilterKind(bytes);
+    if (kind !== null) {
+      return `${name} is kept in ${kind}'s stored form at this ref, so it cannot be read here`;
+    }
+  }
+  return null;
 }
 
 /** Write one archive's entries under `targetDir`, refusing any path that would escape it. */
@@ -585,15 +646,38 @@ function scrubPaths(text: string): string {
   // reachable input, not a Windows-only one. `\\\\?\\C:\\…` (the extended-length form) is covered
   // by the same alternative because the run after the leading separators is consumed whole.
   //
+  // A slash that follows a path-name character (a letter, digit, dot, underscore, hyphen or
+  // another slash) is a SEPARATOR inside a relative path — `docs/stories/x.md`, `.lore/profile.toml`
+  // — not the start of an absolute one, so it is kept: the reasons this module builds name files
+  // by their repository-relative path, and those names must stay readable. An absolute path is
+  // what begins after a boundary — the start of the string, whitespace, a quote, a colon, a
+  // bracket — and that is what gets scrubbed.
+  //
   // Known residue, stated rather than implied: a path segment containing SPACES is only scrubbed
   // up to the first space (`C:\\Program Files\\…` -> `<path> Files\\…`). The absolute prefix is
   // gone, which is what the guarantee covers; the tail is not. Classified reasons (see
   // `classifyFetchFailure`) are what keep raw stderr out of these strings in the first place.
-  return text.replace(/(?:[A-Za-z]:)?[\\/]{1,2}[^\s'"`,;)\]]*/gu, "<path>");
+  return text.replace(/(^|[^A-Za-z0-9._/-])((?:[A-Za-z]:)?[\\/]{1,2}[^\s'"`,;)\]]*)/gu, "$1<path>");
+}
+
+/** The `tar.zip.command` question's answer: `ok` names a configured writer, `lost` the lost question. */
+type ZipWriterAnswer = { readonly ok: true; readonly value: string; readonly exitCode: number } | RunFailure;
+
+/** The archive's two config answers, asked once per command and repository (see `realCrossRefGit`). */
+interface ArchiveConfig {
+  readonly drivers: GitFilterDrivers;
+  readonly zipWriter: ZipWriterAnswer;
 }
 
 /** Build the real {@link CrossRefGit}, shelling `git` in `cwd`. Its failures are classified, never thrown. */
 export function realCrossRefGit(): CrossRefGit {
+  // The archive's two `git config` questions — the configured filter drivers, and whether
+  // `tar.zip.command` is set — are asked ONCE per command and repository, not once per archive
+  // call: a ref is archived five times (`docs/` plus the four profile paths), and re-asking both
+  // questions per call is what made `query --across-refs` with many refs measurably slower. The
+  // answers live on this one adapter instance — `loadCrossRef` makes one per command — keyed by
+  // `cwd`, so nothing carries over into the next command or another repository.
+  const archiveConfigs = new Map<string, ArchiveConfig>();
   return {
     hasRemote(cwd, name) {
       // A configured remote always prints its URL, so a lost answer must never read as "no origin"
@@ -653,6 +737,7 @@ export function realCrossRefGit(): CrossRefGit {
       // reviewer would not look.
       const fetched = run(cwd, ["fetch", "--no-tags", "--quiet", "--refmap=", "origin", refspec], {
         keepStderr: true,
+        reachRemote: true, // the one question that must reach a remote keeps lazy fetching
         judge: {
           command: "git fetch",
           consequence: "could not fetch the ref",
@@ -674,13 +759,55 @@ export function realCrossRefGit(): CrossRefGit {
       return head;
     },
     archive(cwd, sha, path) {
+      // The ONE question (OCTX-1008): `git archive` applies the working-tree conversion, so every
+      // filter driver the project configured is switched off by name first — the archived bytes
+      // are the stored blobs, and no smudge/process program can start. A driver name that cannot
+      // be written safely as `-c` is a failed question, classified as the reason. The stderr
+      // classification ("did not match any files" vs a real failure) stays English (OCTX-970).
+      const cached = archiveConfigs.get(cwd);
+      let drivers: GitFilterDrivers;
+      let writer: ZipWriterAnswer;
+      if (cached !== undefined) {
+        drivers = cached.drivers;
+        writer = cached.zipWriter;
+      } else {
+        try {
+          drivers = gitFilterDrivers(cwd);
+          // A configured `tar.zip.command` replaces git's own zip writer with a program, and git has no
+          // value that switches it back, so such a repository's archive is not asked for.
+          writer = run(cwd, ["config", "--null", "--name-only", "--get-regexp", "^tar\\.zip\\.command$"], {
+            judge: {
+              command: "git config --null --name-only --get-regexp ^tar\\.zip\\.command$",
+              consequence: `could not read ${path} at the ref`,
+              emptyIsLegitimate: true, // exit 1 with nothing is the real answer "not set"
+            },
+          });
+        } catch (cause) {
+          if (cause instanceof LoreError) throw cause;
+          return { ok: false, reason: startRefusal(cause) ?? "the `git` CLI is not installed or not on PATH" };
+        }
+        archiveConfigs.set(cwd, { drivers, zipWriter: writer });
+      }
+      if (drivers.kind === "unsafe") {
+        return {
+          ok: false,
+          reason: `the repository's filter driver "${drivers.name}" cannot be switched off by name, so ${path} could not be read without starting it`,
+        };
+      }
+      if (writer.ok || writer.lost === true) {
+        return {
+          ok: false,
+          reason: writer.ok
+            ? `the repository's Git setting tar.zip.command replaces Git's zip format, so ${path} could not be read`
+            : writer.reason,
+        };
+      }
       let proc: ChildAnswer;
       try {
-        // The shared question environment (OCTX-970 part 2): the stderr classification ("did not
-        // match any files" vs a real failure) must not depend on a translated message.
-        proc = childAnswer("git", ["archive", "--format=zip", "-0", sha, path], {
-          cwd,
-          env: gitQuestionEnv(),
+        // `--across-refs` is the one view that reads from the remote, so a partial clone may fetch
+        // the files of the ref it does not have yet.
+        proc = gitQuestion(cwd, [...filterOffArgs(drivers.names), "archive", "--format=zip", "-0", `${sha}:`, path], {
+          reachRemote: true,
         });
       } catch (cause) {
         if (cause instanceof LoreError) throw cause;
@@ -740,13 +867,14 @@ type RunFailure = { readonly ok: false; readonly reason: string; readonly lost: 
 function run(
   cwd: string,
   args: readonly string[],
-  options: { readonly keepStderr?: boolean; readonly judge?: RunJudgement } = {},
+  options: { readonly keepStderr?: boolean; readonly judge?: RunJudgement; readonly reachRemote?: boolean } = {},
 ): { readonly ok: true; readonly value: string; readonly exitCode: number } | RunFailure {
   let proc: ChildAnswer;
   try {
-    // The shared question environment (OCTX-970 part 2): the fetch/archive stderr classifications
-    // match English wordings, so every question whose text is read asks for English messages.
-    proc = childAnswer("git", args, { cwd, env: gitQuestionEnv() });
+    // The ONE question (OCTX-1008, and OCTX-970 part 2 for the stderr classifications): the fixed
+    // settings, English messages, and — for a question that must reach a remote — lazy fetching
+    // and the transports kept.
+    proc = gitQuestion(cwd, args, { reachRemote: options.reachRemote === true });
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     // The child seam THROWS when the executable cannot be started at all — measured on 1.3.14 for

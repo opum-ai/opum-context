@@ -14,6 +14,8 @@
  * only to name the data folder in the printed paths, and never fails over it.
  */
 
+import { JIRA_SUPPORT_END_SENTENCE } from "./jira-support";
+
 /** One guidance topic `opum-context instructions` can print. */
 export interface InstructionTopic {
   /** The key passed as `opum-context instructions <key>` (`overview` is the no-arg default). */
@@ -77,7 +79,7 @@ the configured tracker is simply skipped (exit 0), not an error.
 
 \`opum-context link\`/\`opum-context unlink\` update the task through that adapter. For the
 Backlog backend, opum-context scopes and commits the task Markdown written by the
-Backlog CLI; Quest and Jira retain ownership of their own storage. Never
+Backlog CLI; Quest and Jira retain ownership of their own storage. ${JIRA_SUPPORT_END_SENTENCE} Never
 hand-edit or \`git add\` files under \`backlog/tasks/\` yourself.
 
 Against a Quest-backed bundle, every write \`opum-context link\`/\`opum-context unlink\` makes

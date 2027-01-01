@@ -287,7 +287,7 @@ export function classifyExistingFile(absPath: string, contents: string): "missin
  * permission failure maps to `denied` and a non-regular entry blocking the path to `conflict`,
  * via the shared {@link ioError}.
  */
-export function writeFileOverwriting(absPath: string, contents: string, relPath: string): void {
+export function writeFileOverwriting(absPath: string, contents: string | Buffer, relPath: string): void {
   try {
     writeFileSync(absPath, contents);
   } catch (cause) {

@@ -270,6 +270,12 @@ export interface LoadBundleOptions {
    * run. Absent, a malformed concept throws as it always has.
    */
   malformedByPath?: Map<string, unknown>;
+  /**
+   * Capture the exact raw bytes each concept file was read from (bundle-root-relative path -> bytes).
+   * A writer that later compares the file against what the load computed from uses these bytes
+   * instead of reading the file again.
+   */
+  rawBytes?: Map<string, Buffer>;
 }
 
 /**
@@ -331,7 +337,7 @@ export function loadBundle(root: string, options: LoadBundleOptions = {}): Bundl
     // the reserved root index it is judged against (LORE-192): see effectiveProfileFor.
     let concept: Concept | null;
     try {
-      concept = tryParseConcept(rel, readConcept(root, rel), {
+      concept = tryParseConcept(rel, readConcept(root, rel, options.rawBytes), {
         warnings: conceptWarnings,
         profile: effectiveProfileFor(rel, BUNDLE_ROOT_INDEX_PATH, profile),
         bundleState: state,
@@ -775,9 +781,11 @@ export function walkFiles(
 }
 
 /** Read one bundle file as UTF-8, mapping an I/O failure to a classified {@link LoreError}. */
-function readConcept(root: string, rel: string): string {
+function readConcept(root: string, rel: string, rawBytes?: Map<string, Buffer>): string {
   try {
-    return readFileSync(posix.join(root, rel), "utf8");
+    const bytes = readFileSync(posix.join(root, rel));
+    rawBytes?.set(rel, bytes);
+    return bytes.toString("utf8");
   } catch (cause) {
     readError(cause, `cannot read ${rel}`, { root, path: rel });
   }

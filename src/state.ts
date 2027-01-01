@@ -28,9 +28,8 @@
 
 import { posix } from "node:path";
 import type { ChildAnswer } from "./adapters/child-answer";
-import { gitQuestionEnv } from "./adapters/git";
+import { gitPlan, gitQuestionArgs, gitQuestionEnv } from "./adapters/git";
 import { GitAnswerError, judgedGitOutput } from "./adapters/git-answer";
-import { planStart } from "./adapters/start-program";
 import { escapesRoot } from "./core/rewrite";
 import { LoreError, stderrHint } from "./errors";
 
@@ -62,10 +61,17 @@ export type GitSpawn = (args: readonly string[]) => Promise<GitSpawnResult>;
 export function bunGitSpawn(cwd: string): GitSpawn {
   return async (args: readonly string[]): Promise<GitSpawnResult> => {
     // `add` and `commit` run the user's hooks and filters, and nothing reads their messages, so they
-    // get the user's environment untouched; the `status`/`rev-parse` reads get the question
-    // environment (OCTX-970).
+    // get the user's environment untouched; the reads get the fixed question settings (OCTX-970,
+    // OCTX-1008). The `status` here only decides what the `add` and `commit` right after it store,
+    // on the user's order, so it keeps the project's filters: without them a file whose time alone
+    // changed reads as changed, and the commit then fails with nothing to commit.
     const writes = args[0] === "add" || args[0] === "commit";
-    const plan = planStart("git", args, writes ? process.env : gitQuestionEnv(), { cwd });
+    const kept = { keepFilters: args[0] === "status" };
+    const plan = gitPlan(
+      writes ? args : gitQuestionArgs(args, kept),
+      writes ? process.env : gitQuestionEnv(process.env, kept),
+      { cwd },
+    );
     const proc = Bun.spawn([...plan.argv], {
       stdout: "pipe",
       stderr: "pipe",

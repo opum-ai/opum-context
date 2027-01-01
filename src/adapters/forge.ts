@@ -26,8 +26,8 @@
  */
 
 import { LoreError, singleLine } from "../errors";
-import { type ChildAnswer, childAnswer } from "./child-answer";
-import { gitQuestionEnv } from "./git";
+import type { ChildAnswer } from "./child-answer";
+import { gitQuestion } from "./git";
 import { GitAnswerError, judgeGitAnswer } from "./git-answer";
 import { planStart, startRefusal } from "./start-program";
 
@@ -202,7 +202,7 @@ function originUrl(
 ): { readonly ok: true; readonly url: string } | { readonly ok: false; readonly reason: string } {
   let proc: ChildAnswer;
   try {
-    proc = childAnswer("git", ["remote", "get-url", "origin"], { cwd, env: gitQuestionEnv() });
+    proc = gitQuestion(cwd, ["remote", "get-url", "origin"]);
   } catch (cause) {
     if (cause instanceof LoreError) throw cause;
     // The child seam throws when `git` itself cannot be started. Every caller here treats that as

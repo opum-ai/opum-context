@@ -154,7 +154,12 @@ export function repositoryNameFromRemoteUrl(url: string): string | undefined {
  * workspace member id is the next arm (no caller yet); otherwise the `origin` remote's name; and
  * when none applies this REFUSES by name rather than inventing one.
  */
-export function resolveDecisionQualifier(options: { root: string; repoFlag?: string; memberId?: string }): string {
+export function resolveDecisionQualifier(options: {
+  root: string;
+  repoFlag?: string;
+  memberId?: string;
+  spawn?: GitPreflightSpawn;
+}): string {
   if (options.repoFlag !== undefined) {
     // An explicit qualifier still has to BE a name: empty, carrying a path separator, or carrying
     // whitespace, it would write an id no reader can split back into repository and decision.
@@ -184,7 +189,7 @@ export function resolveDecisionQualifier(options: { root: string; repoFlag?: str
   }
   let fromRemote: string | undefined;
   try {
-    fromRemote = originRepositoryName(options.root);
+    fromRemote = originRepositoryName(options.root, options.spawn);
   } catch (cause) {
     // A lost git answer is not "no remote" (OCTX-970): the same usage refusal, but naming what
     // really happened — `git remote get-url origin` was killed, or ended well and answered nothing.

@@ -8,7 +8,7 @@ import type { LoreError } from "../src/errors";
  * written from the documentation, so a drift in jira-cli's actual output breaks these tests.
  */
 const PROFILES_STDOUT =
-  '{"success":true,"data":{"profiles":[{"name":"salient","jiraUrl":"https://salient-data.atlassian.net","isDefault":true}]}}';
+  '{"success":true,"data":{"profiles":[{"name":"acme","jiraUrl":"https://example.atlassian.net","isDefault":true}]}}';
 const PROJECT_STDOUT =
   '{"success":true,"data":{"project":{"id":"10004","key":"SD","name":"SD Platform","description":"","lead":"A Lead","project_type":"software","issue_types":[{"id":"10013","name":"Story"},{"id":"10014","name":"Task"}]}}}';
 const NOT_FOUND_STDERR =
@@ -40,7 +40,7 @@ describe("jira onboarding — listing credential profiles", () => {
   test("parses jira-cli's real profile envelope without asking for a profile itself", async () => {
     const { spawn, calls } = spawnStub({ stdout: PROFILES_STDOUT });
     const profiles = await realJiraOnboarding("/tmp", spawn).listProfiles();
-    expect(profiles).toEqual([{ name: "salient", jiraUrl: "https://salient-data.atlassian.net", isDefault: true }]);
+    expect(profiles).toEqual([{ name: "acme", jiraUrl: "https://example.atlassian.net", isDefault: true }]);
     // No `--profile` prefix: which profile to use is the question this call exists to answer.
     expect(calls).toEqual([["config", "list-profiles"]]);
   });
@@ -57,7 +57,7 @@ describe("jira onboarding — listing credential profiles", () => {
     ]);
   });
 
-  test("a missing `jira` binary is a not_found naming the package, not a raw ENOENT", async () => {
+  test("a missing `jira` binary is a not_found whose hint names no package", async () => {
     const { spawn } = spawnStub(() => {
       const error = new Error("spawn jira ENOENT") as NodeJS.ErrnoException;
       error.code = "ENOENT";
@@ -65,13 +65,17 @@ describe("jira onboarding — listing credential profiles", () => {
     });
     const err = await rejection(realJiraOnboarding("/tmp", spawn).listProfiles());
     expect(err.type).toBe("not_found");
-    expect(err.hint).toContain("@salient-ai/jira-cli");
+    expect(err.hint).toBe("the `jira` command must be on PATH, then run `jira init` in the project root");
+    expect(err.hint).not.toMatch(/@[a-z0-9-]+\/[a-z0-9-]+|npm|install/iu);
   });
 
-  test("an unrecognized envelope shape is drift, not operator error", async () => {
+  test("an unrecognized envelope shape is drift with a package-free hint, not operator error", async () => {
     for (const stdout of ['{"success":true,"data":{}}', '{"success":true}', "not json at all"]) {
       const { spawn } = spawnStub({ stdout });
-      expect((await rejection(realJiraOnboarding("/tmp", spawn).listProfiles())).type).toBe("drift");
+      const err = await rejection(realJiraOnboarding("/tmp", spawn).listProfiles());
+      expect(err.type).toBe("drift");
+      expect(err.hint).toBe("the `jira` command answered in a form that this version doesn't know");
+      expect(err.hint).not.toMatch(/@[a-z0-9-]+\/[a-z0-9-]+|npm|install/iu);
     }
   });
 });
@@ -79,16 +83,16 @@ describe("jira onboarding — listing credential profiles", () => {
 describe("jira onboarding — validating a project key", () => {
   test("passes the chosen profile explicitly and reports the project's own issue types", async () => {
     const { spawn, calls } = spawnStub({ stdout: PROJECT_STDOUT });
-    const summary = await realJiraOnboarding("/tmp", spawn).describeProject("SD", "salient");
+    const summary = await realJiraOnboarding("/tmp", spawn).describeProject("SD", "acme");
     expect(summary).toEqual({ key: "SD", name: "SD Platform", issueTypes: ["Story", "Task"] });
     // Explicit `--profile`, never jira-cli's ambient default: the profile being validated is the
     // one Lore is about to record, and there is no `.lore` config to read it back from yet.
-    expect(calls).toEqual([["--profile", "salient", "project", "get", "SD"]]);
+    expect(calls).toEqual([["--profile", "acme", "project", "get", "SD"]]);
   });
 
   test("an unresolvable key carries jira-cli's own sentence verbatim", async () => {
     const { spawn } = spawnStub({ exitCode: 1, stderr: NOT_FOUND_STDERR });
-    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("NOPEKEY", "salient"));
+    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("NOPEKEY", "acme"));
     expect(err.type).toBe("not_found");
     expect(err.message).toContain("No project could be found with key 'NOPEKEY'.");
     expect((err.input as { statusCode?: number }).statusCode).toBe(404);
@@ -99,21 +103,21 @@ describe("jira onboarding — validating a project key", () => {
       exitCode: 1,
       stderr: '{"success":false,"error":"Unauthorized","status_code":401}',
     });
-    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("SD", "salient"));
+    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("SD", "acme"));
     expect(err.type).toBe("denied");
     expect(err.hint).toContain("never stores Jira credentials");
   });
 
   test("a failure with no JSON envelope still surfaces whatever jira-cli printed", async () => {
     const { spawn } = spawnStub({ exitCode: 2, stderr: "segfault" });
-    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("SD", "salient"));
+    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("SD", "acme"));
     expect(err.type).toBe("validation");
     expect(err.message).toContain("segfault");
   });
 
   test("a silent non-zero exit still fails, reporting the exit code", async () => {
     const { spawn } = spawnStub({ exitCode: 3 });
-    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("SD", "salient"));
+    const err = await rejection(realJiraOnboarding("/tmp", spawn).describeProject("SD", "acme"));
     expect(err.message).toContain("exited 3");
   });
 });

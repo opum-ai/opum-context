@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import * as childAnswerModule from "../src/adapters/child-answer";
 import { childAnswer, TempFolderError, writeAfterChild } from "../src/adapters/child-answer";
-import { gitTrackedState } from "../src/adapters/git";
+import { FIXED_QUESTION_CONFIG, gitTrackedState } from "../src/adapters/git";
 import { realGitPreflight } from "../src/adapters/git-preflight";
 import { runAgent } from "../src/commands/agent";
 import { runCheck } from "../src/commands/check";
@@ -971,6 +971,8 @@ exit 2
     // OCTX-970 part 2: the index-path question names the index the diff's forced refresh is
     // pointed away from.
     "rev-parse --git-path index",
+    // OCTX-1008: the object format decides how the lock hashes the worktree's bytes.
+    "rev-parse --show-object-format",
   ];
 
   interface SweepScenario {
@@ -1007,9 +1009,13 @@ exit 2
     expect(result.index).toBe(template.index);
   };
 
+  /** One `-c` value that switches a filter driver off; see `filterOffArgs`. */
+  const FILTER_OFF = /^filter\.[\s\S]*\.(?:clean|smudge|process|required)=(?:false)?$/;
+
   /**
-   * One name per recorded git call: its arguments without the `-C <folder>` pair, without the paths
-   * after `--` and with commit ids replaced, then `#n` for the n-th such call of the run.
+   * One name per recorded git call: its arguments without the `-C <folder>` pair and the fixed
+   * settings, without the paths after `--` and with commit ids replaced, then `#n` for the n-th
+   * such call of the run.
    */
   function gitCommands(recorded: string): string[] {
     const seen = new Map<string, number>();
@@ -1018,7 +1024,10 @@ exit 2
       .slice(0, -1)
       .map((record) => {
         let args = record.split("\x1f").slice(0, -1);
-        if (args[0] === "-C") args = args.slice(2);
+        // The folder, the fixed settings of a question (OCTX-1008) and the switched-off filter
+        // drivers, whose names differ per machine, are no part of the name.
+        const setting = (value = "") => FIXED_QUESTION_CONFIG.includes(value) || FILTER_OFF.test(value);
+        while (args[0] === "-C" || (args[0] === "-c" && setting(args[1]))) args = args.slice(2);
         const paths = args.indexOf("--");
         if (paths >= 0) args = args.slice(0, paths);
         const command = args
@@ -1150,6 +1159,16 @@ exit 2
           expect(result.code).toBe(6);
           expect(result.stdout).toBe("");
           expect(result.stderr).toContain("`git rev-parse --show-prefix` ended well but gave no answer");
+          expect(result.stderr).toContain("Nothing was written.");
+          expect(result.files).toEqual(template.files);
+          expect(result.index).toBe(template.index);
+        },
+        // OCTX-1013: migrate asks which content filters apply to the paths it will move, and a lost
+        // answer is refused before anything is written.
+        "check-attr -z --stdin filter #1": (result, _clean, template) => {
+          expect(result.code).toBe(6);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain("`git check-attr -z --stdin filter` ended well but gave no answer");
           expect(result.stderr).toContain("Nothing was written.");
           expect(result.files).toEqual(template.files);
           expect(result.index).toBe(template.index);
@@ -1492,7 +1511,8 @@ exit 2
         rmSync(template, { recursive: true, force: true });
       }
     },
-    50_000,
+    // About 47 s on a busy machine; the limit only stops a hang.
+    150_000,
   );
 });
 

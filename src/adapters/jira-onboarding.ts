@@ -24,7 +24,7 @@ import { LoreError } from "../errors";
 import { bunJiraSpawn, type JiraSpawn, type JiraSpawnResult } from "./jira";
 import { startRefusal } from "./start-program";
 
-const INSTALL_HINT = "install @salient-ai/jira-cli, then run `jira init` in the project root";
+const INSTALL_HINT = "the `jira` command must be on PATH, then run `jira init` in the project root";
 
 /** One jira-cli credential profile, as `jira config list-profiles` reports it. Never carries a secret. */
 export interface JiraProfile {
@@ -211,5 +211,5 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** jira-cli returned a shape this contract does not recognize — a version skew, not operator error. */
 function drift(message: string): LoreError {
-  return new LoreError("drift", message, "check the installed @salient-ai/jira-cli version against Lore's contract");
+  return new LoreError("drift", message, "the `jira` command answered in a form that this version doesn't know");
 }

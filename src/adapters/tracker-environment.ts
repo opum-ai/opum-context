@@ -52,7 +52,11 @@ export interface TrackerEnvironmentEntry {
   readonly binary: string;
   /** Every executable name this backend is looked for under, in order. */
   readonly binaries: readonly string[];
-  /** The npm package that provides {@link binary}, used verbatim in install commands and hints. */
+  /**
+   * The npm package that provides {@link binary}, used verbatim in install commands and hints.
+   * Empty for the retiring jira backend, because no package is recommended anymore; an empty value
+   * means there is nothing to install.
+   */
   readonly package: string;
   /** Whether any of {@link binaries} is on PATH. */
   readonly installed: boolean;
@@ -99,7 +103,7 @@ const BACKENDS = [
   // A bare `backlog/` directory is NOT a project (LCLI-358.5): `backlog init` writes `config.yml`
   // inside it, and any repository may happen to have a directory by that name.
   { backend: "backlog", binary: "backlog", binaries: ["backlog"], package: "backlog.md", marker: "backlog/config.yml" },
-  { backend: "jira", binary: "jira", binaries: ["jira"], package: "@salient-ai/jira-cli", marker: undefined },
+  { backend: "jira", binary: "jira", binaries: ["jira"], package: "", marker: undefined },
 ] as const;
 
 /**
@@ -171,7 +175,11 @@ export function trackerEntry(
  * Tasks share a version; Backlog's requirement is the `1.49.0` FLOOR its adapter enforces.
  */
 export function installCommandFor(entry: TrackerEnvironmentEntry): string {
-  return entry.backend === "quest" ? TRACKER_INSTALL_REMEDY : `npm install -g ${entry.package}`;
+  if (entry.backend === "quest") return TRACKER_INSTALL_REMEDY;
+  if (entry.package === "") {
+    throw new Error(`no install command is defined for the ${entry.backend} backend`);
+  }
+  return `npm install -g ${entry.package}`;
 }
 
 /*
